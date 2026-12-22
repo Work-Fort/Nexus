@@ -66,7 +66,8 @@ type VM struct {
 	DNS             *DNSConfig        `json:"dns,omitempty"`
 	RootSize        *string           `json:"root_size,omitempty"`
 	Cores           int               `json:"cores,omitempty"`
-	MemoryGiB       int               `json:"memory_gib,omitempty"`
+	MemoryMiB       int               `json:"memory_mib,omitempty"` // memory limit in MiB; absent from daemons before MiB limits
+	MemoryGiB       int               `json:"memory_gib,omitempty"` // memory limit in GiB, rounded up
 	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
@@ -119,7 +120,8 @@ type CreateVMParams struct {
 	DNS              *DNSConfig        `json:"dns,omitempty"`
 	RootSize         string            `json:"root_size,omitempty"`
 	Cores            int               `json:"cores,omitempty"`
-	MemoryGiB        int               `json:"memory_gib,omitempty"`
+	MemoryMiB        int               `json:"memory_mib,omitempty"` // memory limit in MiB; give this or MemoryGiB
+	MemoryGiB        int               `json:"memory_gib,omitempty"` // memory limit in whole GiB
 	IdleTimeoutSec   int               `json:"idle_timeout_sec,omitempty"`
 	MaxDurationSec   int               `json:"max_duration_sec,omitempty"`
 	StoppedTTLSec    int               `json:"stopped_ttl_sec,omitempty"`
@@ -649,6 +651,28 @@ func (c *Client) UpdateResources(ctx context.Context, ref string, cores, memoryG
 	if memoryGiB != nil {
 		body["memory_gib"] = *memoryGiB
 	}
+	return c.putResources(ctx, ref, body)
+}
+
+// UpdateResourcesMiB is UpdateResources with the memory limit in MiB. A whole
+// number of GiB is sent as memory_gib, so daemons from before MiB limits
+// accept it too.
+func (c *Client) UpdateResourcesMiB(ctx context.Context, ref string, cores, memoryMiB *int) (*VM, error) {
+	body := map[string]int{}
+	if cores != nil {
+		body["cores"] = *cores
+	}
+	if memoryMiB != nil {
+		if *memoryMiB%1024 == 0 {
+			body["memory_gib"] = *memoryMiB / 1024
+		} else {
+			body["memory_mib"] = *memoryMiB
+		}
+	}
+	return c.putResources(ctx, ref, body)
+}
+
+func (c *Client) putResources(ctx context.Context, ref string, body map[string]int) (*VM, error) {
 	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/resources", body)
 	if err != nil {
 		return nil, err
@@ -694,4 +718,13 @@ func (c *Client) putVM(ctx context.Context, ref, what string, body any) (*VM, er
 		return nil, err
 	}
 	return decodeJSON[VM](resp)
+}
+
+// MemoryLimitMiB returns the VM's memory limit in MiB (0 = no limit), also
+// from daemons that only report memory_gib.
+func (v *VM) MemoryLimitMiB() int {
+	if v.MemoryMiB > 0 {
+		return v.MemoryMiB
+	}
+	return v.MemoryGiB * 1024
 }

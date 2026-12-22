@@ -75,7 +75,7 @@ func TestCreateKataHeadroom(t *testing.T) {
 				tt.probe(p)
 			}
 			svc, _ := newHeadroomSvc(p, tt.cfg)
-			_, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: tt.runtime, MemoryGiB: tt.memGiB})
+			_, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: tt.runtime, MemoryMiB: tt.memGiB << 10})
 			if tt.reject != errors.Is(err, domain.ErrInsufficientCapacity) || (!tt.reject && err != nil) {
 				t.Fatalf("err = %v, reject = %v", err, tt.reject)
 			}
@@ -111,7 +111,7 @@ func TestStartHeadroom(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := roomyProbe()
 			svc, _ := newHeadroomSvc(p, tt.cfg)
-			if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: tt.runtime, MemoryGiB: tt.memGiB}); err != nil {
+			if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: tt.runtime, MemoryMiB: tt.memGiB << 10}); err != nil {
 				t.Fatal(err)
 			}
 			if tt.probe != nil {
@@ -135,7 +135,7 @@ func TestKataShmOvercommitRatio(t *testing.T) {
 		name, runtime string
 		memGiB        int
 	}{{"a", kataRT, 16}, {"b", kataRT, 12}, {"c", runcRT, 30}, {"d", kataRT, 8}} {
-		if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: vm.name, Runtime: vm.runtime, MemoryGiB: vm.memGiB}); err != nil {
+		if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: vm.name, Runtime: vm.runtime, MemoryMiB: vm.memGiB << 10}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -163,7 +163,7 @@ func TestKataShmOvercommitRatio(t *testing.T) {
 func TestNilHostMemoryProbe(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := newHeadroomSvc(nil, app.DefaultHeadroomConfig())
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: kataRT, MemoryGiB: 1024}); err != nil {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", Runtime: kataRT, MemoryMiB: 1024 << 10}); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.StartVM(ctx, "box"); err != nil {
@@ -182,7 +182,7 @@ func newRatioSvc(t *testing.T) (*app.VMService, *memProbe) {
 }
 
 func createKata(svc *app.VMService, name string, memGiB int, tags ...string) error {
-	_, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: memGiB, Tags: tags})
+	_, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryMiB: memGiB << 10, Tags: tags})
 	return err
 }
 
@@ -274,7 +274,7 @@ func TestCreateReserveMemoryKataRespectsRatio(t *testing.T) {
 func TestCrashRestartReserveMemoryIgnoresRatio(t *testing.T) {
 	e := newCrashEnv(t)
 	run := func(name string, memGiB int, tags ...string) string {
-		return e.run(domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryGiB: memGiB, Tags: tags,
+		return e.run(domain.CreateVMParams{Name: name, Runtime: kataRT, MemoryMiB: memGiB << 10, Tags: tags,
 			RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: domain.RestartStrategyFixed})
 	}
 	run("big", 32)

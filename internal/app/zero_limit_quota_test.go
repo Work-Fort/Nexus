@@ -32,7 +32,7 @@ func (e quotaEnv) storeVM(t *testing.T, id, owner string, cores, memGiB int, tag
 	ctx := context.Background()
 	if err := e.store.Create(ctx, &domain.VM{
 		ID: id, Name: id, Owner: owner, State: domain.VMStateStopped, Tags: tags,
-		Cores: cores, MemoryGiB: memGiB, Image: "alpine:latest",
+		Cores: cores, MemoryMiB: memGiB << 10, Image: "alpine:latest",
 		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff,
 	}); err != nil {
 		t.Fatal(err)
@@ -76,10 +76,10 @@ func TestZeroLimitsUnderCappedPolicy(t *testing.T) {
 		t.Run("create/"+tt.name, func(t *testing.T) {
 			e := newPolicyEnv(t, zeroLimitPolicy)
 			e.openGate()
-			vm, err := e.svc.CreateVM(as(tt.as), domain.CreateVMParams{Name: "new", Cores: tt.cores, MemoryGiB: tt.memGiB, Tags: tt.tags})
+			vm, err := e.svc.CreateVM(as(tt.as), domain.CreateVMParams{Name: "new", Cores: tt.cores, MemoryMiB: tt.memGiB << 10, Tags: tt.tags})
 			check(t, tt.refused, err)
-			if err == nil && (vm.Cores != tt.cores || vm.MemoryGiB != tt.memGiB) {
-				t.Errorf("vm = %d cores, %d GiB", vm.Cores, vm.MemoryGiB)
+			if err == nil && (vm.Cores != tt.cores || vm.MemoryMiB != tt.memGiB<<10) {
+				t.Errorf("vm = %d cores, %d MiB", vm.Cores, vm.MemoryMiB)
 			}
 		})
 		t.Run("import/"+tt.name, func(t *testing.T) {
@@ -99,8 +99,8 @@ func TestZeroLimitsUnderCappedPolicy(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.Cores != tt.cores || got.MemoryGiB != tt.memGiB {
-				t.Errorf("imported = %d cores, %d GiB, want %d, %d", got.Cores, got.MemoryGiB, tt.cores, tt.memGiB)
+			if got.Cores != tt.cores || got.MemoryMiB != tt.memGiB<<10 {
+				t.Errorf("imported = %d cores, %d MiB, want %d, %d GiB", got.Cores, got.MemoryMiB, tt.cores, tt.memGiB)
 			}
 		})
 		if tt.tags != nil {
@@ -152,7 +152,7 @@ func TestSetTagsPersistentZeroLimits(t *testing.T) {
 }
 
 func TestManifestRejectsNegativeResources(t *testing.T) {
-	for _, vm := range []app.ManifestVM{{Cores: -1}, {MemoryGiB: -1}} {
+	for _, vm := range []app.ManifestVM{{Cores: -1}, {MemoryGiB: -1}, {MemoryMiB: -1}} {
 		vm.Name, vm.Image = "x", "alpine:latest"
 		m := app.ExportManifest{Version: 1, VM: vm}
 		if err := m.Validate(); !errors.Is(err, domain.ErrValidation) {
@@ -176,8 +176,8 @@ func TestExportKeepsResources(t *testing.T) {
 	}
 	archiveBytes := buf.Bytes()
 	m := manifestOf(t, archiveBytes)
-	if m.VM.Cores != 3 || m.VM.MemoryGiB != 5 {
-		t.Fatalf("manifest = %d cores, %d GiB, want 3, 5", m.VM.Cores, m.VM.MemoryGiB)
+	if m.VM.Cores != 3 || m.VM.MemoryMiB != 5<<10 || m.VM.MemoryGiB != 5 {
+		t.Fatalf("manifest = %d cores, %d MiB (%d GiB), want 3, 5120 (5)", m.VM.Cores, m.VM.MemoryMiB, m.VM.MemoryGiB)
 	}
 	if err := e.svc.DeleteVM(as("capped"), "vm"); err != nil {
 		t.Fatal(err)
@@ -190,7 +190,44 @@ func TestExportKeepsResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Cores != 3 || got.MemoryGiB != 5 {
-		t.Errorf("imported = %d cores, %d GiB, want 3, 5", got.Cores, got.MemoryGiB)
+	if got.Cores != 3 || got.MemoryMiB != 5<<10 {
+		t.Errorf("imported = %d cores, %d MiB, want 3, 5 GiB", got.Cores, got.MemoryMiB)
+	}
+}
+
+// An export keeps a MiB limit exactly, with memory_gib rounded up for older
+// readers, and an import reads it back exactly.
+func TestExportKeepsMiBMemory(t *testing.T) {
+	e := newPolicyEnv(t, zeroLimitPolicy)
+	e.openGate()
+	ctx := context.Background()
+	if err := e.store.Create(ctx, &domain.VM{
+		ID: "vm", Name: "vm", Owner: "free", State: domain.VMStateStopped, MemoryMiB: 768, Image: "alpine:latest",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := e.svc.ExportVM(as("free"), "vm", false, &buf); err != nil {
+		t.Fatal(err)
+	}
+	archiveBytes := buf.Bytes()
+	m := manifestOf(t, archiveBytes)
+	if m.VM.MemoryMiB != 768 || m.VM.MemoryGiB != 1 {
+		t.Fatalf("manifest = %d MiB, %d GiB, want 768, 1", m.VM.MemoryMiB, m.VM.MemoryGiB)
+	}
+	if err := e.svc.DeleteVM(as("free"), "vm"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.svc.ImportVM(as("free"), bytes.NewReader(archiveBytes), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.store.Get(ctx, res.VM.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MemoryMiB != 768 {
+		t.Errorf("imported = %d MiB, want 768", got.MemoryMiB)
 	}
 }

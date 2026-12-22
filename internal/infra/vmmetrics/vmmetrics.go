@@ -119,8 +119,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	counts := make(map[rtState]float64)
 	for _, vm := range vms {
 		counts[rtState{vm.Runtime, string(vm.State)}]++
-		if vm.MemoryGiB > 0 {
-			mem := float64(uint64(vm.MemoryGiB) << 30)
+		if vm.MemoryMiB > 0 {
+			mem := float64(domain.MemoryBytes(vm.MemoryMiB))
 			if vm.State == domain.VMStateRunning {
 				allocated[vm.Runtime] += mem
 			} else if domain.HasTag(vm.Tags, domain.TagReserveMemory) {

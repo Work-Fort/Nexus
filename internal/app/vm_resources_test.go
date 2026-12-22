@@ -21,13 +21,14 @@ func TestUpdateResources(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name          string
-		cores, memGiB *int
+		cores, memMiB *int
 		want          []int64 // CPU quota, CPU period, memory bytes at the next start
 		wantErr       error
 	}{
 		{"cores alone", new(4), nil, []int64{400000, 100000, 2 << 30}, nil},
-		{"memory alone", nil, new(8), []int64{200000, 100000, 8 << 30}, nil},
-		{"both", new(1), new(1), []int64{100000, 100000, 1 << 30}, nil},
+		{"memory alone", nil, new(8 << 10), []int64{200000, 100000, 8 << 30}, nil},
+		{"both", new(1), new(1 << 10), []int64{100000, 100000, 1 << 30}, nil},
+		{"memory in MiB", nil, new(768), []int64{200000, 100000, 768 << 20}, nil},
 		{"0 removes the limit", new(0), new(0), []int64{0, 100000, 0}, nil},
 		{"neither", nil, nil, nil, domain.ErrValidation},
 		{"negative cores", new(-1), nil, nil, domain.ErrValidation},
@@ -36,7 +37,7 @@ func TestUpdateResources(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store, rt := newMockStore(), newMockRuntime()
 			svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
-			vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "web", Cores: 2, MemoryGiB: 2, Env: map[string]string{"A": "1"}, Shell: "/bin/sh"})
+			vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "web", Cores: 2, MemoryMiB: 2 << 10, Env: map[string]string{"A": "1"}, Shell: "/bin/sh"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -44,14 +45,14 @@ func TestUpdateResources(t *testing.T) {
 			want := *before
 			rt.opOrder = nil
 
-			got, err := svc.UpdateResources(ctx, "web", tc.cores, tc.memGiB)
+			got, err := svc.UpdateResources(ctx, "web", tc.cores, tc.memMiB)
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 			if tc.wantErr == nil {
-				want.Cores, want.MemoryGiB = int(tc.want[0]/100000), int(tc.want[2]>>30)
-				if got.Cores != want.Cores || got.MemoryGiB != want.MemoryGiB {
-					t.Errorf("returned %d cores, %d GiB", got.Cores, got.MemoryGiB)
+				want.Cores, want.MemoryMiB = int(tc.want[0]/100000), int(tc.want[2]>>20)
+				if got.Cores != want.Cores || got.MemoryMiB != want.MemoryMiB {
+					t.Errorf("returned %d cores, %d MiB", got.Cores, got.MemoryMiB)
 				}
 			}
 			if stored, _ := store.Get(ctx, vm.ID); !reflect.DeepEqual(*stored, want) {
@@ -217,7 +218,7 @@ func TestUpdateResourcesQuota(t *testing.T) {
 			svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{})
 			svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
 			for i, v := range append([]vmSpec{tc.vm}, tc.others...) {
-				vm := &domain.VM{ID: string(rune('a' + i)), Name: "vm-" + string(rune('a'+i)), Owner: v.owner, State: domain.VMStateStopped, Cores: v.cores, MemoryGiB: v.memGiB}
+				vm := &domain.VM{ID: string(rune('a' + i)), Name: "vm-" + string(rune('a'+i)), Owner: v.owner, State: domain.VMStateStopped, Cores: v.cores, MemoryMiB: v.memGiB << 10}
 				if v.persistent {
 					vm.Tags = []string{domain.TagDoNotReap}
 				}
@@ -233,7 +234,11 @@ func TestUpdateResourcesQuota(t *testing.T) {
 				p.AuthMethod = "loopback"
 			}
 			wantCores, wantMem := tc.vm.cores, tc.vm.memGiB
-			_, err = svc.UpdateResources(auth.WithPrincipal(context.Background(), p), "a", tc.cores, tc.memGiB)
+			var memMiB *int
+			if tc.memGiB != nil {
+				memMiB = new(*tc.memGiB << 10)
+			}
+			_, err = svc.UpdateResources(auth.WithPrincipal(context.Background(), p), "a", tc.cores, memMiB)
 			if tc.refused {
 				if !errors.Is(err, domain.ErrForbidden) {
 					t.Errorf("err = %v, want ErrForbidden", err)
@@ -249,8 +254,8 @@ func TestUpdateResourcesQuota(t *testing.T) {
 					wantMem = *tc.memGiB
 				}
 			}
-			if got, _ := store.Get(context.Background(), "a"); got.Cores != wantCores || got.MemoryGiB != wantMem {
-				t.Errorf("stored %d cores, %d GiB; want %d, %d", got.Cores, got.MemoryGiB, wantCores, wantMem)
+			if got, _ := store.Get(context.Background(), "a"); got.Cores != wantCores || got.MemoryMiB != wantMem<<10 {
+				t.Errorf("stored %d cores, %d MiB; want %d, %d GiB", got.Cores, got.MemoryMiB, wantCores, wantMem)
 			}
 		})
 	}

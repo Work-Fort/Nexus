@@ -209,7 +209,7 @@ type VM struct {
 	DNSConfig       *DNSConfig
 	RootSize        int64 // bytes, 0 = unlimited
 	Cores           int
-	MemoryGiB       int
+	MemoryMiB       int    // memory limit in MiB, 0 = no limit
 	IdleTimeoutSec  int    // 0 = disabled
 	MaxDurationSec  int    // 0 = disabled
 	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
@@ -323,7 +323,7 @@ type CreateVMParams struct {
 	DNSConfig        *DNSConfig
 	RootSize         int64 // bytes, 0 = unlimited
 	Cores            int
-	MemoryGiB        int
+	MemoryMiB        int // memory limit in MiB, 0 = no limit
 	IdleTimeoutSec   int
 	MaxDurationSec   int
 	StoppedTTLSec    int    // delete this long after stopping; 0 = default

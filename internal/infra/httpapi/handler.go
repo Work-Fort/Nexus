@@ -39,7 +39,8 @@ type CreateVMInput struct {
 		DNS              *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
 		RootSize         string              `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
 		Cores            int                 `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
-		MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+		MemoryMiB        int                 `json:"memory_mib,omitempty" doc:"Memory limit in MiB (e.g. 768); give this or memory_gib"`
+		MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in whole GiB (stored as memory_gib x 1024 MiB); with memory_mib both must agree"`
 		IdleTimeoutSec   int                 `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
 		MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
 		StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
@@ -325,7 +326,8 @@ type UpdateResourcesInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
 		Cores     *int `json:"cores,omitempty" doc:"CPU core limit (0 = no limit; omitted = unchanged)"`
-		MemoryGiB *int `json:"memory_gib,omitempty" doc:"Memory limit in GiB (0 = no limit; omitted = unchanged)"`
+		MemoryMiB *int `json:"memory_mib,omitempty" doc:"Memory limit in MiB (0 = no limit; omitted = unchanged)"`
+		MemoryGiB *int `json:"memory_gib,omitempty" doc:"Memory limit in whole GiB (0 = no limit; omitted = unchanged); with memory_mib both must agree"`
 	}
 }
 
@@ -453,7 +455,8 @@ type vmResponse struct {
 	DNS              *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
 	RootSize         *string             `json:"root_size,omitempty" doc:"Root filesystem size limit"`
 	Cores            int                 `json:"cores,omitempty" doc:"CPU core limit"`
-	MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+	MemoryMiB        int                 `json:"memory_mib,omitempty" doc:"Memory limit in MiB"`
+	MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB, rounded up from memory_mib (for older readers)"`
 	IdleTimeoutSec   int                 `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
 	MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
 	StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
@@ -606,7 +609,8 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		Gateway:        vm.Gateway,
 		NetworkID:      vm.NetworkID,
 		Cores:          vm.Cores,
-		MemoryGiB:      vm.MemoryGiB,
+		MemoryMiB:      vm.MemoryMiB,
+		MemoryGiB:      domain.MiBToGiBCeil(vm.MemoryMiB),
 		IdleTimeoutSec: vm.IdleTimeoutSec,
 		MaxDurationSec: vm.MaxDurationSec,
 		StoppedTTLSec:  vm.StoppedTTLSec,
@@ -948,6 +952,24 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 
+		// 0 means "not given" for both fields, so a create can't set
+		// memory_mib: 0 against a non-zero memory_gib.
+		var memMiBIn, memGiBIn *int
+		if input.Body.MemoryMiB != 0 {
+			memMiBIn = &input.Body.MemoryMiB
+		}
+		if input.Body.MemoryGiB != 0 {
+			memGiBIn = &input.Body.MemoryGiB
+		}
+		resolved, err := domain.ResolveMemoryMiB(memMiBIn, memGiBIn)
+		if err != nil {
+			return nil, huma.NewError(http.StatusBadRequest, err.Error())
+		}
+		memoryMiB := 0
+		if resolved != nil {
+			memoryMiB = *resolved
+		}
+
 		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
 			Owner:            input.Body.Owner,
 			Name:             input.Body.Name,
@@ -958,7 +980,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			DNSConfig:        dnsCfg,
 			RootSize:         rootSize,
 			Cores:            input.Body.Cores,
-			MemoryGiB:        input.Body.MemoryGiB,
+			MemoryMiB:        memoryMiB,
 			IdleTimeoutSec:   input.Body.IdleTimeoutSec,
 			StoppedTTLSec:    input.Body.StoppedTTLSec,
 			StopGraceSec:     input.Body.StopGraceSec,
@@ -1352,10 +1374,14 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodPut,
 		Path:        "/v1/vms/{id}/resources",
 		Summary:     "Update VM CPU cores and memory (requires stopped VM)",
-		Description: "Sets cores, memory_gib or both; the next start applies them. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
+		Description: "Sets cores, memory (memory_mib, or memory_gib in whole GiB) or both; the next start applies them. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateResourcesInput) (*VMOutput, error) {
-		vm, err := svc.UpdateResources(ctx, input.ID, input.Body.Cores, input.Body.MemoryGiB)
+		memoryMiB, err := domain.ResolveMemoryMiB(input.Body.MemoryMiB, input.Body.MemoryGiB)
+		if err != nil {
+			return nil, huma.NewError(http.StatusBadRequest, err.Error())
+		}
+		vm, err := svc.UpdateResources(ctx, input.ID, input.Body.Cores, memoryMiB)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

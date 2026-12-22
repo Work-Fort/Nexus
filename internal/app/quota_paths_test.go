@@ -94,7 +94,7 @@ func (e quotaEnv) seedVM(t *testing.T, name, owner string, rootSize int64, drive
 	for _, err := range []error{
 		e.store.Create(ctx, &domain.VM{
 			ID: "vm-" + name, Name: name, Owner: owner, State: domain.VMStateStopped,
-			RootSize: rootSize, Cores: 2, MemoryGiB: 1, Image: "alpine:latest",
+			RootSize: rootSize, Cores: 2, MemoryMiB: 1 << 10, Image: "alpine:latest",
 			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff,
 		}),
 		e.store.CreateDrive(ctx, &domain.Drive{
@@ -252,7 +252,7 @@ func TestCloneSnapshotOwnerAndResources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vm.Owner != "agent-a" || vm.Cores != 2 || vm.MemoryGiB != 1 || vm.IdleTimeoutSec != 1800 {
+	if vm.Owner != "agent-a" || vm.Cores != 2 || vm.MemoryMiB != 1<<10 || vm.IdleTimeoutSec != 1800 {
 		t.Errorf("clone = %+v, want owner agent-a, 2 cores, 1 GiB, idle 1800", vm)
 	}
 	if vm.StopGraceSec != 300 {
