@@ -112,13 +112,16 @@ const (
 )
 
 // mainLaneHalts are the halt codes that concern only the main lane: the model server's
-// baseline (its backup, restore and check), its unit and companions, and the engines that
-// take its place. The jobs beside the main lane (the background and build lanes) never touch
+// baseline (its backup, restore and check), its install and companions, and engines that did
+// not come up. The jobs beside the main lane (the background and build lanes) never touch
 // these, so they keep starting while the queue is halted with one of them. Every other code
-// (a container that cannot be removed, the GPU clocks, the disk, a code not listed here)
-// concerns the whole machine and holds every lane.
+// concerns the whole machine and holds every lane: a container that cannot be removed, the
+// GPU clocks, the disk, a code not listed here, and any halt that may leave a server running
+// whose memory no lane counts: an engine or model server that did not stop
+// (CodeEngineStop, CodeServerNotStopped) or a unit someone else installed in the server's
+// place (CodeForeignUnit). On unified memory, jobs started beside such a process could
+// overcommit the machine.
 var mainLaneHalts = map[string]bool{
-	CodeForeignUnit:         true,
 	CodeBackupMismatch:      true,
 	CodeBackupRead:          true,
 	CodeRestoreSHA:          true,
@@ -131,12 +134,10 @@ var mainLaneHalts = map[string]bool{
 	CodeServiceFailed:       true,
 	CodeHealthTimeout:       true,
 	CodePropsMismatch:       true,
-	CodeServerNotStopped:    true,
 	CodeCompanionRestore:    true,
 	CodeEngineHealthTimeout: true,
 	CodeEngineExited:        true,
 	CodeEngineNotConfigured: true,
-	CodeEngineStop:          true,
 	CodeEngineModelsDir:     true,
 }
 

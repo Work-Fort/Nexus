@@ -1440,13 +1440,15 @@ does not change the order of the main lane, and it does not keep a server state 
 - **Halt.** Which lanes a halt holds depends on its code. A halt that concerns only the model server
   holds only the main lane: its baseline's backup, restore or check (`remote_error`,
   `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`, `backup_sha_mismatch`,
-  `backup_read_mismatch`), a changed unit (`foreign_unit`), its install (`install_sha_mismatch`,
-  `service_failed`, `health_timeout`, `props_mismatch`, `image_missing`, `image_absent`), its
-  companions (`companion_restore`, `server_not_stopped`) and an engine that did not come up or stop
-  (`engine_not_stopped`, `engine_health_timeout`, `engine_exited`, `engine_not_configured`,
+  `backup_read_mismatch`), its install (`install_sha_mismatch`, `service_failed`, `health_timeout`,
+  `props_mismatch`, `image_missing`, `image_absent`), its companions (`companion_restore`) and an
+  engine that did not come up (`engine_health_timeout`, `engine_exited`, `engine_not_configured`,
   `engine_models_dir`). Background jobs and builds never touch it, so they keep starting. Every other
-  code holds every lane: a container that cannot be removed (`engine_stop_failed`), the GPU clocks
-  (`gpu_clocks_*`), the disk, and any code not listed here. Background jobs that run carry on to their
+  code holds every lane: anything that may leave a server running and holding memory (an engine or
+  model server that did not stop, `engine_not_stopped`, `server_not_stopped`; a unit someone else
+  installed, `foreign_unit`), a container that cannot be removed (`engine_stop_failed`), the GPU
+  clocks (`gpu_clocks_*`), the disk, and any code not listed here. When the engine does not stop after
+  another fatal error, the halt takes the engine's code. Background jobs that run carry on to their
   end either way. The queue state's `held_lanes` (the page's halt card, `queue_status`) names the
   lanes held, e.g. `["main"]` or `["main","background","build"]`. `unhalt` lets every lane go on.
 - **Restart.** The lane is stored with each job. A background step still running when the daemon

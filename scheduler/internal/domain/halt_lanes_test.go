@@ -6,12 +6,13 @@ import (
 )
 
 func TestHaltHoldsAllLanes(t *testing.T) {
-	for _, code := range []string{CodeRemoteError, CodeRestoreHealth, CodeRestoreSHA, CodeRestoreProps, CodeBackupMismatch, CodeForeignUnit, CodeEngineStop, CodeServerNotStopped, CodeCompanionRestore} {
+	for _, code := range []string{CodeRemoteError, CodeRestoreHealth, CodeRestoreSHA, CodeRestoreProps, CodeBackupMismatch, CodeCompanionRestore, CodeEngineHealthTimeout} {
 		if HaltHoldsAllLanes(code) {
 			t.Errorf("%s holds every lane; it concerns only the main lane", code)
 		}
 	}
-	for _, code := range []string{CodeEngineStopFailed, CodeGPURestore, CodeGPUApply, CodeDiskLow, CodeDiskUnavailable, "a_code_not_known"} {
+	// a server or engine that may still run (and hold memory) holds every lane
+	for _, code := range []string{CodeEngineStop, CodeServerNotStopped, CodeForeignUnit, CodeEngineStopFailed, CodeGPURestore, CodeGPUApply, CodeDiskLow, CodeDiskUnavailable, "a_code_not_known"} {
 		if !HaltHoldsAllLanes(code) {
 			t.Errorf("%s holds only the main lane; it concerns the whole machine", code)
 		}

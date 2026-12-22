@@ -293,7 +293,7 @@ func (r *Runner) bgLoop(ctx, work context.Context, b *backgroundLane) {
 
 // bgHeld reports whether the queue is paused, and whether it is halted in a way that holds
 // the lanes beside the main one: a halt that concerns only the main lane (the baseline's
-// restore or check, an engine that did not stop) leaves them running.
+// restore or check, an engine that did not come up) leaves them running.
 func (r *Runner) bgHeld(work context.Context) (paused, halted bool) {
 	_, paused, _ = r.store.GetSetting(work, keyPaused)
 	code, isHalted, _ := r.store.GetSetting(work, keyHalted)
