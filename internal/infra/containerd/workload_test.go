@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	apievents "github.com/containerd/containerd/api/events"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -24,9 +26,16 @@ type fakeTask struct {
 	mu      sync.Mutex
 	stdout  io.Writer
 	outData string
+	oom     bool
 }
 
 func (t *fakeTask) PID() int { return t.pid }
+
+func (t *fakeTask) OOMKilled() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.oom
+}
 
 func (t *fakeTask) Wait(ctx context.Context) (uint32, time.Time, error) {
 	select {
@@ -201,5 +210,74 @@ func TestWorkloadAdapter_WaitKillOnCancelAndVerifiedTeardownError(t *testing.T) 
 
 	if err := adapter.Teardown(context.Background(), "step-cancel"); err == nil || !strings.Contains(err.Error(), "still exists") {
 		t.Fatalf("Teardown on lingering container = %v, want verification error", err)
+	}
+}
+
+// The exit record of a task killed for memory says so, on disk and from Wait.
+func TestWorkloadAdapter_ExitRecordReportsOOM(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	statusPath := filepath.Join(dir, "step.status.json")
+	b := newFakeBackend()
+	rel := make(chan struct{})
+	b.nextTask = &fakeTask{pid: 7, release: rel, exit: 137, oom: true}
+	adapter := newWorkloadAdapterWithBackend(b)
+	h, err := adapter.Run(context.Background(), domain.WorkloadSpec{
+		ID:         "step-oom",
+		Image:      "ghcr.io/example/step:1",
+		StatusPath: statusPath,
+		Resources:  domain.ResourceLimits{MemoryBytes: 1 << 20},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	close(rel)
+	rec, err := h.Wait(context.Background())
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if rec.ExitCode != 137 || !rec.OOMKilled {
+		t.Errorf("Wait record = %+v, want 137 and OOMKilled", rec)
+	}
+	disk, err := domain.ReadExitRecord(statusPath)
+	if err != nil {
+		t.Fatalf("ReadExitRecord: %v", err)
+	}
+	if !disk.OOMKilled {
+		t.Errorf("persisted record = %+v, want OOMKilled", disk)
+	}
+}
+
+func TestExitOOM(t *testing.T) {
+	t.Parallel()
+	inspected := 0
+	newW := func(info exitInfo) *exitWatcher {
+		return &exitWatcher{
+			inspect: func(context.Context, string) exitInfo { inspected++; return info },
+			oom:     map[string]struct{}{},
+		}
+	}
+	ctx := context.Background()
+
+	// A clean exit is never looked into.
+	if exitOOM(ctx, newW(exitInfo{oomKill: true}), "c", 0) || inspected != 0 {
+		t.Errorf("clean exit: oom reported or inspected (%d)", inspected)
+	}
+	// The cgroup counted a kill of a child; the init process exited 2.
+	if !exitOOM(ctx, newW(exitInfo{oomKill: true}), "c", 2) {
+		t.Error("cgroup oom_kill with exit 2 not reported")
+	}
+	// An OOM event came before the exit.
+	w := newW(exitInfo{})
+	w.handle(ctx, &apievents.TaskOOM{ContainerID: "c"})
+	if !exitOOM(ctx, w, "c", 137) {
+		t.Error("OOM event not reported")
+	}
+	if len(w.oom) != 0 {
+		t.Errorf("OOM event left over: %v", w.oom)
+	}
+	// SIGKILL with no evidence (settle 0) is not an OOM kill.
+	if exitOOM(ctx, newW(exitInfo{}), "c", 137) {
+		t.Error("plain SIGKILL reported as OOM")
 	}
 }
