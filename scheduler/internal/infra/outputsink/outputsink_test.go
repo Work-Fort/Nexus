@@ -117,7 +117,12 @@ func setup(t *testing.T) (*fake, *Client, Request) {
 	r := Request{ProjectID: "p", AppID: "a", SourceSHA: "abc", JobID: "j", Owner: &combinev1.UploadOwner{Kind: "user", Id: "user-1"},
 		Launch: &combinev1.WebBundleLaunch{EntryPoint: "index.html", Title: "T"}}
 	dir := t.TempDir()
-	for name, data := range map[string][]byte{"index.html": []byte("<html>"), "app.wasm": bytes.Repeat([]byte{7}, 100_000), "empty.pck": {}} {
+	// A slice, not a map: tests rely on Files[0] being index.html.
+	for _, nf := range []struct {
+		name string
+		data []byte
+	}{{"index.html", []byte("<html>")}, {"app.wasm", bytes.Repeat([]byte{7}, 100_000)}, {"empty.pck", []byte{}}} {
+		name, data := nf.name, nf.data
 		abs := filepath.Join(dir, name)
 		if err := os.WriteFile(abs, data, 0o600); err != nil {
 			t.Fatal(err)
