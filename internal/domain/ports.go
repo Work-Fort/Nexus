@@ -194,9 +194,10 @@ type CreateConfig struct {
 	User string
 	// AdditionalGIDs are the process's supplementary numeric groups.
 	AdditionalGIDs []uint32
-	// RootPolicy, when set, refuses a container whose process would run as
-	// uid 0 unless RootPolicy.Allow, and audits the ones it allows. nil = no
-	// check (workloads that are not VMs).
+	// RootPolicy, when set, checks a container whose process would run as
+	// uid 0: with Enforce it is refused unless RootPolicy.Allow, without it
+	// it runs and is logged. Allowed ones are audited. nil = no check
+	// (workloads that are not VMs).
 	RootPolicy *RootPolicy
 }
 
@@ -204,6 +205,13 @@ type CreateConfig struct {
 type RootPolicy struct {
 	Allow  bool
 	Reason string // why root is allowed, for the audit log
+	// Enforce refuses a uid 0 container without Allow; otherwise it runs and
+	// a warning is logged.
+	Enforce bool
+	// PolicyDenied records that allow_root was asked for but the caller's
+	// policy limits do not grant it. Only reachable in warn mode (enforce
+	// refuses the request earlier); the container logs a warning.
+	PolicyDenied bool
 	// VMName and Owner name the VM in the audit log.
 	VMName string
 	Owner  string

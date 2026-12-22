@@ -435,7 +435,7 @@ type mockRuntime struct {
 // rootRefused is the containerd runtime's root check, for images in
 // m.rootImages.
 func (m *mockRuntime) rootRefused(image string, cfg *domain.CreateConfig) error {
-	if cfg.RootPolicy == nil || cfg.RootPolicy.Allow {
+	if cfg.RootPolicy == nil || cfg.RootPolicy.Allow || !cfg.RootPolicy.Enforce {
 		return nil
 	}
 	root := m.rootImages[image]

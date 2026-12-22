@@ -4,10 +4,13 @@ package httpapi_test
 import (
 	"net/http"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 func TestCreateVMUserAndRoot(t *testing.T) {
-	h := setupHandler()
+	h := setupHandler(app.WithRootCheck(domain.RootCheckEnforce))
 	rec := doRequest(h, "POST", "/v1/vms", map[string]any{
 		"name": "user", "user": "1000:1000", "additional_gids": []int{44, 105},
 	})
@@ -50,5 +53,23 @@ func TestCreateVMUserAndRoot(t *testing.T) {
 	}
 	if rec := doRequest(h, "POST", "/v1/vms", map[string]any{"name": "rootimg", "image": rootImage, "user": "1000:1000"}); rec.Code != http.StatusCreated {
 		t.Errorf("root image with a user: status %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Under vm-root-check: warn (the default) a root image runs, but the field
+// checks still answer 400.
+func TestCreateVMRootWarnMode(t *testing.T) {
+	h := setupHandler()
+	if rec := doRequest(h, "POST", "/v1/vms", map[string]any{"name": "rootimg", "image": rootImage}); rec.Code != http.StatusCreated {
+		t.Errorf("root image without opt-in: status %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	for name, body := range map[string]map[string]any{
+		"bare uid":            {"name": "bad1", "user": "1000"},
+		"root without reason": {"name": "bad3", "allow_root": true},
+		"reason without root": {"name": "bad5", "allow_root_reason": "x"},
+	} {
+		if rec := doRequest(h, "POST", "/v1/vms", body); rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %s", name, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -83,17 +83,44 @@ func (vm *VM) ContainerUser() ContainerUser {
 }
 
 // ContainerUserOpts returns the create options that run a VM's container as u.
-// The root check applies: a container that would run as uid 0 is refused
-// unless u.AllowRoot. vm names the VM in the audit log.
-func ContainerUserOpts(u ContainerUser, vm *VM) []CreateOpt {
+// The root check applies: under RootCheckEnforce a container that would run as
+// uid 0 is refused unless u.AllowRoot; under RootCheckWarn it runs and is
+// logged. policyDenied says the caller's policy limits do not grant
+// allow_root (warn mode only). vm names the VM in the logs.
+func ContainerUserOpts(u ContainerUser, vm *VM, mode RootCheckMode, policyDenied bool) []CreateOpt {
 	return []CreateOpt{
 		WithUser(u.User),
 		WithAdditionalGIDs(u.AdditionalGIDs),
 		WithRootPolicy(RootPolicy{
-			Allow:  u.AllowRoot,
-			Reason: u.AllowRootReason,
-			VMName: vm.Name,
-			Owner:  vm.Owner,
+			Allow:        u.AllowRoot,
+			Reason:       u.AllowRootReason,
+			Enforce:      mode == RootCheckEnforce,
+			PolicyDenied: policyDenied,
+			VMName:       vm.Name,
+			Owner:        vm.Owner,
 		}),
+	}
+}
+
+// RootCheckMode is how the daemon treats VM containers that run as root
+// without an opt-in (the vm-root-check setting).
+type RootCheckMode string
+
+const (
+	// RootCheckWarn runs them and logs a warning (the default).
+	RootCheckWarn RootCheckMode = "warn"
+	// RootCheckEnforce refuses them with ErrForbidden.
+	RootCheckEnforce RootCheckMode = "enforce"
+)
+
+// ParseRootCheckMode parses a vm-root-check value; empty means warn.
+func ParseRootCheckMode(s string) (RootCheckMode, error) {
+	switch m := RootCheckMode(strings.ToLower(strings.TrimSpace(s))); m {
+	case "", RootCheckWarn:
+		return RootCheckWarn, nil
+	case RootCheckEnforce:
+		return RootCheckEnforce, nil
+	default:
+		return "", fmt.Errorf("vm-root-check %q: want warn or enforce: %w", s, ErrValidation)
 	}
 }

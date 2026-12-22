@@ -151,7 +151,9 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 			if limits, err = s.enforceVMPolicyQuotas(ctx, pe, p, params); err != nil {
 				return err
 			}
-			if params.AllowRoot && !limits.AllowRoot {
+			// Under vm-root-check: warn the container logs this instead
+			// (see rootPolicyDenied).
+			if params.AllowRoot && !limits.AllowRoot && s.rootCheck() == domain.RootCheckEnforce {
 				return fmt.Errorf("policy does not allow allow_root for %q: %w", p.Subject, domain.ErrForbidden)
 			}
 			if reserve && !limits.AllowDoNotReap {

@@ -46,6 +46,7 @@ type daemonConfig struct {
 	dnsLoopback         string // loopback IP for host DNS
 	networkSubnet       string // CIDR subnet for VM bridge
 	bridgeName          string // bridge interface name
+	rootCheck           string // vm-root-check (empty = the daemon's default)
 }
 
 type DaemonOption func(*daemonConfig)
@@ -108,6 +109,11 @@ func WithNetworkSubnet(subnet string) DaemonOption {
 
 func WithDNSLoopback(ip string) DaemonOption {
 	return func(c *daemonConfig) { c.dnsLoopback = ip }
+}
+
+// WithRootCheck sets the daemon's vm-root-check (warn or enforce).
+func WithRootCheck(mode string) DaemonOption {
+	return func(c *daemonConfig) { c.rootCheck = mode }
 }
 
 func WithBridgeName(name string) DaemonOption {
@@ -188,6 +194,9 @@ func StartDaemon(binary, binDir, addr string, opts ...DaemonOption) (*Daemon, er
 	}
 	if cfg.bridgeName != "" {
 		args = append(args, "--bridge-name", cfg.bridgeName)
+	}
+	if cfg.rootCheck != "" {
+		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
 
 	// Write stderr to a temp file so we can check for data races after
@@ -307,6 +316,9 @@ func StartDaemonWithNamespace(binary, binDir, addr, namespace, xdgDir string, op
 	}
 	if cfg.bridgeName != "" {
 		args = append(args, "--bridge-name", cfg.bridgeName)
+	}
+	if cfg.rootCheck != "" {
+		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
 
 	// Write stderr to a temp file so we can check for data races after

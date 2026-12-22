@@ -320,7 +320,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
-	createOpts = append(createOpts, domain.ContainerUserOpts(vm.ContainerUser(), &domain.VM{Name: newName, Owner: owner})...)
+	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), &domain.VM{Name: newName, Owner: owner}, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
 	if err := s.runtime.Create(ctx, newID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.network.Teardown(context.WithoutCancel(ctx), newID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("create container: %w", err)

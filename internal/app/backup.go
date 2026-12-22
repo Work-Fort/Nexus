@@ -756,7 +756,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
 
-	createOpts = append(createOpts, domain.ContainerUserOpts(vm.ContainerUser(), vm)...)
+	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), vm, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		removeRecords()
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck

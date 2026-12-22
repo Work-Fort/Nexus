@@ -9,10 +9,11 @@ import (
 	"github.com/Work-Fort/nexus-e2e/harness"
 )
 
-// TestRootRefusedByDefault: an image that runs as root needs allow_root and a
-// reason. RawRequest sends the body as it is, without the harness's opt-in.
-func TestRootRefusedByDefault(t *testing.T) {
-	_, c := startDaemon(t)
+// TestRootRefusedUnderEnforce: under vm-root-check: enforce an image that runs
+// as root needs allow_root and a reason. RawRequest sends the body as it is,
+// without the harness's opt-in.
+func TestRootRefusedUnderEnforce(t *testing.T) {
+	_, c := startDaemon(t, harness.WithRootCheck("enforce"))
 
 	for _, body := range []string{
 		`{"name":"root","image":"docker.io/library/nginx:alpine"}`,
@@ -45,6 +46,29 @@ func TestRootRefusedByDefault(t *testing.T) {
 	// Nothing was left behind under the name.
 	if _, err := c.CreateVMWithImage("root", "agent", "docker.io/library/nginx:alpine"); err != nil {
 		t.Fatalf("create with the opt-in: %v", err)
+	}
+}
+
+// TestRootWarnByDefault: under vm-root-check: warn (the default) a root image
+// without the opt-in is created; field checks still answer 400.
+func TestRootWarnByDefault(t *testing.T) {
+	_, c := startDaemon(t)
+
+	resp, err := c.RawRequest("POST", "/v1/vms", strings.NewReader(`{"name":"root","image":"docker.io/library/nginx:alpine"}`))
+	if err != nil {
+		t.Fatalf("raw request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Errorf("root image without opt-in: status %d, want 201", resp.StatusCode)
+	}
+	resp, err = c.RawRequest("POST", "/v1/vms", strings.NewReader(`{"name":"bad","user":"1000"}`))
+	if err != nil {
+		t.Fatalf("raw request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 400 {
+		t.Errorf("bare uid: status %d, want 400", resp.StatusCode)
 	}
 }
 

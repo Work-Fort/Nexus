@@ -485,7 +485,7 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 		o(&cfg)
 	}
 	// rootImage runs as root: refused like the containerd runtime does.
-	if image == rootImage && cfg.User == "" && cfg.RootPolicy != nil && !cfg.RootPolicy.Allow {
+	if image == rootImage && cfg.User == "" && cfg.RootPolicy != nil && !cfg.RootPolicy.Allow && cfg.RootPolicy.Enforce {
 		return fmt.Errorf("image %s runs as root: %w", image, domain.ErrForbidden)
 	}
 	m.containers[id] = false
@@ -576,10 +576,10 @@ func (m *mockRuntime) TaskRunning(_ context.Context, id string) (bool, error) {
 
 // --- test helpers ---
 
-func setupHandler() http.Handler {
+func setupHandler(opts ...func(*app.VMService)) http.Handler {
 	store := newMockStore()
 	rt := newMockRuntime()
-	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{}, opts...)
 	health := app.NewHealthService()
 	health.Start(context.Background())
 	return httpapi.NewHandler(svc, health)

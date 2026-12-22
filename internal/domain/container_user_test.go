@@ -52,3 +52,14 @@ func TestContainerUserNormalize(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRootCheckMode(t *testing.T) {
+	for in, want := range map[string]RootCheckMode{"": RootCheckWarn, "warn": RootCheckWarn, " Enforce ": RootCheckEnforce} {
+		if got, err := ParseRootCheckMode(in); err != nil || got != want {
+			t.Errorf("ParseRootCheckMode(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := ParseRootCheckMode("strict"); !errors.Is(err, ErrValidation) {
+		t.Errorf("ParseRootCheckMode(strict) err = %v, want ErrValidation", err)
+	}
+}

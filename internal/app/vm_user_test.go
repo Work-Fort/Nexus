@@ -13,8 +13,17 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
-// newRootEnv is a VM service whose default image, alpine, runs as root.
+// newRootEnv is a VM service whose default image, alpine, runs as root, with
+// vm-root-check: enforce.
 func newRootEnv(t *testing.T) quotaEnv {
+	t.Helper()
+	e := newWarnRootEnv(t)
+	app.WithRootCheck(domain.RootCheckEnforce)(e.svc)
+	return e
+}
+
+// newWarnRootEnv is newRootEnv under vm-root-check: warn, the default.
+func newWarnRootEnv(t *testing.T) quotaEnv {
 	t.Helper()
 	e := newNestedEnv(t, kata)
 	e.runtime.rootImages = map[string]bool{"alpine": true, "alpine:latest": true}
@@ -303,6 +312,7 @@ func TestRootNeedsPolicy(t *testing.T) {
 		{"principals": ["rooty"], "capabilities": ["vm:launch"], "limits": {"allow_root": true}}
 	]}`)
 	e.openGate()
+	app.WithRootCheck(domain.RootCheckEnforce)(e.svc)
 	e.runtime.rootImages = map[string]bool{"alpine": true}
 	p := domain.CreateVMParams{Name: "box", Image: "alpine", AllowRoot: true, AllowRootReason: "systemd"}
 	if _, err := e.svc.CreateVM(as("plain"), p); !errors.Is(err, domain.ErrForbidden) {
@@ -348,4 +358,60 @@ func mustPolicy(t *testing.T, doc string) *auth.PolicyEngine {
 		t.Fatal(err)
 	}
 	return pe
+}
+
+// Under vm-root-check: warn (the default) nothing is refused for being root:
+// create and image update run root images, with the check off so the runtime
+// logs the warning. Field validation still applies.
+func TestRootWarnMode(t *testing.T) {
+	ctx := context.Background()
+	e := newWarnRootEnv(t)
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "box"})
+	if err != nil {
+		t.Fatalf("create of a root image: %v", err)
+	}
+	if rp := e.lastCreate(t).RootPolicy; rp == nil || rp.Allow || rp.Enforce || rp.VMName != "box" {
+		t.Errorf("create root policy = %+v, want the check on in warn mode", rp)
+	}
+	safe, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "safe", Image: "safe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.UpdateImage(ctx, safe.ID, "alpine"); err != nil {
+		t.Fatalf("image update to a root image: %v", err)
+	}
+	if rp := e.lastCreate(t).RootPolicy; rp == nil || rp.Allow || rp.Enforce {
+		t.Errorf("image update root policy = %+v, want the check on in warn mode", rp)
+	}
+	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "bad", AllowRoot: true}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("allow_root without a reason: err = %v, want ErrValidation", err)
+	}
+	if vm.AllowRoot {
+		t.Errorf("allow root = true, want false")
+	}
+}
+
+// Under warn, allow_root that the policy does not grant runs, and the
+// container is told so it logs the warning.
+func TestRootPolicyWarnMode(t *testing.T) {
+	e := newPolicyEnv(t, `{"nexus": [
+		{"principals": ["plain"], "capabilities": ["vm:launch"]},
+		{"principals": ["rooty"], "capabilities": ["vm:launch"], "limits": {"allow_root": true}}
+	]}`)
+	e.openGate()
+	e.runtime.rootImages = map[string]bool{"alpine": true}
+	p := domain.CreateVMParams{Name: "box", Image: "alpine", AllowRoot: true, AllowRootReason: "systemd"}
+	if _, err := e.svc.CreateVM(as("plain"), p); err != nil {
+		t.Fatalf("plain: %v", err)
+	}
+	if rp := e.lastCreate(t).RootPolicy; rp == nil || !rp.Allow || !rp.PolicyDenied || rp.Enforce {
+		t.Errorf("plain root policy = %+v, want allowed with PolicyDenied", rp)
+	}
+	p.Name = "box2"
+	if _, err := e.svc.CreateVM(as("rooty"), p); err != nil {
+		t.Fatalf("rooty: %v", err)
+	}
+	if rp := e.lastCreate(t).RootPolicy; rp == nil || rp.PolicyDenied {
+		t.Errorf("rooty root policy = %+v, want no PolicyDenied", rp)
+	}
 }

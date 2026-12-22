@@ -349,9 +349,11 @@ func resolveProcessUser(imgCfg ocispec.ImageConfig, image string, createCfg doma
 }
 
 // checkRootPolicy refuses a VM container that would run as uid 0 without an
-// explicit opt-in. Containers without a RootPolicy are not checked.
+// explicit opt-in, when the policy is enforced. Containers without a
+// RootPolicy are not checked; in warn mode auditRoot logs instead.
 func checkRootPolicy(uid uint32, image string, createCfg domain.CreateConfig) error {
-	if createCfg.RootPolicy == nil || uid != 0 || createCfg.RootPolicy.Allow {
+	rp := createCfg.RootPolicy
+	if rp == nil || uid != 0 || rp.Allow || !rp.Enforce {
 		return nil
 	}
 	return fmt.Errorf("image %s runs as root (uid 0): set a non-root USER in the image or a user (UID:GID) on the VM, "+
@@ -375,16 +377,42 @@ func withAdditionalGIDs(gids []uint32) oci.SpecOpts {
 	}
 }
 
-// auditRoot logs a VM container that was allowed to run as root.
+// Root checks that vm-root-check: warn logs instead of refusing.
+const (
+	rootCheckNoOptIn      = "no allow_root opt-in"
+	rootCheckPolicyDenied = "allow_root not granted by policy limits"
+)
+
+// rootWarnMsg is the warning logged where vm-root-check: enforce would have
+// refused the container.
+const rootWarnMsg = "VM container runs as root without opt-in; refused under vm-root-check: enforce"
+
+// auditRoot logs a VM container that runs as root: an audit entry when it was
+// allowed by opt-in, and a warning for each check that vm-root-check: enforce
+// would have refused it for.
 func auditRoot(id, image string, cfg domain.CreateConfig, spec *oci.Spec) {
-	if cfg.RootPolicy == nil || !cfg.RootPolicy.Allow || spec == nil || spec.Process == nil || spec.Process.User.UID != 0 {
+	rp := cfg.RootPolicy
+	if rp == nil || spec == nil || spec.Process == nil {
+		return
+	}
+	pu := spec.Process.User
+	user := fmt.Sprintf("%d:%d", pu.UID, pu.GID)
+	if rp.PolicyDenied {
+		log.Warn(rootWarnMsg, "vm", id, "name", rp.VMName, "owner", rp.Owner, "image", image,
+			"user", user, "check", rootCheckPolicyDenied)
+	}
+	if pu.UID != 0 {
+		return
+	}
+	if !rp.Allow {
+		log.Warn(rootWarnMsg, "vm", id, "name", rp.VMName, "owner", rp.Owner, "image", image,
+			"user", user, "check", rootCheckNoOptIn)
 		return
 	}
 	log.Warn("audit: VM container runs as root by opt-in",
-		"vm", id, "name", cfg.RootPolicy.VMName, "owner", cfg.RootPolicy.Owner, "image", image,
-		"user", fmt.Sprintf("%d:%d", spec.Process.User.UID, spec.Process.User.GID),
-		"additional_gids", spec.Process.User.AdditionalGids,
-		"allow_root_reason", cfg.RootPolicy.Reason)
+		"vm", id, "name", rp.VMName, "owner", rp.Owner, "image", image,
+		"user", user, "additional_gids", pu.AdditionalGids,
+		"allow_root_reason", rp.Reason)
 }
 
 // parseNumericUser parses "UID" or "UID:GID" strings into numeric values.
