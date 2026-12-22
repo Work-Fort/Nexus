@@ -3,6 +3,8 @@ package steprun
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/credentials"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -137,6 +140,9 @@ type RemoteRunner struct {
 	MaxConcurrent int
 	// MaxQueue is the pool's max_queue_minutes; the manifest URL lives MaxQueue+5m.
 	MaxQueue time.Duration
+	// LogGrace bounds how long a step whose status object has arrived waits for the
+	// rest of its log (its end marker) to show up in the provider's logs (default 1m).
+	LogGrace time.Duration
 	// URLMargin is added to the job timeout for the source and output URLs (default 15m).
 	URLMargin time.Duration
 	// MaxOutputBytes caps the output archive downloaded (default 4 GiB).
@@ -148,6 +154,10 @@ type RemoteRunner struct {
 	// (for example <results>/<job>/stage); empty means os.TempDir() for the
 	// source and the output directory's parent for outputs.
 	SpoolDir string
+
+	// nonces caches each task's marker nonce (design 7.4) by task name. A daemon that
+	// did not stage the task reads it back from the staged manifest.
+	nonces sync.Map
 
 	baseOnce   sync.Once
 	base       context.Context
@@ -344,39 +354,28 @@ func providerErr(err error) error {
 	return reasonErr(ReasonCloudStaging, err)
 }
 
-// Manifest is version 1 of the document the stager reads (design 7.4).
-type Manifest struct {
-	Version       int               `json:"version"`
-	Job           string            `json:"job"`
-	TaskName      string            `json:"task_name"`
-	StartDeadline time.Time         `json:"start_deadline"`
-	Source        ManifestSource    `json:"source"`
-	Steps         []ManifestStep    `json:"steps"`
-	Env           map[string]string `json:"env,omitempty"`
-	Artifacts     ManifestArtifacts `json:"artifacts"`
+// toUpload converts a store's signed upload to the form the manifest carries.
+// SizeEnforced stays on the node: the stager does not need it.
+func toUpload(u rootdomain.SignedUpload) cloudstage.Upload {
+	return cloudstage.Upload{Method: u.Method, URL: u.URL, Fields: u.Fields}
 }
 
-// ManifestSource is where the stager fetches the job's source.
-type ManifestSource struct {
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
+// stepTimeoutS is a step's timeout in whole seconds (rounded up), the job's when the
+// step names none.
+func stepTimeoutS(step, job time.Duration) int64 {
+	if step <= 0 {
+		step = job
+	}
+	return int64((step + time.Second - 1) / time.Second)
 }
 
-// ManifestStep is one step the stager runs.
-type ManifestStep struct {
-	Name         string                  `json:"name"`
-	Argv         []string                `json:"argv"`
-	TimeoutS     int64                   `json:"timeout_s"`
-	StatusUpload rootdomain.SignedUpload `json:"status_upload"`
-}
-
-// ManifestArtifacts says what outputs the stager packs and where it uploads them.
-type ManifestArtifacts struct {
-	Globs         []string                `json:"globs"`
-	MaxFileBytes  int64                   `json:"max_file_bytes"`
-	MaxTotalBytes int64                   `json:"max_total_bytes"`
-	Upload        rootdomain.SignedUpload `json:"upload"`
-	IndexUpload   rootdomain.SignedUpload `json:"index_upload"`
+// newNonce returns a random hex nonce for a task's step markers (32 characters).
+func newNonce() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
 }
 
 func (r *RemoteRunner) maxOutput() int64 {
@@ -423,14 +422,19 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
-	m := Manifest{
-		Version:       1,
+	nonce, err := newNonce()
+	if err != nil {
+		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("manifest nonce: %w", err))
+	}
+	m := cloudstage.Manifest{
+		Version:       cloudstage.ManifestVersion,
 		Job:           c.JobID,
 		TaskName:      plan.TaskName,
+		Nonce:         nonce,
 		StartDeadline: r.now().Add(maxQueue).UTC(),
-		Source:        ManifestSource{URL: srcURL, SHA256: sum},
+		Source:        cloudstage.Source{URL: srcURL, SHA256: sum},
 		Env:           plan.Env,
-		Artifacts: ManifestArtifacts{
+		Artifacts: cloudstage.Artifacts{
 			Globs: plan.ArtifactGlobs, MaxFileBytes: plan.MaxFileBytes, MaxTotalBytes: plan.MaxTotalBytes,
 		},
 	}
@@ -439,15 +443,23 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 		if err != nil {
 			return rootdomain.WorkloadSpec{}, stagingErr(err)
 		}
-		m.Steps = append(m.Steps, ManifestStep{Name: s.Name, Argv: s.Argv, TimeoutS: int64(s.Timeout / time.Second), StatusUpload: up})
+		m.Steps = append(m.Steps, cloudstage.Step{Name: s.Name, Argv: s.Argv, TimeoutS: stepTimeoutS(s.Timeout, plan.Timeout), StatusUpload: toUpload(up)})
 	}
-	if m.Artifacts.Upload, err = r.Store.SignUpload(ctx, prefix+stageOutputs, urlTTL, r.maxOutput()); err != nil {
+	up, err := r.Store.SignUpload(ctx, prefix+stageOutputs, urlTTL, r.maxOutput())
+	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
-	if m.Artifacts.IndexUpload, err = r.Store.SignUpload(ctx, prefix+stageOutIndex, urlTTL, 4<<20); err != nil {
+	m.Artifacts.Upload = toUpload(up)
+	if up, err = r.Store.SignUpload(ctx, prefix+stageOutIndex, urlTTL, 4<<20); err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
-	mb, _ := json.Marshal(m)
+	m.Artifacts.IndexUpload = toUpload(up)
+	// EncodeManifest validates with the stager's own rules: a manifest the stager
+	// would refuse is never uploaded.
+	mb, err := cloudstage.EncodeManifest(&m)
+	if err != nil {
+		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("manifest: %w", err))
+	}
 	// Persist the source before the manifest, so a manifest never names a missing source.
 	size, err := src.Seek(0, io.SeekCurrent)
 	if err == nil {
@@ -466,6 +478,7 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
+	r.nonces.Store(plan.TaskName, nonce)
 	// TODO(W2): CPUMilli, DiskBytes, Architecture and SecretRefs come from the W2
 	// pool config; the plan does not fill them yet.
 	spec := rootdomain.WorkloadSpec{
@@ -508,7 +521,7 @@ func (r *RemoteRunner) Attach(_ context.Context, h domain.StepHandle) (domain.St
 		return nil, domain.StepGone
 	}
 	if st, ok := readStatus(h.Status); ok && h.Status != "" {
-		w := &remoteProc{h: h, done: make(chan struct{}), exit: st.Exit, oom: st.OOMKill, reason: st.Reason}
+		w := &remoteProc{h: h, done: make(chan struct{}), exit: st.Exit, oom: st.OOMKill, reason: st.Reason, detail: st.Error}
 		close(w.done)
 		return w, domain.StepFinished
 	}
@@ -544,7 +557,10 @@ type remoteProc struct {
 	exit   int
 	oom    bool
 	reason string
+	detail string
 	logCur string
+	// logs is only used by the watch goroutine (pumpLogs).
+	logs stepLogFilter
 }
 
 var (
@@ -578,7 +594,7 @@ func (p *remoteProc) finish(st Status) {
 
 func (p *remoteProc) setResult(st Status) {
 	p.mu.Lock()
-	p.exit, p.oom, p.reason = st.Exit, st.OOMKill, st.Reason
+	p.exit, p.oom, p.reason, p.detail = st.Exit, st.OOMKill, st.Reason, st.Error
 	p.mu.Unlock()
 }
 
@@ -601,24 +617,47 @@ func writeStatusFile(path string, st Status) error {
 	return os.Rename(tmp, path)
 }
 
+// stepObject reads the step's status object, steps/<i>.json, which the stager writes
+// as a cloudstage.StepStatus, and maps it to the runner's Status. ok is false while
+// the object is missing or unreadable.
+func (p *remoteProc) stepObject(ctx context.Context) (Status, bool) {
+	var buf bytes.Buffer
+	if _, err := p.r.Store.Download(ctx, p.r.JobPrefix(p.task)+stepKey(p.step), &buf, 64<<10); err != nil {
+		return Status{}, false
+	}
+	return decodeStepStatus(buf.Bytes())
+}
+
+// decodeStepStatus maps the stager's step status to the runner's: a timeout gets the
+// time-limit reason the container runner uses, a kill for memory claim_exceeded.
+func decodeStepStatus(b []byte) (Status, bool) {
+	var ss cloudstage.StepStatus
+	if err := json.Unmarshal(b, &ss); err != nil {
+		return Status{}, false
+	}
+	st := Status{Exit: ss.ExitCode, Timeout: ss.TimedOut, OOMKill: ss.OOMHint, Error: ss.Error}
+	switch {
+	case st.Timeout:
+		st.Reason = rootdomain.ExitReasonTimeLimit
+	case st.OOMKill && st.Exit != 0:
+		st.Reason = ReasonClaimExceeded
+	default:
+		st.OOMKill = false
+	}
+	return st, true
+}
+
 func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.Time) {
 	r := p.r
-	prefix := r.JobPrefix(p.task)
 	for {
 		if logPath != "" {
 			p.pumpLogs(ctx, logPath)
 		}
 		// The step's own status object is the authority once it exists.
-		var buf bytes.Buffer
-		if _, err := r.Store.Download(ctx, prefix+stepKey(p.step), &buf, 64<<10); err == nil {
-			var st Status
-			if json.Unmarshal(buf.Bytes(), &st) == nil {
-				if st.OOMKill && st.Reason == "" {
-					st.Reason = ReasonClaimExceeded
-				}
-				p.finish(st)
-				return
-			}
+		if st, ok := p.stepObject(ctx); ok {
+			p.drainLogs(ctx, logPath)
+			p.finish(st)
+			return
 		}
 		ws, found, err := r.lookup(ctx, p.task)
 		switch {
@@ -632,20 +671,20 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 		case ws.State == rootdomain.WorkloadExited:
 			lookingSince = time.Time{}
 			// One more read: the stager may have uploaded just before it exited.
-			buf.Reset()
-			if _, err := r.Store.Download(ctx, prefix+stepKey(p.step), &buf, 64<<10); err == nil {
-				var st Status
-				if json.Unmarshal(buf.Bytes(), &st) == nil {
-					if st.OOMKill && st.Reason == "" {
-						st.Reason = ReasonClaimExceeded
-					}
-					p.finish(st)
-					return
+			if st, ok := p.stepObject(ctx); ok {
+				if logPath != "" {
+					p.pumpLogs(ctx, logPath)
 				}
+				p.finish(st)
+				return
 			}
-			st := Status{Exit: 1}
+			st := Status{Exit: 1, Error: "the task ended without reporting this step"}
 			if ws.Exit != nil {
 				st.Exit, st.OOMKill, st.Reason = ws.Exit.ExitCode, ws.Exit.OOMKilled, ws.Exit.Reason
+				if ws.Exit.Error != "" {
+					// for example "Task failed to start: stager init exited 70"
+					st.Error = ws.Exit.Error
+				}
 				if st.Exit == 0 {
 					// The task ended well but never reported this step: it was not run.
 					st.Exit = 1
@@ -681,10 +720,20 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 	}
 }
 
-// pumpLogs appends the task's new log lines to the step's log file.
+// pumpLogs appends the step's new log lines to its log file. The task has one log
+// stream for every step; the stager frames each step's output with marker lines
+// carrying the manifest's nonce, so only this step's lines are kept, without the
+// markers. A task whose manifest is gone (or has no nonce) gets the whole stream.
 func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	ls, ok := p.r.Runtime.(rootdomain.LogStreamer)
 	if !ok {
+		return
+	}
+	nonce, err := p.r.nonceFor(ctx, p.task)
+	if err != nil {
+		return // the store is unreachable: try again at the next poll
+	}
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return
 	}
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -695,12 +744,113 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	p.mu.Lock()
 	cur := p.logCur
 	p.mu.Unlock()
-	next, err := ls.StreamLogs(ctx, p.task, cur, f)
-	if err == nil {
-		p.mu.Lock()
-		p.logCur = next
-		p.mu.Unlock()
+	var raw bytes.Buffer
+	next, err := ls.StreamLogs(ctx, p.task, cur, &raw)
+	if err != nil {
+		return
 	}
+	// Only the watch goroutine pumps, so p.logs needs no lock.
+	p.logs.nonce, p.logs.known, p.logs.step = nonce, true, p.step
+	_, _ = f.Write(p.logs.filter(raw.Bytes()))
+	p.mu.Lock()
+	p.logCur = next
+	p.mu.Unlock()
+}
+
+// drainLogs pumps the step's log until its end marker has been read: the stager
+// uploads the step's status right after printing that marker, and a provider's log
+// service may show the lines later. It stops early when the task has ended (after
+// one last pump), when the log has no markers to wait for, or after LogGrace.
+func (p *remoteProc) drainLogs(ctx context.Context, logPath string) {
+	if logPath == "" {
+		return
+	}
+	r := p.r
+	until := r.now().Add(r.logGrace())
+	for {
+		p.pumpLogs(ctx, logPath)
+		if p.logs.ended || (p.logs.known && p.logs.nonce == "") || !r.now().Before(until) {
+			return
+		}
+		if ws, found, err := r.lookup(ctx, p.task); err == nil && (!found || ws.State == rootdomain.WorkloadExited) {
+			p.pumpLogs(ctx, logPath)
+			return
+		}
+		if r.sleep(ctx, r.poll()) != nil {
+			return
+		}
+	}
+}
+
+func (r *RemoteRunner) logGrace() time.Duration {
+	if r.LogGrace > 0 {
+		return r.LogGrace
+	}
+	return time.Minute
+}
+
+// nonceFor is a task's marker nonce: the one staged by this runner, else the one in
+// the staged manifest. It is "" (keep every line) when the manifest is gone.
+func (r *RemoteRunner) nonceFor(ctx context.Context, task string) (string, error) {
+	if v, ok := r.nonces.Load(task); ok {
+		return v.(string), nil
+	}
+	var buf bytes.Buffer
+	_, err := r.Store.Download(ctx, r.JobPrefix(task)+stageManifest, &buf, 1<<20)
+	if errors.Is(err, rootdomain.ErrStagingNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var m struct {
+		Nonce string `json:"nonce"`
+	}
+	if json.Unmarshal(buf.Bytes(), &m) != nil {
+		m.Nonce = ""
+	}
+	r.nonces.Store(task, m.Nonce)
+	return m.Nonce, nil
+}
+
+// stepLogFilter picks one step's lines out of a task's log stream. It keeps a
+// partial last line until its newline arrives.
+type stepLogFilter struct {
+	nonce   string
+	known   bool // nonce has been looked up ("" then means: no markers)
+	step    int
+	inStep  bool
+	ended   bool // the step's end marker has been read
+	partial []byte
+}
+
+func (f *stepLogFilter) filter(b []byte) []byte {
+	if f.nonce == "" {
+		return b
+	}
+	data := append(f.partial, b...)
+	f.partial = nil
+	var out []byte
+	for len(data) > 0 {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			f.partial = append([]byte(nil), data...)
+			break
+		}
+		line := data[:i+1]
+		data = data[i+1:]
+		if m, ok := cloudstage.ParseMarker(string(line), f.nonce); ok {
+			f.inStep = m.Kind == cloudstage.MarkerStart && m.Index == f.step
+			if m.Kind == cloudstage.MarkerEnd && m.Index == f.step {
+				f.ended = true
+			}
+			continue
+		}
+		if f.inStep {
+			out = append(out, line...)
+		}
+	}
+	return out
 }
 
 // LogCursor is the provider log cursor reached, to be stored with the step.
@@ -724,6 +874,14 @@ func (p *remoteProc) OOMKilled() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.oom
+}
+
+// Detail is the free-text cause the step ended with, for the job's error detail ("" for
+// none): the stager's error, or the provider's when the task ended without a report.
+func (p *remoteProc) Detail() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.detail
 }
 
 // Reason is the machine-readable cause the step ended with ("" for a plain exit).
@@ -806,6 +964,7 @@ func (r *RemoteRunner) CollectOutputs(ctx context.Context, task, dir string) err
 
 // Cleanup removes a job's staged objects.
 func (r *RemoteRunner) Cleanup(ctx context.Context, task string) error {
+	r.nonces.Delete(task)
 	return r.Store.DeletePrefix(ctx, r.JobPrefix(task))
 }
 

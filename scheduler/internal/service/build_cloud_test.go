@@ -3,12 +3,16 @@ package service_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/cloudfake"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -25,14 +29,16 @@ func cloudBuildEnv(t *testing.T) (*buildEnv, *cloudfake.Runtime, *cloudfake.Stor
 	rt := cloudfake.NewRuntime("test")
 	st := cloudfake.NewStore()
 	rr := &steprun.RemoteRunner{Pool: "test", Runtime: rt, Store: st, Prefix: "pfx", ClusterID: "cluster-0123456789",
-		Poll: time.Millisecond, AdoptWait: 50 * time.Millisecond}
+		Poll: time.Millisecond, AdoptWait: 50 * time.Millisecond, LogGrace: 50 * time.Millisecond}
 	be.steps = &steprun.Mux{Base: be.cmds, Remote: map[string]*steprun.RemoteRunner{"test": rr}}
 	be.build()
 	return be, rt, st, rr
 }
 
-// driveTask plays the stager: once the task exists it reports every step with exit code
-// codes[i] and ends the task.
+// driveTask plays the stager with its real wire format: once the task exists it frames
+// each step's output with the manifest's nonce markers, reports every step as a
+// cloudstage.StepStatus with exit code codes[i] and ends the task. A passing run
+// uploads out.tar.zst laid out as workspace/<rel> and artifacts/<rel>.
 func driveTask(t *testing.T, rt *cloudfake.Runtime, st *cloudfake.Store, rr *steprun.RemoteRunner, task string, codes []int) {
 	t.Helper()
 	outDir := t.TempDir()
@@ -44,20 +50,39 @@ func driveTask(t *testing.T, rt *cloudfake.Runtime, st *cloudfake.Store, rr *ste
 			}
 			time.Sleep(time.Millisecond)
 		}
-		_ = rt.Start(task)
-		_ = rt.AppendLog(task, "hello from the cloud")
 		ctx := context.Background()
+		mb, _ := st.Get(rr.JobPrefix(task) + "manifest.json")
+		m, err := cloudstage.DecodeManifest(bytes.NewReader(mb))
+		if err != nil {
+			t.Errorf("staged manifest: %v", err)
+			return
+		}
+		_ = rt.Start(task)
+		_ = rt.AppendLog(task, "nexus-stager: outside any step")
 		last := 0
 		for i, c := range codes {
-			b := []byte(`{"exit":` + string(rune('0'+c)) + `}`)
-			_ = st.Upload(ctx, rr.JobPrefix(task)+"steps/"+string(rune('0'+i))+".json", bytes.NewReader(b), int64(len(b)))
+			_ = rt.AppendLog(task, cloudstage.MarkerLine(m.Nonce, cloudstage.MarkerStart, i, 0),
+				fmt.Sprintf("hello from cloud step %d", i),
+				cloudstage.MarkerLine(m.Nonce, cloudstage.MarkerEnd, i, c))
+			ss := cloudstage.StepStatus{Index: i, Name: m.Steps[i].Name, ExitCode: c}
+			if c != 0 {
+				ss.Error = fmt.Sprintf("exit status %d", c)
+			}
+			b, _ := json.Marshal(ss)
+			_ = st.Upload(ctx, rr.JobPrefix(task)+"steps/"+strconv.Itoa(i)+".json", bytes.NewReader(b), int64(len(b)))
 			last = c
 			time.Sleep(5 * time.Millisecond)
+			if c != 0 {
+				break
+			}
 		}
 		if last == 0 {
-			// the stager's outputs: the profile's artifact glob target/release/{package}
-			_ = os.MkdirAll(filepath.Join(outDir, "target", "release"), 0o700)
-			_ = os.WriteFile(filepath.Join(outDir, "target", "release", "cli"), []byte("cloud-built-bin!"), 0o600)
+			// the profile's artifact glob target/release/{package}, and a file the step
+			// wrote to the task's artifacts directory
+			_ = os.MkdirAll(filepath.Join(outDir, cloudstage.OutWorkspace, "target", "release"), 0o700)
+			_ = os.WriteFile(filepath.Join(outDir, cloudstage.OutWorkspace, "target", "release", "cli"), []byte("cloud-built-bin!"), 0o600)
+			_ = os.MkdirAll(filepath.Join(outDir, cloudstage.OutArtifacts, "reports"), 0o700)
+			_ = os.WriteFile(filepath.Join(outDir, cloudstage.OutArtifacts, "reports", "junit.xml"), []byte("<ok/>"), 0o600)
 			var out bytes.Buffer
 			if _, err := steprun.PackDir(outDir, &out, 1<<20); err == nil {
 				_ = st.Upload(ctx, rr.JobPrefix(task)+"out.tar.zst", bytes.NewReader(out.Bytes()), int64(out.Len()))
@@ -101,6 +126,18 @@ func TestCloudBuildRunsAsOneTask(t *testing.T) {
 	if _, found, _ := st.Stat(context.Background(), rr.JobPrefix(task)+"out.tar.zst"); found {
 		t.Errorf("the staged outputs were not removed after collection")
 	}
+	// the task's artifacts directory lands in the job's, as a local step's does
+	dest := filepath.Join(be.cfg.ResultsRoot, "c1", domain.ArtifactsDir)
+	if got, err := os.ReadFile(filepath.Join(dest, "reports", "junit.xml")); err != nil || string(got) != "<ok/>" {
+		t.Errorf("artifacts-directory file = %q, %v", got, err)
+	}
+	// each step's log holds its own lines only, without the markers
+	for i, rec := range j.Run.Steps[1:] {
+		got, _ := os.ReadFile(rec.Log)
+		if want := fmt.Sprintf("hello from cloud step %d\n", i); string(got) != want {
+			t.Errorf("step %d log = %q, want %q", i, got, want)
+		}
+	}
 }
 
 // A failing cloud step fails the job like a local one.
@@ -112,6 +149,13 @@ func TestCloudBuildStepFailure(t *testing.T) {
 	be.run(be.is("c2", domain.JobFailed), nil)
 	if n := len(rt.Submissions()); n != 1 {
 		t.Fatalf("submissions = %d, want 1", n)
+	}
+	j := be.job("c2")
+	if e := j.Run.Steps[1].Exit; e == nil || *e != 3 {
+		t.Fatalf("step exit = %v, want 3", e)
+	}
+	if !strings.Contains(j.Run.ErrorDetail, "exit status 3") {
+		t.Errorf("error detail = %q, want the stager's error", j.Run.ErrorDetail)
 	}
 }
 
@@ -225,7 +269,7 @@ func TestCloudBuildResumeAfterStopResubmits(t *testing.T) {
 		}
 		_ = rt.Start(next)
 		for _, i := range []string{"0", "1"} {
-			b := []byte(`{"exit":0}`)
+			b := []byte(`{"index":` + i + `,"exit_code":0}`)
 			_ = st.Upload(context.Background(), rr.JobPrefix(next)+"steps/"+i+".json", bytes.NewReader(b), int64(len(b)))
 		}
 		_ = rt.Finish(next, rootdomain.ExitRecord{})
@@ -254,10 +298,10 @@ func TestCloudBuildRefusedCredentials(t *testing.T) {
 	eq(t, "error", be.job("c10").Error, domain.CodeCloudCredentials)
 }
 
-// A step the watch reports with cloud_staging while its task still runs ends the job with
-// cloud_staging, and the task is terminated and its staged objects deleted: only a
-// cloud_staging while the outputs are collected keeps them (design 7.10 row 10).
-func TestCloudBuildStagingReportedWhileRunningTerminatesTask(t *testing.T) {
+// A step that fails while its task still runs ends the job, and the task is terminated
+// and its staged objects deleted: only a cloud_staging while the outputs are collected
+// keeps them (design 7.10 row 10).
+func TestCloudBuildStepFailedWhileRunningTerminatesTask(t *testing.T) {
 	be, rt, st, rr := cloudBuildEnv(t)
 	task := steprun.CloudTaskName(rr.ClusterID, "c11")
 	go func() {
@@ -265,7 +309,7 @@ func TestCloudBuildStagingReportedWhileRunningTerminatesTask(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 		_ = rt.Start(task)
-		b := []byte(`{"exit":1,"reason":"cloud_staging"}`)
+		b := []byte(`{"index":0,"exit_code":1,"error":"exit status 1"}`)
 		_ = st.Upload(context.Background(), rr.JobPrefix(task)+"steps/0.json", bytes.NewReader(b), int64(len(b)))
 		// the task is left running: the node must end it
 	}()
@@ -279,7 +323,7 @@ func TestCloudBuildStagingReportedWhileRunningTerminatesTask(t *testing.T) {
 		return false
 	}
 	be.run(func() bool { return be.job("c11").State == domain.JobFailed && terminated() }, nil)
-	eq(t, "error", be.job("c11").Error, domain.CodeCloudStaging)
+	eq(t, "error", be.job("c11").Error, domain.CodeStepFailed)
 	for _, k := range st.Keys() {
 		if strings.HasPrefix(k, rr.JobPrefix(task)) {
 			t.Errorf("staged object %q was not deleted", k)
