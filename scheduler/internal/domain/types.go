@@ -68,6 +68,9 @@ type JobSpec struct {
 	StartAfter []string `json:"start_after,omitempty"`
 	// Build: a build job's build block (lane "build"); see build.go.
 	Build *BuildSpec `json:"build,omitempty"`
+	// OutputSink: where the build's declared outputs are uploaded before it ends done (see
+	// output_sink.go). Build jobs only.
+	OutputSink *OutputSink `json:"output_sink,omitempty"`
 	// Quiet: no build runs while the job runs; it waits for running builds to end and new
 	// builds wait for it (benchmarks that builds beside them would skew).
 	Quiet bool `json:"quiet,omitempty"`
@@ -463,6 +466,9 @@ type RunRecord struct {
 	// ErrorDetail says why the job ended with its error code, where the code alone does
 	// not say it: a time limit names the running time used and the time not counted.
 	ErrorDetail string `json:"error_detail,omitempty"`
+	// SinkReceipt: the output sink's receipt (Proto workfort.nexus.v1.OutputSinkReceipt),
+	// kept once the sink accepted the job's outputs.
+	SinkReceipt *OutputSinkReceipt `json:"sink_receipt,omitempty"`
 	// WaitingFor and WaitingSince: the resource the job waits for now (before a step, or
 	// after its tool said the resource went away) and since when. ResourceWaits records
 	// the waits that ended. The time waited is not running time.

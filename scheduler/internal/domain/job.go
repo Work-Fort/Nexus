@@ -212,7 +212,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true, "output_sink": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -273,11 +273,20 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		errs = append(errs, parseLabels(v, job)...)
 	}
 	errs = append(errs, parseRemoteDevices(doc, job)...)
+	_, hasSink := doc["output_sink"]
 	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
+		if hasSink {
+			sink, problems := parseOutputSink(doc["output_sink"])
+			errs = append(errs, problems...)
+			job.OutputSink = sink
+		}
 		if len(job.RemoteDevices) > 0 {
 			errs = append(errs, "remote_devices: not for build jobs")
 		}
 		return parseBuildJob(doc, job, p, errs)
+	}
+	if hasSink {
+		errs = append(errs, "output_sink: for build jobs only")
 	}
 	if len(job.RemoteDevices) > 0 && job.ClusterJob {
 		errs = append(errs, "remote_devices: not for cluster jobs; a remote device is reachable only on the machine its client connected to")

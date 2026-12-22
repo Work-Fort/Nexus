@@ -1237,14 +1237,17 @@ func (c *Config) validateClusterLinks() error {
 
 // BuildsConfig is the builds block.
 type BuildsConfig struct {
-	WorkspaceRoot   string                         `koanf:"workspace_root" json:"workspace_root,omitempty"`
-	Slots           int                            `koanf:"slots" json:"slots,omitempty"`
-	KeepWorkspaces  *bool                          `koanf:"keep_workspaces" json:"keep_workspaces,omitempty"`
-	RetentionDays   int                            `koanf:"retention_days" json:"retention_days,omitempty"`
-	MaxArtifactsGiB float64                        `koanf:"max_artifacts_gib" json:"max_artifacts_gib,omitempty"`
-	ServeArtifacts  bool                           `koanf:"serve_artifacts" json:"serve_artifacts,omitempty"`
-	QuietLanes      []string                       `koanf:"quiet_lanes" json:"quiet_lanes,omitempty"`
-	Profiles        map[string]*BuildProfileConfig `koanf:"profiles" json:"profiles,omitempty"`
+	WorkspaceRoot   string   `koanf:"workspace_root" json:"workspace_root,omitempty"`
+	Slots           int      `koanf:"slots" json:"slots,omitempty"`
+	KeepWorkspaces  *bool    `koanf:"keep_workspaces" json:"keep_workspaces,omitempty"`
+	RetentionDays   int      `koanf:"retention_days" json:"retention_days,omitempty"`
+	MaxArtifactsGiB float64  `koanf:"max_artifacts_gib" json:"max_artifacts_gib,omitempty"`
+	ServeArtifacts  bool     `koanf:"serve_artifacts" json:"serve_artifacts,omitempty"`
+	QuietLanes      []string `koanf:"quiet_lanes" json:"quiet_lanes,omitempty"`
+	// CombineBundleURL: the Combine API root (".../api/v1") build jobs with a web-bundle
+	// output sink upload to, with the daemon's mTLS client identity. Empty: none.
+	CombineBundleURL string                         `koanf:"combine_bundle_url" json:"combine_bundle_url,omitempty"`
+	Profiles         map[string]*BuildProfileConfig `koanf:"profiles" json:"profiles,omitempty"`
 }
 
 // BuildParamConfig is one entry of builds.profiles.<name>.params.

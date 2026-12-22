@@ -89,6 +89,7 @@ type env struct {
 	steps   domain.StepRunner
 	ws      domain.BuildWorkspaces
 	fetcher domain.SourceFetcher
+	sink    domain.OutputUploader
 	// events: the sink of job events (nil: none are sent)
 	events domain.JobEventSink
 	// inv: the host inventory (nil: none)
@@ -175,7 +176,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev})
+		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev})
 }
 
 func (e *env) write(name, text string) {

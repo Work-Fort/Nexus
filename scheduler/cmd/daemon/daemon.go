@@ -57,6 +57,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/metrics"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/netprobe"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/outputsink"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/peerclient"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
@@ -727,7 +728,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		PublicURL: strings.TrimRight(cfg.PublicURL, "/"),
 	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
-		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, Inventory: inv,
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: outputSink(cfg, cliTLS), Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Lend: lendCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
@@ -1583,4 +1584,21 @@ func initStorage(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) (*storage.N
 		recvHandler = storage.ReceiveHandler(cfg.Storage.ReplicationReceiveRoots, nil)
 	}
 	return nfsMgr, specs, recvHandler
+}
+
+// outputSink is the uploader of build jobs' declared outputs, by sink type: web-bundle to
+// Combine at builds.combine_bundle_url, reached with the daemon's mTLS client identity when
+// mTLS is on. nil when no sink type is configured.
+func outputSink(cfg *config.Config, cliTLS *tls.Config) domain.OutputUploader {
+	if cfg.Builds == nil || strings.TrimSpace(cfg.Builds.CombineBundleURL) == "" {
+		return nil
+	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = 2 * time.Minute // an answer after a whole file was sent
+	if cliTLS != nil {
+		tr.TLSClientConfig = cliTLS.Clone()
+	}
+	return outputsink.Registry{
+		outputsink.WebBundleType: outputsink.WebBundle{Client: &outputsink.Client{BaseURL: cfg.Builds.CombineBundleURL, HTTP: &http.Client{Transport: tr}}},
+	}
 }

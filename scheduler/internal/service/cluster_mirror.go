@@ -71,6 +71,9 @@ func (r *Runner) clusterMirrorOne(work context.Context, j *domain.Job) {
 		r.clusterCancelOnMember(work, j)
 	}
 	if mj.State.Terminal() {
+		if mj.State == domain.JobDone && mj.Run.SinkReceipt != nil {
+			j.Run.SinkReceipt = mj.Run.SinkReceipt // the member uploaded the outputs: pass its receipt on
+		}
 		r.clusterAttemptEnded(work, j, mj.State, mj.Error)
 		return
 	}

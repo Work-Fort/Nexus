@@ -27,6 +27,8 @@ nexus artifacts JOB_ID --out ./dist         # download, each checked against its
 - `--after JOB_ID` waits for another job. `--place` picks the machine with the most room.
 - The owner defaults to `$USER`. Give `--owner` your identity if your permissions are limited to your own jobs.
 - Logs and files need `outputs.serve` on the daemon, artifacts `builds.serve_artifacts`; otherwise they answer 403.
+- A build job document may name an `output_sink` (Proto `JobOutputSink`): `{"type":…,"target":…,"output_names":[…]}`. `type` is a registered sink type and `target` is read only by that type; a missing or empty `target`, an unknown type or a target its type refuses is a 400 on submit. Each output name is an artifact path or a directory of artifacts (files keep their path below it). After the last step succeeds, the daemon uploads them to the sink before the job ends `done`; the receipt `sink_receipt` (`{type, ref, digest}`, Proto `OutputSinkReceipt`) is in `GET /v1/jobs/{id}` and in `job.finished`. A refused or unreachable upload fails the job with `output_upload_failed` and the sink's detail in `error_detail`.
+  - Sink type `web-bundle`: uploads the outputs to Combine (`builds.combine_bundle_url`) as one web bundle, for the job's `owner`. `target` is `<project_id>/<app_id>`, each matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`. An optional `workfort-bundle.json` at the bundle root holds the launch metadata (`WebBundleLaunch`; defaults: `index.html`, the app ID as title). The receipt's `ref` is `<project_id>/<app_id>@<source_sha>` and `digest` is Combine's bundle digest.
 
 ## Jobs from a document
 
