@@ -1032,3 +1032,35 @@ func TestStepLogFilterKeepsTrailingStagerLines(t *testing.T) {
 		t.Fatal("end marker not seen")
 	}
 }
+
+// A quick step's task can end, with its status object uploaded, before the
+// provider's log service shows its lines. The step's log still gets them: the
+// runner keeps reading until the end marker, not until the task has ended.
+func TestRemoteLogDrainOutlivesTheTask(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.r.LogGrace = time.Hour // fake time; the end marker ends the wait
+	c := f.command(t, 0)
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := c.Remote.TaskName
+	nonce := f.stagedNonce(t, task)
+	st, _ := json.Marshal(cloudstage.StepStatus{Index: 0, ExitCode: 0})
+	f.store.Put(f.r.JobPrefix(task)+stepKey(0), st)
+	if err := f.rt.Finish(task, rootdomain.ExitRecord{ExitCode: 0}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond) // the lines show up after the task has ended
+	if err := f.rt.AppendLog(task, cloudstage.MarkerLine(nonce, cloudstage.MarkerStart, 0, 0), "x86_64",
+		cloudstage.MarkerLine(nonce, cloudstage.MarkerEnd, 0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, p)
+	if p.ExitCode() != 0 {
+		t.Fatalf("exit = %d", p.ExitCode())
+	}
+	if b, _ := os.ReadFile(c.LogPath); string(b) != "x86_64\n" {
+		t.Fatalf("log = %q", b)
+	}
+}
