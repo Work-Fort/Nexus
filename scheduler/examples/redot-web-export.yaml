@@ -1,0 +1,62 @@
+# Example: a build daemon that exports a Redot project to a static web bundle, using the
+# example Redot toolchain image (images/redot-export). Redot is one engine like any other:
+# any image that writes static web files can use the same profile shape. Start it with
+#   nexus --config examples/redot-web-export.yaml daemon
+# Everything marked CHANGE is yours to fill in. A job names the profile "redot-web",
+# the repository "my-project" and a ref.
+
+vm-enabled: false    # the scheduler only
+scheduler:
+  enabled: true
+  listen: 127.0.0.1:8377
+  url: http://127.0.0.1:8377
+  db: /var/tmp/nexus-redot/nexus.db
+  results_root: /var/tmp/nexus-redot/results            # the kept artifacts are under here
+
+  # A build daemon runs no model server; these two keys are still required.
+  server:
+    base_url: http://127.0.0.1:8080
+  baseline:
+    unit_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    manage: false                                       # never stop, restart or rewrite a model server
+  machine:
+    name: redot-builder
+    kind: local
+
+  runner:
+    step_launch: container                              # every step runs in a containerd workload
+    # Required with step_launch: container; used by steps that name no image. The redot-web
+    # profile names its own, and the fetch of the commit is done by the daemon itself.
+    default_image: "registry.example/nexus/base@sha256:0000000000000000000000000000000000000000000000000000000000000000"   # CHANGE
+
+  memory:                                               # required with builds
+    capacity_gib: 8                                     # CHANGE: what jobs may claim on this machine
+    reserved_gib: 1
+
+  builds:
+    workspace_root: /dev/shm/nexus-builds               # a RAM disk: the checkout and the export are here
+    serve_artifacts: true                               # let clients list and fetch the artifacts
+    profiles:
+      redot-web:
+        repos: {my-project: "https://git.example.org/team/my-project.git"}   # CHANGE
+        runtime: containerd
+        # CHANGE: a placeholder. Use the digest printed by "mise run build:redot-export-image".
+        image: "registry.example/nexus/redot-export@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        memory_gib: 4                                   # covers the workspace and the export
+        timeout_min: 30
+        network: none                                   # the export needs no network
+        # A profile's steps do not get /src or /artifacts (those are the fixed paths of
+        # mise-task builds). The commit's checkout is mounted read-write at the same path as
+        # on the host, {workspace}, which is also the working directory. So the project and
+        # the output directory are both given inside it.
+        steps:
+          - name: export
+            argv: [redot-web-export, --project, "{workspace}", --preset, Web, --out, "{workspace}/nexus-out/web"]
+        # Globs relative to the workspace. Each must match at least one file, and may match
+        # only regular files. The web directory alone is the bundle: it holds the launch
+        # metadata (workfort-bundle.json) the uploader reads. The file index the script
+        # writes beside it (nexus-out/web-index.json) is not needed by the uploader.
+        # What is matched is copied, under the same relative path, into the job's artifacts
+        # directory. ({artifacts} names that directory, but it is not mounted in the container.)
+        artifacts:
+          - "nexus-out/web/*"
