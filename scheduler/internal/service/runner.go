@@ -1178,6 +1178,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	if limit == 0 {
 		limit = job.Spec.Guards.StepTimeoutMin
 	}
+	// a step that was interrupted had its cloud task terminated: it must not be adopted
+	interrupted := rec.Outcome == domain.OutcomeInterrupted
 	if att == nil {
 		now := r.now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
@@ -1286,9 +1288,17 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.Container = cmd.ContainerName
 		}
+		var oldTask string
 		if cmd.Remote != nil {
 			// A cloud step: what finds the task again is stored before it is submitted,
 			// and if that store fails nothing is submitted.
+			if cr, ok := r.steps.(cloudStepRunner); ok && interrupted && job.Run.Build.CloudTask != "" {
+				base, _ := cr.CloudTaskName(cmd.Runtime, job.ID)
+				oldTask = job.Run.Build.CloudTask
+				cmd.Remote.TaskName = fmt.Sprintf("%s-r%d", base, job.Run.Resumes+rec.Resumes)
+				cmd.Remote.Resubmit = true
+			}
+			job.Run.Build.CloudTask = cmd.Remote.TaskName
 			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)
 			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
 			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
@@ -1297,6 +1307,12 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
 				return finish(domain.OutcomeSpawnFailed)
 			}
+			if cr, ok := r.steps.(cloudStepRunner); ok && oldTask != "" && oldTask != cmd.Remote.TaskName {
+				stopCtx, cancel := context.WithTimeout(work, time.Minute)
+				_ = cr.StopCloudTask(stopCtx, cmd.Runtime, oldTask)
+				cancel()
+				r.cloudCleanup(work, cmd.Runtime, oldTask, job.ID)
+			}
 		} else if domain.DetachedFor(r.steps, cmd) {
 			// what finds the step again is stored before it starts
 			cmd.Name = fmt.Sprintf("nexus-step-%s-%d-r%d", job.ID, i+1, job.Run.Resumes+rec.Resumes)
@@ -1304,8 +1320,53 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
 			_ = r.store.UpdateJob(work, job)
 		}
+		// Staging and submitting a cloud task can take long: a cancel of the job or a stop
+		// of the daemon ends it.
+		startCtx, endStart := context.WithCancel(work)
+		var cancelled, watched chan struct{}
+		if cmd.Remote != nil && (cmd.StepIndex == 0 || cmd.Remote.Resubmit) {
+			cancelled, watched = make(chan struct{}), make(chan struct{})
+			done := startCtx.Done()
+			go func() {
+				defer close(watched)
+				stop := ctx.Done()
+				for {
+					select {
+					case id := <-sig.cancel:
+						if id != job.ID {
+							continue
+						}
+						close(cancelled)
+					case <-stop:
+					case <-done:
+						return
+					}
+					endStart()
+					return
+				}
+			}()
+		}
 		var err error
-		if proc, err = r.steps.Start(work, cmd); err != nil {
+		proc, err = r.steps.Start(startCtx, cmd)
+		endStart()
+		var why string
+		if watched != nil {
+			<-watched
+			switch {
+			case isClosed(cancelled):
+				why = domain.OutcomeCancelled
+			case err != nil && ctx.Err() != nil:
+				why = domain.OutcomeInterrupted
+			}
+		}
+		if why != "" {
+			if proc != nil {
+				proc.Stop(work)
+			}
+			r.cloudGiveUp(work, job, cmd)
+			return finish(why)
+		}
+		if err != nil {
 			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
 			if cmd.Remote != nil {
 				// a cloud step: the typed reason is the job's error code (design section 10)

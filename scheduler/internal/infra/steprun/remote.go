@@ -15,6 +15,7 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cloud/credentials"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -295,12 +296,16 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 	if c.StatusPath != "" {
 		_ = os.Remove(c.StatusPath)
 	}
-	if c.StepIndex == 0 {
+	// Staging and submission also end when the runner is closed.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(r.baseCtx(), cancel)()
+	if c.StepIndex == 0 || c.Remote.Resubmit {
 		if err := r.findOrSubmit(ctx, c); err != nil {
 			return nil, err
 		}
 	} else if _, found, err := r.lookup(ctx, task); err != nil {
-		return nil, err
+		return nil, providerErr(fmt.Errorf("look up task %q: %w", task, err))
 	} else if !found {
 		return nil, reasonErr(ReasonCloudLost, fmt.Errorf("remote runner: task %q not found for step %d", task, c.StepIndex))
 	}
@@ -313,7 +318,7 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 func (r *RemoteRunner) findOrSubmit(ctx context.Context, c domain.StepCommand) error {
 	plan := c.Remote
 	if _, found, err := r.lookup(ctx, plan.TaskName); err != nil {
-		return fmt.Errorf("look up task %q: %w", plan.TaskName, err)
+		return providerErr(fmt.Errorf("look up task %q: %w", plan.TaskName, err))
 	} else if found {
 		return nil
 	}
@@ -322,9 +327,21 @@ func (r *RemoteRunner) findOrSubmit(ctx context.Context, c domain.StepCommand) e
 		return err
 	}
 	if _, err := r.Runtime.Run(ctx, spec); err != nil {
-		return fmt.Errorf("submit task %q: %w", plan.TaskName, err)
+		return providerErr(fmt.Errorf("submit task %q: %w", plan.TaskName, err))
 	}
 	return nil
+}
+
+// providerErr gives a refusal of the cloud port its reason of section 10. A submission
+// that fails for no more specific cause counts as cloud_staging.
+func providerErr(err error) error {
+	switch {
+	case errors.Is(err, rootdomain.ErrForbidden), errors.Is(err, credentials.ErrRefused):
+		return reasonErr(ReasonCloudCredentials, err)
+	case errors.Is(err, rootdomain.ErrInsufficientCapacity):
+		return reasonErr(ReasonCloudCapacity, err)
+	}
+	return reasonErr(ReasonCloudStaging, err)
 }
 
 // Manifest is version 1 of the document the stager reads (design 7.4).
@@ -541,7 +558,10 @@ func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath
 	if p.since.IsZero() {
 		p.since = r.now()
 	}
-	go p.run(ctx, logPath, lookingSince)
+	go func() {
+		defer cancel()
+		p.run(ctx, logPath, lookingSince)
+	}()
 	return p
 }
 
@@ -725,10 +745,14 @@ func (p *remoteProc) Stop(ctx context.Context) {
 	default:
 	}
 	if p.stopTask(ctx) == nil {
+		// The watch sees the ended task at its next poll.
+		seen := time.NewTimer(p.r.poll() + p.r.grace())
+		defer seen.Stop()
 		select {
 		case <-p.done:
 			return
 		case <-ctx.Done():
+		case <-seen.C:
 		}
 	}
 	p.cancel()

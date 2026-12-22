@@ -52,7 +52,7 @@ func (m *Mux) remoteFor(runtime string) (*RemoteRunner, bool, error) {
 	}
 	r := m.Remote[k.CloudPool()]
 	if r == nil {
-		return nil, true, fmt.Errorf("cloud pool %q is not brokered by this node", k.CloudPool())
+		return nil, true, reasonErr(domain.CodeCloudPoolNotBrokered, fmt.Errorf("cloud pool %q is not brokered by this node", k.CloudPool()))
 	}
 	return r, true, nil
 }
@@ -118,9 +118,9 @@ func (m *Mux) CloudTaskName(runtime, jobID string) (string, bool) {
 	return CloudTaskName(r.ClusterID, jobID), true
 }
 
-// CollectCloudOutputs downloads the outputs of jobID's task in the pool of a cloud
+// CollectCloudOutputs downloads the outputs of a task in the pool of a cloud
 // runtime kind and unpacks them into dir.
-func (m *Mux) CollectCloudOutputs(ctx context.Context, runtime, jobID, dir string) error {
+func (m *Mux) CollectCloudOutputs(ctx context.Context, runtime, task, dir string) error {
 	r, _, err := m.remoteFor(runtime)
 	if err != nil {
 		return err
@@ -128,11 +128,11 @@ func (m *Mux) CollectCloudOutputs(ctx context.Context, runtime, jobID, dir strin
 	if r == nil {
 		return fmt.Errorf("runtime %q is not a cloud pool", runtime)
 	}
-	return r.CollectOutputs(ctx, CloudTaskName(r.ClusterID, jobID), dir)
+	return r.CollectOutputs(ctx, task, dir)
 }
 
-// CleanupCloud removes the staged objects of jobID's task in a cloud pool.
-func (m *Mux) CleanupCloud(ctx context.Context, runtime, jobID string) error {
+// CleanupCloud removes the staged objects of a task in a cloud pool.
+func (m *Mux) CleanupCloud(ctx context.Context, runtime, task string) error {
 	r, _, err := m.remoteFor(runtime)
 	if err != nil {
 		return err
@@ -140,16 +140,25 @@ func (m *Mux) CleanupCloud(ctx context.Context, runtime, jobID string) error {
 	if r == nil {
 		return fmt.Errorf("runtime %q is not a cloud pool", runtime)
 	}
-	return r.Cleanup(ctx, CloudTaskName(r.ClusterID, jobID))
+	return r.Cleanup(ctx, task)
 }
 
-// CancelQueuedCloud terminates jobID's task in a cloud pool if it is still queued.
-func (m *Mux) CancelQueuedCloud(ctx context.Context, runtime, jobID string) (bool, error) {
+// CancelQueuedCloud terminates a task in a cloud pool if it is still queued.
+func (m *Mux) CancelQueuedCloud(ctx context.Context, runtime, task string) (bool, error) {
 	r, _, err := m.remoteFor(runtime)
 	if err != nil || r == nil {
 		return false, err
 	}
-	return r.CancelQueued(ctx, CloudTaskName(r.ClusterID, jobID))
+	return r.CancelQueued(ctx, task)
+}
+
+// StopCloudTask terminates a task in a cloud pool, queued or running.
+func (m *Mux) StopCloudTask(ctx context.Context, runtime, task string) error {
+	r, _, err := m.remoteFor(runtime)
+	if err != nil || r == nil {
+		return err
+	}
+	return r.Runtime.Stop(ctx, task, 0)
 }
 
 // CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once
@@ -163,7 +172,7 @@ func (m *Mux) CloudMaxConcurrent(runtime string) (int, bool) {
 }
 
 // TerminateCloud stops a cloud job's tasks in any state: the job's own task name and the
-// tasks named in units (the units its steps stored), each at most once.
+// tasks named in units (the units its steps stored, or plain task names), each at most once.
 func (m *Mux) TerminateCloud(ctx context.Context, runtime, jobID string, units []string) error {
 	r, _, err := m.remoteFor(runtime)
 	if err != nil || r == nil {
@@ -172,7 +181,9 @@ func (m *Mux) TerminateCloud(ctx context.Context, runtime, jobID string, units [
 	seen := map[string]bool{}
 	tasks := []string{CloudTaskName(r.ClusterID, jobID)}
 	for _, u := range units {
-		if _, task, _, perr := ParseCloudUnit(u); perr == nil {
+		if !IsCloudUnit(u) {
+			tasks = append(tasks, u) // a task name
+		} else if _, task, _, perr := ParseCloudUnit(u); perr == nil {
 			tasks = append(tasks, task)
 		}
 	}

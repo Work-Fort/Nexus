@@ -883,6 +883,8 @@ type BuildRun struct {
 	Workspace string `json:"workspace,omitempty"`
 	Reused    bool   `json:"reused,omitempty"`
 	Commit    string `json:"commit,omitempty"`
+	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
+	CloudTask string `json:"cloud_task,omitempty"`
 	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
 	Artifacts     []Artifact `json:"artifacts,omitempty"`
 	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`

@@ -563,8 +563,8 @@ func TestMuxRoutes(t *testing.T) {
 
 	unknown := c
 	unknown.Runtime = string(rootdomain.CloudRuntimeKind("nope"))
-	if _, err := m.Start(ctx, unknown); err == nil {
-		t.Fatal("unknown pool accepted")
+	if _, err := m.Start(ctx, unknown); domain.ReasonOf(err) != domain.CodeCloudPoolNotBrokered {
+		t.Fatalf("unknown pool: %v", err)
 	}
 
 	// Attach: cloud units go to the pool's runner, others to base.
@@ -860,5 +860,43 @@ func TestRemoteCloseCancelsWatches(t *testing.T) {
 	}
 	if tasks := f.rt.Tasks(); len(tasks) != 1 || tasks[0].Stopped {
 		t.Fatalf("tasks = %+v", tasks)
+	}
+}
+
+func TestRemoteStartResubmitsAtALaterStep(t *testing.T) {
+	f := newRemoteFixture(t)
+	c := f.command(t, 1)
+	c.Remote.TaskName += "-r1"
+	c.Remote.Resubmit = true
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(context.Background())
+	if subs := f.rt.Submissions(); len(subs) != 1 || subs[0].ID != c.Remote.TaskName {
+		t.Fatalf("submissions = %+v", subs)
+	}
+}
+
+func TestMuxTerminateCloudStopsTasksInAnyState(t *testing.T) {
+	f := newRemoteFixture(t)
+	ctx := context.Background()
+	kind := rootdomain.CloudRuntimeKind(testPool)
+	base := CloudTaskName("cluster1", "job-t")
+	resumed := base + "-r1"
+	f.rt.InjectTask(rootdomain.WorkloadSpec{ID: base, Runtime: kind, Image: "i"})    // queued
+	f.rt.InjectTask(rootdomain.WorkloadSpec{ID: resumed, Runtime: kind, Image: "i"}) // running
+	if err := f.rt.Start(resumed); err != nil {
+		t.Fatal(err)
+	}
+	m := &Mux{Base: &stubRunner{}, Remote: map[string]*RemoteRunner{testPool: f.r}}
+	units := []string{CloudUnit(testPool, resumed, 1), resumed, "not-a-unit-task-missing"}
+	if err := m.TerminateCloud(ctx, string(kind), "job-t", units); err != nil {
+		t.Fatal(err)
+	}
+	for _, tk := range f.rt.Tasks() {
+		if !tk.Stopped {
+			t.Errorf("task %s not stopped", tk.Name)
+		}
 	}
 }
