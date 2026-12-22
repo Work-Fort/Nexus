@@ -57,7 +57,10 @@ func newHoldCluster(t *testing.T, members ...func(*env)) *holdCluster {
 		e := newEnv(t)
 		e.cfg.MachineName = name
 		e.cfg.Policy.Cluster = &domain.ClusterSettings{Role: domain.ClusterMember}
-		e.cfg.Workers.LeaseTTL = 5 * time.Second
+		// The head's hold docs ask no TTL, so the members' own applies. 20 s, not 5 s: under
+		// -race the head can go a few seconds between its holds being granted and the job
+		// starting without renewing them. No test here waits on a member's lease expiring.
+		e.cfg.Workers.LeaseTTL = 20 * time.Second
 		if i < len(members) && members[i] != nil {
 			members[i](e)
 		}

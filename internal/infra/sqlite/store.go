@@ -149,7 +149,7 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	}); err != nil {
 		return err
 	}
-	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryGiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || vm.StoppedTTLSec != 0 || vm.StopGraceSec != 0 || vm.RestartMaxTries != 0 || vm.RunsAs != "" || vm.HealthCheck != nil || vm.NestedContainers || len(vm.Shares) > 0 {
+	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryMiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || vm.StoppedTTLSec != 0 || vm.StopGraceSec != 0 || vm.RestartMaxTries != 0 || vm.RunsAs != "" || vm.HealthCheck != nil || vm.NestedContainers || len(vm.Shares) > 0 {
 		sharesJSON := ""
 		if len(vm.Shares) > 0 {
 			b, _ := json.Marshal(vm.Shares)
@@ -160,9 +160,20 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 			return err
 		}
 		if _, err := s.db.ExecContext(ctx,
-			`UPDATE vms SET owner = ?, cores = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ?, stopped_ttl_sec = ?, stop_grace_sec = ?, restart_max_tries = ?, runs_as = ?, health_check = ?, nested_containers = ?, shares = ? WHERE id = ?`,
-			vm.Owner, vm.Cores, vm.MemoryGiB, vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, vm.RunsAs, healthCheck, vm.NestedContainers, sharesJSON, vm.ID); err != nil {
+			`UPDATE vms SET owner = ?, cores = ?, memory_mib = ?, memory_gib = ?, idle_timeout_sec = ?, max_duration_sec = ?, stopped_ttl_sec = ?, stop_grace_sec = ?, restart_max_tries = ?, runs_as = ?, health_check = ?, nested_containers = ?, shares = ? WHERE id = ?`,
+			vm.Owner, vm.Cores, vm.MemoryMiB, domain.MiBToGiBCeil(vm.MemoryMiB), vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, vm.RunsAs, healthCheck, vm.NestedContainers, sharesJSON, vm.ID); err != nil {
 			return fmt.Errorf("update vm resource metadata: %w", err)
+		}
+	}
+	if len(vm.Labels) > 0 {
+		b, _ := json.Marshal(vm.Labels)
+		if _, err := s.db.ExecContext(ctx, `UPDATE vms SET labels = ? WHERE id = ?`, string(b), vm.ID); err != nil {
+			return fmt.Errorf("update vm labels: %w", err)
+		}
+	}
+	if vm.SecretsExpected {
+		if err := s.SetSecretsExpected(ctx, vm.ID, true); err != nil {
+			return fmt.Errorf("update vm secrets expected: %w", err)
 		}
 	}
 	for _, tag := range vm.Tags {
@@ -415,8 +426,8 @@ func (s *Store) UpdateImage(ctx context.Context, id, image, templateID string) e
 	})
 }
 
-func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = ?, memory_gib = ? WHERE id = ?`, cores, memoryGiB, id)
+func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = ?, memory_mib = ?, memory_gib = ? WHERE id = ?`, cores, memoryMiB, domain.MiBToGiBCeil(memoryMiB), id)
 	return err
 }
 
@@ -427,6 +438,11 @@ func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) er
 
 func (s *Store) UpdateRunsAs(ctx context.Context, id, runsAs string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET runs_as = ? WHERE id = ?`, runsAs, id)
+	return err
+}
+
+func (s *Store) SetSecretsExpected(ctx context.Context, id string, expected bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET secrets_expected = ? WHERE id = ?`, expected, id)
 	return err
 }
 
@@ -810,13 +826,16 @@ func (s *Store) Resolve(ctx context.Context, ref string) (*domain.VM, error) {
 }
 
 func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
-	var sharesJSON, healthCheck, healthStatus string
+	var sharesJSON, healthCheck, healthStatus, labelsJSON string
 	var exitCode sql.NullInt64
 	var drainDeadline sql.NullString
-	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_gib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
-		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as FROM vms WHERE id = ?`, vm.ID).
-		Scan(&vm.Owner, &vm.Cores, &vm.MemoryGiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
-			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs)
+	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_mib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
+		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected, labels FROM vms WHERE id = ?`, vm.ID).
+		Scan(&vm.Owner, &vm.Cores, &vm.MemoryMiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
+			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected, &labelsJSON)
+	if labelsJSON != "" && labelsJSON != "{}" {
+		_ = json.Unmarshal([]byte(labelsJSON), &vm.Labels)
+	}
 	if healthCheck != "" {
 		_ = json.Unmarshal([]byte(healthCheck), &vm.HealthCheck)
 	}

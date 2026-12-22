@@ -120,6 +120,9 @@ type Config struct {
 	Outputs OutputsConfig
 	// Workers: the lease on a peer's lane and the worker of a job (see lease.go, worker.go).
 	Workers WorkerConfig
+	// CloudRetryBackoff: how long a cloud build that ended with a retryable cloud code
+	// waits before its next attempt (domain.RetryableCloud). 0: 30 s.
+	CloudRetryBackoff time.Duration
 	// Exprs evaluates the CEL expressions of the step gates and start_when. nil: a gate
 	// fails with an error saying so.
 	Exprs domain.Expressions
@@ -189,7 +192,7 @@ type Deps struct {
 	Raft     *consensus.RaftNode
 	Gossip   *consensus.ObservationalStore
 	VIP      *consensus.VIPManager
-	Away     *interactive.AwayController
+	Lend     *interactive.LendController
 	Router   *rootdomain.RuntimeRouter
 	RDMAMon  rootdomain.RDMAMonitor
 	RDMAGang *RDMAGangCoordinator
@@ -689,6 +692,9 @@ func (s *Service) inventoryValidate(ctx context.Context, spec *domain.JobSpec) e
 	if len(spec.DeviceClasses) == 0 && len(spec.Capabilities) == 0 {
 		return nil
 	}
+	if s.runner != nil && s.runner.cloudPoolOf(&domain.Job{Spec: *spec}) != "" {
+		return nil // a cloud job's devices are the pool's, not this host's (7.7)
+	}
 	if s.inv == nil {
 		return &domain.ValidationError{Problems: []string{"host inventory is unavailable to satisfy requested device_classes/capabilities"}}
 	}
@@ -1160,6 +1166,11 @@ func (s *Service) readQueue(ctx context.Context) (*domain.QueueState, error) {
 	q.Halted, _, _ = s.store.GetSetting(ctx, keyHalted)
 	if q.Halted != "" {
 		q.HaltedDetail, _, _ = s.store.GetSetting(ctx, keyHaltedDetail)
+		lanes := []string{domain.LaneBackground}
+		if s.runner.bl != nil {
+			lanes = append(lanes, domain.LaneBuild)
+		}
+		q.HeldLanes = domain.HeldLanes(q.Halted, lanes...)
 	}
 	q.EngineSweeps = recentSweeps(ctx, s.store)
 	ms, err := loadMachineState(ctx, s.store)

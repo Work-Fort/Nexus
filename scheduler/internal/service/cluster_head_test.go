@@ -518,9 +518,12 @@ func TestClusterLostAdmissionAnswer(t *testing.T) {
 	e3.run(func() bool {
 		if strings.Contains(holdOf(e3, "b"), "m1 may have taken it (its answer was lost) and does not answer") {
 			sawWait = true
-			if strings.Contains(f3.admitted(), "m2:") {
-				t.Errorf("offered to another member while m1 may hold it: %s", f3.admitted())
-			}
+		}
+		// the admissions first, then the job: if m1's admission is still uncertain now, it was
+		// when the admissions were read (the hold text can trail the head giving m1 up)
+		adm := f3.admitted()
+		if j := e3.job("b"); j.Run.Cluster != nil && j.Run.Cluster.Uncertain != nil && strings.Contains(adm, "m2:") {
+			t.Errorf("offered to another member while m1 may hold it: %s", adm)
 		}
 		return e3.job("b").State == domain.JobRunning
 	}, nil)
@@ -560,13 +563,21 @@ func TestDynamicHeadAutoFollowsRaftLeadership(t *testing.T) {
 		defer close(stopped)
 		e.runner.Run(ctx)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	// wait (bounded) for the standby head's first poll of m1 instead of a fixed sleep: by then
+	// it has had its chance to place, and must not have
+	var q *domain.QueueState
+	var err error
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		q, err = e.svc.Queue(ctx)
+		if err != nil {
+			t.Fatalf("Queue while standby: %v", err)
+		}
+		if (q.Cluster != nil && len(q.Cluster.Members) == 1 && q.Cluster.Members[0].Up) || time.Now().After(deadline) {
+			break
+		}
+	}
 	if got := f.admitted(); got != "" {
 		t.Fatalf("standby auto-head placed job before leadership: %q", got)
-	}
-	q, err := e.svc.Queue(ctx)
-	if err != nil {
-		t.Fatalf("Queue while standby: %v", err)
 	}
 	if q.Cluster == nil || len(q.Cluster.Members) != 1 || q.Cluster.Members[0].Name != "m1" || !q.Cluster.Members[0].Up {
 		t.Fatalf("expected standby auto-head to poll m1 up=true, got %+v", q.Cluster)

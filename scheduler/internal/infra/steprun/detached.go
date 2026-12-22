@@ -61,6 +61,11 @@ type Status struct {
 	// OOMKill: the step's control group counted a kill for memory (only looked at for a
 	// step with a memory limit).
 	OOMKill bool `json:"oom_kill,omitempty"`
+	// Reason is a machine-readable cause (a cloud step's, design section 10).
+	Reason string `json:"reason,omitempty"`
+	// Error is a free-text cause for the job's error detail (a cloud step's: what the
+	// stager or the provider said).
+	Error string `json:"error,omitempty"`
 }
 
 // Detached is true: the steps outlive the daemon.

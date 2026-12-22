@@ -23,6 +23,7 @@ import (
 	apiclient "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
@@ -157,7 +158,7 @@ func Mount(root *cobra.Command, version string) *CLI {
 			if len(dbOverlaid) > 0 {
 				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
 			}
-			cloudLines := cfg.CloudCheckLines()
+			cloudLines := cfg.CloudCheckLines(cloudbackend.New(cfg, nil).Brokered)
 			if cfg.IsCloudBroker() {
 				mctx, mcancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				results := append(cfg.CloudMetadataCheck(mctx), config.MetadataBlockLiveCheck(mctx, c.liveMetadataBlock))

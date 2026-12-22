@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -57,6 +59,9 @@ type backgroundLane struct {
 type bgRun struct {
 	slot  int // the ledger's slot (1 to limits.background_slots)
 	claim int // a build's memory claim in GiB (0 in the background lane)
+	// pool is the cloud pool a build runs in ("" for a local job). A cloud job claims no
+	// local memory and holds no build slot: its slots are the pool's (cloudSlotBase on).
+	pool  string
 	id    string
 	owner string
 	state string
@@ -84,7 +89,10 @@ func (b *backgroundLane) wakeLoop() {
 	}
 }
 
-func (b *backgroundLane) add(job *domain.Job) *bgRun {
+// cloudSlotBase numbers the slots of cloud jobs apart from the lane's own slots.
+const cloudSlotBase = 1000
+
+func (b *backgroundLane) add(job *domain.Job, pool string) *bgRun {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	used := map[int]bool{}
@@ -92,14 +100,17 @@ func (b *backgroundLane) add(job *domain.Job) *bgRun {
 		used[r.slot] = true
 	}
 	slot := 1
+	if pool != "" {
+		slot = cloudSlotBase
+	}
 	for used[slot] {
 		slot++
 	}
 	claim := 0
-	if job.Spec.Build != nil {
+	if job.Spec.Build != nil && pool == "" {
 		claim = job.Spec.Build.MemoryGiB
 	}
-	run := &bgRun{slot: slot, claim: claim, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
+	run := &bgRun{slot: slot, claim: claim, pool: pool, id: job.ID, owner: job.Owner, state: domain.JobInstalling.String(), since: time.Now().UTC(),
 		cancel: make(chan string, 1), pause: make(chan struct{}, 1)}
 	b.runs[job.ID] = run
 	b.changes.bump()
@@ -159,7 +170,29 @@ func (b *backgroundLane) count() int {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return len(b.runs)
+	n := 0
+	for _, run := range b.runs {
+		if run.pool == "" {
+			n++ // cloud jobs hold no slot of the lane
+		}
+	}
+	return n
+}
+
+// cloudCount is how many jobs of the cloud pool run in the lane.
+func (b *backgroundLane) cloudCount(pool string) int {
+	if b == nil {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, run := range b.runs {
+		if run.pool == pool {
+			n++
+		}
+	}
+	return n
 }
 
 // cancel passes a cancel to a running background job; false when the job does not run here.
@@ -291,9 +324,18 @@ func (r *Runner) bgLoop(ctx, work context.Context, b *backgroundLane) {
 	}
 }
 
+// bgHeld reports whether the queue is paused, and whether it is halted in a way that holds
+// the lanes beside the main one: a halt that concerns only the main lane (the baseline's
+// restore or check, an engine that did not come up) leaves them running.
+func (r *Runner) bgHeld(work context.Context) (paused, halted bool) {
+	_, paused, _ = r.store.GetSetting(work, keyPaused)
+	code, isHalted, _ := r.store.GetSetting(work, keyHalted)
+	return paused, isHalted && domain.HaltHoldsAllLanes(code)
+}
+
 // bgStart does what the background lane has to do now. Jobs an earlier daemon left running
 // are taken over, or recovered, as the main lane does it. While the queue is paused or
-// halted nothing new starts; otherwise paused jobs asked to go on run again, and pending
+// halted for the whole machine nothing new starts; otherwise paused jobs asked to go on run again, and pending
 // jobs start while slots are free.
 func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 	if b.lane == domain.LaneBuild && r.now().Sub(r.swept) >= 10*time.Minute {
@@ -307,8 +349,7 @@ func (r *Runner) bgStart(ctx, work context.Context, b *backgroundLane) {
 		r.log.Error("reservation", "error", errText(err))
 		return
 	}
-	_, paused, _ := r.store.GetSetting(work, keyPaused)
-	_, halted, _ := r.store.GetSetting(work, keyHalted)
+	paused, halted := r.bgHeld(work)
 	stopped := paused || halted
 	for _, slot := range b.freeSlots(r.slotsOf(b)) {
 		r.ledIdleSlot(b.lane, slot, paused, halted, rv, false)
@@ -334,7 +375,7 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 		return
 	}
 	for _, job := range active {
-		if b.has(job.ID) || b.count() >= r.slotsOf(b) {
+		if b.has(job.ID) || (r.cloudPoolOf(job) == "" && b.count() >= r.slotsOf(b)) {
 			continue
 		}
 		if att := r.bgAttach(work, job); att != nil {
@@ -354,6 +395,19 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 			if err := r.finish(work, job, final, code, false); err != nil {
 				r.log.Error("finish background job", "job", job.ID, "error", errText(err))
 			}
+			if pool := r.cloudPoolOf(job); pool != "" && final != domain.JobDone {
+				// Its task must not run on, but ending it waits on the provider (up to
+				// cloudEndTimeout): that runs beside the lane, which goes on recovering. It
+				// outlives a stop (work, not ctx): the job is already final, so nothing would
+				// retry it; the lane's wait covers it.
+				runtime := string(rootdomain.CloudRuntimeKind(pool))
+				b.wg.Add(1)
+				go func(job *domain.Job) {
+					defer b.wg.Done()
+					r.cloudEnd(work, runtime, job)
+					_ = os.RemoveAll(r.cloudStageDir(job))
+				}(job)
+			}
 			continue
 		}
 		r.bgSpawn(ctx, work, b, job, nil, bgRecovered)
@@ -371,17 +425,18 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 		if rec.Outcome != domain.OutcomeRunning || rec.StatusFile == "" {
 			continue
 		}
-		unit := ""
-		if strings.HasSuffix(rec.Unit, ".service") {
-			unit = rec.Unit
-		}
-		proc, state := r.steps.Attach(work, domain.StepHandle{Unit: unit, PID: rec.PID, Status: rec.StatusFile})
+		proc, state := r.steps.Attach(work, domain.StepHandle{Unit: attachUnit(rec.Unit), PID: rec.PID, Status: rec.StatusFile})
 		switch state {
 		case domain.StepRunning:
 			r.log.Info("a running background step was found; taking it over", "job", job.ID, "step", rec.Name, "pid", rec.PID)
 		case domain.StepFinished:
 			r.log.Info("a background step ended while no daemon watched; reading its result", "job", job.ID, "step", rec.Name)
 		default:
+			if domain.IsCloudStepUnit(rec.Unit) {
+				// never submitted again from a takeover: the step ends as lost
+				r.log.Warn("a cloud step cannot be taken over", "job", job.ID, "step", rec.Name)
+				return &attachment{job: job.ID, step: i, proc: lostCloudStep(rec), finished: true}
+			}
 			r.log.Info("a background step is gone without a result; it will be run again", "job", job.ID, "step", rec.Name)
 			return nil
 		}
@@ -508,9 +563,24 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 
 // bgPending starts pending background jobs while slots are free. A job is moved to its
 // installing state before it is handed to its goroutine, so it is not picked twice.
+//
+// Cloud jobs form a lane of their own (design 7.7): local jobs and cloud jobs are taken
+// from the same queue in its order, but each class is admitted on its own, so a cloud job
+// waiting for its pool never holds up a local build, and a local build waiting for memory
+// never holds up a cloud job.
 func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
+	r.bgPendingLocal(ctx, work, b, rv)
+	r.bgPendingCloud(ctx, work, b, rv)
+}
+
+// bgPendingLocal starts the lane's local (not cloud) pending jobs in queue order; the
+// first that may not start waits, and the local jobs behind it with it.
+func (r *Runner) bgPendingLocal(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
 	for ctx.Err() == nil {
 		job, err := r.nextAllowed(work, b.lane, "", rv)
+		if err == nil && r.cloudPoolOf(job) != "" {
+			job, err = r.nextOfClass(work, b.lane, rv, false)
+		}
 		if errors.Is(err, domain.ErrNotFound) {
 			return
 		}
@@ -523,13 +593,63 @@ func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *dom
 			return
 		}
 		if !r.admits(work, b, job) {
-			return // it waits (for memory, or for a quiet job), and the jobs behind it with it
+			return // it waits (for memory, or for a quiet job), and the local jobs behind it with it
 		}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
 			return // cancelled between the query and the start
 		}
 		r.bgSpawn(ctx, work, b, job, nil, bgNew)
 	}
+}
+
+// bgPendingCloud starts the lane's pending cloud jobs in queue order, each in its pool's
+// slots: no local memory claim, no build slot and no local holds. A job whose pool is full
+// or not brokered here waits with a visible reason; jobs of other pools go past it.
+func (r *Runner) bgPendingCloud(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
+	jobs, err := r.store.PendingInOrder(work, b.lane, "")
+	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			r.log.Error("next cloud job", "error", errText(err))
+		}
+		return
+	}
+	for _, job := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		pool := r.cloudPoolOf(job)
+		if pool == "" || !r.classAllowed(work, b.lane, rv, job) || !r.cloudAdmits(b, job, pool) {
+			continue
+		}
+		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
+			continue // cancelled between the query and the start
+		}
+		r.bgSpawn(ctx, work, b, job, nil, bgNew)
+	}
+}
+
+// classAllowed says whether a reservation and the start blocks let a pending job of a lane
+// beside the main one start (what nextStartable checks).
+func (r *Runner) classAllowed(ctx context.Context, lane string, rv *domain.Reservation, j *domain.Job) bool {
+	if rv != nil && j.Owner != rv.Owner && (lane == domain.LaneMain || rv.HoldBackground) {
+		return false
+	}
+	return !r.startBlocked(ctx, j)
+}
+
+// nextOfClass is the first pending job of a lane, in queue order, that is a cloud job
+// (cloud) or a local one (!cloud) and may start.
+func (r *Runner) nextOfClass(ctx context.Context, lane string, rv *domain.Reservation, cloud bool) (*domain.Job, error) {
+	jobs, err := r.store.PendingInOrder(ctx, lane, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if (r.cloudPoolOf(j) != "") == cloud && r.classAllowed(ctx, lane, rv, j) {
+			return j, nil
+		}
+	}
+	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 }
 
 // bgMode says how a background job's goroutine begins.
@@ -545,15 +665,14 @@ const (
 // bgSpawn runs a job of a lane beside the main one in a goroutine of its own, registered in
 // the lane.
 func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *domain.Job, att *attachment, mode bgMode) {
-	run := b.add(job)
+	run := b.add(job, r.cloudPoolOf(job))
 	b.wg.Add(1)
 	slot := run.slot
 	go func() {
 		defer func() {
 			b.remove(job.ID)
 			if ctx.Err() == nil { // a stop leaves the slot as it is: the ledger's stop records it
-				_, paused, _ := r.store.GetSetting(work, keyPaused)
-				_, halted, _ := r.store.GetSetting(work, keyHalted)
+				paused, halted := r.bgHeld(work)
 				rv, _ := r.resv.current(work)
 				r.ledIdleSlot(b.lane, slot, paused, halted, rv, true)
 			}
@@ -604,7 +723,9 @@ func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job
 	r.log.Info("background job running", "job", job.ID, "owner", job.Owner, "mode", mode)
 	if att != nil {
 		r.ledJob(job, domain.UsageStep, att.step)
-		r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
+		if run.pool == "" {
+			r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
+		}
 	} else {
 		r.ledJob(job, domain.UsageSetup, -1)
 	}
@@ -750,3 +871,22 @@ func (r *Runner) holdsJob(id string) bool {
 	}
 	return r.snapshot().CurrentJob == id
 }
+
+// lostStep is a finished cloud step that no runner here can take over.
+type lostStep struct {
+	h    domain.StepHandle
+	done chan struct{}
+}
+
+func lostCloudStep(rec *domain.StepResult) domain.StepProcess {
+	p := &lostStep{h: domain.StepHandle{Unit: rec.Unit, Status: rec.StatusFile}, done: make(chan struct{})}
+	close(p.done)
+	return p
+}
+
+func (p *lostStep) PID() int                  { return 0 }
+func (p *lostStep) Handle() domain.StepHandle { return p.h }
+func (p *lostStep) Done() <-chan struct{}     { return p.done }
+func (p *lostStep) ExitCode() int             { return 1 }
+func (p *lostStep) Stop(context.Context)      {}
+func (p *lostStep) Reason() string            { return domain.CodeCloudLost }

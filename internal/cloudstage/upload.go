@@ -11,15 +11,33 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 )
 
-// HTTPStatusError is returned for a non-2xx response.
+// HTTPStatusError is returned for a non-2xx response. Body is the start of
+// the response, which for a store is its error document (for example S3's
+// Code and Message), so a failed upload says why.
 type HTTPStatusError struct {
 	Op     string
 	Status int
+	Body   string
 }
 
-func (e *HTTPStatusError) Error() string { return fmt.Sprintf("%s: HTTP %d", e.Op, e.Status) }
+func (e *HTTPStatusError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("%s: HTTP %d", e.Op, e.Status)
+	}
+	return fmt.Sprintf("%s: HTTP %d: %s", e.Op, e.Status, e.Body)
+}
+
+// maxErrorBody bounds how much of an error response is kept.
+const maxErrorBody = 512
+
+// errorBody returns the start of an error response on one line.
+func errorBody(r io.Reader) string {
+	b, _ := io.ReadAll(io.LimitReader(r, maxErrorBody))
+	return strings.Join(strings.Fields(string(b)), " ")
+}
 
 // Get fetches url and returns the response body, which the caller closes.
 func Get(ctx context.Context, c *http.Client, url string) (io.ReadCloser, error) {
@@ -32,8 +50,8 @@ func Get(ctx context.Context, c *http.Client, url string) (io.ReadCloser, error)
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		_ = resp.Body.Close()
-		return nil, &HTTPStatusError{Op: "GET", Status: resp.StatusCode}
+		defer resp.Body.Close()
+		return nil, &HTTPStatusError{Op: "GET", Status: resp.StatusCode, Body: errorBody(resp.Body)}
 	}
 	return resp.Body, nil
 }
@@ -83,17 +101,19 @@ func send(ctx context.Context, c *http.Client, u Upload, open func() (io.ReadClo
 			req.Body = http.NoBody
 		}
 	case UploadPOST:
-		pr, pw := io.Pipe()
-		mw := multipart.NewWriter(pw)
-		go func() {
-			pw.CloseWithError(writeForm(mw, u.Fields, body))
-		}()
-		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.URL, pr)
+		// The form is sent with its length: S3's POST upload refuses a chunked
+		// body. Only the fields and the closing boundary are held in memory.
+		head, tail, ctype, err := formFrame(u.Fields)
 		if err != nil {
-			_ = pr.Close()
 			return err
 		}
-		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, u.URL,
+			io.MultiReader(bytes.NewReader(head), body, bytes.NewReader(tail)))
+		if err != nil {
+			return err
+		}
+		req.ContentLength = int64(len(head)) + size + int64(len(tail))
+		req.Header.Set("Content-Type", ctype)
 	default:
 		return errors.New("unreachable upload method")
 	}
@@ -101,17 +121,20 @@ func send(ctx context.Context, c *http.Client, u Upload, open func() (io.ReadClo
 	if err != nil {
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-	_ = resp.Body.Close()
+	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return &HTTPStatusError{Op: u.Method, Status: resp.StatusCode}
+		return &HTTPStatusError{Op: u.Method, Status: resp.StatusCode, Body: errorBody(resp.Body)}
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	return nil
 }
 
-// writeForm writes the policy fields in a stable order, then the file field
-// last, as form-policy stores require.
-func writeForm(mw *multipart.Writer, fields map[string]string, body io.Reader) error {
+// formFrame returns the multipart form around the file's content: head holds
+// the policy fields in a stable order and the file part's header (the file
+// field comes last, as form-policy stores require), tail the closing boundary.
+func formFrame(fields map[string]string) (head, tail []byte, contentType string, err error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
 	keys := make([]string, 0, len(fields))
 	for k := range fields {
 		keys = append(keys, k)
@@ -119,15 +142,16 @@ func writeForm(mw *multipart.Writer, fields map[string]string, body io.Reader) e
 	sort.Strings(keys)
 	for _, k := range keys {
 		if err := mw.WriteField(k, fields[k]); err != nil {
-			return err
+			return nil, nil, "", err
 		}
 	}
-	fw, err := mw.CreateFormFile("file", "upload")
-	if err != nil {
-		return err
+	if _, err := mw.CreateFormFile("file", "upload"); err != nil {
+		return nil, nil, "", err
 	}
-	if _, err := io.Copy(fw, body); err != nil {
-		return err
+	n := buf.Len()
+	if err := mw.Close(); err != nil {
+		return nil, nil, "", err
 	}
-	return mw.Close()
+	all := buf.Bytes()
+	return append([]byte(nil), all[:n]...), append([]byte(nil), all[n:]...), mw.FormDataContentType(), nil
 }

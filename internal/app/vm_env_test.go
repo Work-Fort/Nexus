@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -143,8 +144,8 @@ func TestUpdateEnvStillReplaces(t *testing.T) {
 	}
 }
 
-// Start must pass a non-nil env even when the user has none left, or the
-// runtime keeps the removed variables in the container spec.
+// Start must pass the env even when the user has none left, or the runtime
+// keeps the removed variables in the container spec; only NEXUS_VM_ID stays.
 func TestStartVMPassesEmptyEnvAfterClearing(t *testing.T) {
 	for name, clearEnv := range map[string]func(*app.VMService, string) error{
 		"replace with nothing": func(svc *app.VMService, id string) error {
@@ -171,8 +172,8 @@ func TestStartVMPassesEmptyEnvAfterClearing(t *testing.T) {
 			if err := svc.StartVM(context.Background(), vm.ID); err != nil {
 				t.Fatal(err)
 			}
-			if rt.lastStartEnv == nil || len(rt.lastStartEnv) != 0 {
-				t.Fatalf("start env = %#v, want empty and non-nil", rt.lastStartEnv)
+			if want := []string{domain.VMIDEnvKey + "=" + vm.ID}; !slices.Equal(rt.lastStartEnv, want) {
+				t.Fatalf("start env = %#v, want only %v", rt.lastStartEnv, want)
 			}
 		})
 	}

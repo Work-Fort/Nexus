@@ -3,6 +3,7 @@ package sqlite_test
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -324,7 +325,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 		Runtime:         "runc",
 		RootSize:        4 << 30,
 		Cores:           8,
-		MemoryGiB:       16,
+		MemoryMiB:       16 << 10,
 		IdleTimeoutSec:  900,
 		MaxDurationSec:  3600,
 		Shares:          []string{"ca-bundle", "workfort-tools"},
@@ -340,7 +341,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get VM: %v", err)
 	}
-	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryGiB != 16 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 || len(gotVM.Shares) != 2 || gotVM.Shares[0] != "ca-bundle" || gotVM.Shares[1] != "workfort-tools" {
+	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryMiB != 16<<10 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 || len(gotVM.Shares) != 2 || gotVM.Shares[0] != "ca-bundle" || gotVM.Shares[1] != "workfort-tools" {
 		t.Fatalf("Get VM resource fields = %+v", gotVM)
 	}
 
@@ -592,22 +593,22 @@ func TestStoreUpdateResources(t *testing.T) {
 	}
 	for _, id := range []string{"vm-a", "vm-b"} {
 		must(s.Create(ctx, &domain.VM{
-			ID: id, Name: id, Owner: "agent", State: domain.VMStateStopped, Image: "img", Runtime: "r", Cores: 2, MemoryGiB: 4,
+			ID: id, Name: id, Owner: "agent", State: domain.VMStateStopped, Image: "img", Runtime: "r", Cores: 2, MemoryMiB: 4 << 10,
 			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
 		}))
 	}
 	want, err := s.Get(ctx, "vm-a")
 	must(err)
-	for _, v := range [][2]int{{6, 12}, {0, 0}} {
+	for _, v := range [][2]int{{6, 768}, {0, 0}} {
 		must(s.UpdateResources(ctx, "vm-a", v[0], v[1]))
-		want.Cores, want.MemoryGiB = v[0], v[1]
+		want.Cores, want.MemoryMiB = v[0], v[1]
 		got, err := s.Get(ctx, "vm-a")
 		must(err)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("after update to %v:\n got %+v\nwant %+v", v, got, want)
 		}
 	}
-	if other, err := s.Get(ctx, "vm-b"); err != nil || other.Cores != 2 || other.MemoryGiB != 4 {
+	if other, err := s.Get(ctx, "vm-b"); err != nil || other.Cores != 2 || other.MemoryMiB != 4<<10 {
 		t.Errorf("other VM = %+v, %v", other, err)
 	}
 }
@@ -703,4 +704,94 @@ func TestUpdateImageTemplate(t *testing.T) {
 				got.Image, got.TemplateID, got.Init, got.ScriptOverride, want)
 		}
 	}
+}
+
+func TestStoreVMSecretsExpected(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID: "vm-secrets", Name: "secrets", Tags: []string{"sec"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		SecretsExpected: true, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Create(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, want bool) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"sec"}})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: list: %v", step, err)
+		}
+		if got.SecretsExpected != want || listed[0].SecretsExpected != want {
+			t.Fatalf("%s: secrets_expected %v / %v, want %v", step, got.SecretsExpected, listed[0].SecretsExpected, want)
+		}
+	}
+	check("created", true)
+	if err := s.SetSecretsExpected(ctx, vm.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check("cleared", false)
+	if err := s.SetSecretsExpected(ctx, vm.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check("set", true)
+}
+
+func TestStoreVMLabels(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	labels := map[string]string{"example.org/item": "wi_x", "team": "build"}
+	vm := &domain.VM{
+		ID: "vm-labels", Name: "labels", Tags: []string{"lab"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		Labels: labels, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	plain := &domain.VM{
+		ID: "vm-plain", Name: "plain", State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	for _, v := range []*domain.VM{vm, plain} {
+		if err := s.Create(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byRef, err := s.Resolve(ctx, vm.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged, err := s.List(ctx, domain.VMFilter{Tags: []string{"lab"}})
+		if err != nil || len(tagged) != 1 {
+			t.Fatalf("%s: list by tag: %v", step, err)
+		}
+		for _, l := range []map[string]string{got.Labels, byRef.Labels, tagged[0].Labels} {
+			if !maps.Equal(l, labels) {
+				t.Fatalf("%s: labels %v, want %v", step, l, labels)
+			}
+		}
+		all, err := s.List(ctx, domain.VMFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range all {
+			if want := map[string]string(nil); v.ID == plain.ID && !maps.Equal(v.Labels, want) {
+				t.Fatalf("%s: plain VM labels %v", step, v.Labels)
+			} else if v.ID == vm.ID && !maps.Equal(v.Labels, labels) {
+				t.Fatalf("%s: listed labels %v", step, v.Labels)
+			}
+		}
+	}
+	check("created")
+	if err := s.UpdateImage(ctx, vm.ID, "alpine:edge", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("image updated")
 }

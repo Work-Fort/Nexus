@@ -53,6 +53,7 @@ build() {
     go build -trimpath -ldflags "-s -w" -o nexus-netns ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o nexus-cni-exec ./cmd/nexus-cni-exec/
     go build -trimpath -ldflags "-s -w" -o nexus-quota ./cmd/nexus-quota/
+    go build -trimpath -ldflags "-s -w" -o nexus-secrets ./cmd/nexus-secrets/
     go build -trimpath -ldflags "-s -w" -o nexus-btrfs ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o nexus-dns ./cmd/nexus-dns/
     go build -trimpath -ldflags "-s -w" -o nexus-nft ./cmd/nexus-nft/
@@ -65,6 +66,7 @@ package() {
     install -Dm750 nexus-netns "${pkgdir}/usr/bin/nexus-netns"
     install -Dm750 nexus-cni-exec "${pkgdir}/usr/bin/nexus-cni-exec"
     install -Dm750 nexus-quota "${pkgdir}/usr/bin/nexus-quota"
+    install -Dm750 nexus-secrets "${pkgdir}/usr/bin/nexus-secrets"
     install -Dm750 nexus-btrfs "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm750 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
     install -Dm750 nexus-nft "${pkgdir}/usr/bin/nexus-nft"

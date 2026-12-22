@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -154,7 +155,12 @@ func TestEngineStateJobRefusals(t *testing.T) {
 		t.Error("a background job on a state is accepted")
 	}
 	// the state's engine is dropped from the configuration
-	delete(e.cfg.Policy.Engines, "env-engine")
+	// on a copy of the policy: the state set above is still being verified in the background,
+	// reading the old one
+	pol := *e.cfg.Policy
+	pol.Engines = maps.Clone(pol.Engines)
+	delete(pol.Engines, "env-engine")
+	e.cfg.Policy = &pol
 	e.build()
 	_, err := e.svc.Validate(context.Background(), []byte(e.stateJob("x", `{"engine_state":"env-a"}`)))
 	if err == nil || !strings.Contains(err.Error(), "not configured") {

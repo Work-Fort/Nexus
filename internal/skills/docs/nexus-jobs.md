@@ -81,7 +81,7 @@ nexus resume-job JOB_ID
 Node commands act on the daemon you are connected to; pick another with `--machine` or `-l`.
 
 ```sh
-nexus node status                           # cordon, taints, consensus, away mode
+nexus node status                           # cordon, taints, consensus, memory lending
 nexus node telemetry                        # memory, swap, load, disks
 nexus node logs --source daemon --lines 200
 nexus node cordon                           # no new workloads; running ones continue
@@ -90,13 +90,14 @@ nexus node drain                            # cordon, and report what would be e
 nexus node drain --evict --to node-b        # also migrate containers and evict preemptible jobs now
 nexus node taint dedicated=gpu:NoSchedule   # replaces all taints
 nexus node taint                            # clears them, except for "ephemeral"
-nexus node away                             # lend an idle desktop's memory to preemptible jobs
-nexus node back                             # take it back; evicts the borrowed jobs
+nexus node lend                             # lend part of the desktop memory reserve to preemptible jobs
+nexus node reclaim                          # restore the reserve; cancels the jobs using lent memory
 ```
 
 - Taint effects are `NoSchedule`, `PreferNoSchedule` and `NoExecute`.
 - `nexus node taint` sets the complete list, so read the current one with `nexus node status --json` first.
 - After maintenance, undo a drain with `nexus node uncordon`.
+- `lend` and `reclaim` only move memory between the desktop and preemptible jobs on an interactive node (`interactive.lend_memory_gib`, default half the desktop reserve). They don't decide whether the node takes ordinary jobs: use `cordon` for that.
 
 ## Authorization policy
 

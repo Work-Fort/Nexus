@@ -21,9 +21,9 @@ class StatusService {
     [[nodiscard]] Outcome removeEndpoint(std::string_view name);
 
     [[nodiscard]] ClusterSnapshot fetchSnapshot(std::string_view overrideUrl = {});
-    [[nodiscard]] Outcome setAway(std::string_view overrideUrl = {});
-    [[nodiscard]] Outcome setBack(std::string_view overrideUrl = {});
-    [[nodiscard]] Result<bool> toggleAway(std::string_view overrideUrl = {});
+    [[nodiscard]] Outcome setLend(std::string_view overrideUrl = {});
+    [[nodiscard]] Outcome setReclaim(std::string_view overrideUrl = {});
+    [[nodiscard]] Result<bool> toggleLend(std::string_view overrideUrl = {});
     [[nodiscard]] Outcome setCordon(bool cordoned, std::string_view overrideUrl = {});
     [[nodiscard]] Outcome drain(std::string_view overrideUrl = {});
 

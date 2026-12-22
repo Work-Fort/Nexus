@@ -40,6 +40,89 @@ const (
 	CodeWorkspaceNoMemory = "workspace_no_room"
 )
 
+// Error codes of a cloud build job (design section 10). A cloud step that ends with one
+// of them ends the job with it.
+const (
+	CodeCloudLost            = "cloud_lost"            // the task could not be found again
+	CodeCloudStaging         = "cloud_staging"         // staging the source or the outputs failed
+	CodeCloudCapacity        = "cloud_capacity"        // the task did not start within max_queue_minutes
+	CodeCloudCredentials     = "cloud_credentials"     // the provider refused the pool's credentials
+	CodeCloudCredentialsTTL  = "cloud_credentials_ttl" // the credentials cannot sign URLs that live long enough
+	CodeCloudPoolNotBrokered = "cloud_pool_not_brokered"
+	CodeCloudImagePull       = "cloud_image_pull"  // the provider could not pull the image
+	CodeCloudSecret          = "cloud_secret"      // a secret the task names could not be read
+	CodeCloudLimits          = "cloud_limits"      // the task asked more than the pool allows
+	CodeCloudInterrupted     = "cloud_interrupted" // the provider reclaimed the task (spot)
+)
+
+// IsCloudCode says whether code is one of the cloud error codes.
+func IsCloudCode(code string) bool {
+	switch code {
+	case CodeCloudLost, CodeCloudStaging, CodeCloudCapacity, CodeCloudCredentials, CodeCloudCredentialsTTL, CodeCloudPoolNotBrokered,
+		CodeCloudImagePull, CodeCloudSecret, CodeCloudLimits, CodeCloudInterrupted:
+		return true
+	}
+	return false
+}
+
+// RetryableCloud reports whether a cloud build that ended failed with code gets another
+// attempt while its profile's retries remain (design section 10): the provider reclaimed
+// the task, it did not start in time, staging failed, or the task was lost. A failed
+// command, a cancel, or a code that would fail the same way again (cloud_image_pull,
+// cloud_secret, cloud_limits, cloud_credentials*) is not retried.
+func RetryableCloud(code string) bool {
+	switch code {
+	case CodeCloudInterrupted, CodeCloudCapacity, CodeCloudStaging, CodeCloudLost:
+		return true
+	}
+	return false
+}
+
+// CloudAttempt is one ended attempt of a cloud job: its task name and the code it ended with.
+type CloudAttempt struct {
+	Task    string     `json:"task"`
+	Code    string     `json:"code"`
+	Detail  string     `json:"detail,omitempty"`
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+}
+
+// CloudAttemptTask is the task name of attempt n (1-based) of a job whose first attempt's
+// task is base: a new name, and so a new staging prefix, for each attempt after the first.
+func CloudAttemptTask(base string, n int) string {
+	if n <= 1 {
+		return base
+	}
+	return fmt.Sprintf("%s-a%d", base, n)
+}
+
+// ReasonReporter is a StepProcess that can say, once it is done, the machine-readable
+// reason it ended with (a cloud error code or claim_exceeded; "" for a plain exit).
+type ReasonReporter interface {
+	Reason() string
+}
+
+// DetailReporter is a StepProcess that can say, once it is done, a free-text cause it
+// ended with, for the job's error detail ("" for none). A cloud step reports what the
+// stager or the provider said.
+type DetailReporter interface {
+	Detail() string
+}
+
+// ReasonedError is an error that carries a machine-readable reason (a cloud error code).
+type ReasonedError interface {
+	error
+	StepReason() string
+}
+
+// ReasonOf is the reason an error carries anywhere in its chain, "" when none.
+func ReasonOf(err error) string {
+	var re ReasonedError
+	if errors.As(err, &re) {
+		return re.StepReason()
+	}
+	return ""
+}
+
 // BuildTool is the tool name of a build job's steps: no configured tool can have it (a
 // tool's name may not start with '@'), so nothing of a tool's settings applies to them.
 const BuildTool = "@build"
@@ -120,7 +203,9 @@ type BuildProfile struct {
 	MemoryGiB  int `json:"memory_gib"`
 	TimeoutMin int `json:"timeout_min"`
 	// Retries: how often a cluster head places a build of the profile again after it failed
-	// for its machine's sake (README, "Cluster: a head and members").
+	// for its machine's sake (README, "Cluster: a head and members"). For a cloud profile it
+	// is also how many fresh attempts a node without a head gives a build that ended with a
+	// retryable cloud code (RetryableCloud).
 	Retries int `json:"retries,omitempty"`
 	// Preemptible: a cluster job's drain may pause a running build of the profile and resume
 	// it after the job (the head's cluster.preempt_builds).
@@ -837,6 +922,11 @@ type BuildRun struct {
 	Workspace string `json:"workspace,omitempty"`
 	Reused    bool   `json:"reused,omitempty"`
 	Commit    string `json:"commit,omitempty"`
+	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
+	CloudTask string `json:"cloud_task,omitempty"`
+	// CloudAttempts: the earlier attempts of a cloud job that ended with a retryable cloud
+	// code (RetryableCloud) and were retried; the running or last attempt is not listed.
+	CloudAttempts []CloudAttempt `json:"cloud_attempts,omitempty"`
 	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
 	Artifacts     []Artifact `json:"artifacts,omitempty"`
 	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`

@@ -113,7 +113,8 @@ sudo systemctl restart containerd
 
 The daemon itself runs unprivileged. Privileged operations go through small
 helper binaries that carry file capabilities: `nexus-netns`,
-`nexus-cni-exec`, `nexus-quota`, `nexus-btrfs`, `nexus-dns` and `nexus-nft`.
+`nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`
+and `nexus-nft`.
 They are installed `root:nexus`, mode `0750`, so only root and members of
 the `nexus` group can execute them. The group is created by
 `/usr/lib/sysusers.d/nexus-virt.conf` (package) or `dist/nexus.sysusers`
@@ -249,9 +250,9 @@ don't, so a client knows to wait for capacity:
 
 | Key | Default | Refuses |
 |-----|---------|---------|
-| `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with `memory_gib`) or starting a Kata VM while `/dev/shm` has less free |
+| `min-shm-free` | `auto` = min(2Gi, 10% of `/dev/shm`) | creating (with a memory limit) or starting a Kata VM while `/dev/shm` has less free |
 | `min-host-mem-free` | `2Gi` | starting any VM while the host's `MemAvailable` is lower |
-| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose `memory_gib`, added to that of the running and the `reserve-memory` Kata VMs, exceeds this multiple of `/dev/shm` |
+| `max-kata-shm-ratio` | `0` (off) | a Kata VM whose memory limit, added to that of the running and the `reserve-memory` Kata VMs, exceeds this multiple of `/dev/shm` |
 
 `max-kata-shm-ratio` reserves the memory of Kata VMs tagged `reserve-memory`: it
 counts them even while they are stopped, so other VMs can't take their place
@@ -262,7 +263,7 @@ change from earlier releases, where `do-not-reap` reserved). A policy needs
 exempt from the ratio, also when other VMs have already exceeded it; the other
 checks still apply. Creating a new one is not exempt.
 
-A Kata VM whose `memory_gib` is larger than `/dev/shm` is always refused. `0`
+A Kata VM whose memory limit is larger than `/dev/shm` is always refused. `0`
 turns a check off. The `shm-space` health check is degraded when `/dev/shm`'s
 free space falls below min(15%, 4 GiB) or the running Kata VMs declare more
 memory than it holds, and unhealthy below min(5%, 1 GiB); it doesn't stop VMs
@@ -389,16 +390,16 @@ test without Podman.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/vms` | Create a VM |
+| `POST` | `/v1/vms` | Create a VM (optional `labels`, see [Labels](#labels)) |
 | `GET` | `/v1/vms` | List VMs (optional `?role=agent\|service`) |
 | `GET` | `/v1/vms/{id}` | Get a VM |
 | `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell, `stop_grace_sec` or `runs_as` |
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
-| `POST` | `/v1/vms/{id}/start` | Start a VM |
+| `POST` | `/v1/vms/{id}/start` | Start a VM; 409 with `"check": "held"` while it is held |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
 | `POST` | `/v1/vms/{id}/interrupt` | Pause and hold a VM (see [Interrupting a VM](#interrupting-a-vm)) |
 | `POST` | `/v1/vms/{id}/pause` | Freeze a running VM in place |
-| `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 while it is held |
+| `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 with `"check": "held"` while it is held |
 | `POST` | `/v1/vms/{id}/hold` | Keep anything from starting or resuming the VM |
 | `DELETE` | `/v1/vms/{id}/hold` | Release the hold named by `?generation=N`; a paused VM is stopped unless `resume=true` |
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
@@ -411,6 +412,31 @@ test without Podman.
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
+### Labels
+
+A VM can carry free `key=value` labels, set when it is created. Nexus gives them
+no meaning: they are for the creator's own bookkeeping, and for webhook
+subscriptions to select the VM's events by.
+
+```bash
+nexus vm create web --label team=build --label example.org/item=42
+```
+
+```json
+{"name": "web", "labels": {"team": "build", "example.org/item": "42"}}
+```
+
+- The rules are those of job labels: at most 32 labels; keys are 1 to 63
+  characters of letters, digits, `.`, `_`, `/` and `-`; values are at most 256
+  characters. Anything else answers `400`.
+- Get, list (`nexus vm get` shows them too), the VM event stream
+  (`GET /v1/vms/events`) and the VM's webhook events carry them in `labels`,
+  together with the labels Nexus sets itself (such as `nexus.secrets`), which
+  replace a VM label of the same key.
+- They can't be changed after create. Changing the image, recreating the
+  container, a clone, an export and import, and a migration keep them.
+- Unlike tags, labels play no part in policies or authorization.
+
 ### Changing cores and memory
 
 The CPU cores and memory of an existing VM can be changed while it is stopped:
@@ -421,9 +447,36 @@ nexus vm update-resources web --cores 4 --memory 8
 nexus vm start web                         # applies the new values
 ```
 
-In the API it is `PUT /v1/vms/{id}/resources` with `cores`, `memory_gib` (in GiB)
-or both, and over MCP `vm_update_resources`. A value left out stays as it is, and
+In the API it is `PUT /v1/vms/{id}/resources` with `cores`, a memory limit or
+both, and over MCP `vm_update_resources`. A value left out stays as it is, and
 0 removes the limit, as when creating a VM.
+
+### Memory limits
+
+A VM's memory limit is kept in MiB, so it can be smaller than 1 GiB or not a
+whole number of GiB:
+
+```bash
+nexus vm create lead --memory 768M
+nexus vm update-resources lead --memory 1.5G
+```
+
+- `--memory` takes `768M`, `768MiB`, `1.5G` or `2GiB`; a bare number is GiB, as
+  it always was (`--memory 8` is 8 GiB). The result must be whole MiB.
+- The API (`POST /v1/vms`, `PUT /v1/vms/{id}/resources`) and the MCP tools
+  (`vm_create`, `vm_update_resources`) take `memory_mib`. `memory_gib` still
+  works and means `memory_gib` x 1024 MiB. Giving both is a `400` unless they
+  name the same amount.
+- Responses carry `memory_mib`, and `memory_gib` rounded up to whole GiB for
+  older readers (768 MiB reads as `memory_gib: 1`).
+- The runc cgroup limit, the Kata VM size, `/dev/shm` admission and metrics all
+  use the exact MiB value.
+- A Kata VM needs at least 256 MiB (Kata's smallest guest); a smaller limit is
+  refused with `400`. 0 (no limit) is always allowed.
+- Policy caps (`max_memory_gib`, `max_persistent_memory_gib`) stay in GiB and
+  are compared in MiB: under a 1 GiB cap, a 768 MiB and a 256 MiB VM fit.
+- Exported archives record `memory_mib` (and `memory_gib` rounded up); archives
+  from before carry only `memory_gib`, which is read as GiB.
 
 - The VM keeps its ID, name, network address, drives, devices, environment and
   root filesystem.
@@ -498,6 +551,65 @@ In the API it is `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or
 - A running VM is refused with 409, also while it is draining. A pending restart
   after a crash is cancelled: the VM stays stopped until it is started.
 
+### Secret files
+
+A VM can be given files that it should have, but nobody should be able to read
+back through Nexus, such as a per-run capability token. Unlike `env`, they are
+never stored and never returned.
+
+```bash
+curl -X POST localhost:8377/v1/vms -d '{
+  "name": "worker",
+  "secret_files": [
+    {"name": "token", "content_b64": "c2VjcmV0", "mode": 256, "uid": 1000, "gid": 1000}
+  ]
+}'
+```
+
+Each file appears at `/run/nexus/secrets/<name>`, with the `mode` (permission
+bits as a number: 256 is `0400`, the default), `uid` and `gid` asked for (default
+`0`). The directory is a read-only tmpfs owned by `root:root 0755`, on runc and
+Kata alike, so nothing in the VM can add, change or replace a file.
+
+- `name` is 1 to 64 of `A-Z a-z 0-9 . _ -`, and not `.` or `..`. At most 16
+  files, 64 KiB each and 256 KiB in all.
+- The content is held in the daemon's memory only: never in the database, the
+  cluster state, logs, events, export archives or responses. VM responses, the
+  MCP tools and events show `secrets`, a list of `name`, `mode`, `uid` and `gid`,
+  never the content or a hash of it.
+- The files are delivered when the VM starts, on a tmpfs of the host (`noswap`,
+  see below) that is bind-mounted into the VM and removed when the
+  VM stops.
+- An explicit **stop** or **delete** wipes them. A later start without
+  `secret_files` starts the VM without any, and `secrets` is `[]`.
+- To give a VM new files, stop it and start it with them:
+  `POST /v1/vms/{id}/start` takes `secret_files` (and `secret_files_on_restart`),
+  and replaces the whole set. There is no other way to change them.
+- `secret_files_on_restart` says what a restart by the restart policy or the
+  health check does: `drop` (the default) starts the VM without them, `keep`
+  reuses the in-memory copy while the daemon runs.
+- After a **daemon restart** the files are gone. A VM that is started again
+  without the files it was given (by `on-boot` or `always`, or by a restart with
+  `drop`) still starts, gets the label `nexus.secrets=missing` in `labels`, and a
+  `secrets_missing` event is published. Re-supply them with a stop and a start,
+  or replace the VM. The label is for reconciliation only and is no
+  authorization signal. A VM that kept running across the daemon restart keeps
+  its files until it stops.
+- A migrated or moved VM starts on its new host without secret files.
+- Secret files need the `nexus-secrets` helper (`cap_sys_admin,cap_chown`, see
+  above). Without it, requests with `secret_files` are refused with 400.
+- Secret files need a kernel whose tmpfs supports `noswap` (Linux 6.4+). On
+  older kernels a start with secret files fails unless the operator sets
+  `secrets-allow-swap: true` (flag `--secrets-allow-swap`), accepting that secret
+  pages may be swapped out.
+- The daemon keeps the files under `$XDG_RUNTIME_DIR/nexus/secrets`. Without
+  `XDG_RUNTIME_DIR` (run it as a systemd user service), secret files are
+  disabled and requests with them are refused with 400.
+- Drive and host share mount paths at or under `/run/nexus/secrets` are refused.
+- Nexus only delivers the files and keeps them out of its API. Who may read a
+  file inside the VM is up to its `mode`, `uid` and `gid`, and to the users the
+  VM's processes run as.
+
 ### Sharing a drive between VMs
 
 A drive can be attached read-only to any number of VMs, plus writable to at most
@@ -556,6 +668,8 @@ An interrupt holds the VM and, if it is running, pauses it:
 - **Hold** (`nexus vm hold`) keeps the VM as it is: no restart policy, pending or
   boot restart, health restart, reaper, start or resume brings it back, also
   across daemon restarts. `held` is true meanwhile. Stop and delete still work.
+  Starting or resuming a held VM answers `409` with `"code": "held"` and
+  `"check": "held"`; other `409`s on start or resume carry no `check`.
   A hold and an interrupt take an optional opaque `hold_id` and a `reason`
   (`--hold-id`, `--reason`); each new hold increments the VM's
   `hold_generation`. Get and list show `hold_generation`, `hold_id`,
@@ -578,7 +692,10 @@ noticed. The hold never waits for any runner or Flow acknowledgement.
 Holds, releases, pauses and resumes are sent to the webhook subscriptions as
 `vm.held`, `vm.released`, `vm.paused` and `vm.resumed` (Standard Webhooks, the
 same outbox as the job events; subscriptions can select them with `events`).
-The data is a `workfort.nexus.v1.VmEvent` with the VM's id, name and `runs_as`,
+Each event carries the VM's [labels](#labels) as its labels, so a subscription's
+`label_filter` selects the events of the VMs with those labels; a VM without
+labels only reaches subscriptions without a filter.
+The data is a `workfort.nexus.v1.VmEvent` with the VM's id, name, `runs_as`, `labels`,
 the hold's `reason`, and in `metadata` its `hold_generation`, `hold_id`, the
 `principal` and, for a release, the `outcome` (`stopped`, `resumed` or
 `released`). The identity a VM runs as may not pause, resume, hold or release it.
@@ -711,7 +828,7 @@ The check survives image updates, clones and export/import. VM responses have:
 | `last_error` | Why the check could not be carried out |
 
 `GET /v1/vms/events` reports `unhealthy`, `healthy`, `health_error`,
-`health_restart` and `gave_up`. Each event's `data` is a `workfort.nexus.v1.VmEvent`
+`health_restart` and `gave_up` (and `secrets_missing`, see [Secret files](#secret-files)). Each event's `data` is a `workfort.nexus.v1.VmEvent`
 ([Work-Fort/Proto](https://github.com/Work-Fort/Proto)) in snake_case ProtoJSON, with the VM's
 `runs_as`, `state`, `tags` and, while a stop drains, `drain_deadline`. `/metrics` has, labelled with `vm_id` and `vm`:
 

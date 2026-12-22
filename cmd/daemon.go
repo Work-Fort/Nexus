@@ -36,6 +36,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/ownership"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
+	"github.com/Work-Fort/Nexus/internal/infra/secretfs"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/internal/infra/vmmetrics"
@@ -485,6 +486,9 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		},
 	}))
 	svcOpts = append(svcOpts, app.WithDNS(dnsManager))
+	if secretFS := newSecretFS(); secretFS != nil {
+		svcOpts = append(svcOpts, app.WithSecretFS(secretFS))
+	}
 
 	drivesDir := config.GetString("drives-dir")
 	if drivesDir == "" {
@@ -775,6 +779,8 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
+	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
+	cmd.Flags().Bool("secrets-allow-swap", false, "Allow secret files on kernels whose tmpfs has no noswap (before 6.4), where their pages may be swapped out")
 	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs Kata VMs' output (empty to discard it)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
@@ -827,4 +833,48 @@ func parseImportMaxSize(v string) (int64, error) {
 		return 0, fmt.Errorf("import-max-size %q is too large", v)
 	}
 	return int64(n), nil
+}
+
+// secretFSOptions returns the secret files options the config asks for.
+func secretFSOptions() []secretfs.Option {
+	if config.GetBool("secrets-allow-swap") {
+		return []secretfs.Option{secretfs.WithAllowSwap()}
+	}
+	return nil
+}
+
+// newSecretFS returns where VMs' secret files go, nil when the nexus-secrets
+// helper is not available: requests with secret files are refused then.
+func newSecretFS() domain.SecretFS {
+	helper := config.GetString("secrets-helper")
+	if helper == "" {
+		return nil
+	}
+	resolved, err := exec.LookPath(helper)
+	if err != nil {
+		log.Warn("secrets helper not found, secret files disabled", "helper", helper)
+		return nil
+	}
+	root, err := secretsRoot(os.Getenv("XDG_RUNTIME_DIR"))
+	if err != nil {
+		log.Warn("secret files disabled", "err", err)
+		return nil
+	}
+	fs, err := secretfs.New(root, resolved, secretFSOptions()...)
+	if err != nil {
+		log.Warn("secret files disabled", "err", err)
+		return nil
+	}
+	return fs
+}
+
+// secretsRoot returns the directory for VMs' secret files under the user's
+// runtime directory. Without one there is no private, non-swapped place to
+// use, so secret files are refused rather than put in a predictable path
+// under /tmp.
+func secretsRoot(runtimeDir string) (string, error) {
+	if runtimeDir == "" || !filepath.IsAbs(runtimeDir) {
+		return "", fmt.Errorf("XDG_RUNTIME_DIR must be set to an absolute path for secret files (run the daemon in a systemd user session, or set it to a private directory such as /run/user/%d)", os.Getuid())
+	}
+	return filepath.Join(runtimeDir, "nexus", "secrets"), nil
 }

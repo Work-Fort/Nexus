@@ -38,8 +38,9 @@ type signature struct {
 }
 
 // Store is an in-memory domain.StagingStore. Its signed URLs are opaque
-// "fake-staging://" strings honoured only by GetSigned and PostSigned, which
-// play the task's side. It is safe for concurrent use.
+// https URLs under the reserved .invalid domain, honoured only by GetSigned and
+// PostSigned, which play the task's side; they pass the stager's manifest checks
+// but resolve nowhere. It is safe for concurrent use.
 type Store struct {
 	mu           sync.Mutex
 	clock        Clock
@@ -196,7 +197,7 @@ func (s *Store) checkTTL(ttl time.Duration) (time.Time, error) {
 
 func (s *Store) newURL(kind, key string) string {
 	s.seq++
-	return "fake-staging://" + kind + "/" + url.PathEscape(key) + "?sig=" + strconv.Itoa(s.seq)
+	return "https://fake-staging.invalid/" + kind + "/" + url.PathEscape(key) + "?sig=" + strconv.Itoa(s.seq)
 }
 
 // SignGet implements domain.StagingStore.

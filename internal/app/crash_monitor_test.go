@@ -4,6 +4,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -366,8 +367,8 @@ func TestCrashRestart_UsesCurrentSettings(t *testing.T) {
 	e.rt.mu.Lock()
 	env := e.rt.lastStartEnv
 	e.rt.mu.Unlock()
-	if len(env) != 1 || env[0] != "A=new" {
-		t.Fatalf("env = %v, want the current one", env)
+	if want := []string{"A=new", domain.VMIDEnvKey + "=" + id}; !slices.Equal(env, want) {
+		t.Fatalf("env = %v, want the current one %v", env, want)
 	}
 }
 

@@ -41,11 +41,13 @@ type ExportManifest struct {
 type ManifestVM struct {
 	Name             string            `json:"name"`
 	Tags             []string          `json:"tags,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
 	Image            string            `json:"image"`
 	Runtime          string            `json:"runtime"`
 	RootSize         string            `json:"root_size,omitempty"`
 	Cores            int               `json:"cores,omitempty"`
-	MemoryGiB        int               `json:"memory_gib,omitempty"`
+	MemoryMiB        int               `json:"memory_mib,omitempty"`
+	MemoryGiB        int               `json:"memory_gib,omitempty"` // MemoryMiB rounded up, for older readers; read when memory_mib is absent
 	Shell            string            `json:"shell,omitempty"`
 	Init             bool              `json:"init,omitempty"`
 	NestedContainers bool              `json:"nested_containers,omitempty"`
@@ -100,8 +102,20 @@ func (m *ExportManifest) Validate() error {
 	if m.VM.Cores < 0 {
 		return fmt.Errorf("manifest: vm.cores must be non-negative: %w", domain.ErrValidation)
 	}
+	if m.VM.MemoryMiB < 0 {
+		return fmt.Errorf("manifest: vm.memory_mib must be non-negative: %w", domain.ErrValidation)
+	}
 	if m.VM.MemoryGiB < 0 {
 		return fmt.Errorf("manifest: vm.memory_gib must be non-negative: %w", domain.ErrValidation)
+	}
+	// Archives from before memory_mib carry only memory_gib. When both are
+	// there, memory_mib is exact and memory_gib its rounded-up copy.
+	if m.VM.MemoryMiB == 0 && m.VM.MemoryGiB > 0 {
+		mib, err := domain.GiBToMiB(m.VM.MemoryGiB)
+		if err != nil {
+			return fmt.Errorf("manifest: vm.%w", err)
+		}
+		m.VM.MemoryMiB = mib
 	}
 	if m.VM.HealthCheck != nil {
 		check, err := m.VM.HealthCheck.Normalize()
@@ -157,10 +171,12 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		VM: ManifestVM{
 			Name:             vm.Name,
 			Tags:             vm.Tags,
+			Labels:           vm.Labels,
 			Image:            vm.Image,
 			Runtime:          vm.Runtime,
 			Cores:            vm.Cores,
-			MemoryGiB:        vm.MemoryGiB,
+			MemoryMiB:        vm.MemoryMiB,
+			MemoryGiB:        domain.MiBToGiBCeil(vm.MemoryMiB),
 			Shell:            vm.Shell,
 			Init:             vm.Init,
 			NestedContainers: vm.NestedContainers,
@@ -391,6 +407,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := domain.ValidateNestedContainers(runtime, manifest.VM.NestedContainers); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateMemoryForRuntime(runtime, manifest.VM.MemoryMiB); err != nil {
+		return nil, err
+	}
 
 	// Authorize and validate the devices before anything is created.
 	principal, remote, pe := s.policyCaller(ctx)
@@ -409,6 +428,11 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	// Check name conflicts.
 	if _, err := s.store.GetByName(ctx, manifest.VM.Name); err == nil {
 		return nil, fmt.Errorf("VM name %q already exists: %w", manifest.VM.Name, domain.ErrAlreadyExists)
+	}
+	for _, d := range manifest.Drives {
+		if err := domain.CheckNotSecretsPath(fmt.Sprintf("drive %q mount_path", d.Name), d.MountPath); err != nil {
+			return nil, err
+		}
 	}
 	if s.driveStore != nil {
 		for _, d := range manifest.Drives {
@@ -434,6 +458,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	var owner string
 	if remote {
 		owner = principal.Subject
+	}
+	if err := domain.ValidateLabels(manifest.VM.Labels); err != nil {
+		return nil, err
 	}
 	if err := s.authorizeNewVM(ctx, owner, manifest.VM.Tags); err != nil {
 		return nil, err
@@ -466,7 +493,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryGiB: manifest.VM.MemoryGiB, RootSize: rootSize}, driveBytes)
+		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +505,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	// A policy-bound import is charged at least what a drive's stream
 	// carries: when an entry turns out larger than the drive's declared size,
 	// the reservation grows to it, or the import fails if that is over quota.
-	vmParams := domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryGiB: manifest.VM.MemoryGiB, RootSize: rootSize}
+	vmParams := domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize}
 	charge := func(name string, streamSize int64) error {
 		if pe == nil || streamSize <= 0 || uint64(streamSize) <= driveSizes[name] {
 			return nil
@@ -524,12 +551,13 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Owner:            owner,
 		Name:             manifest.VM.Name,
 		Tags:             manifest.VM.Tags,
+		Labels:           copyLabels(manifest.VM.Labels),
 		State:            domain.VMStateCreated,
 		Image:            manifest.VM.Image,
 		Runtime:          runtime,
 		RootSize:         rootSize,
 		Cores:            manifest.VM.Cores,
-		MemoryGiB:        manifest.VM.MemoryGiB,
+		MemoryMiB:        manifest.VM.MemoryMiB,
 		Shell:            manifest.VM.Shell,
 		Init:             manifest.VM.Init,
 		NestedContainers: manifest.VM.NestedContainers,
@@ -705,9 +733,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		s.dns.AddRecord(ctx, vm.Name, vm.IP) //nolint:errcheck
 	}
 
-	if len(vm.Env) > 0 {
-		envSlice := make([]string, 0, len(vm.Env))
-		for k, v := range vm.Env {
+	if env := s.containerEnv(vm); len(env) > 0 {
+		envSlice := make([]string, 0, len(env))
+		for k, v := range env {
 			envSlice = append(envSlice, k+"="+v)
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))

@@ -630,6 +630,7 @@ export interface QueueState {
   reservation?: Reservation;
   halted?: string;
   halted_detail?: string; // what the code does not say: for engine_stop_failed, the container that could not be removed
+  held_lanes?: string[]; // the lanes the halt holds: ["main"] for a halt of the model server's baseline or an engine, every lane otherwise
   engine_sweeps?: ContainerSweep[]; // containers of an engine no job owned that the queue removed lately, newest first
   stale_reads?: { name: string; age_seconds: number }[]; // readings of the machine shown from an earlier look because it is slow to answer
   outputs_enabled?: boolean; // the daemon serves job logs and result files (outputs.serve)
@@ -1131,7 +1132,7 @@ export interface NodeScheduleState {
   taints?: NodeTaint[];
 }
 
-export interface AwayStatus {
+export interface LendStatus {
   mode: string;
   nexus_memory_gib?: number;
   nexus_cores?: number;
@@ -1152,7 +1153,7 @@ export interface ConsensusStatus {
 export interface NodeStatusSnapshot {
   name: string;
   schedule: NodeScheduleState;
-  away?: AwayStatus;
+  lend?: LendStatus;
   consensus: ConsensusStatus;
   rdma_ports?: { ibdev: string; port: number; state: string; link_layer?: string }[];
   active_gangs?: string[];
@@ -1389,8 +1390,8 @@ export const api = {
   dryRun: (doc: string) => call<DryRun>("POST", "/v1/jobs?dry_run=true", doc),
   submit: (doc: string) => call<JobDetail>("POST", "/v1/jobs", doc),
   nodeStatus: () => call<NodeStatusSnapshot>("GET", "/v1/node/status"),
-  nodeAway: () => call<NodeStatusSnapshot>("POST", "/v1/node/away"),
-  nodeBack: () => call<NodeStatusSnapshot>("POST", "/v1/node/back"),
+  nodeLend: () => call<LendStatus>("POST", "/v1/node/lend"),
+  nodeReclaim: () => call<LendStatus>("POST", "/v1/node/reclaim"),
   nodeCordon: (cordoned: boolean) => call<NodeScheduleState>("POST", "/v1/node/cordon", JSON.stringify({ cordoned })),
   nodeDrain: () => call<unknown>("POST", "/v1/node/drain", "{}"),
   consensus: () => call<ConsensusStatus>("GET", "/v1/cluster/consensus"),

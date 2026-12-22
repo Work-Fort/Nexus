@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"reflect"
@@ -127,7 +128,7 @@ func TestVMStore(t *testing.T) {
 	vm := testVM("vm-1", "one", "agent", "blue")
 	vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID = "10.0.0.2", "10.0.0.1", "/run/netns/one", "net-1"
 	vm.DNSConfig = &domain.DNSConfig{Servers: []string{"10.0.0.1"}, Search: []string{"nexus"}}
-	vm.RootSize, vm.Cores, vm.MemoryGiB = 1<<30, 2, 4
+	vm.RootSize, vm.Cores, vm.MemoryMiB = 1<<30, 2, 768
 	vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec = 60, 120, 600
 	vm.StopGraceSec = 1800
 	vm.Shell, vm.Init, vm.TemplateID, vm.ScriptOverride = "/bin/bash", true, "tpl-1", "exec init"
@@ -187,13 +188,13 @@ func TestVMStore(t *testing.T) {
 	must(t, s.UpdateEnv(ctx, "vm-1", nil))
 	must(t, s.UpdateShares(ctx, "vm-1", []string{"accounts/a", "src"}))
 	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge", ""))
-	must(t, s.UpdateResources(ctx, "vm-1", 6, 12))
+	must(t, s.UpdateResources(ctx, "vm-1", 6, 1536))
 	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
 	got := get()
 	if got.RootSize != 7 || got.RestartPolicy != domain.RestartPolicyAlways ||
 		got.RestartStrategy != domain.RestartStrategyImmediate || got.Shell != "/bin/ash" ||
 		got.IP != "10.0.0.3" || got.Gateway != "10.0.0.9" || got.NetNSPath != "/run/netns/two" ||
-		len(got.Env) != 0 || !slices.Equal(got.Shares, []string{"accounts/a", "src"}) || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryGiB != 12 || !slices.Equal(got.Tags, []string{"red"}) {
+		len(got.Env) != 0 || !slices.Equal(got.Shares, []string{"accounts/a", "src"}) || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryMiB != 1536 || !slices.Equal(got.Tags, []string{"red"}) {
 		t.Fatalf("after updates: %+v", got)
 	}
 	must(t, s.UpdateShares(ctx, "vm-1", nil))
@@ -708,4 +709,94 @@ func TestUpdateImageTemplate(t *testing.T) {
 				got.Image, got.TemplateID, got.Init, got.ScriptOverride, want)
 		}
 	}
+}
+
+func TestStoreVMSecretsExpected(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID: "vm-secrets", Name: "secrets", Tags: []string{"sec"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		SecretsExpected: true, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Create(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, want bool) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"sec"}})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: list: %v", step, err)
+		}
+		if got.SecretsExpected != want || listed[0].SecretsExpected != want {
+			t.Fatalf("%s: secrets_expected %v / %v, want %v", step, got.SecretsExpected, listed[0].SecretsExpected, want)
+		}
+	}
+	check("created", true)
+	if err := s.SetSecretsExpected(ctx, vm.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check("cleared", false)
+	if err := s.SetSecretsExpected(ctx, vm.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check("set", true)
+}
+
+func TestStoreVMLabels(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	labels := map[string]string{"example.org/item": "wi_x", "team": "build"}
+	vm := &domain.VM{
+		ID: "vm-labels", Name: "labels", Tags: []string{"lab"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		Labels: labels, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	plain := &domain.VM{
+		ID: "vm-plain", Name: "plain", State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	for _, v := range []*domain.VM{vm, plain} {
+		if err := s.Create(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byRef, err := s.Resolve(ctx, vm.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged, err := s.List(ctx, domain.VMFilter{Tags: []string{"lab"}})
+		if err != nil || len(tagged) != 1 {
+			t.Fatalf("%s: list by tag: %v", step, err)
+		}
+		for _, l := range []map[string]string{got.Labels, byRef.Labels, tagged[0].Labels} {
+			if !maps.Equal(l, labels) {
+				t.Fatalf("%s: labels %v, want %v", step, l, labels)
+			}
+		}
+		all, err := s.List(ctx, domain.VMFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range all {
+			if want := map[string]string(nil); v.ID == plain.ID && !maps.Equal(v.Labels, want) {
+				t.Fatalf("%s: plain VM labels %v", step, v.Labels)
+			} else if v.ID == vm.ID && !maps.Equal(v.Labels, labels) {
+				t.Fatalf("%s: listed labels %v", step, v.Labels)
+			}
+		}
+	}
+	check("created")
+	if err := s.UpdateImage(ctx, vm.ID, "alpine:edge", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("image updated")
 }

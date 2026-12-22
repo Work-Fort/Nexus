@@ -17,9 +17,13 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
+// ErrHeld is returned when something would start or resume a held VM. It
+// matches domain.ErrInvalidState too.
+var ErrHeld = fmt.Errorf("held: %w", domain.ErrInvalidState)
+
 // errHeld is returned when something would start or resume a held VM.
 func errHeld(vm *domain.VM) error {
-	return fmt.Errorf("vm %s is held; release the hold first: %w", vm.Name, domain.ErrInvalidState)
+	return fmt.Errorf("vm %s is held; release the hold first: %w", vm.Name, ErrHeld)
 }
 
 func (s *VMService) pauser() (domain.Pauser, error) {
@@ -229,12 +233,13 @@ func (s *VMService) emitHoldEvent(ctx context.Context, typ string, vm *domain.VM
 		Reason:    vm.HoldReason,
 		Timestamp: timestamppb.New(at),
 		Tags:      ev.Tags,
+		Labels:    ev.Labels,
 		Metadata:  md,
 	}
 	// Queued on a context of its own: the caller's may end with its request.
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if err := emit(ectx, typ, at, nil, msg); err != nil {
+	if err := emit(ectx, typ, at, ev.Labels, msg); err != nil {
 		log.Warn("vm event not queued for webhooks", "type", typ, "vm", vm.ID, "err", err)
 	}
 }

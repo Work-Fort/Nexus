@@ -217,10 +217,13 @@ func TestRuntimeLogs(t *testing.T) {
 	if _, err := rt.Run(ctx, spec("job-1")); err != nil {
 		t.Fatal(err)
 	}
+	var buf bytes.Buffer
+	if cur, err := rt.StreamLogs(ctx, "job-1", "", &buf); err != nil || cur != "" || buf.Len() != 0 {
+		t.Fatalf("empty read = %q, %q, %v (must keep the cursor)", buf.String(), cur, err)
+	}
 	if err := rt.AppendLog("job-1", "a", "b"); err != nil {
 		t.Fatal(err)
 	}
-	var buf bytes.Buffer
 	cur, err := rt.StreamLogs(ctx, "job-1", "", &buf)
 	if err != nil || buf.String() != "a\nb\n" {
 		t.Fatalf("StreamLogs = %q, %q, %v", buf.String(), cur, err)

@@ -244,6 +244,16 @@ func BuildQueueLines(b []byte) []string {
 	return out
 }
 
+// CloudAttemptsLine says which attempt a retried cloud build is on and how each earlier
+// attempt ended.
+func CloudAttemptsLine(r *domain.BuildRun) string {
+	parts := make([]string, 0, len(r.CloudAttempts))
+	for i, a := range r.CloudAttempts {
+		parts = append(parts, fmt.Sprintf("%d %s", i+1, a.Code))
+	}
+	return fmt.Sprintf("Cloud attempts: %d (earlier: %s), task %s", len(r.CloudAttempts)+1, strings.Join(parts, ", "), r.CloudTask)
+}
+
 // MemoryLine says what is claimed of the machine's memory.
 func MemoryLine(m *domain.MemoryClaims) string {
 	l := fmt.Sprintf("Memory: %.0f of %.0f GiB claimed (main %s %.0f, builds %.0f, kept workspaces %.1f), %.1f free",
@@ -302,6 +312,9 @@ func BuildJobLines(b []byte) []string {
 			}
 		}
 		out = append(out, l)
+		if r := j.Run.Build; r != nil && len(r.CloudAttempts) > 0 {
+			out = append(out, CloudAttemptsLine(r))
+		}
 	}
 	if j.Spec.Quiet {
 		out = append(out, "Quiet: no build runs beside this job")

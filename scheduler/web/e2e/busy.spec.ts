@@ -3,7 +3,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startMockServer, type MockState } from "./mock";
 
-const state: MockState = { away: false, cordoned: false };
+const state: MockState = { lending: false, cordoned: false };
 let srv: Awaited<ReturnType<typeof startMockServer>>;
 test.beforeAll(async () => void (srv = await startMockServer(state)));
 test.afterAll(() => srv.close());

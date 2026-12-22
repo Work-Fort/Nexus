@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -156,7 +155,7 @@ func (r *Runtime) Run(ctx context.Context, spec domain.WorkloadSpec) (domain.Wor
 	}
 	if _, err := r.findByName(ctx, spec.ID); err == nil {
 		return r.handle(spec.ID), nil
-	} else if !errors.Is(err, domain.ErrNotFound) {
+	} else if !errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil, err
 	}
 	in, err := r.SubmitInput(ctx, spec)
@@ -190,7 +189,7 @@ func validJobName(name string) error {
 // SubmitInput builds the SubmitJob request for spec, registering its job
 // definition if needed. Exported for tests and for the smoke task.
 func (r *Runtime) SubmitInput(ctx context.Context, spec domain.WorkloadSpec) (*batch.SubmitJobInput, error) {
-	res, err := RoundResources(r.o.Platform, spec)
+	split, err := SplitResources(r.o.Platform, spec, spec.Init != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -198,24 +197,18 @@ func (r *Runtime) SubmitInput(ctx context.Context, spec domain.WorkloadSpec) (*b
 	if err != nil {
 		return nil, err
 	}
-	reqs := []types.ResourceRequirement{
-		{Type: types.ResourceTypeVcpu, Value: aws.String(res.VCPUString())},
-		{Type: types.ResourceTypeMemory, Value: aws.String(strconv.FormatInt(res.MemoryMiB, 10))},
-	}
-	if res.GPUs > 0 {
-		reqs = append(reqs, types.ResourceRequirement{Type: types.ResourceTypeGpu, Value: aws.String(strconv.Itoa(res.GPUs))})
-	}
 	containers := []types.TaskContainerOverrides{{
 		Name:                 aws.String(mainContainer),
 		Command:              spec.Command,
 		Environment:          kv(spec.Env),
-		ResourceRequirements: reqs,
+		ResourceRequirements: split.Main.requirements(),
 	}}
 	if spec.Init != nil {
 		containers = append([]types.TaskContainerOverrides{{
-			Name:        aws.String(initContainer),
-			Command:     spec.Init.Command,
-			Environment: kv(spec.Init.Env),
+			Name:                 aws.String(initContainer),
+			Command:              spec.Init.Command,
+			Environment:          kv(spec.Init.Env),
+			ResourceRequirements: split.Init.requirements(),
 		}}, containers...)
 	}
 	return &batch.SubmitJobInput{
@@ -364,11 +357,14 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		},
 	}
 	// The definition's own resource figures are placeholders; every
-	// submission overrides them with the rounded request.
-	baseReqs := []types.ResourceRequirement{
-		{Type: types.ResourceTypeVcpu, Value: aws.String("0.25")},
-		{Type: types.ResourceTypeMemory, Value: aws.String("512")},
+	// submission overrides them with the rounded request. They are still
+	// validated, so with an init container they sum to the smallest size
+	// that fits both (0.5 vCPU, 1024 MiB on Fargate).
+	placeholder := Resources{CPUMilli: 250, MemoryMiB: 512}
+	if spec.Init != nil {
+		placeholder.MemoryMiB = 1024 - initShare.MemoryMiB
 	}
+	baseReqs := placeholder.requirements()
 	main := types.TaskContainerProperties{
 		Name:                 aws.String(mainContainer),
 		Image:                aws.String(spec.Image),
@@ -398,14 +394,12 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		main.MountPoints = mount
 		main.DependsOn = []types.TaskContainerDependency{{ContainerName: aws.String(initContainer), Condition: aws.String("SUCCESS")}}
 		init := types.TaskContainerProperties{
-			Name:             aws.String(initContainer),
-			Image:            aws.String(spec.Init.Image),
-			Essential:        aws.Bool(false),
-			LogConfiguration: logCfg,
-			MountPoints:      mount,
-			ResourceRequirements: []types.ResourceRequirement{
-				{Type: types.ResourceTypeMemory, Value: aws.String("128")},
-			},
+			Name:                 aws.String(initContainer),
+			Image:                aws.String(spec.Init.Image),
+			Essential:            aws.Bool(false),
+			LogConfiguration:     logCfg,
+			MountPoints:          mount,
+			ResourceRequirements: initShare.requirements(),
 		}
 		task.Containers = []types.TaskContainerProperties{init, main}
 		task.Volumes = []types.Volume{{Name: aws.String(sharedVolume)}}
@@ -459,7 +453,7 @@ func (r *Runtime) findByName(ctx context.Context, name string) (types.JobDetail,
 	if id != "" {
 		if j, err := r.describe(ctx, id); err == nil {
 			return j, nil
-		} else if !errors.Is(err, domain.ErrNotFound) {
+		} else if !errors.Is(err, domain.ErrWorkloadNotFound) {
 			return types.JobDetail{}, err
 		}
 	}
@@ -468,7 +462,7 @@ func (r *Runtime) findByName(ctx context.Context, name string) (types.JobDetail,
 		return types.JobDetail{}, err
 	}
 	if len(sums) == 0 {
-		return types.JobDetail{}, fmt.Errorf("aws batch: task %s: %w", name, domain.ErrNotFound)
+		return types.JobDetail{}, fmt.Errorf("aws batch: task %s: %w", name, domain.ErrWorkloadNotFound)
 	}
 	sort.SliceStable(sums, func(i, j int) bool {
 		return aws.ToInt64(sums[i].CreatedAt) < aws.ToInt64(sums[j].CreatedAt)
@@ -523,7 +517,7 @@ func (r *Runtime) describe(ctx context.Context, id string) (types.JobDetail, err
 		return types.JobDetail{}, fmt.Errorf("aws batch: describe %s: %w", id, err)
 	}
 	if len(out.Jobs) == 0 {
-		return types.JobDetail{}, fmt.Errorf("aws batch: job %s: %w", id, domain.ErrNotFound)
+		return types.JobDetail{}, fmt.Errorf("aws batch: job %s: %w", id, domain.ErrWorkloadNotFound)
 	}
 	return out.Jobs[0], nil
 }
@@ -593,8 +587,18 @@ func (r *Runtime) Logs(ctx context.Context, id string, tail int, maxBytes int64)
 	return data, nil
 }
 
+// maxEmptyLogPages bounds how many empty pages in a row one StreamLogs call
+// follows before it leaves the rest to the next call.
+const maxEmptyLogPages = 20
+
 // StreamLogs implements domain.LogStreamer. The cursor is the provider's
 // forward token; an empty cursor starts at the beginning of the stream.
+//
+// The cursor only moves past a page that returned events. A forward token from
+// a page with no events is never returned: the log service can show a stream's
+// events after a read has found it empty, with timestamps before that read, so
+// adopting the empty read's token would skip them for good. An empty first read
+// therefore keeps "" and the next call reads from the head again.
 func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io.Writer) (string, error) {
 	j, err := r.findByName(ctx, id)
 	if err != nil {
@@ -604,12 +608,13 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 	if stream == "" {
 		return cursor, nil // not started yet
 	}
-	for {
+	tok := cursor // the token the next page is read with
+	for empty := 0; ; {
 		in := &cloudwatchlogs.GetLogEventsInput{
 			LogGroupName: aws.String(r.o.LogGroup), LogStreamName: aws.String(stream), StartFromHead: aws.Bool(true),
 		}
-		if cursor != "" {
-			in.NextToken = aws.String(cursor)
+		if tok != "" {
+			in.NextToken = aws.String(tok)
 		}
 		out, err := r.o.Logs.GetLogEvents(ctx, in)
 		if err != nil {
@@ -621,13 +626,21 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 			}
 		}
 		next := aws.ToString(out.NextForwardToken)
-		if next == "" || next == cursor {
+		if len(out.Events) > 0 {
+			empty = 0
+			if next != "" {
+				cursor = next
+			}
+		} else if empty++; empty >= maxEmptyLogPages {
 			return cursor, nil
 		}
-		cursor = next
-		if len(out.Events) == 0 {
+		// An unchanged token is the end of the stream. An empty page with a new
+		// token is followed (the service may page through a gap), but its token
+		// is only kept once a later page brings events.
+		if next == "" || next == tok {
 			return cursor, nil
 		}
+		tok = next
 	}
 }
 
@@ -636,7 +649,7 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 // no longer lists, is not an error (Teardown treats a vanished task the same).
 func (r *Runtime) Stop(ctx context.Context, id string, _ time.Duration) error {
 	j, err := r.findByName(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -655,7 +668,7 @@ func (r *Runtime) Stop(ctx context.Context, id string, _ time.Duration) error {
 // terminal. Staged objects are removed by the remote runner.
 func (r *Runtime) Teardown(ctx context.Context, id string) error {
 	j, err := r.findByName(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -731,7 +744,7 @@ func (h *handle) Wait(ctx context.Context) (domain.ExitRecord, error) {
 		if err != nil && ctx.Err() != nil {
 			return domain.ExitRecord{}, ctx.Err()
 		}
-		if err != nil && !errors.Is(err, domain.ErrNotFound) && !transient(err) {
+		if err != nil && !errors.Is(err, domain.ErrWorkloadNotFound) && !transient(err) {
 			return domain.ExitRecord{}, err
 		}
 		if err == nil && st.Exit != nil {

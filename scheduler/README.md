@@ -628,6 +628,8 @@ nexus admin webhooks rm wh_0123456789abcdef
 - `--url`: an `http://` or `https://` URL. Requests time out after 10 s and never follow a
   redirect (a 3xx is a failed attempt).
 - `--label k[=v]` (repeatable): only the jobs whose labels match every selector; none: every job.
+  The VM events (`vm.held`, `vm.released`, `vm.paused`, `vm.resumed`) carry the VM's labels,
+  set when it is created, so the same selectors pick VMs.
 - `--event TYPE` (repeatable): only these event types; none: all of them.
 - `--secret-file F`: the signing secret, `whsec_` and the base64 of 24 to 64 bytes. Without it a
   secret is generated and shown once (or written to `--secret-out F`, mode 0600).
@@ -1437,8 +1439,20 @@ does not change the order of the main lane, and it does not keep a server state 
   carries on; the reply says "this job's background slot is freed while it is paused (resume-job takes a
   slot again when one is free); the main lane continues", and the `job paused` post has `lane:
   background` and no `server`. `resume-job` starts the job again as soon as a slot is free.
-- **Halt.** A halt of the main lane (a server that does not verify) stops new starts in the background
-  lane too; background jobs that run carry on to their end. `unhalt` lets both lanes go on.
+- **Halt.** Which lanes a halt holds depends on its code. A halt that concerns only the model server
+  holds only the main lane: its baseline's backup, restore or check (`remote_error`,
+  `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`, `backup_sha_mismatch`,
+  `backup_read_mismatch`), its install (`install_sha_mismatch`, `service_failed`, `health_timeout`,
+  `props_mismatch`, `image_missing`, `image_absent`), its companions (`companion_restore`) and an
+  engine that did not come up (`engine_health_timeout`, `engine_exited`, `engine_not_configured`,
+  `engine_models_dir`). Background jobs and builds never touch it, so they keep starting. Every other
+  code holds every lane: anything that may leave a server running and holding memory (an engine or
+  model server that did not stop, `engine_not_stopped`, `server_not_stopped`; a unit someone else
+  installed, `foreign_unit`), a container that cannot be removed (`engine_stop_failed`), the GPU
+  clocks (`gpu_clocks_*`), the disk, and any code not listed here. When the engine does not stop after
+  another fatal error, the halt takes the engine's code. Background jobs that run carry on to their
+  end either way. The queue state's `held_lanes` (the page's halt card, `queue_status`) names the
+  lanes held, e.g. `["main"]` or `["main","background","build"]`. `unhalt` lets every lane go on.
 - **Restart.** The lane is stored with each job. A background step still running when the daemon
   restarts is taken over, as a main step is; a step that ended meanwhile is read; a step that is gone
   is run again, and a resume is counted, when its tool is resumable. A paused background job stays
@@ -1626,6 +1640,52 @@ step's unit ends, when the step is stopped (cancel, time limit, pause), and by t
 when a restart left a step without a result. With `runner.step_launch: container` (containerd) the
 same keys give the container the devices, the claim as its limit and, for `network: none`, a
 network namespace of its own with only loopback up.
+
+### Cloud profiles and `retries`
+
+A profile with `runtime: cloud:<pool>` runs its steps as one task in the pool's provider
+(`docs/byoc-cloud-runtime-design.md`). Its `retries` say how many more attempts a build gets
+when an attempt ends with a cloud code that a fresh attempt can fix:
+
+- `cloud_interrupted`: the provider reclaimed the task (a Spot reclaim, say);
+- `cloud_capacity`: the task was queued past the pool's `max_queue_minutes`, or started after its
+  start deadline;
+- `cloud_staging`: an upload or download of the staged source or outputs failed;
+- `cloud_lost`: the task vanished at the provider, or was not found after a restart.
+
+```yaml
+builds:
+  profiles:
+    cloud-hello:
+      runtime: cloud:burst
+      image: "<registry>/<namespace>/toolchain@sha256:<digest>"
+      repos: {hello: "https://git.example.org/team/hello.git"}
+      refs: ['^main$']
+      steps:
+        - {name: hello, argv: [sh, -c, "echo hello > {artifacts}/hello.txt"]}
+      artifacts: ["hello.txt"]
+      memory_gib: 2
+      timeout_min: 10
+      retries: 2        # up to 3 attempts in all
+```
+
+On a node without a cluster head, the attempt's task is terminated and its staged objects are
+deleted; after a 30 s backoff the steps after the fetch run
+again as a new task named `<first task>-a<n>`, so under a new staging prefix, and the old task can
+never be adopted. A `cloud_staging` failure while the outputs were downloaded does not rerun the
+task: the outputs stay staged and only the download is tried again. The job keeps the attempts it
+retried (`run.build.cloud_attempts`, each with its task and code), and `nexus status` shows them
+(`Cloud attempts: 3 (earlier: 1 cloud_interrupted, 2 cloud_capacity), task ...`). When no
+retries are left, the job fails with the last attempt's code.
+
+A job a cluster head placed is never retried by its member: the member reports the code, and the
+head places the build again as a new member job (with a new task name), counted against the same
+`retries`. So a build is retried in one place only.
+
+Never retried: a cancelled job (a cancel during the backoff ends it cancelled, with no new task),
+a step that exits non-zero, `claim_exceeded`, a timeout, `cloud_image_pull`, `cloud_secret`,
+`cloud_limits`, `cloud_credentials` and `cloud_credentials_ttl`: those would fail the same way
+again.
 
 ### Artifacts
 
@@ -1855,7 +1915,8 @@ members: list it in its own `peers.list` and `cluster.members`, and its own addr
   it with `member_lost`. A build that ended for its machine's sake is placed again, on another
   member when one can take it, up to its profile's `retries` (default 1). Those codes are
   `crash_not_resumable`, `too_many_resumes`, `lease_expired`, `workspace_not_ram`,
-  `workspace_no_room`, `disk_low`, `disk_unavailable`, `build_profile_gone` and `member_lost`. A
+  `workspace_no_room`, `disk_low`, `disk_unavailable`, `build_profile_gone` and `member_lost`, and
+  for a cloud build `cloud_interrupted`, `cloud_capacity`, `cloud_staging` and `cloud_lost`. A
   build that failed for its own sake, such as a failed step or fetch, is not placed again, and
   neither is a model job.
 - **Client.** In `machines.yaml`, `head: true` on one machine sends `nexus add` and

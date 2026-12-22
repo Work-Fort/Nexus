@@ -127,9 +127,14 @@ func (c *Config) cloudFileMountable(file string) error {
 	return nil
 }
 
+// CloudBrokerFunc reports whether a pool gets a remote runner on this node and, when
+// not, why (the daemon's cloud backend factory).
+type CloudBrokerFunc func(name string, p *domain.CloudPool) (bool, string)
+
 // CloudCheckLines describes the cloud bootstrap and pools for config check output. It holds
-// no credential material.
-func (c *Config) CloudCheckLines() []string {
+// no credential material. brokered decides each pool's state; nil only checks that the
+// pool's account is configured here.
+func (c *Config) CloudCheckLines(brokered CloudBrokerFunc) []string {
 	var out []string
 	accounts := c.CloudAccountSet()
 	for _, n := range c.CloudAccountNames() {
@@ -139,8 +144,13 @@ func (c *Config) CloudCheckLines() []string {
 	for _, n := range c.CloudPools.Names() {
 		p := c.CloudPools[n]
 		state := "brokered here"
-		if !accounts[p.Account] {
+		switch {
+		case !accounts[p.Account]:
 			state = "not brokered on this node"
+		case brokered != nil:
+			if ok, why := brokered(n, p); !ok {
+				state = "not brokered on this node (" + why + ")"
+			}
 		}
 		out = append(out, fmt.Sprintf("cloud pool %s: account %s, %s, max_concurrent %d", n, p.Account, state, p.MaxConcurrent))
 	}

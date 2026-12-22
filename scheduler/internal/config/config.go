@@ -639,7 +639,7 @@ type Config struct {
 	// Cluster: this machine as a cluster head or member (README, "Cluster: a head and
 	// members"). Absent: neither, as before.
 	Cluster *ClusterConfig `koanf:"cluster"`
-	// Interactive configures workstation reserve caps and away-mode memory reclamation.
+	// Interactive configures workstation reserve caps and memory lending to preemptible jobs.
 	Interactive *InteractiveConfig `koanf:"interactive"`
 	// Caches configures shared Go build cache, shared git checkouts, and OCI registry artifacts.
 	Caches *CachesConfig `koanf:"caches"`
@@ -743,17 +743,17 @@ type TaintConfig struct {
 	Effect string `koanf:"effect" json:"effect"` // NoSchedule, PreferNoSchedule, NoExecute
 }
 
-// InteractiveConfig configures workstation resource reservations and away-mode reclamation.
+// InteractiveConfig configures workstation resource reservations and memory lending to preemptible jobs.
 type InteractiveConfig struct {
-	Enabled             bool   `koanf:"enabled"`
-	TotalMemoryGiB      int    `koanf:"total_memory_gib"`
-	TotalCores          int    `koanf:"total_cores"`
-	DesktopMemoryGiB    int    `koanf:"desktop_memory_gib"`
-	DesktopCores        int    `koanf:"desktop_cores"`
-	AwayBorrowMemoryGiB int    `koanf:"away_borrow_memory_gib"`
-	CgroupRoot          string `koanf:"cgroup_root"`
-	DesktopCgroup       string `koanf:"desktop_cgroup"`
-	SlicePath           string `koanf:"slice_path"`
+	Enabled          bool   `koanf:"enabled"`
+	TotalMemoryGiB   int    `koanf:"total_memory_gib"`
+	TotalCores       int    `koanf:"total_cores"`
+	DesktopMemoryGiB int    `koanf:"desktop_memory_gib"`
+	DesktopCores     int    `koanf:"desktop_cores"`
+	LendMemoryGiB    int    `koanf:"lend_memory_gib"`
+	CgroupRoot       string `koanf:"cgroup_root"`
+	DesktopCgroup    string `koanf:"desktop_cgroup"`
+	SlicePath        string `koanf:"slice_path"`
 }
 
 // CachesConfig configures shared build/source caches and OCI artifact storage.
@@ -1585,6 +1585,9 @@ func Load(path string) (*Config, error) {
 		return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, EnvPrefix)), "__", ".")
 	}), nil); err != nil {
 		return nil, fmt.Errorf("load env config: %w", err)
+	}
+	if err := renamedKeys(k); err != nil {
+		return nil, err
 	}
 	var c Config
 	if err := k.Unmarshal("", &c); err != nil {
@@ -2772,4 +2775,26 @@ func validPublicURL(s string) bool {
 	}
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.RawQuery == "" && u.Fragment == "" && u.User == nil
+}
+
+// renamed maps configuration keys that were renamed to their new names. Load refuses an old
+// key rather than ignoring it, so a host upgraded without moving the setting fails loudly.
+var renamed = map[string]string{
+	"interactive.away_borrow_memory_gib": "interactive.lend_memory_gib",
+}
+
+// renamedKeys returns an error naming every renamed key set in k (file or environment) and
+// the key that replaces it.
+func renamedKeys(k *koanf.Koanf) error {
+	var bad []string
+	for old, repl := range renamed {
+		if k.Exists(old) {
+			bad = append(bad, fmt.Sprintf("%s.%s was renamed to %s.%s", Section, old, Section, repl))
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("config: %s: move the value to the new key", strings.Join(bad, "; "))
 }

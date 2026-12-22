@@ -95,6 +95,15 @@ func (r *Runner) gpuVerifyWait() time.Duration {
 	return defaultGPUVerify
 }
 
+// gpuClock is the clock of the status reading's cache (gpuRefresh): the system's, unless a
+// test set another (gpuNow) to step past gpuIdleCache without waiting for it.
+func (r *Runner) gpuClock() time.Time {
+	if r.gpuNow != nil {
+		return r.gpuNow()
+	}
+	return time.Now()
+}
+
 func (r *Runner) gpuPollEvery() time.Duration {
 	if r.cfg.GPUPoll > 0 {
 		return r.cfg.GPUPoll
@@ -731,7 +740,7 @@ func (r *Runner) gpuRefresh(ctx context.Context) {
 	r.gpu.mu.Lock()
 	sampling, at := r.gpu.sampling, r.gpu.latestAt
 	r.gpu.mu.Unlock()
-	if sampling || time.Since(at) <= gpuIdleCache {
+	if sampling || r.gpuClock().Sub(at) <= gpuIdleCache {
 		return
 	}
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -746,7 +755,7 @@ func (r *Runner) gpuRefresh(ctx context.Context) {
 		changed = !r.gpu.readErr
 		r.gpu.latest, r.gpu.readErr = nil, true
 	}
-	r.gpu.latestAt = time.Now()
+	r.gpu.latestAt = r.gpuClock()
 	r.gpu.mu.Unlock()
 	if changed {
 		r.changes.bump()

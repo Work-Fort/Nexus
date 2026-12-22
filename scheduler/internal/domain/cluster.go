@@ -200,8 +200,13 @@ func MemberJobID(headJob string, n int) string { return fmt.Sprintf("%s.p%d", he
 // RetryableOnMember reports whether a build that ended failed with code failed for its
 // machine's sake (a crash, a lost lease, a workspace or disk the machine did not have), so a
 // head places it again; a build that failed for its own code (a failed command, the fetch,
-// its artifacts, its claim) is not placed again.
+// its artifacts, its claim) is not placed again. A cloud build's retryable codes
+// (RetryableCloud) are placed again too, as a new member job with a new task: a member
+// does not retry a placed job itself, so the head's retries are the only ones.
 func RetryableOnMember(code string) bool {
+	if RetryableCloud(code) {
+		return true
+	}
 	switch code {
 	case CodeNotResumable, CodeTooManyResumes, CodeLeaseExpired, CodeWorkspaceNotRAM, CodeWorkspaceNoMemory,
 		CodeDiskLow, CodeDiskUnavailable, CodeBuildProfileGone, CodeMemberLost:

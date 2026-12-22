@@ -7,7 +7,7 @@ const shotsDir = process.env.NEXUS_SHOTS ?? resolve(process.cwd(), "e2e/screensh
 
 test("unified queue and cluster/vms screenshots and controls", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
-  const state: MockState = { away: false, cordoned: false };
+  const state: MockState = { lending: false, cordoned: false };
   const srv = await startMockServer(state);
   const viewports = [
     { name: "1440", width: 1440, height: 900 },
@@ -69,14 +69,14 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
       }
     }
 
-    // Verify interactive Away toggle works against unified endpoint.
+    // Verify the memory lending toggle works against the unified endpoint.
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const page = await ctx.newPage();
     await page.goto(`${srv.url}/ui/#/cluster`);
-    await expect(page.locator('[data-action="toggle-away"]')).toContainText("Go away");
-    await page.locator('[data-action="toggle-away"]').click();
-    await expect(page.locator('[data-field="badge-away"]')).toContainText("away");
-    await expect(page.locator('[data-action="toggle-away"]')).toContainText("Come back");
+    await expect(page.locator('[data-action="toggle-lend"]')).toContainText("Lend memory");
+    await page.locator('[data-action="toggle-lend"]').click();
+    await expect(page.locator('[data-field="badge-lending"]')).toContainText("lending memory");
+    await expect(page.locator('[data-action="toggle-lend"]')).toContainText("Reclaim memory");
     await ctx.close();
   } finally {
     await srv.close();
@@ -84,7 +84,7 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
 });
 
 test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and scroll contract", async ({ browser }) => {
-  const state: MockState = { away: false, cordoned: false, unauthorized: true };
+  const state: MockState = { lending: false, cordoned: false, unauthorized: true };
   const srv = await startMockServer(state);
   try {
     const ctx = await browser.newContext({ viewport: { width: 393, height: 851 }, colorScheme: "dark" });
@@ -197,7 +197,7 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
 
 test("drives shared by several VMs: screenshots and controls", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
-  const srv = await startMockServer({ away: false, cordoned: false });
+  const srv = await startMockServer({ lending: false, cordoned: false });
   try {
     for (const theme of ["light", "dark"] as const) {
       for (const vp of [
@@ -251,7 +251,7 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
 
 test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and focus a row", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
-  const srv = await startMockServer({ away: false, cordoned: false });
+  const srv = await startMockServer({ lending: false, cordoned: false });
   const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
   const clusterLink = 'a[data-action="cluster"]';
   try {
@@ -363,7 +363,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
 });
 
 test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<fort>/nexus paths", async ({ browser }) => {
-  const srv = await startMockServer({ away: false, cordoned: false });
+  const srv = await startMockServer({ lending: false, cordoned: false });
   const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
   const where = (page: import("@playwright/test").Page) => page.evaluate(() => ({ path: location.pathname + location.search, hash: location.hash }));
   const h1 = (page: import("@playwright/test").Page) => page.locator(".ls-pagehead h1");
@@ -499,7 +499,7 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
   ];
   for (const theme of ["light", "dark"] as const) {
     for (const vp of sizes) {
-      const srv = await startMockServer({ away: false, cordoned: false });
+      const srv = await startMockServer({ lending: false, cordoned: false });
       try {
         const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const page = await ctx.newPage();
@@ -560,6 +560,46 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
       } finally {
         await srv.close();
       }
+    }
+  }
+});
+
+test("memory lending: Cluster & VMs in both states (reserved and lending) at 1440 and 390, light and dark", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  for (const lending of [false, true]) {
+    const srv = await startMockServer({ lending, cordoned: false });
+    const stateName = lending ? "lending" : "reserved";
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        for (const vp of [
+          { name: "1440", width: 1440, height: 900 },
+          { name: "390", width: 390, height: 844 },
+        ]) {
+          const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+          const page = await ctx.newPage();
+          await page.addInitScript((chosenTheme) => {
+            try {
+              localStorage.setItem("nexus-theme", chosenTheme);
+            } catch {
+              /* ignore */
+            }
+            document.documentElement?.setAttribute("data-theme", chosenTheme);
+          }, theme);
+          await page.goto(`${srv.url}/ui/#/cluster`);
+          const toggle = page.locator('[data-action="toggle-lend"]');
+          await expect(toggle).toContainText(lending ? "Reclaim memory" : "Lend memory");
+          await expect(page.locator('[data-field="badge-lending"]')).toHaveCount(lending ? 1 : 0);
+          // the toggle's label stays on one line
+          const box = await toggle.boundingBox();
+          expect(box?.height ?? 999).toBeLessThanOrEqual(48);
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shotsDir, `lend-${stateName}-${vp.name}-${theme}.png`), fullPage: true });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+          await ctx.close();
+        }
+      }
+    } finally {
+      await srv.close();
     }
   }
 });

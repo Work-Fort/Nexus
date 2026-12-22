@@ -33,7 +33,7 @@ type VMStore interface {
 	// empty templateID means none.
 	UpdateImage(ctx context.Context, id, image, templateID string) error
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
-	UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error
+	UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
 	UpdateRunsAs(ctx context.Context, id, runsAs string) error
 	// SetDrain stores the drain deadline (nil = not draining) and the stop
@@ -52,6 +52,9 @@ type VMStore interface {
 	// ClearExit forgets the last exit code, reason and detail.
 	ClearExit(ctx context.Context, id string) error
 	SetTags(ctx context.Context, vmID string, tags []string) error
+	// SetSecretsExpected records whether the VM was last given secret files.
+	// Only this flag is stored, never the files.
+	SetSecretsExpected(ctx context.Context, id string, expected bool) error
 	Delete(ctx context.Context, id string) error
 }
 
@@ -180,6 +183,9 @@ type CreateConfig struct {
 	// the loopback interface (brought up by the OCI runtime): no CNI, no host network.
 	IsolatedNetwork bool
 	LogPath         string
+	// RemoveMounts are container paths whose mounts Start drops from a reused
+	// spec, such as SecretsMountPath when a run has no secret files.
+	RemoveMounts []string
 	// OnLogCapture is called once a task with a LogPath has started, with why
 	// its output is not being captured, or "" if it is.
 	OnLogCapture func(notCaptured string)
@@ -367,6 +373,7 @@ type Mount struct {
 	ReadOnly      bool
 	NoSuid        bool
 	NoDev         bool
+	NoExec        bool
 }
 
 // TmpfsMount describes an in-memory tmpfs mount inside the container.

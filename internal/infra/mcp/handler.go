@@ -56,6 +56,41 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(b)), nil
 }
 
+// mcpVM is a VM as the MCP tools return it: domain.VM's fields plus MemoryGiB,
+// memory rounded up to GiB for readers from before memory was kept in MiB.
+type mcpVM struct {
+	*domain.VM
+	MemoryGiB int
+}
+
+func toMCPVM(vm *domain.VM) mcpVM {
+	return mcpVM{VM: vm, MemoryGiB: domain.MiBToGiBCeil(vm.MemoryMiB)}
+}
+
+// vmResult returns vm as a JSON tool result.
+func vmResult(vm *domain.VM) (*mcp.CallToolResult, error) {
+	if vm == nil {
+		return vmResult(vm)
+	}
+	return jsonResult(toMCPVM(vm))
+}
+
+// optionalInt reads an optional integer argument: nil when absent or null.
+// A value that isn't a number reads as -1, which validation rejects.
+func optionalInt(req mcp.CallToolRequest, key string) *int {
+	if raw, ok := req.GetArguments()[key]; !ok || raw == nil {
+		return nil
+	}
+	n := mcp.ParseInt(req, key, -1)
+	return &n
+}
+
+// memoryArg reads memory_mib and memory_gib into one limit in MiB (nil when
+// neither is given).
+func memoryArg(req mcp.CallToolRequest) (*int, error) {
+	return domain.ResolveMemoryMiB(optionalInt(req, "memory_mib"), optionalInt(req, "memory_gib"))
+}
+
 // errResult returns a tool-level error result.
 func errResult(err error) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultError(err.Error()), nil
@@ -97,6 +132,9 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("runtime", mcp.Description("Container runtime handler")),
 		mcp.WithString("network_id", mcp.Description("Virtual network ID or name (optional)")),
 		mcp.WithString("root_size", mcp.Description("Root filesystem size limit (e.g. 1G, 500M)")),
+		mcp.WithNumber("cores", mcp.Description("CPU core limit (0 = no limit)")),
+		mcp.WithNumber("memory_mib", mcp.Description("Memory limit in MiB, e.g. 768 (0 = no limit)")),
+		mcp.WithNumber("memory_gib", mcp.Description("Memory limit in whole GiB (stored as x 1024 MiB); with memory_mib both must agree")),
 		mcp.WithString("restart_policy", mcp.Description("Restart policy (none, on-boot, always)")),
 		mcp.WithString("restart_strategy", mcp.Description("Restart strategy (immediate, backoff, fixed)")),
 		mcp.WithNumber("restart_max_tries", mcp.Description("Under restart policy always, give up after this many tries in a row (default 0 = never)")),
@@ -108,6 +146,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
 		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
+		mcp.WithString("labels", mcp.Description("Free key=value labels as JSON object (e.g. {\"team\": \"build\"}); carried on the VM's events")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
 		if errRes != nil {
@@ -135,6 +174,16 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			return errResult(err)
 		}
 		params.HealthCheck = check
+		if cores := optionalInt(req, "cores"); cores != nil {
+			params.Cores = *cores
+		}
+		memoryMiB, err := memoryArg(req)
+		if err != nil {
+			return errResult(err)
+		}
+		if memoryMiB != nil {
+			params.MemoryMiB = *memoryMiB
+		}
 
 		rootSizeStr := mcp.ParseString(req, "root_size", "")
 		if rootSizeStr != "" {
@@ -152,12 +201,19 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			}
 			params.Env = envMap
 		}
+		if labelsStr := mcp.ParseString(req, "labels", ""); labelsStr != "" {
+			var labels map[string]string
+			if err := json.Unmarshal([]byte(labelsStr), &labels); err != nil {
+				return errResult(fmt.Errorf("labels must be a JSON object of strings: %w", err))
+			}
+			params.Labels = labels
+		}
 
 		vm, err := svc.CreateVM(ctx, params)
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_list
@@ -173,7 +229,11 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vms)
+		out := make([]mcpVM, 0, len(vms))
+		for _, vm := range vms {
+			out = append(out, toMCPVM(vm))
+		}
+		return jsonResult(out)
 	})
 
 	// vm_get
@@ -189,7 +249,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_delete
@@ -366,7 +426,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			if err != nil {
 				return errResult(err)
 			}
-			return jsonResult(vm)
+			return vmResult(vm)
 		}
 
 		if raw, ok := req.GetArguments()["stop_grace_sec"]; ok && raw != nil {
@@ -374,7 +434,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			if err != nil {
 				return errResult(err)
 			}
-			return jsonResult(vm)
+			return vmResult(vm)
 		}
 
 		if raw, ok := req.GetArguments()["runs_as"]; ok && raw != nil {
@@ -386,7 +446,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			if err != nil {
 				return errResult(err)
 			}
-			return jsonResult(vm)
+			return vmResult(vm)
 		}
 
 		sizeStr := mcp.ParseString(req, "root_size", "")
@@ -407,32 +467,30 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_update_resources
 	s.AddTool(mcp.NewTool("vm_update_resources",
-		mcp.WithDescription("Change the CPU cores and memory of a stopped VM; the next start applies them. Give one or both. Usage: vm_update_resources(id: \"myvm\", cores: 4, memory_gib: 8)"),
+		mcp.WithDescription("Change the CPU cores and memory of a stopped VM; the next start applies them. Give one or both; memory as memory_mib or memory_gib. Usage: vm_update_resources(id: \"myvm\", cores: 4, memory_mib: 768)"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithNumber("cores", mcp.Description("CPU core limit (0 = no limit; omitted = unchanged)")),
-		mcp.WithNumber("memory_gib", mcp.Description("Memory limit in GiB (0 = no limit; omitted = unchanged)")),
+		mcp.WithNumber("memory_mib", mcp.Description("Memory limit in MiB, e.g. 768 (0 = no limit; omitted = unchanged)")),
+		mcp.WithNumber("memory_gib", mcp.Description("Memory limit in whole GiB (0 = no limit; omitted = unchanged); with memory_mib both must agree")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
 			return errRes, nil
 		}
-		optional := func(key string) *int {
-			if raw, ok := req.GetArguments()[key]; !ok || raw == nil {
-				return nil
-			}
-			n := mcp.ParseInt(req, key, -1) // -1 is rejected as invalid
-			return &n
-		}
-		vm, err := svc.UpdateResources(ctx, id, optional("cores"), optional("memory_gib"))
+		memoryMiB, err := memoryArg(req)
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		vm, err := svc.UpdateResources(ctx, id, optionalInt(req, "cores"), memoryMiB)
+		if err != nil {
+			return errResult(err)
+		}
+		return vmResult(vm)
 	})
 
 	// vm_restart_policy
@@ -467,7 +525,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_health_check
@@ -488,7 +546,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_sync_shell
@@ -504,7 +562,7 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 
 	// vm_env
@@ -552,13 +610,13 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 			if err != nil {
 				return errResult(err)
 			}
-			return jsonResult(vm)
+			return vmResult(vm)
 		}
 		vm, err := svc.PatchEnv(ctx, id, envMap, unset)
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 }
 
@@ -1109,7 +1167,7 @@ func registerSnapshotTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return jsonResult(vm)
+		return vmResult(vm)
 	})
 }
 

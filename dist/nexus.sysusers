@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Group allowed to run the Nexus privileged helpers (nexus-netns,
-# nexus-cni-exec, nexus-quota, nexus-btrfs, nexus-dns, nexus-nft). The helpers
-# carry file capabilities and are installed root:nexus mode 0750, so only root
-# and members of this group can execute them. Add the user that runs the
+# nexus-cni-exec, nexus-quota, nexus-secrets, nexus-btrfs, nexus-dns,
+# nexus-nft). The helpers carry file capabilities and are installed root:nexus
+# mode 0750, so only root and members of this group can execute them. Add the user that runs the
 # nexus daemon (systemctl --user) to this group.
 g nexus - -

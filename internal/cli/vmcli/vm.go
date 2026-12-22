@@ -4,6 +4,7 @@ package vmcli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -100,13 +101,26 @@ func newVMGetCmd(rt *Runtime) *cobra.Command {
 func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
 	var health healthFlags
-	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr string
+	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr, memoryStr string
+	var labelArgs []string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params.Name = args[0]
+			labels, err := parseLabelFlags(labelArgs)
+			if err != nil {
+				return err
+			}
+			params.Labels = labels
+			if cmd.Flags().Changed("memory") {
+				mib, err := parseMemoryMiB(memoryStr)
+				if err != nil {
+					return err
+				}
+				setCreateMemory(&params, mib)
+			}
 			if strings.TrimSpace(idleTimeoutStr) != "" {
 				d, err := time.ParseDuration(strings.TrimSpace(idleTimeoutStr))
 				if err != nil {
@@ -152,12 +166,13 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&params.Tags, "tag", nil, "VM tag (can be repeated)")
+	cmd.Flags().StringArrayVar(&labelArgs, "label", nil, "VM label as key=value (can be repeated)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "OCI image")
 	cmd.Flags().StringVar(&params.Runtime, "runtime", "", "Container runtime handler, e.g. io.containerd.kata.v2 (default: the daemon's)")
 	cmd.Flags().StringVar(&params.NetworkID, "network", "", "Virtual network ID or name")
 	cmd.Flags().StringVar(&params.RootSize, "root-size", "", "Root filesystem size limit")
 	cmd.Flags().IntVar(&params.Cores, "cores", 0, "CPU core limit (cgroup quota)")
-	cmd.Flags().IntVar(&params.MemoryGiB, "memory", 0, "Memory limit in GiB")
+	cmd.Flags().StringVar(&memoryStr, "memory", "", "Memory limit, e.g. 768M, 1.5G or 2G (a bare number is GiB)")
 	cmd.Flags().StringVar(&idleTimeoutStr, "idle-timeout", "", "Idle timeout before automatic reaping (e.g. 15m, 1h)")
 	cmd.Flags().StringVar(&maxDurationStr, "max-duration", "", "Max runtime duration before automatic reaping (e.g. 2h)")
 	cmd.Flags().StringVar(&stoppedTTLStr, "stopped-ttl", "", "Delete the VM this long after it stops (e.g. 10m)")
@@ -430,8 +445,21 @@ environment and root filesystem.`,
 	return cmd
 }
 
+// setCreateMemory puts a memory limit in MiB into params: whole GiB as
+// memory_gib, which daemons from before MiB limits also accept, the rest as
+// memory_mib.
+func setCreateMemory(params *client.CreateVMParams, mib int) {
+	params.MemoryMiB, params.MemoryGiB = 0, 0
+	if mib%mibPerGiB == 0 {
+		params.MemoryGiB = mib / mibPerGiB
+	} else {
+		params.MemoryMiB = mib
+	}
+}
+
 func newUpdateResourcesCmd(rt *Runtime) *cobra.Command {
-	var cores, memoryGiB int
+	var cores int
+	var memoryStr string
 	cmd := &cobra.Command{
 		Use:   "update-resources <vm>",
 		Short: "Change a VM's CPU cores and memory (requires stopped VM)",
@@ -440,17 +468,21 @@ the limit. The next start applies the new values. The VM keeps its ID, network
 address, drives, devices, environment and root filesystem.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			var newCores, newMemoryGiB *int
+			var newCores, newMemoryMiB *int
 			if cmd.Flags().Changed("cores") {
 				newCores = &cores
 			}
 			if cmd.Flags().Changed("memory") {
-				newMemoryGiB = &memoryGiB
+				mib, err := parseMemoryMiB(memoryStr)
+				if err != nil {
+					return err
+				}
+				newMemoryMiB = &mib
 			}
-			if newCores == nil && newMemoryGiB == nil {
+			if newCores == nil && newMemoryMiB == nil {
 				return fmt.Errorf("give --cores, --memory or both")
 			}
-			vm, err := rt.client().UpdateResources(cmd.Context(), args[0], newCores, newMemoryGiB)
+			vm, err := rt.client().UpdateResourcesMiB(cmd.Context(), args[0], newCores, newMemoryMiB)
 			if err != nil {
 				return err
 			}
@@ -463,13 +495,13 @@ address, drives, devices, environment and root filesystem.`,
 				}
 				return strconv.Itoa(n) + unit
 			}
-			fmt.Printf("Resources updated: cores %s, memory %s\n", limit(vm.Cores, ""), limit(vm.MemoryGiB, " GiB"))
+			fmt.Printf("Resources updated: cores %s, memory %s\n", limit(vm.Cores, ""), formatMemoryMiB(vm.MemoryLimitMiB()))
 			return nil
 		},
 	}
 	cmd.Flags().IntVar(&cores, "cores", 0, "CPU core limit (0 = no limit)")
-	cmd.Flags().IntVar(&memoryGiB, "memory", 0, "Memory limit in GiB (0 = no limit); also --memory-gib")
-	// "vm create" calls it --memory, the API memory_gib.
+	cmd.Flags().StringVar(&memoryStr, "memory", "", "Memory limit, e.g. 768M, 1.5G or 2G; a bare number is GiB (0 = no limit); also --memory-gib")
+	// "vm create" calls it --memory, the API memory_mib or memory_gib.
 	cmd.Flags().SetNormalizeFunc(func(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 		if name == "memory-gib" {
 			name = "memory"
@@ -514,6 +546,18 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	fmt.Fprintf(w, "ID:\t%s\n", vm.ID)
 	fmt.Fprintf(w, "Name:\t%s\n", vm.Name)
 	fmt.Fprintf(w, "Tags:\t%s\n", strings.Join(vm.Tags, ", "))
+	if len(vm.Labels) > 0 {
+		keys := make([]string, 0, len(vm.Labels))
+		for k := range vm.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			pairs = append(pairs, k+"="+vm.Labels[k])
+		}
+		fmt.Fprintf(w, "Labels:\t%s\n", strings.Join(pairs, ", "))
+	}
 	fmt.Fprintf(w, "State:\t%s\n", displayState(vm))
 	if vm.DrainDeadline != nil {
 		fmt.Fprintf(w, "Drain Deadline:\t%s\n", *vm.DrainDeadline)
@@ -689,4 +733,21 @@ func newVMActionCmd(rt *Runtime, use, short, done string, fn func(context.Contex
 			return nil
 		},
 	}
+}
+
+// parseLabelFlags reads repeated --label key=value flags; the daemon checks
+// the keys and values.
+func parseLabelFlags(args []string) (map[string]string, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	labels := make(map[string]string, len(args))
+	for _, a := range args {
+		k, v, ok := strings.Cut(a, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("invalid --label %q: want key=value", a)
+		}
+		labels[k] = v
+	}
+	return labels, nil
 }

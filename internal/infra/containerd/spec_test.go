@@ -342,3 +342,26 @@ func TestNetworkNoneIsAPrivateLoopbackNamespace(t *testing.T) {
 		t.Errorf("refreshed network namespace path = %q, want a new namespace", p)
 	}
 }
+
+func TestRefreshSpecOnStart_SecretsMount(t *testing.T) {
+	t.Parallel()
+
+	spec := &specs.Spec{Mounts: []specs.Mount{
+		{Destination: "/mnt/data", Type: "bind", Source: "/srv/drives/data", Options: []string{"rbind", "rw"}},
+		{Destination: domain.SecretsMountPath, Type: "bind", Source: "/run/user/1000/nexus/secrets/old", Options: []string{"rbind", "ro"}},
+	}}
+	// A start with secret files replaces the mount.
+	refreshSpecOnStart(spec, domain.CreateConfig{Mounts: []domain.Mount{{
+		HostPath: "/run/user/1000/nexus/secrets/vm", ContainerPath: domain.SecretsMountPath,
+		ReadOnly: true, NoSuid: true, NoDev: true, NoExec: true,
+	}}})
+	if len(spec.Mounts) != 2 || spec.Mounts[1].Source != "/run/user/1000/nexus/secrets/vm" ||
+		!slices.Equal(spec.Mounts[1].Options, []string{"rbind", "ro", "nosuid", "nodev", "noexec"}) {
+		t.Fatalf("mounts = %+v", spec.Mounts)
+	}
+	// A start without drops it, and keeps the rest.
+	refreshSpecOnStart(spec, domain.CreateConfig{RemoveMounts: []string{domain.SecretsMountPath}})
+	if len(spec.Mounts) != 1 || spec.Mounts[0].Destination != "/mnt/data" {
+		t.Fatalf("mounts = %+v", spec.Mounts)
+	}
+}

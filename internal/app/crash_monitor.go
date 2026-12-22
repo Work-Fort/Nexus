@@ -155,6 +155,7 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	if err := s.runtime.Stop(ctx, id); err != nil {
 		log.Debug("crash monitor: cleanup exited task", "id", id, "err", err)
 	}
+	s.secretsAfterExit(ctx, vm, false)
 	s.syncVM(ctx, vm)
 	log.Info("vm exited", "id", id, "name", vm.Name, "exit_code", code, "reason", reason, "detail", detail)
 
@@ -423,6 +424,7 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	}
 	s.noteStarted(id)
 	vm.State = domain.VMStateRunning
+	s.noteAutoStartSecrets(vm)
 	if p.health {
 		if err := s.store.ClearExit(ctx, id); err != nil {
 			log.Warn("health restart: clear exit metadata", "id", id, "err", err)
@@ -466,6 +468,7 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 		return err
 	}
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
+		s.releaseSecretMount(ctx, vm.ID)
 		return fmt.Errorf("runtime start: %w", err)
 	}
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {

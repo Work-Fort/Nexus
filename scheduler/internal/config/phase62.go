@@ -40,8 +40,8 @@ func (c *Config) validatePhase62() error {
 		if ic.TotalCores <= 0 || ic.DesktopCores < 0 || ic.DesktopCores >= ic.TotalCores {
 			return fmt.Errorf("config: interactive: invalid desktop_cores (%d of %d)", ic.DesktopCores, ic.TotalCores)
 		}
-		if ic.AwayBorrowMemoryGiB < 0 || ic.AwayBorrowMemoryGiB > ic.DesktopMemoryGiB {
-			return fmt.Errorf("config: interactive.away_borrow_memory_gib (%d) must be in [0, %d]", ic.AwayBorrowMemoryGiB, ic.DesktopMemoryGiB)
+		if ic.LendMemoryGiB < 0 || ic.LendMemoryGiB > ic.DesktopMemoryGiB {
+			return fmt.Errorf("config: interactive.lend_memory_gib (%d) must be in [0, %d]", ic.LendMemoryGiB, ic.DesktopMemoryGiB)
 		}
 	}
 	if c.RDMA != nil && c.RDMA.Enabled && c.RDMA.BWDurationS < 0 {

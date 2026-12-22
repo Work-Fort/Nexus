@@ -80,8 +80,8 @@ func TestCloudNoAccountsNoPoolsValid(t *testing.T) {
 	if err := c.Validate("config.yaml"); err != nil {
 		t.Fatalf("no cloud config: %v", err)
 	}
-	if len(c.CloudAccountNames()) != 0 || len(c.CloudCheckLines()) != 0 {
-		t.Errorf("no cloud config yields names %v lines %v", c.CloudAccountNames(), c.CloudCheckLines())
+	if len(c.CloudAccountNames()) != 0 || len(c.CloudCheckLines(nil)) != 0 {
+		t.Errorf("no cloud config yields names %v lines %v", c.CloudAccountNames(), c.CloudCheckLines(nil))
 	}
 }
 
@@ -227,7 +227,7 @@ func TestCloudCheckLines(t *testing.T) {
 	stubCloudCredentials(t, nil)
 	c := cloudCfg(t, cloudAccountDoc)
 	c.CloudPools = cloudPools(t, 64)
-	lines := strings.Join(c.CloudCheckLines(), "\n")
+	lines := strings.Join(c.CloudCheckLines(nil), "\n")
 	for _, want := range []string{"cloud account main: provider aws, region us-east-1", "cloud pool burst: account main, brokered here", "max_concurrent 4"} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("check lines lack %q:\n%s", want, lines)
@@ -236,9 +236,18 @@ func TestCloudCheckLines(t *testing.T) {
 	if strings.Contains(lines, "/etc/nexus-cloud") {
 		t.Errorf("check lines show the credentials path:\n%s", lines)
 	}
+	refuse := func(string, *domain.CloudPool) (bool, string) { return false, "account main: credentials refused" }
+	lines = strings.Join(c.CloudCheckLines(refuse), "\n")
+	if !strings.Contains(lines, "cloud pool burst: account main, not brokered on this node (account main: credentials refused)") {
+		t.Errorf("check lines lack the broker reason:\n%s", lines)
+	}
+	accept := func(string, *domain.CloudPool) (bool, string) { return true, "" }
+	if lines = strings.Join(c.CloudCheckLines(accept), "\n"); !strings.Contains(lines, "brokered here") {
+		t.Errorf("check lines lack brokered here:\n%s", lines)
+	}
 
 	c.Cloud.Accounts = nil
-	lines = strings.Join(c.CloudCheckLines(), "\n")
+	lines = strings.Join(c.CloudCheckLines(nil), "\n")
 	if !strings.Contains(lines, "cloud pool burst: account main, not brokered on this node") || strings.Contains(lines, "cloud account") {
 		t.Errorf("pool without account:\n%s", lines)
 	}

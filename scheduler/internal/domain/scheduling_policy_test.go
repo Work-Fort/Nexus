@@ -12,14 +12,14 @@ func TestPlanScheduling_UnifiedPoolNoOrdinaryPreemptAndBackfill(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-	// Ordinary job must NOT preempt another ordinary job and cannot use BorrowedAwayGiB.
+	// Ordinary job must NOT preempt another ordinary job and cannot use LentGiB.
 	nodes := []NodeCapacity{
 		{
 			Name:              "ws-desktop",
 			CapacityGiB:       128,
 			ReservedSystemGiB: 64, // 64 GiB base usable
 			UsedOrdinaryGiB:   50,
-			BorrowedAwayGiB:   32, // only for preemptible jobs
+			LentGiB:           32, // only for preemptible jobs
 		},
 	}
 	dec := PlanScheduling(now, 10*time.Minute, nodes, ScheduleRequest{
@@ -30,14 +30,14 @@ func TestPlanScheduling_UnifiedPoolNoOrdinaryPreemptAndBackfill(t *testing.T) {
 		t.Fatalf("ordinary job using borrowed/ordinary capacity = %+v, want ActionWait", dec)
 	}
 
-	// Preemptible job CAN use BorrowedAwayGiB.
+	// Preemptible job CAN use LentGiB.
 	preDec := PlanScheduling(now, 10*time.Minute, nodes, ScheduleRequest{
-		JobID:       "preemptible-away",
+		JobID:       "preemptible-lent",
 		MemoryGiB:   30,
 		Preemptible: true,
 	})
 	if preDec.Action != ActionSchedule || !slices.Equal(preDec.Nodes, []string{"ws-desktop"}) {
-		t.Fatalf("preemptible away decision = %+v, want ActionSchedule", preDec)
+		t.Fatalf("preemptible lent decision = %+v, want ActionSchedule", preDec)
 	}
 
 	// ReclaimBorrowed evicts only preemptible borrowed jobs.
@@ -48,11 +48,11 @@ func TestPlanScheduling_UnifiedPoolNoOrdinaryPreemptAndBackfill(t *testing.T) {
 		UsedPreemptibleGiB: 30,
 		RunningJobs: []RunningAssignment{
 			{JobID: "ordinary-1", MemoryGiB: 50, Preemptible: false},
-			{JobID: "preemptible-away", MemoryGiB: 30, Preemptible: true, UsesBorrowed: true},
+			{JobID: "preemptible-lent", MemoryGiB: 30, Preemptible: true, UsesBorrowed: true},
 		},
 	})
-	if !slices.Equal(evict, []string{"preemptible-away"}) {
-		t.Fatalf("ReclaimBorrowed = %v, want [preemptible-away]", evict)
+	if !slices.Equal(evict, []string{"preemptible-lent"}) {
+		t.Fatalf("ReclaimBorrowed = %v, want [preemptible-lent]", evict)
 	}
 }
 

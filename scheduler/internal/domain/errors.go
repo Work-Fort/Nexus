@@ -110,3 +110,52 @@ const (
 	// and the baseline server is not started beside it).
 	CodeEngineStopFailed = "engine_stop_failed"
 )
+
+// mainLaneHalts are the halt codes that concern only the main lane: the model server's
+// baseline (its backup, restore and check), its install and companions, and engines that did
+// not come up. The jobs beside the main lane (the background and build lanes) never touch
+// these, so they keep starting while the queue is halted with one of them. Every other code
+// concerns the whole machine and holds every lane: a container that cannot be removed, the
+// GPU clocks, the disk, a code not listed here, and any halt that may leave a server running
+// whose memory no lane counts: an engine or model server that did not stop
+// (CodeEngineStop, CodeServerNotStopped) or a unit someone else installed in the server's
+// place (CodeForeignUnit). On unified memory, jobs started beside such a process could
+// overcommit the machine.
+var mainLaneHalts = map[string]bool{
+	CodeBackupMismatch:      true,
+	CodeBackupRead:          true,
+	CodeRestoreSHA:          true,
+	CodeRestoreHealth:       true,
+	CodeRestoreProps:        true,
+	CodeRemoteError:         true,
+	CodeImageMissing:        true,
+	CodeImageAbsent:         true,
+	CodeInstallSHA:          true,
+	CodeServiceFailed:       true,
+	CodeHealthTimeout:       true,
+	CodePropsMismatch:       true,
+	CodeCompanionRestore:    true,
+	CodeEngineHealthTimeout: true,
+	CodeEngineExited:        true,
+	CodeEngineNotConfigured: true,
+	CodeEngineModelsDir:     true,
+}
+
+// HaltHoldsAllLanes reports whether a halt with code holds every lane of the machine, not
+// only the main one. An empty code holds nothing.
+func HaltHoldsAllLanes(code string) bool {
+	return code != "" && !mainLaneHalts[code]
+}
+
+// HeldLanes names the lanes a halt with code holds, in order (nil when code is empty).
+// lanes are the lanes beside the main one that this machine runs.
+func HeldLanes(code string, lanes ...string) []string {
+	if code == "" {
+		return nil
+	}
+	out := []string{LaneMain}
+	if HaltHoldsAllLanes(code) {
+		out = append(out, lanes...)
+	}
+	return out
+}

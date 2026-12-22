@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,13 +33,15 @@ type CreateVMInput struct {
 		Owner            string              `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
 		Name             string              `json:"name" doc:"VM name"`
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
+		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
 		Image            string              `json:"image,omitempty" doc:"OCI image"`
 		Runtime          string              `json:"runtime,omitempty" doc:"Container runtime handler"`
 		NetworkID        string              `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
 		DNS              *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
 		RootSize         string              `json:"root_size,omitempty" doc:"Root filesystem size limit (e.g. 1G, 500M)"`
 		Cores            int                 `json:"cores,omitempty" doc:"CPU core limit (cgroup quota)"`
-		MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+		MemoryMiB        int                 `json:"memory_mib,omitempty" doc:"Memory limit in MiB (e.g. 768); give this or memory_gib"`
+		MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in whole GiB (stored as memory_gib x 1024 MiB); with memory_mib both must agree"`
 		IdleTimeoutSec   int                 `json:"idle_timeout_sec,omitempty" doc:"Auto-reap VM after this many idle seconds (0 = policy default/disabled)"`
 		MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Auto-reap VM after this many total seconds (0 = policy default/disabled)"`
 		StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Delete the VM this many seconds after it stops (0 = policy/daemon default for reaped VMs, else kept)"`
@@ -56,7 +59,65 @@ type CreateVMInput struct {
 		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares to attach: a share's name or, if the share allows it, <share>/<subpath>"`
 		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
+		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
+		SecretFilesOn    string              `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What a restart by the restart policy or health check does with the secret files: drop (default) starts the VM without them, labelled nexus.secrets=missing; keep reuses the daemon's in-memory copy while the daemon runs"`
 	}
+}
+
+// secretFileBody is a secret file of a create or start request.
+type secretFileBody struct {
+	Name       string `json:"name" pattern:"^[A-Za-z0-9._-]{1,64}$" doc:"File name under /run/nexus/secrets; not . or .."`
+	ContentB64 string `json:"content_b64" doc:"Content, base64 (standard encoding); at most 64 KiB decoded, 256 KiB for all files"`
+	Mode       uint32 `json:"mode,omitempty" maximum:"511" doc:"Permission bits as a number, e.g. 256 for 0400 (the default when omitted or 0)"`
+	UID        uint32 `json:"uid,omitempty" doc:"Owner (numeric) inside the VM; default 0"`
+	GID        uint32 `json:"gid,omitempty" doc:"Group (numeric) inside the VM; default 0"`
+}
+
+// toSecretFiles decodes the secret files of a request.
+func toSecretFiles(in []secretFileBody) ([]domain.SecretFile, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]domain.SecretFile, len(in))
+	for i, f := range in {
+		content, err := base64.StdEncoding.DecodeString(f.ContentB64)
+		if err != nil {
+			domain.WipeSecretFiles(out[:i])
+			return nil, fmt.Errorf("secret_files[%d].content_b64 is not valid base64: %w", i, domain.ErrValidation)
+		}
+		out[i] = domain.SecretFile{Name: f.Name, Content: content, Mode: f.Mode, UID: f.UID, GID: f.GID}
+	}
+	return out, nil
+}
+
+// startVMBody is the optional body of a start request. Clients send none,
+// or JSON null.
+type startVMBody struct {
+	_             struct{}         `nullable:"true"`
+	SecretFiles   []secretFileBody `json:"secret_files,omitempty" maxItems:"16" doc:"Replaces the VM's secret files for this run (an empty list: none). Omitted: the files given at create, or kept for a restart, if any; else none"`
+	SecretFilesOn string           `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What restarts by the restart policy or health check do with the secret files from now on: drop or keep"`
+}
+
+type StartVMInput struct {
+	ID string `path:"id" doc:"VM ID or name"`
+	// A pointer makes the body optional.
+	Body *startVMBody
+}
+
+// startOptions returns the options of a start request's body.
+func startOptions(body *startVMBody) (app.StartVMOptions, error) {
+	if body == nil {
+		return app.StartVMOptions{}, nil
+	}
+	files, err := toSecretFiles(body.SecretFiles)
+	if err != nil {
+		return app.StartVMOptions{}, err
+	}
+	return app.StartVMOptions{
+		ReplaceSecrets:       body.SecretFiles != nil,
+		SecretFiles:          files,
+		SecretFilesOnRestart: domain.SecretsOnRestart(body.SecretFilesOn),
+	}, nil
 }
 
 type remoteDeviceSel struct {
@@ -267,7 +328,8 @@ type UpdateResourcesInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
 		Cores     *int `json:"cores,omitempty" doc:"CPU core limit (0 = no limit; omitted = unchanged)"`
-		MemoryGiB *int `json:"memory_gib,omitempty" doc:"Memory limit in GiB (0 = no limit; omitted = unchanged)"`
+		MemoryMiB *int `json:"memory_mib,omitempty" doc:"Memory limit in MiB (0 = no limit; omitted = unchanged)"`
+		MemoryGiB *int `json:"memory_gib,omitempty" doc:"Memory limit in whole GiB (0 = no limit; omitted = unchanged); with memory_mib both must agree"`
 	}
 }
 
@@ -395,7 +457,8 @@ type vmResponse struct {
 	DNS              *dnsConfigBody      `json:"dns,omitempty" doc:"DNS configuration"`
 	RootSize         *string             `json:"root_size,omitempty" doc:"Root filesystem size limit"`
 	Cores            int                 `json:"cores,omitempty" doc:"CPU core limit"`
-	MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB"`
+	MemoryMiB        int                 `json:"memory_mib,omitempty" doc:"Memory limit in MiB"`
+	MemoryGiB        int                 `json:"memory_gib,omitempty" doc:"Memory limit in GiB, rounded up from memory_mib (for older readers)"`
 	IdleTimeoutSec   int                 `json:"idle_timeout_sec,omitempty" doc:"Idle timeout before reaping in seconds"`
 	MaxDurationSec   int                 `json:"max_duration_sec,omitempty" doc:"Maximum runtime duration before reaping in seconds"`
 	StoppedTTLSec    int                 `json:"stopped_ttl_sec,omitempty" doc:"Seconds a stopped VM is kept before it is deleted"`
@@ -423,6 +486,8 @@ type vmResponse struct {
 	Init             bool                `json:"init" doc:"Whether init injection is enabled"`
 	NestedContainers bool                `json:"nested_containers" doc:"Whether the VM may run containers of its own"`
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
+	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
+	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
 	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
 	TemplateID       string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride   string              `json:"script_override,omitempty" doc:"Per-VM script override"`
@@ -546,7 +611,8 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		Gateway:        vm.Gateway,
 		NetworkID:      vm.NetworkID,
 		Cores:          vm.Cores,
-		MemoryGiB:      vm.MemoryGiB,
+		MemoryMiB:      vm.MemoryMiB,
+		MemoryGiB:      domain.MiBToGiBCeil(vm.MemoryMiB),
 		IdleTimeoutSec: vm.IdleTimeoutSec,
 		MaxDurationSec: vm.MaxDurationSec,
 		StoppedTTLSec:  vm.StoppedTTLSec,
@@ -588,6 +654,11 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	r.Init = vm.Init
 	r.NestedContainers = vm.NestedContainers
 	r.Env = vm.Env
+	r.Secrets = vm.Secrets
+	if r.Secrets == nil {
+		r.Secrets = []domain.SecretInfo{}
+	}
+	r.Labels = vm.AllLabels()
 	r.Shares = vm.Shares
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
@@ -673,6 +744,8 @@ const (
 	// checkHoldGeneration: a release named no hold generation, or not the
 	// VM's current one.
 	checkHoldGeneration = "hold_generation"
+	// checkHeld: a start or resume was refused because the VM is held.
+	checkHeld = "held"
 )
 
 // codedError is huma's problem response with a fixed code, for errors that
@@ -715,6 +788,12 @@ func mapDomainError(err error) error {
 			Code:       checkHoldGeneration,
 			Check:      checkHoldGeneration,
 		}
+	case errors.Is(err, app.ErrHeld): // also an ErrInvalidState
+		return &codedError{
+			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
+			Code:       checkHeld,
+			Check:      checkHeld,
+		}
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
 	case errors.Is(err, domain.ErrRemoteDeviceLeased):
@@ -735,6 +814,8 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrShareSubpathNotFound): // also an ErrValidation
 		return newCodedError(http.StatusBadRequest, codeShareSubpathNotFound, err.Error())
+	case errors.Is(err, domain.ErrReservedEnvKey): // also an ErrValidation
+		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
@@ -894,18 +975,42 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			}
 			rootSize = int64(sz)
 		}
+		secretFiles, err := toSecretFiles(input.Body.SecretFiles)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+
+		// 0 means "not given" for both fields, so a create can't set
+		// memory_mib: 0 against a non-zero memory_gib.
+		var memMiBIn, memGiBIn *int
+		if input.Body.MemoryMiB != 0 {
+			memMiBIn = &input.Body.MemoryMiB
+		}
+		if input.Body.MemoryGiB != 0 {
+			memGiBIn = &input.Body.MemoryGiB
+		}
+		resolved, err := domain.ResolveMemoryMiB(memMiBIn, memGiBIn)
+		if err != nil {
+			domain.WipeSecretFiles(secretFiles)
+			return nil, huma.NewError(http.StatusBadRequest, err.Error())
+		}
+		memoryMiB := 0
+		if resolved != nil {
+			memoryMiB = *resolved
+		}
 
 		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
 			Owner:            input.Body.Owner,
 			Name:             input.Body.Name,
 			Tags:             input.Body.Tags,
+			Labels:           input.Body.Labels,
 			Image:            input.Body.Image,
 			Runtime:          input.Body.Runtime,
 			NetworkID:        input.Body.NetworkID,
 			DNSConfig:        dnsCfg,
 			RootSize:         rootSize,
 			Cores:            input.Body.Cores,
-			MemoryGiB:        input.Body.MemoryGiB,
+			MemoryMiB:        memoryMiB,
 			IdleTimeoutSec:   input.Body.IdleTimeoutSec,
 			StoppedTTLSec:    input.Body.StoppedTTLSec,
 			StopGraceSec:     input.Body.StopGraceSec,
@@ -923,6 +1028,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Shares:           input.Body.Shares,
 			Principal:        input.Body.Principal,
 			RemoteDevices:    toRemoteDeviceSelectors(input.Body.RemoteDevices),
+
+			SecretFiles:          secretFiles,
+			SecretFilesOnRestart: domain.SecretsOnRestart(input.Body.SecretFilesOn),
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -985,14 +1093,22 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "start-vm",
-		Method:        http.MethodPost,
-		Path:          "/v1/vms/{id}/start",
-		Summary:       "Start a VM",
+		OperationID: "start-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/start",
+		Summary:     "Start a VM",
+		Description: "Starts a created or stopped VM. secret_files replaces the VM's secret files for this run; " +
+			"without it, the run gets the files given at create (or kept for a restart), if any. Restarting a VM " +
+			"with new secret files is a stop and a start with secret_files. A held VM is refused with 409 and " +
+			"check held until its hold is released.",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"VMs"},
-	}, func(ctx context.Context, input *VMPathInput) (*struct{}, error) {
-		if err := svc.StartVM(ctx, input.ID); err != nil {
+	}, func(ctx context.Context, input *StartVMInput) (*struct{}, error) {
+		opts, err := startOptions(input.Body)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		if err := svc.StartVMWithOptions(ctx, input.ID, opts); err != nil {
 			return nil, mapDomainError(err)
 		}
 		return nil, nil
@@ -1017,7 +1133,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	vmAction("pause-vm", http.MethodPost, "/v1/vms/{id}/pause", "Pause a VM",
 		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
 	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
-		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
+		"Thaws a paused VM. A held VM is refused with 409 and check held until its hold is released.", svc.ResumeVM)
 	huma.Register(api, huma.Operation{
 		OperationID: "hold-vm",
 		Method:      http.MethodPost,
@@ -1289,10 +1405,14 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodPut,
 		Path:        "/v1/vms/{id}/resources",
 		Summary:     "Update VM CPU cores and memory (requires stopped VM)",
-		Description: "Sets cores, memory_gib or both; the next start applies them. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
+		Description: "Sets cores, memory (memory_mib, or memory_gib in whole GiB) or both; the next start applies them. The VM keeps its ID, network address, drives, devices, environment and root filesystem.",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateResourcesInput) (*VMOutput, error) {
-		vm, err := svc.UpdateResources(ctx, input.ID, input.Body.Cores, input.Body.MemoryGiB)
+		memoryMiB, err := domain.ResolveMemoryMiB(input.Body.MemoryMiB, input.Body.MemoryGiB)
+		if err != nil {
+			return nil, huma.NewError(http.StatusBadRequest, err.Error())
+		}
+		vm, err := svc.UpdateResources(ctx, input.ID, input.Body.Cores, memoryMiB)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

@@ -90,8 +90,8 @@ QJsonObject queueToJson(const QueueSnapshot &queue) {
 QJsonObject nodeToJson(const NodeGovernance &node) {
     QJsonObject obj;
     obj.insert("name", toQ(node.name));
-    obj.insert("away", node.away);
-    obj.insert("away_reason", toQ(node.awayReason));
+    obj.insert("lending", node.lending);
+    obj.insert("lent_gib", node.lentGib);
     obj.insert("cordoned", node.cordoned);
     obj.insert("draining", node.draining);
     obj.insert("ephemeral", node.ephemeral);
@@ -149,8 +149,9 @@ QString formatStatusHuman(const ClusterSnapshot &snapshot) {
         }
         lines << cons;
     }
-    lines << QString("Mode: %1 · %2")
-                 .arg(snapshot.node.away ? "away" : "interactive",
+    lines << QString("Desktop memory: %1 · %2")
+                 .arg(snapshot.node.lending ? QString("lending %1 GiB").arg(snapshot.node.lentGib)
+                                            : QString("reserved"),
                       snapshot.node.cordoned ? (snapshot.node.draining ? "cordoned/draining" : "cordoned")
                                              : "schedulable");
     lines << QString("Workloads: %1 running, %2 pending").arg(sum.runningJobs).arg(sum.pendingJobs);

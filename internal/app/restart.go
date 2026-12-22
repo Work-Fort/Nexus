@@ -66,6 +66,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			liveTasks[vm.ID] = true
 		}
 	}
+	s.restoreSecrets(ctx, liveTasks)
 
 	// Network migration: detect CNI config drift and rebuild stopped namespaces.
 	migrated := false
@@ -160,6 +161,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 				log.Debug("restore: clean up drained task", "id", vm.ID, "err", err)
 			}
+			s.secretsAfterExit(ctx, vm, vm.StopHold)
 			s.syncVM(ctx, vm)
 			cleaned++
 			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
@@ -223,7 +225,9 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				}
 				startOpts, err := s.buildStartOpts(ctx, vm)
 				if err == nil {
-					err = s.runtime.Start(ctx, vm.ID, startOpts...)
+					if err = s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
+						s.releaseSecretMount(ctx, vm.ID)
+					}
 				}
 				if err != nil {
 					log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
@@ -237,6 +241,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				}
 				vm.State = domain.VMStateRunning
 				s.noteStarted(vm.ID)
+				s.noteAutoStartSecrets(vm)
 				s.syncVM(ctx, vm)
 				restored++
 				log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
@@ -427,6 +432,7 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		}
 		stopped.Add(1)
 		s.releaseRemoteDevices(ctx, vm.ID)
+		s.releaseSecretMount(ctx, vm.ID)
 		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
 		}

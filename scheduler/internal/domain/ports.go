@@ -3,6 +3,8 @@ package domain
 import (
 	"context"
 	"io"
+	"strconv"
+	"strings"
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -206,8 +208,9 @@ type StepCommand struct {
 	Name       string
 	StatusPath string
 	MaxSeconds int
-	// JobID and Step name the job and step for a launcher that labels what it starts
-	// (see LabelJob and LabelStep). Empty: not labelled.
+	// JobID names the step's job. A launcher that labels what it starts puts it in LabelJob
+	// (with Step in LabelStep; empty: not labelled), and the cloud runner derives the job's
+	// cloud task name from it (see RemotePlan). Step is the step's record name.
 	JobID string
 	Step  string
 	// Properties are systemd unit properties (NAME=VALUE) for a launcher that runs the step
@@ -230,6 +233,67 @@ type StepCommand struct {
 	// removes it (podman rm -f) when the step is stopped, and a systemd launcher also after
 	// its unit ends, so no container outlives its step.
 	ContainerName string
+	// StepIndex identifies the step within its job (JobID). Remote, set only for a
+	// cloud runtime ("cloud:<pool>"), carries the whole job's plan: one cloud task
+	// runs every step of a job (see RemotePlan).
+	StepIndex int
+	Remote    *RemotePlan
+}
+
+// RemotePlan is what a remote runner needs to stage and submit the one task that
+// runs every step of a job in a cloud pool.
+type RemotePlan struct {
+	TaskName string // deterministic; the idempotency key (CloudTaskName)
+	// Resubmit: this step resumes an interrupted one under a new TaskName, so it
+	// submits the task whatever its StepIndex.
+	Resubmit bool
+	Steps    []RemoteStep
+	Env      map[string]string
+	// Artifact globs and limits, applied by the task and again by the node.
+	ArtifactGlobs []string
+	MaxFileBytes  int64
+	MaxTotalBytes int64
+	CPUMilli      int64
+	MemoryBytes   int64
+	GPUs          int
+	DiskBytes     int64
+	Architecture  string
+	SecretRefs    map[string]string
+	Timeout       time.Duration
+	SourceDir     string // the node-side checkout uploaded as the task's source
+	StageDir      string // node-side directory (on disk) the source archive is spooled in and outputs are unpacked into
+	StartedAt     time.Time
+}
+
+// RemoteStep is one step of a RemotePlan.
+type RemoteStep struct {
+	Name    string
+	Argv    []string
+	Timeout time.Duration
+}
+
+// CloudStepUnit names a cloud step before it starts: cloud:<pool>/<task>#<step>.
+func CloudStepUnit(pool, task string, step int) string {
+	return rootdomain.CloudRuntimePrefix + pool + "/" + task + "#" + strconv.Itoa(step)
+}
+
+// IsCloudStepUnit reports whether a stored unit name is a cloud step's.
+func IsCloudStepUnit(unit string) bool {
+	return strings.HasPrefix(unit, rootdomain.CloudRuntimePrefix)
+}
+
+// StepDetacher is implemented by runners whose detachment depends on the step.
+type StepDetacher interface {
+	DetachedFor(c StepCommand) bool
+}
+
+// DetachedFor asks r whether the step c outlives the daemon: through
+// StepDetacher when r implements it, else through Detached.
+func DetachedFor(r StepRunner, c StepCommand) bool {
+	if d, ok := r.(StepDetacher); ok {
+		return d.DetachedFor(c)
+	}
+	return r.Detached()
 }
 
 // Labels a container-backed StepRunner puts on each step's workload.

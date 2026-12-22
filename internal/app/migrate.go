@@ -118,7 +118,7 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 		}
 		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if rErr := s.startVMLocked(rCtx, vm.ID); rErr != nil {
+		if rErr := s.startVMLocked(rCtx, vm.ID, nil); rErr != nil {
 			log.Warn("failed to restart local VM after failed migration", "id", vm.ID, "name", vm.Name, "err", rErr)
 		}
 	}

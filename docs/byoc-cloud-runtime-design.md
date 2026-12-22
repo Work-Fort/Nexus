@@ -543,9 +543,12 @@ job is deleted. The operator should also set an expiry rule on the bucket
 ### 7.4 The stager and the task layout
 
 `nexus-stager` is a small static binary built from this repository for
-`amd64` and `arm64`, published as an image. The operator mirrors that
-image to a registry the pool can pull and names it, by digest, in the pool
-config.
+`amd64` and `arm64`, published as an image. Every release pushes a
+public multi-arch image to `ghcr.io/work-fort/nexus-stager:<tag>` (and
+`:latest`); the release notes and the release job's summary print its
+manifest digest. The operator names it, by digest, in the pool config, or
+mirrors it first to a registry the pool can pull (`mise run
+build:stager-image` builds the same image locally).
 
 A task has two containers sharing one volume at `/nexus`:
 
@@ -651,9 +654,10 @@ nexus-<cluster id, first 8 characters>-<job id>
 (characters outside the provider's set replaced; the first provider allows
 128 characters, which this fits). A retry of a failed job is already a new
 job with a new ID (`queue.go`, `Attempt: n + 1, RetryOf: root`), so it gets
-a new name. Within one job there is no in-place rerun: a cloud step that
-is lost fails the job with `cloud_lost`, and the profile's `retries` decide
-whether a new job runs. That is what makes the name safe as a key: the same
+a new name. A task is never rerun under its own name: a cloud step that is
+lost ends the attempt with `cloud_lost`, and the profile's `retries` decide
+whether a fresh attempt runs, under a new task name `<name>-a<n>` (section
+10). That is what makes the name safe as a key: the same
 name always means the same submission.
 
 #### Step unit names
@@ -837,9 +841,8 @@ overridden per submission.
 - **Job queue time limit (required).** The operator's job queue must carry
   `jobStateTimeLimitActions` with action `CANCEL`, state `RUNNABLE` and
   `maxTimeSeconds` at most the pool's `max_queue_minutes` × 60, for each of
-  the reasons the provider offers (insufficient instance capacity, compute
-  environment maximum too small, job resource requirement unmet, service
-  role permissions). The provider accepts 600 to 86 400 seconds, so
+  the reasons the provider accepts there (insufficient instance capacity,
+  compute environment maximum too small, job resource requirement unmet). The provider accepts 600 to 86 400 seconds, so
   `max_queue_minutes` is 10 to 1440. `cloud check` reads the queue
   (`DescribeJobQueues`) and fails the pool if any reason is missing or any
   limit is longer. A pool that fails the check admits no jobs. These
@@ -865,7 +868,12 @@ overridden per submission.
 - **Limits.** The adapter rounds a Fargate request up to the provider's
   nearest supported CPU and memory combination and records the rounded
   figures for accounting. It hard-codes no maximum; the pool's `limits`
-  are the bound.
+  are the bound. Every container in the task carries its own VCPU and
+  MEMORY requirement, and on Fargate the provider sizes the task from
+  their sum, which must itself be a supported combination. So the init
+  container's fixed share (0.25 vCPU, 128 MiB) is added to the request
+  before rounding, and the main container gets the rest, never less than
+  the request. On EC2 the init share is added on top.
 - **Fargate refuses** `gpus > 0`. A GPU pool is an EC2-backed queue with
   `device_classes: [gpu]`.
 - **SDK.** `aws-sdk-go-v2` (Apache-2.0): `config`, `credentials`,
@@ -1454,18 +1462,32 @@ the serverless platform or on a node with Kata.
 | Step or job timeout | existing timeout codes | No | Stager enforces step timeouts; the daemon's timer and the provider-side timeout back it up. |
 | Image cannot be pulled | `cloud_image_pull` | No | The provider's message is in the log. |
 | Secret reference cannot be resolved | `cloud_secret` | No | |
-| Task queued past the pool's `max_queue_minutes` | `cloud_capacity` | Yes | The broker cancels the task (7.10). Queue time also counts toward the job timeout. |
-| Task started after its start deadline | `cloud_capacity` | Yes | It stops at init or in the stager without running a step (7.10). |
+| Task queued past the pool's `max_queue_minutes` | `cloud_capacity` | Yes, fresh attempt | The broker cancels the task (7.10). Queue time also counts toward the job timeout. |
+| Task started after its start deadline | `cloud_capacity` | Yes, fresh attempt | It stops at init or in the stager without running a step (7.10). |
 | The profile no longer fits the pool (pool edited) | `cloud_limits` | No | Refused at submit, or failed at admission (8.1). |
 | The pool has no account on this node | `cloud_pool_not_brokered` | n/a | The job waits pending; a placed job is refused by `AdmitPlacement`. |
-| Spot or host interruption | `cloud_interrupted` | Yes | |
+| Spot or host interruption | `cloud_interrupted` | Yes, fresh attempt | |
 | Provider API refuses the call (permissions, expired credentials) | `cloud_credentials` | No | The pool is marked unhealthy; pending jobs wait, visibly. |
 | Credentials expire before the job could finish | `cloud_credentials_ttl` | No | Refused before staging. |
 | Budget reached, or pool paused | `cloud_budget_exhausted`, `cloud_pool_paused` | n/a | The job waits pending. It does not fail. |
 | Provider API unreachable or throttled | (none) | n/a | Calls back off and retry. A running task is unaffected. The job shows the last known state and its age. |
-| Task vanished at the provider, or not found by name within `adopt_wait` after a restart | `cloud_lost` | Yes, as a new job | Never resubmitted from the same job (7.6). |
-| Staging upload or download fails | `cloud_staging` | Yes | Outputs remain in the bucket until the retry window closes, so a download can be retried without re-running the task. |
+| Task vanished at the provider, or not found by name within `adopt_wait` after a restart | `cloud_lost` | Yes, fresh attempt | Never resubmitted under the same task name (7.6): the attempt has a new task name and staging prefix. |
+| Staging upload or download fails | `cloud_staging` | Yes | At submit (upload): a fresh attempt. At collection (download): the outputs stay staged and only the download is tried again, without re-running the task. |
 | Outputs exceed the caps or the archive is malformed | `artifacts_failed` (existing) | No | |
+
+**What is implemented** (`domain.RetryableCloud`, `Runner.cloudRetry`). A *fresh
+attempt* terminates the ended task, deletes its staged objects, waits a
+30 s backoff and runs the steps after the fetch again in the same job as a
+new task named `<first task>-a<n>`, so under a new staging prefix; the old
+task can never be adopted. Each retried attempt is kept in
+`run.build.cloud_attempts` (task, code, detail, end time) and shown by
+`nexus status`. A build gets at most `retries` more attempts; then it fails
+with the last code. A cancel (also during the backoff), a non-zero step
+exit and every code marked No above are never retried. On a node without a
+cluster head the node retries; a job a head placed is never retried by its
+member, which reports the code, and the head places it again as a new member
+job (`RetryableOnMember` includes the four codes), against the same
+`retries`, so a build is never retried twice over.
 
 Daemon and node events:
 
@@ -1496,7 +1518,7 @@ Jobs:
 | Retry (`retry_of`, profile `retries`) | A retry is a new job with a new ID, so a new task name and a new staging prefix. A lost cloud step is never rerun inside the same job (7.6). |
 | Resume after a daemon restart (`Attach`) | Section 7.6. |
 | Pause and resume of a job | Refused (section 10). |
-| Preemption and away mode | Cloud jobs hold no local resources and are never preempted locally. `preemptible` is refused on a cloud profile. |
+| Preemption and memory lending | Cloud jobs hold no local resources and are never preempted locally. `preemptible` is refused on a cloud profile. |
 | Cancel and timeout | Terminate at the provider; verify terminal; clean staging. |
 | Artifact collection, serving and sweep | Unchanged code on the unpacked outputs. |
 | Job deletion and history retention | Also deletes the staged prefix if it still exists. The `cloud_usage` row is kept. |
@@ -1755,7 +1777,7 @@ wall-clock time.
 | W2b | Metadata block (9.2): the metadata-block chain in every `inet nexus` plan while an account is configured (forward hook for all workload networks, output hook for workload cgroups, provider-declared IPv6 addresses); refusal of the no-op enforcer; refusal of host-network profiles, tools and engines, RDMA gangs, and `macvlan`/`ipvlan` networks on the node at check, start, `PUT` and placement (`cloud-broker` taint); the `cloud check` items for the live block and the instance's token-only access and hop limit. **Required before W5 merges.** | W1 | 3 h |
 | W3 | `nexus-stager`: manifest, start deadline, source unpack, step loop with markers and timeouts, status and output upload by `POST` policy or `PUT`, the hardened unpack function (shared with the node), build tasks for both architectures and the image. | W1 | 3 h |
 | W4 | Remote runner and mux; `StepDetacher`, persist-before-submit, takeover of `cloud:` units, per-step leave on stop; `findOrSubmit` and the lagging lookup; the `buildCommand` branch; source staging; output download and collection; log pump; the `cloud` lane, admission and exemptions; cancel and queued-task cancel; the failure table. End to end against the fake runtime. | W2, W3 | 5 h |
-| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the queue time-limit check; the adapter's metadata addresses; the e2e fake provider; `cloud:smoke`. Posts to infrastructure the exact provider actions and resource name prefixes the smoke-only role needs, and whether it needs a bucket and a log group, so the role is built to that list (question 6). | W4, W2b | 4 h |
+| W5 | AWS Batch adapter and S3 staging driver, with fake SDK clients; the queue time-limit check; the adapter's metadata addresses; the e2e fake provider; `cloud:smoke`. Posts to infrastructure the exact provider actions and resource name prefixes the smoke-only role needs, and whether it needs a bucket and a log group, so the role is built to that list (question 6). The daemon builds each `aws-batch` pool's runtime and S3 store from the node's `cloud.accounts` entry (`scheduler/internal/infra/cloudbackend`); a pool that fails to build stays unbrokered and `config check` prints why. The cluster ID is `cluster.consensus.node_id`, else `machine.name`, cut to 8 characters of `[a-z0-9-]` (hashed when longer). | W4, W2b | 4 h |
 | W6 | Guardrails and operations: `cloud_usage` and estimates, daily budget, pause (replicated), the reaper with the start-deadline rule, the pool and usage routes with the new `capabilitiesForHTTP` cases, CLI, MCP tools, claims and labels. | W0, W4 | 3 h |
 | W7 | Web UI: pool cards, job view, usage tab, with screenshots. | W6 | 2 h |
 | W8 | Operator guide: account and pool setup, the queue time limit, the provider permission policy and execution-role scoping for secrets, the credential helper setup (and why static keys are refused), the metadata block and the hop-limit setting, and the host-network refusal on brokering nodes, what leaves the cluster, spend controls with auth off, cost notes; README and embedded agent guides; correct the stale "no login" text. | W5, W6 | 1 h |

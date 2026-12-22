@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -253,13 +254,99 @@ func TestSubmitRequestShape(t *testing.T) {
 	if aws.ToString(cs[0].Environment[0].Name) != "NEXUS_MANIFEST_URL" {
 		t.Fatal("manifest url not passed to init")
 	}
-	reqs := map[types.ResourceType]string{}
-	for _, q := range cs[1].ResourceRequirements {
-		reqs[q.Type] = aws.ToString(q.Value)
+	// 1.5 vCPU, 3 GiB plus the init share (0.25 vCPU, 128 MiB) rounds up to
+	// a 2 vCPU, 4096 MiB task; the main container gets all but the init share.
+	if got := reqMap(cs[0].ResourceRequirements); got[types.ResourceTypeVcpu] != "0.25" || got[types.ResourceTypeMemory] != "128" {
+		t.Fatalf("init reqs: %v", got)
 	}
-	// 1.5 vCPU, 3 GiB on Fargate rounds up to 2 vCPU, 4096 MiB.
-	if reqs[types.ResourceTypeVcpu] != "2" || reqs[types.ResourceTypeMemory] != "4096" {
-		t.Fatalf("reqs: %v", reqs)
+	if got := reqMap(cs[1].ResourceRequirements); got[types.ResourceTypeVcpu] != "1.75" || got[types.ResourceTypeMemory] != "3968" {
+		t.Fatalf("main reqs: %v", got)
+	}
+}
+
+func reqMap(rs []types.ResourceRequirement) map[types.ResourceType]string {
+	m := map[types.ResourceType]string{}
+	for _, q := range rs {
+		m[q.Type] = aws.ToString(q.Value)
+	}
+	return m
+}
+
+// taskSize sums the containers' requirements, failing when a container lacks
+// a VCPU or MEMORY requirement (the provider refuses such a definition).
+func taskSize(t *testing.T, what string, reqs [][]types.ResourceRequirement) Resources {
+	t.Helper()
+	var sum Resources
+	for i, rs := range reqs {
+		m := reqMap(rs)
+		v, err := strconv.ParseFloat(m[types.ResourceTypeVcpu], 64)
+		if err != nil || v <= 0 {
+			t.Fatalf("%s: container %d has no vcpu requirement: %v", what, i, m)
+		}
+		mem, err := strconv.ParseInt(m[types.ResourceTypeMemory], 10, 64)
+		if err != nil || mem <= 0 {
+			t.Fatalf("%s: container %d has no memory requirement: %v", what, i, m)
+		}
+		sum.CPUMilli += int64(v*1000 + 0.5)
+		sum.MemoryMiB += mem
+	}
+	return sum
+}
+
+func fargateSize(r Resources) bool {
+	for _, c := range fargateCombos {
+		if c.cpuMilli != r.CPUMilli {
+			continue
+		}
+		for _, m := range c.memMiB {
+			if m == r.MemoryMiB {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Every container in the definition and in each submission carries VCPU and
+// MEMORY, and on Fargate the containers sum to a supported size that covers
+// the request.
+func TestEveryContainerSizedAndTaskIsFargateSize(t *testing.T) {
+	for _, withInit := range []bool{true, false} {
+		for _, c := range []struct{ cpu, mem int64 }{{0, 512}, {250, 512}, {250, 2048}, {1500, 3 << 10}, {4000, 30 << 10}, {8000, 16 << 10}} {
+			r, fb, _ := newRT(t, PlatformFargate)
+			s := spec("nx-c1-a")
+			s.CPUMilli, s.Resources.MemoryBytes = c.cpu, c.mem*mib
+			if !withInit {
+				s.Init = nil
+			}
+			what := fmt.Sprintf("init=%v %dm/%dMiB", withInit, c.cpu, c.mem)
+			var defReqs [][]types.ResourceRequirement
+			for _, ct := range r.DefinitionInput(s).EcsProperties.TaskProperties[0].Containers {
+				defReqs = append(defReqs, ct.ResourceRequirements)
+			}
+			if got := taskSize(t, what+" definition", defReqs); !fargateSize(got) {
+				t.Fatalf("%s: definition sums to %+v, not a fargate size", what, got)
+			}
+			if _, err := r.Run(context.Background(), s); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			cs := fb.submits[0].EcsPropertiesOverride.TaskProperties[0].Containers
+			var subReqs [][]types.ResourceRequirement
+			for _, ct := range cs {
+				subReqs = append(subReqs, ct.ResourceRequirements)
+			}
+			if got := taskSize(t, what+" submit", subReqs); !fargateSize(got) {
+				t.Fatalf("%s: submission sums to %+v, not a fargate size", what, got)
+			}
+			main := taskSize(t, what+" main", [][]types.ResourceRequirement{cs[len(cs)-1].ResourceRequirements})
+			wantCPU := c.cpu
+			if wantCPU <= 0 {
+				wantCPU = 1000
+			}
+			if main.CPUMilli < wantCPU || main.MemoryMiB < c.mem {
+				t.Fatalf("%s: main container %+v is below the request", what, main)
+			}
+		}
 	}
 }
 
@@ -435,7 +522,7 @@ func TestDuplicatesOldestKeptOthersTerminated(t *testing.T) {
 func TestStatusNotFound(t *testing.T) {
 	r, fb, _ := newRT(t, PlatformFargate)
 	fb.hide = true
-	if _, err := r.Status(context.Background(), "nx-c1-x"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := r.Status(context.Background(), "nx-c1-x"); !errors.Is(err, domain.ErrWorkloadNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -485,6 +572,20 @@ func mainC(code *int32, reason string) *types.EcsPropertiesDetail {
 		{Name: aws.String(initContainer), ExitCode: aws.Int32(0)},
 		{Name: aws.String(mainContainer), ExitCode: code, Reason: aws.String(reason), LogStreamName: aws.String("nexus/main/x")},
 	}}}}
+}
+
+// A failed stager init container is named in the error; the main container
+// never ran.
+func TestExitRecordNamesFailedInit(t *testing.T) {
+	j := types.JobDetail{Status: types.JobStatusFailed, StatusReason: aws.String("Task failed to start"),
+		EcsProperties: &types.EcsPropertiesDetail{TaskProperties: []types.EcsTaskDetails{{Containers: []types.TaskContainerDetails{
+			{Name: aws.String(initContainer), ExitCode: aws.Int32(2)},
+			{Name: aws.String(mainContainer)},
+		}}}}}
+	got := ExitFor(j)
+	if got == nil || got.ExitCode != 1 || got.Error != "Task failed to start: stager init exited 2" {
+		t.Fatalf("got %+v", got)
+	}
 }
 
 func TestExitRecords(t *testing.T) {
@@ -687,5 +788,85 @@ func TestMetadataAddresses(t *testing.T) {
 	got := strings.Join(r.MetadataAddresses(), ",")
 	if got != "169.254.169.254,fd00:ec2::254" {
 		t.Fatal(got)
+	}
+}
+
+// lateLogs models a stream whose events show up after a first read found it
+// empty, with timestamps before that read: a read from the head finds them, but
+// the forward token of the empty read stays empty for good.
+type lateLogs struct {
+	arrived bool
+	calls   []string // the token of each call ("" from the head)
+}
+
+func (f *lateLogs) GetLogEvents(_ context.Context, in *cloudwatchlogs.GetLogEventsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error) {
+	tok := aws.ToString(in.NextToken)
+	f.calls = append(f.calls, tok)
+	switch {
+	case tok == "T": // the empty read's token: never sees the late events
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("T")}, nil
+	case tok == "" && !f.arrived:
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("T")}, nil
+	case tok == "":
+		return &cloudwatchlogs.GetLogEventsOutput{
+			Events:           []lt.OutputLogEvent{{Message: aws.String("start")}, {Message: aws.String("end")}},
+			NextForwardToken: aws.String("E"),
+		}, nil
+	default: // "E": the end of the stream
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("E")}, nil
+	}
+}
+
+func TestStreamLogsKeepsHeadAfterEmptyRead(t *testing.T) {
+	fb, fl := &fakeBatch{}, &lateLogs{}
+	r, err := New(Options{
+		Pool: "burst", ClusterID: "c1", NamePrefix: "nx-c1-", JobQueue: "q", Platform: PlatformFargate,
+		ExecutionRoleARN: "arn:exec", LogGroup: "lg", Batch: fb, Logs: fl, PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, _ = r.Run(ctx, spec("nx-c1-a"))
+	fb.set("job-1", func(j *types.JobDetail) { j.Status = types.JobStatusRunning; j.EcsProperties = mainC(nil, "") })
+	var buf bytes.Buffer
+	cur, err := r.StreamLogs(ctx, "nx-c1-a", "", &buf)
+	if err != nil || cur != "" || buf.Len() != 0 {
+		t.Fatalf("empty first read: cursor %q, %v, %q (must keep the head)", cur, err, buf.String())
+	}
+	fl.arrived = true
+	cur, err = r.StreamLogs(ctx, "nx-c1-a", cur, &buf)
+	if err != nil || buf.String() != "start\nend\n" || cur != "E" {
+		t.Fatalf("after the events arrived: cursor %q, %v, %q", cur, err, buf.String())
+	}
+	buf.Reset()
+	if cur, err = r.StreamLogs(ctx, "nx-c1-a", cur, &buf); err != nil || cur != "E" || buf.Len() != 0 {
+		t.Fatalf("at the end: cursor %q, %v, %q", cur, err, buf.String())
+	}
+}
+
+// emptyPagesLogs returns empty pages with a new token every time.
+type emptyPagesLogs struct{ n int }
+
+func (f *emptyPagesLogs) GetLogEvents(_ context.Context, _ *cloudwatchlogs.GetLogEventsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error) {
+	f.n++
+	return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("p/" + strconv.Itoa(f.n))}, nil
+}
+
+func TestStreamLogsBoundsEmptyPages(t *testing.T) {
+	fb, fl := &fakeBatch{}, &emptyPagesLogs{}
+	r, err := New(Options{
+		Pool: "burst", ClusterID: "c1", NamePrefix: "nx-c1-", JobQueue: "q", Platform: PlatformFargate,
+		ExecutionRoleARN: "arn:exec", LogGroup: "lg", Batch: fb, Logs: fl, PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, _ = r.Run(ctx, spec("nx-c1-a"))
+	fb.set("job-1", func(j *types.JobDetail) { j.Status = types.JobStatusRunning; j.EcsProperties = mainC(nil, "") })
+	cur, err := r.StreamLogs(ctx, "nx-c1-a", "x", io.Discard)
+	if err != nil || cur != "x" || fl.n != maxEmptyLogPages {
+		t.Fatalf("cursor %q, %v, %d pages", cur, err, fl.n)
 	}
 }

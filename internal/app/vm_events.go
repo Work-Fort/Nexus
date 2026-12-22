@@ -53,6 +53,9 @@ type VMEvent struct {
 	// DrainDeadline is set while a stop is in progress (see domain.VM).
 	DrainDeadline *time.Time `json:"drain_deadline,omitempty"`
 	Tags          []string   `json:"tags,omitempty"`
+	// Labels are the VM's labels, with the labels Nexus sets, such as
+	// nexus.secrets=missing on secrets_missing events.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // vmEventBufferSize is each subscriber's queue. A subscriber that falls this
@@ -135,5 +138,6 @@ func (s *VMService) vmEvent(typ string, vm *domain.VM, exitCode *int, reason str
 		Timestamp:     at.UTC().Format(time.RFC3339),
 		DrainDeadline: drain,
 		Tags:          tags,
+		Labels:        vm.AllLabels(),
 	}
 }

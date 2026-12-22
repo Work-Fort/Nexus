@@ -15,7 +15,9 @@
 #   NEXUS_CLOUD_SMOKE_BUCKET       staging bucket
 #   NEXUS_CLOUD_SMOKE_IMAGE        tiny image pinned by digest that has /bin/sh
 # Optional: NEXUS_CLOUD_SMOKE_PREFIX (default nexus-smoke/), NEXUS_CLOUD_SMOKE_PLATFORM
-# (fargate|ec2, default fargate), NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES (default 30).
+# (fargate|ec2, default fargate), NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES (default 30),
+# NEXUS_CLOUD_SMOKE_ASSIGN_PUBLIC_IP (true|false, default false; the pool's assign_public_ip,
+# needed on Fargate in public subnets without a NAT gateway or VPC endpoints).
 # The first argument, if given, names the pool in the output.
 set -euo pipefail
 

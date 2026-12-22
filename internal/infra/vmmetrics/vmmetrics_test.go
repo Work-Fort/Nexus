@@ -73,10 +73,10 @@ func (shmProbe) HostMem(context.Context) (domain.HostMemInfo, error) {
 
 func TestMemoryGauges(t *testing.T) {
 	src := source{vms: []*domain.VM{
-		{ID: "1", Name: "k1", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryGiB: 4},
-		{ID: "2", Name: "k2", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryGiB: 2},
-		{ID: "3", Name: "r1", State: domain.VMStateRunning, Runtime: "io.containerd.runc.v2", MemoryGiB: 1},
-		{ID: "4", Name: "off", State: domain.VMStateStopped, Runtime: "io.containerd.kata.v2", MemoryGiB: 8},
+		{ID: "1", Name: "k1", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryMiB: 4 << 10},
+		{ID: "2", Name: "k2", State: domain.VMStateRunning, Runtime: "io.containerd.kata.v2", MemoryMiB: 2 << 10},
+		{ID: "3", Name: "r1", State: domain.VMStateRunning, Runtime: "io.containerd.runc.v2", MemoryMiB: 1 << 10},
+		{ID: "4", Name: "off", State: domain.VMStateStopped, Runtime: "io.containerd.kata.v2", MemoryMiB: 8 << 10},
 		{ID: "5", Name: "nolimit", State: domain.VMStateRunning, Runtime: "io.containerd.runc.v2"},
 	}}
 	probe := shmProbe{shm: domain.ShmInfo{TotalBytes: 1000, UsedBytes: 300, AvailableBytes: 700}}
@@ -108,14 +108,14 @@ func TestStateReservedAndDraining(t *testing.T) {
 	deadline := time.Now().Add(time.Minute)
 	reserve := []string{domain.TagReserveMemory}
 	src := source{vms: []*domain.VM{
-		{ID: "1", Name: "k-run", State: domain.VMStateRunning, Runtime: kata, MemoryGiB: 4, Tags: reserve},
-		{ID: "2", Name: "k-drain", State: domain.VMStateRunning, Runtime: kata, MemoryGiB: 2, DrainDeadline: &deadline},
-		{ID: "3", Name: "k-res", State: domain.VMStateStopped, Runtime: kata, MemoryGiB: 8, Tags: reserve},
-		{ID: "4", Name: "k-res-new", State: domain.VMStateCreated, Runtime: kata, MemoryGiB: 1, Tags: reserve},
-		{ID: "5", Name: "k-keep", State: domain.VMStateStopped, Runtime: kata, MemoryGiB: 16, Tags: []string{domain.TagDoNotReap}},
+		{ID: "1", Name: "k-run", State: domain.VMStateRunning, Runtime: kata, MemoryMiB: 4 << 10, Tags: reserve},
+		{ID: "2", Name: "k-drain", State: domain.VMStateRunning, Runtime: kata, MemoryMiB: 2 << 10, DrainDeadline: &deadline},
+		{ID: "3", Name: "k-res", State: domain.VMStateStopped, Runtime: kata, MemoryMiB: 8 << 10, Tags: reserve},
+		{ID: "4", Name: "k-res-new", State: domain.VMStateCreated, Runtime: kata, MemoryMiB: 1 << 10, Tags: reserve},
+		{ID: "5", Name: "k-keep", State: domain.VMStateStopped, Runtime: kata, MemoryMiB: 16 << 10, Tags: []string{domain.TagDoNotReap}},
 		{ID: "6", Name: "k-res-nomem", State: domain.VMStateStopped, Runtime: kata, Tags: reserve},
-		{ID: "7", Name: "r-run", State: domain.VMStateRunning, Runtime: runc, MemoryGiB: 1},
-		{ID: "8", Name: "r-res", State: domain.VMStateStopped, Runtime: runc, MemoryGiB: 2, Tags: reserve},
+		{ID: "7", Name: "r-run", State: domain.VMStateRunning, Runtime: runc, MemoryMiB: 1 << 10},
+		{ID: "8", Name: "r-res", State: domain.VMStateStopped, Runtime: runc, MemoryMiB: 2 << 10, Tags: reserve},
 	}}
 	out := scrape(t, src)
 	want := []string{

@@ -60,7 +60,7 @@ func validCloudSpec() WorkloadSpec {
 		SecretRefs:    map[string]string{"NPM_TOKEN": "provider:secret/npm"},
 		Init: &WorkloadInit{
 			Image:      testDigest,
-			Command:    []string{"/nexus-stager", "init"},
+			Command:    []string{"init"},
 			Env:        []string{"NEXUS_STAGE_MANIFEST_URL=x"},
 			SharedPath: "/nexus",
 		},

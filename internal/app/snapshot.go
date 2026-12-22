@@ -281,7 +281,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		}
 	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Cores: vm.Cores, MemoryGiB: vm.MemoryGiB, RootSize: vm.RootSize}, driveBytes)
+		domain.CreateVMParams{Cores: vm.Cores, MemoryMiB: vm.MemoryMiB, RootSize: vm.RootSize}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -304,15 +304,17 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	}
 
 	// Create containerd container (pulls image, gets fresh snapshot layer).
-	createOpts := []domain.CreateOpt{}
+	// The clone gets its own ID, never the source's; Start rebuilds the env
+	// with the clone's stored env on top.
+	createOpts := []domain.CreateOpt{domain.WithEnv([]string{domain.VMIDEnvKey + "=" + newID})}
 	if netInfo.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(netInfo.NetNSPath))
 	}
 	if vm.NestedContainers {
 		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
-	if vm.MemoryGiB > 0 {
-		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	if vm.MemoryMiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)))
 	}
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
@@ -375,12 +377,13 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		NodeID:           s.nodeID(),
 		Owner:            owner,
 		Name:             newName,
+		Labels:           copyLabels(vm.Labels),
 		Image:            vm.Image,
 		Runtime:          vm.Runtime,
 		State:            domain.VMStateCreated,
 		RootSize:         vm.RootSize,
 		Cores:            vm.Cores,
-		MemoryGiB:        vm.MemoryGiB,
+		MemoryMiB:        vm.MemoryMiB,
 		Shell:            vm.Shell,
 		RestartPolicy:    vm.RestartPolicy,
 		RestartStrategy:  vm.RestartStrategy,

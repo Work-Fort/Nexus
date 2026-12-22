@@ -90,7 +90,7 @@ func checkShareContainerPath(name, containerPath string) error {
 	case "/", "/etc/resolv.conf", "/nexus-init.sh", "/sys/fs/cgroup":
 		return fmt.Errorf("host share %q container_path %q collides with reserved path: %w", name, cleaned, ErrValidation)
 	}
-	return nil
+	return CheckNotSecretsPath(fmt.Sprintf("host share %q container_path", name), cleaned)
 }
 
 func validateSharePath(field, raw string) error {
@@ -196,9 +196,13 @@ type VM struct {
 	Owner  string
 	// RunsAs is the identity that runs inside the VM, empty = not known. That
 	// identity may not stop, change or delete the VM.
-	RunsAs          string
-	Name            string
-	Tags            []string
+	RunsAs string
+	Name   string
+	Tags   []string
+	// Labels are free key=value pairs set at create (see ValidateLabels).
+	// Nexus gives them no meaning; they are never used for authorization.
+	// AllLabels adds the labels Nexus sets itself.
+	Labels          map[string]string
 	State           VMState
 	Image           string
 	Runtime         string
@@ -209,7 +213,7 @@ type VM struct {
 	DNSConfig       *DNSConfig
 	RootSize        int64 // bytes, 0 = unlimited
 	Cores           int
-	MemoryGiB       int
+	MemoryMiB       int    // memory limit in MiB, 0 = no limit
 	IdleTimeoutSec  int    // 0 = disabled
 	MaxDurationSec  int    // 0 = disabled
 	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
@@ -256,9 +260,18 @@ type VM struct {
 	RestartMaxTries int
 	RestartTries    int  // tries so far; only counted with a limit
 	RestartGaveUp   bool // the limit was reached; cleared by an explicit start
-	CreatedAt       time.Time
-	StartedAt       *time.Time
-	StoppedAt       *time.Time
+	// SecretsExpected is set while the VM was last given secret files (stored;
+	// the files never are).
+	SecretsExpected bool
+	// Secrets are the VM's secret files in the daemon's memory, without their
+	// content. Filled in for callers, never stored.
+	Secrets []SecretInfo
+	// SecretsMissing is set when SecretsExpected is but the daemon holds no
+	// secret files for the VM. Filled in for callers, never stored.
+	SecretsMissing bool
+	CreatedAt      time.Time
+	StartedAt      *time.Time
+	StoppedAt      *time.Time
 }
 
 // ValidateRunsAs checks a VM's runs_as setting: an identity name, or empty.
@@ -308,13 +321,14 @@ type CreateVMParams struct {
 	RunsAs           string // identity that runs inside the VM; empty = not known
 	Name             string
 	Tags             []string
+	Labels           map[string]string // free key=value labels, see ValidateLabels
 	Image            string
 	Runtime          string
 	NetworkID        string
 	DNSConfig        *DNSConfig
 	RootSize         int64 // bytes, 0 = unlimited
 	Cores            int
-	MemoryGiB        int
+	MemoryMiB        int // memory limit in MiB, 0 = no limit
 	IdleTimeoutSec   int
 	MaxDurationSec   int
 	StoppedTTLSec    int    // delete this long after stopping; 0 = default
@@ -335,6 +349,12 @@ type CreateVMParams struct {
 	// RemoteDevices are leased to the VM as it is created; their endpoints
 	// are injected as NEXUS_DEVICE_<KIND>.
 	RemoteDevices []RemoteDeviceSelector
+	// SecretFiles are delivered to the VM's first run at SecretsMountPath and
+	// held in the daemon's memory only.
+	SecretFiles []SecretFile
+	// SecretFilesOnRestart says whether automatic restarts keep the secret
+	// files; empty = SecretsDrop.
+	SecretFilesOnRestart SecretsOnRestart
 }
 
 // ExecResult holds the output of a command executed inside a VM.
