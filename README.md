@@ -604,6 +604,18 @@ the configuration.
   detached.
 - A clone made from a snapshot starts without host shares.
 
+Who can reach a share:
+
+- A share is read-only unless the operator configured it with `read_only: false`.
+  Then the VM can write to the host directory, and the host sees those writes.
+- `vm:launch` on a VM lets a caller attach every configured share to it,
+  writable ones included. No other permission is checked.
+- Anyone with `vm:exec` on a VM can read, and for a writable share write, what
+  its shares expose.
+
+Only list directories in `host_shares` that every caller with `vm:launch` may
+see, and set `read_only: false` only where all of them may change the files.
+
 The shares of an existing VM can be changed while it is stopped:
 
 ```bash
@@ -989,11 +1001,14 @@ capabilities of that rule. If any matching rule grants a capability without a
 | Capability | Actions limited by its scope |
 |------------|------------------------------|
 | `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, host shares, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
-| `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`) |
+| `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
 | `drive:create` | attach or detach a drive, clone a drive attached to a VM |
 | `device:attach` | attach or detach a device |
+
+`vm:launch` on a VM includes attaching any configured [host share](#host-shares)
+to it, also one with `read_only: false`, which the VM can write.
 
 A heartbeat needs `vm:launch` or `vm:exec`. Anything outside the scope is refused
 with 403, over HTTP and MCP alike. An identity with a scoped rule needs a `nexus`

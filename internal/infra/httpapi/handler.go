@@ -60,7 +60,7 @@ type CreateVMInput struct {
 		NestedContainers bool                `json:"nested_containers,omitempty" doc:"Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission"`
 		Template         string              `json:"template,omitempty" doc:"Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro"`
 		Env              map[string]string   `json:"env,omitempty" doc:"Environment variables"`
-		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares to attach: a share's name or, if the share allows it, <share>/<subpath>"`
+		Shares           []string            `json:"shares,omitempty" doc:"Host shares from the daemon's configuration to attach: a share's name or, if the share allows it, <share>/<subpath>. A share is read-only unless configured with read_only: false; then the VM can write to the host directory. vm:launch on the VM is enough to attach any configured share, writable ones included, and anyone with vm:exec on the VM can read and write what its shares expose"`
 		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
 		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
@@ -510,7 +510,7 @@ type vmResponse struct {
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
 	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
 	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
-	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
+	Shares           []string            `json:"shares,omitempty" doc:"Host shares attached: <share> or <share>/<subpath>. Each is read-only unless the share is configured with read_only: false, in which case the VM can write to the host directory"`
 	User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as; absent = the image's USER"`
 	AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs of the container process"`
 	AllowRoot        bool                `json:"allow_root,omitempty" doc:"The VM was allowed to run as uid 0"`
