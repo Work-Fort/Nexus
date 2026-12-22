@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -787,5 +788,85 @@ func TestMetadataAddresses(t *testing.T) {
 	got := strings.Join(r.MetadataAddresses(), ",")
 	if got != "169.254.169.254,fd00:ec2::254" {
 		t.Fatal(got)
+	}
+}
+
+// lateLogs models a stream whose events show up after a first read found it
+// empty, with timestamps before that read: a read from the head finds them, but
+// the forward token of the empty read stays empty for good.
+type lateLogs struct {
+	arrived bool
+	calls   []string // the token of each call ("" from the head)
+}
+
+func (f *lateLogs) GetLogEvents(_ context.Context, in *cloudwatchlogs.GetLogEventsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error) {
+	tok := aws.ToString(in.NextToken)
+	f.calls = append(f.calls, tok)
+	switch {
+	case tok == "T": // the empty read's token: never sees the late events
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("T")}, nil
+	case tok == "" && !f.arrived:
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("T")}, nil
+	case tok == "":
+		return &cloudwatchlogs.GetLogEventsOutput{
+			Events:           []lt.OutputLogEvent{{Message: aws.String("start")}, {Message: aws.String("end")}},
+			NextForwardToken: aws.String("E"),
+		}, nil
+	default: // "E": the end of the stream
+		return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("E")}, nil
+	}
+}
+
+func TestStreamLogsKeepsHeadAfterEmptyRead(t *testing.T) {
+	fb, fl := &fakeBatch{}, &lateLogs{}
+	r, err := New(Options{
+		Pool: "burst", ClusterID: "c1", NamePrefix: "nx-c1-", JobQueue: "q", Platform: PlatformFargate,
+		ExecutionRoleARN: "arn:exec", LogGroup: "lg", Batch: fb, Logs: fl, PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, _ = r.Run(ctx, spec("nx-c1-a"))
+	fb.set("job-1", func(j *types.JobDetail) { j.Status = types.JobStatusRunning; j.EcsProperties = mainC(nil, "") })
+	var buf bytes.Buffer
+	cur, err := r.StreamLogs(ctx, "nx-c1-a", "", &buf)
+	if err != nil || cur != "" || buf.Len() != 0 {
+		t.Fatalf("empty first read: cursor %q, %v, %q (must keep the head)", cur, err, buf.String())
+	}
+	fl.arrived = true
+	cur, err = r.StreamLogs(ctx, "nx-c1-a", cur, &buf)
+	if err != nil || buf.String() != "start\nend\n" || cur != "E" {
+		t.Fatalf("after the events arrived: cursor %q, %v, %q", cur, err, buf.String())
+	}
+	buf.Reset()
+	if cur, err = r.StreamLogs(ctx, "nx-c1-a", cur, &buf); err != nil || cur != "E" || buf.Len() != 0 {
+		t.Fatalf("at the end: cursor %q, %v, %q", cur, err, buf.String())
+	}
+}
+
+// emptyPagesLogs returns empty pages with a new token every time.
+type emptyPagesLogs struct{ n int }
+
+func (f *emptyPagesLogs) GetLogEvents(_ context.Context, _ *cloudwatchlogs.GetLogEventsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error) {
+	f.n++
+	return &cloudwatchlogs.GetLogEventsOutput{NextForwardToken: aws.String("p/" + strconv.Itoa(f.n))}, nil
+}
+
+func TestStreamLogsBoundsEmptyPages(t *testing.T) {
+	fb, fl := &fakeBatch{}, &emptyPagesLogs{}
+	r, err := New(Options{
+		Pool: "burst", ClusterID: "c1", NamePrefix: "nx-c1-", JobQueue: "q", Platform: PlatformFargate,
+		ExecutionRoleARN: "arn:exec", LogGroup: "lg", Batch: fb, Logs: fl, PollInterval: time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	_, _ = r.Run(ctx, spec("nx-c1-a"))
+	fb.set("job-1", func(j *types.JobDetail) { j.Status = types.JobStatusRunning; j.EcsProperties = mainC(nil, "") })
+	cur, err := r.StreamLogs(ctx, "nx-c1-a", "x", io.Discard)
+	if err != nil || cur != "x" || fl.n != maxEmptyLogPages {
+		t.Fatalf("cursor %q, %v, %d pages", cur, err, fl.n)
 	}
 }

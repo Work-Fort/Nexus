@@ -374,7 +374,7 @@ func (r *Runtime) Logs(_ context.Context, id string, tail int, maxBytes int64) (
 }
 
 // StreamLogs implements domain.LogStreamer. The cursor is the number of lines
-// already written.
+// already written; a read that finds no new lines returns the cursor it got.
 func (r *Runtime) StreamLogs(_ context.Context, id string, cursor string, w io.Writer) (string, error) {
 	r.mu.Lock()
 	if err := r.injected(OpStreamLogs); err != nil {
@@ -400,6 +400,9 @@ func (r *Runtime) StreamLogs(_ context.Context, id string, cursor string, w io.W
 	}
 	lines := append([]string(nil), t.Logs[from:]...)
 	r.mu.Unlock()
+	if len(lines) == 0 {
+		return cursor, nil // like a real provider's: an empty read moves nothing
+	}
 	next := from
 	for _, l := range lines {
 		if _, err := io.WriteString(w, l+"\n"); err != nil {

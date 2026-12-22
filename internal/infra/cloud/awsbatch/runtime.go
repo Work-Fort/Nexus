@@ -587,8 +587,18 @@ func (r *Runtime) Logs(ctx context.Context, id string, tail int, maxBytes int64)
 	return data, nil
 }
 
+// maxEmptyLogPages bounds how many empty pages in a row one StreamLogs call
+// follows before it leaves the rest to the next call.
+const maxEmptyLogPages = 20
+
 // StreamLogs implements domain.LogStreamer. The cursor is the provider's
 // forward token; an empty cursor starts at the beginning of the stream.
+//
+// The cursor only moves past a page that returned events. A forward token from
+// a page with no events is never returned: the log service can show a stream's
+// events after a read has found it empty, with timestamps before that read, so
+// adopting the empty read's token would skip them for good. An empty first read
+// therefore keeps "" and the next call reads from the head again.
 func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io.Writer) (string, error) {
 	j, err := r.findByName(ctx, id)
 	if err != nil {
@@ -598,12 +608,13 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 	if stream == "" {
 		return cursor, nil // not started yet
 	}
-	for {
+	tok := cursor // the token the next page is read with
+	for empty := 0; ; {
 		in := &cloudwatchlogs.GetLogEventsInput{
 			LogGroupName: aws.String(r.o.LogGroup), LogStreamName: aws.String(stream), StartFromHead: aws.Bool(true),
 		}
-		if cursor != "" {
-			in.NextToken = aws.String(cursor)
+		if tok != "" {
+			in.NextToken = aws.String(tok)
 		}
 		out, err := r.o.Logs.GetLogEvents(ctx, in)
 		if err != nil {
@@ -615,13 +626,21 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 			}
 		}
 		next := aws.ToString(out.NextForwardToken)
-		if next == "" || next == cursor {
+		if len(out.Events) > 0 {
+			empty = 0
+			if next != "" {
+				cursor = next
+			}
+		} else if empty++; empty >= maxEmptyLogPages {
 			return cursor, nil
 		}
-		cursor = next
-		if len(out.Events) == 0 {
+		// An unchanged token is the end of the stream. An empty page with a new
+		// token is followed (the service may page through a gap), but its token
+		// is only kept once a later page brings events.
+		if next == "" || next == tok {
 			return cursor, nil
 		}
+		tok = next
 	}
 }
 
