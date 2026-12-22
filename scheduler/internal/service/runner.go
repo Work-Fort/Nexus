@@ -1253,7 +1253,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.GPU.Applied = applied
 		}
-		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: r.stepEnv(job.ID, tool.Env), LogPath: rec.Log, MaxSeconds: int(limit * 60)}
+		cmd := domain.StepCommand{Argv: argv, Dir: tool.Cwd, Env: r.stepEnv(job.ID, tool.Env), LogPath: rec.Log, MaxSeconds: int(limit * 60),
+			JobID: job.ID, Step: rec.Name}
 		if job.Spec.IsBuild() {
 			if err := r.buildCommand(work, job, i, &cmd); errors.Is(err, errBuildProfileGone) {
 				rec.Error = domain.CodeBuildProfileGone
