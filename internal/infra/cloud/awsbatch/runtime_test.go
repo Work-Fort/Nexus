@@ -17,6 +17,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/batch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
 	lt "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
+	"github.com/aws/smithy-go"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
@@ -33,6 +34,7 @@ type fakeBatch struct {
 	pageSize  int
 	hide      bool // ListJobs returns nothing (lagging lookup)
 	clock     int64
+	descErrs  []error // returned by the next DescribeJobs calls, one each
 }
 
 func (f *fakeBatch) SubmitJob(_ context.Context, in *batch.SubmitJobInput, _ ...func(*batch.Options)) (*batch.SubmitJobOutput, error) {
@@ -53,6 +55,11 @@ func (f *fakeBatch) DescribeJobs(_ context.Context, in *batch.DescribeJobsInput,
 	defer f.mu.Unlock()
 	if len(in.Jobs) > 100 {
 		return nil, errors.New("too many jobs")
+	}
+	if len(f.descErrs) > 0 {
+		err := f.descErrs[0]
+		f.descErrs = f.descErrs[1:]
+		return nil, err
 	}
 	out := &batch.DescribeJobsOutput{}
 	for _, id := range in.Jobs {
@@ -544,6 +551,78 @@ func TestStopTeardownWait(t *testing.T) {
 	}
 	if err := r.Stop(ctx, "nx-c1-a", 0); err != nil || len(fb.terminate) != 1 {
 		t.Fatalf("second stop: %v %v", err, fb.terminate)
+	}
+}
+
+func TestStopAndTeardownAgreeOnVanishedTask(t *testing.T) {
+	r, fb, _ := newRT(t, PlatformFargate)
+	ctx := context.Background()
+	if err := r.Stop(ctx, "nx-c1-gone", 0); err != nil {
+		t.Fatalf("stop of a vanished task: %v", err)
+	}
+	if err := r.Teardown(ctx, "nx-c1-gone"); err != nil {
+		t.Fatalf("teardown of a vanished task: %v", err)
+	}
+	if len(fb.terminate) != 0 {
+		t.Fatalf("terminate called: %v", fb.terminate)
+	}
+}
+
+func TestWaitKeepsPollingOnTransientErrors(t *testing.T) {
+	r, fb, _ := newRT(t, PlatformFargate)
+	ctx := context.Background()
+	h, err := r.Run(ctx, spec("nx-c1-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb.set("job-1", func(j *types.JobDetail) {
+		j.Status = types.JobStatusSucceeded
+		j.EcsProperties = mainC(aws.Int32(0), "")
+	})
+	fb.mu.Lock()
+	fb.descErrs = []error{
+		errors.New("dial tcp: connection reset"),
+		&smithy.GenericAPIError{Code: "ThrottlingException", Fault: smithy.FaultClient},
+		&smithy.GenericAPIError{Code: "ServerException", Fault: smithy.FaultServer},
+	}
+	fb.mu.Unlock()
+	rec, err := h.Wait(ctx)
+	if err != nil || rec.ExitCode != 0 {
+		t.Fatalf("wait: %+v %v", rec, err)
+	}
+}
+
+func TestWaitReturnsTerminalErrors(t *testing.T) {
+	r, fb, _ := newRT(t, PlatformFargate)
+	ctx := context.Background()
+	h, err := r.Run(ctx, spec("nx-c1-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := &smithy.GenericAPIError{Code: "AccessDeniedException", Fault: smithy.FaultClient}
+	fb.mu.Lock()
+	fb.descErrs = []error{denied}
+	fb.mu.Unlock()
+	if _, err := h.Wait(ctx); !errors.As(err, new(smithy.APIError)) {
+		t.Fatalf("err = %v, want the access-denied error", err)
+	}
+}
+
+func TestInterruptedReasonsExact(t *testing.T) {
+	for reason, want := range map[string]bool{
+		"Host EC2 (instance i-0abc) terminated.":     true,
+		"Your Spot Task was interrupted.":            true,
+		"Essential container in task exited":         false,
+		"spot price check failed in the user script": false,
+		"interruption handler exited 1":              false,
+	} {
+		got := MapReason(reason, "") == domain.ExitReasonCloudInterrupted
+		if got != want {
+			t.Errorf("%q: interrupted=%v want %v", reason, got, want)
+		}
+		if got := MapReason("", reason) == domain.ExitReasonCloudInterrupted; got != want {
+			t.Errorf("container %q: interrupted=%v want %v", reason, got, want)
+		}
 	}
 }
 

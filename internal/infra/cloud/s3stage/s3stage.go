@@ -278,7 +278,7 @@ func (s *Store) SignUpload(ctx context.Context, key string, ttl time.Duration, m
 	conds := []any{
 		map[string]string{"bucket": s.o.Bucket},
 		map[string]string{"key": fullKey},
-		[]any{"content-length-range", 1, maxBytes},
+		[]any{"content-length-range", 0, maxBytes}, // the stager uploads empty files too,
 		map[string]string{"x-amz-algorithm": sigAlgorithm},
 		map[string]string{"x-amz-credential": credential},
 		map[string]string{"x-amz-date": amzDate},

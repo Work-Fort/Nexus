@@ -384,7 +384,7 @@ func TestSignUploadPolicy(t *testing.T) {
 			t.Fatalf("condition %s = %q, want %q", k, exact[k], v)
 		}
 	}
-	if rng != [2]int64{1, 4096} {
+	if rng != [2]int64{0, 4096} {
 		t.Fatalf("content-length-range %v", rng)
 	}
 	// Recompute the signature independently.

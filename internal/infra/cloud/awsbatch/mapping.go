@@ -60,8 +60,7 @@ func MapReason(statusReason, containerReason string) string {
 	case strings.Contains(lower, "secretsmanager") || strings.Contains(lower, "ssm parameter") ||
 		(strings.Contains(all, "ResourceInitializationError") && strings.Contains(lower, "secret")):
 		return domain.ExitReasonCloudSecret
-	case strings.Contains(lower, "host ec2") && strings.Contains(lower, "terminated"),
-		strings.Contains(lower, "spot"), strings.Contains(lower, "interruption"):
+	case interrupted(statusReason) || interrupted(containerReason):
 		return domain.ExitReasonCloudInterrupted
 	}
 	for _, r := range queueCancelReasons {
@@ -70,6 +69,18 @@ func MapReason(statusReason, containerReason string) string {
 		}
 	}
 	return ""
+}
+
+// interrupted reports whether a reason is one of the provider's exact
+// reclaim reports: an EC2 host (Spot reclaim or instance loss) is reported as
+// "Host EC2 (instance i-...) terminated.", a Fargate Spot reclaim as "Your
+// Spot Task was interrupted.".
+func interrupted(reason string) bool {
+	if strings.HasPrefix(reason, "Your Spot Task was interrupted") {
+		return true
+	}
+	rest, ok := strings.CutPrefix(reason, "Host EC2 (instance ")
+	return ok && strings.HasSuffix(strings.TrimSuffix(rest, "."), ") terminated")
 }
 
 // isOOM reports whether a container reason is the provider's out-of-memory report.

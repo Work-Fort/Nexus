@@ -21,6 +21,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/batch"
 	"github.com/aws/aws-sdk-go-v2/service/batch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/smithy-go"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
@@ -631,9 +632,13 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 }
 
 // Stop implements domain.WorkloadRuntime: TerminateJob, which also cancels
-// a queued task. Stopping a task that has already ended is not an error.
+// a queued task. Stopping a task that has already ended, or that the provider
+// no longer lists, is not an error (Teardown treats a vanished task the same).
 func (r *Runtime) Stop(ctx context.Context, id string, _ time.Duration) error {
 	j, err := r.findByName(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -715,13 +720,18 @@ type handle struct {
 
 func (h *handle) ID() string { return h.name }
 
-// Wait polls until the task is terminal.
+// Wait polls until the task is terminal. Transient provider errors
+// (throttling, server faults, network errors) and a task not yet listed keep
+// it polling (design section 10); it returns only on a terminal error.
 func (h *handle) Wait(ctx context.Context) (domain.ExitRecord, error) {
 	t := time.NewTicker(h.r.o.PollInterval)
 	defer t.Stop()
 	for {
 		st, err := h.r.Status(ctx, h.name)
-		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+		if err != nil && ctx.Err() != nil {
+			return domain.ExitRecord{}, ctx.Err()
+		}
+		if err != nil && !errors.Is(err, domain.ErrNotFound) && !transient(err) {
 			return domain.ExitRecord{}, err
 		}
 		if err == nil && st.Exit != nil {
@@ -742,6 +752,27 @@ func (h *handle) Kill(ctx context.Context, _ syscall.Signal) error {
 
 func (h *handle) Stop(ctx context.Context, timeout time.Duration) error {
 	return h.r.Stop(ctx, h.name, timeout)
+}
+
+// throttleCodes are provider error codes for throttling, reported with a
+// client fault but worth retrying.
+var throttleCodes = map[string]bool{
+	"Throttling": true, "ThrottlingException": true, "ThrottledException": true,
+	"TooManyRequestsException": true, "RequestLimitExceeded": true, "RequestThrottled": true,
+}
+
+// transient reports whether err is worth another poll: anything except a
+// provider client fault (bad request, access denied, unknown queue), and
+// throttling even though it is reported as a client fault.
+func transient(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var api smithy.APIError
+	if errors.As(err, &api) {
+		return api.ErrorFault() != smithy.FaultClient || throttleCodes[api.ErrorCode()]
+	}
+	return true
 }
 
 // NewFromConfig returns a Runtime whose Batch and Logs clients are built from
