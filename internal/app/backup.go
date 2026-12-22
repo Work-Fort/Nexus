@@ -438,7 +438,11 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Shares that this host doesn't have are skipped, but one that the VM may
-	// not have here fails the import before anything is created.
+	// not have here, or that the caller may not attach, fails the import
+	// before anything is created.
+	if err := s.checkShareAttach(importShareAccess(pe, principal, remote, manifest.VM.Owner), manifest.VM.Shares); err != nil {
+		return nil, err
+	}
 	shareMounts, err := s.hostShareMountsForVM(&domain.VM{Name: manifest.VM.Name, Shares: manifest.VM.Shares})
 	if err != nil {
 		return nil, err

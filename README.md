@@ -556,6 +556,31 @@ nexus vm update-resources lead --memory 1.5G
   root filesystem.
 - A running VM is refused with 409, also while it is draining. A pending restart
   after a crash is cancelled: the VM stays stopped until it is started.
+
+#### Restricted shares
+
+A share configured with `restricted: true` can be attached only by callers that
+the policy grants `host-share:attach` for it (optionally limited by a
+`share_scope`), by holders of `*` or `node:admin`, and by the local host and
+cluster peers. Without a policy with `nexus` rules, a restricted share is open
+to every caller, and the daemon logs a warning at start.
+
+- Creating a VM, `PUT` and `PATCH` of its shares, and an import (also with
+  `start=true`) check every entry that they **add** and that names a restricted
+  share. Entries a VM already has are kept without a check, and removing a
+  share never needs `host-share:attach`.
+- A refused entry answers 403 with `"code": "share_not_permitted"`. The detail
+  names the entry, never the host path. The check runs before Nexus looks at the
+  host, so a refused caller learns nothing about the directories below a share.
+- A migration is checked on the destination against the VM's owner, by name:
+  the owner's subject and the policy groups that list it. A VM without an owner
+  is exempt. If the owner may not attach a restricted share there, the
+  migration fails before anything is created.
+
+Rolling out: grant every consumer that attaches the share (for example a
+service that adds per-account folders with `PATCH` shares) `host-share:attach`
+with a `share_scope` for exactly those entries **before** marking the share
+`restricted`. Otherwise those consumers get 403 from then on.
 - If a policy is active, a higher value must fit the limits of the VM's owner,
   including those for VMs tagged `do-not-reap`. If the policy has no rule for the
   owner's name, the caller's limits apply. A value can always be lowered.

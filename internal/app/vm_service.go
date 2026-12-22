@@ -718,6 +718,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	var netSetupOpts []domain.SetupOpt
+	if err := s.checkShareAttach(s.callerShareAccess(ctx), params.Shares); err != nil {
+		return nil, err
+	}
 	shareNames, shareMounts, err := s.resolveHostShareMounts(params.Shares)
 	if err != nil {
 		return nil, err
@@ -2020,7 +2023,11 @@ func (s *VMService) changeShares(ctx context.Context, ref string, change func(cu
 	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
 		return nil, err
 	}
-	names, _, err := s.resolveHostShareMounts(change(vm.Shares))
+	requested := change(vm.Shares)
+	if err := s.checkShareAttach(s.callerShareAccess(ctx), addedShares(vm.Shares, requested)); err != nil {
+		return nil, err
+	}
+	names, _, err := s.resolveHostShareMounts(requested)
 	if err != nil {
 		return nil, err
 	}
@@ -3490,6 +3497,7 @@ func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {
 			Writable:      raw.Writable,
 			AllowSubpaths: raw.AllowSubpaths,
 			SubpathsOnly:  raw.SubpathsOnly,
+			Restricted:    raw.Restricted,
 		}
 	}
 	return byName
