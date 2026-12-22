@@ -834,6 +834,9 @@ func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.Coordina
 	if !consensus.SyncableOp(cmd.Op) {
 		return 0, fmt.Errorf("unsupported cluster sync op %q: %w", cmd.Op, rootdomain.ErrValidation)
 	}
+	if err := consensus.ValidateSyncCommand(cmd); err != nil {
+		return 0, fmt.Errorf("%v: %w", err, rootdomain.ErrValidation)
+	}
 	if cmd.RequestID != "" {
 		// The proposer wants the command's own outcome (a refused condition is a
 		// *consensus.ConflictError).

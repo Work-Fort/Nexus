@@ -470,3 +470,27 @@ func TestClusterFSM_FailedEntryStopsLaterEntries(t *testing.T) {
 		t.Fatal("job applied after the failure")
 	}
 }
+
+func TestValidateSyncCommand(t *testing.T) {
+	t.Parallel()
+	for _, c := range []CoordinationCommand{
+		{Op: OpUpsertVM, Key: "v", Payload: json.RawMessage(`[1]`)},
+		{Op: OpUpsertVM, Key: "v"},
+		{Op: OpReserveVM},
+		{Op: OpUpsertDrive, Payload: json.RawMessage(`"x"`)},
+		{Op: OpRegisterNode, Payload: json.RawMessage(`[1]`)},
+		{Op: OpEnqueueJob},
+	} {
+		wantCheck(t, ValidateSyncCommand(c), CheckInvalid)
+	}
+	for _, c := range []CoordinationCommand{
+		{Op: OpUpsertVM, Key: "v", Payload: json.RawMessage(`{"id":"v"}`)},
+		{Op: OpUpsertNode, NodeID: "n"},
+		{Op: OpDeleteVM, Key: "v"},
+		{Op: OpSetKV, Key: "k", Payload: json.RawMessage(`1`)},
+	} {
+		if err := ValidateSyncCommand(c); err != nil {
+			t.Fatalf("%s: %v", c.Op, err)
+		}
+	}
+}

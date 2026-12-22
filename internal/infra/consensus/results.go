@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -144,4 +145,41 @@ func SyncableOp(op CoordinationOp) bool {
 // refused condition, and never stops the state machine.
 func invalidCommand(format string, args ...any) error {
 	return &ConflictError{Check: CheckInvalid, Detail: fmt.Sprintf(format, args...)}
+}
+
+// ValidateSyncCommand checks a cluster sync command before it is proposed: the op is syncable
+// and its payload decodes into the op's record. The state machine records the same failures as
+// invalid results, but refusing them up front keeps them out of the log.
+func ValidateSyncCommand(cmd CoordinationCommand) error {
+	if !SyncableOp(cmd.Op) {
+		return invalidCommand("unsupported cluster sync op %q", cmd.Op)
+	}
+	var target any
+	optional := false
+	switch cmd.Op {
+	case OpUpsertNode:
+		target, optional = &ClusterNodeRecord{}, true
+	case OpRegisterNode:
+		target = &RegisterNodePayload{}
+	case OpDeleteNode:
+		target, optional = &deleteNodePayload{}, true
+	case OpUpsertVM:
+		target = &ClusterVMRecord{}
+	case OpReserveVM, OpBeginMove, OpCommitMove, OpAbortMove, OpForceOwner:
+		target = &OwnershipPayload{}
+	case OpUpsertDrive:
+		target = &ClusterDriveRecord{}
+	default:
+		return nil
+	}
+	if len(cmd.Payload) == 0 {
+		if optional {
+			return nil
+		}
+		return invalidCommand("%s needs a payload", cmd.Op)
+	}
+	if err := json.Unmarshal(cmd.Payload, target); err != nil {
+		return invalidCommand("decode %s payload: %v", cmd.Op, err)
+	}
+	return nil
 }
