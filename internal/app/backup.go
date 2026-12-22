@@ -723,9 +723,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		s.dns.AddRecord(ctx, vm.Name, vm.IP) //nolint:errcheck
 	}
 
-	if len(vm.Env) > 0 {
-		envSlice := make([]string, 0, len(vm.Env))
-		for k, v := range vm.Env {
+	if env := s.containerEnv(vm); len(env) > 0 {
+		envSlice := make([]string, 0, len(env))
+		for k, v := range env {
 			envSlice = append(envSlice, k+"="+v)
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))

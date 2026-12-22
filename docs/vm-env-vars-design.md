@@ -52,6 +52,20 @@ A full replacement with `PUT`:
 
 To clear all env vars, send an empty map: `{"env": {}}`.
 
+### Variables Nexus sets
+
+Nexus sets these in the main process env of a VM's container itself:
+
+| Variable | Value |
+|---|---|
+| `NEXUS_VM_ID` | The VM's own Nexus ID. Set on create and on every start and restart. A clone or import gets its own ID, never the source's. |
+| `NEXUS_DEVICE_<KIND>` | `<host>:<port>` of each leased remote device (see [remote devices](remote-devices.md)). |
+
+- Nexus's values win over the image env and the caller's env.
+- `NEXUS_VM_ID` is reserved: a create, `PATCH` or `PUT` whose env sets it is
+  refused with `422`, and the error names the variable.
+- Neither is stored, so the `env` returned by the API never shows them.
+
 ## Runtime Behavior
 
 ### Env var merging
