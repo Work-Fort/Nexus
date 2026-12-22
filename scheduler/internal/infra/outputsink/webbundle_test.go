@@ -102,13 +102,17 @@ func TestWebBundleBadTarget(t *testing.T) {
 }
 
 func TestUploadOwner(t *testing.T) {
-	if uploadOwner("") != nil {
-		t.Fatal("empty owner")
+	for in, want := range map[string][2]string{"user:u1": {"user", "u1"}, "agent:a1": {"agent", "a1"}} {
+		o, err := uploadOwner(in)
+		if err != nil || o.GetKind() != want[0] || o.GetId() != want[1] {
+			t.Errorf("%q: %v %v", in, o, err)
+		}
 	}
-	for in, want := range map[string][2]string{"user:u1": {"user", "u1"}, "agent:a1": {"agent", "a1"}, "flow": {"agent", "flow"}, "team:x": {"agent", "team:x"}} {
-		o := uploadOwner(in)
-		if o.GetKind() != want[0] || o.GetId() != want[1] {
-			t.Errorf("%q: %v", in, o)
+	// Never guessed: an owner without a kind is refused as invalid_owner.
+	for _, in := range []string{"", "flow", "team:x", "agent:", "user"} {
+		var e *Error
+		if _, err := uploadOwner(in); !errors.As(err, &e) || e.Code != "invalid_owner" || !e.Terminal {
+			t.Errorf("%q: %v", in, err)
 		}
 	}
 }

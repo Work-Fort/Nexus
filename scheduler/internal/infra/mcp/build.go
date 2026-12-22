@@ -22,7 +22,7 @@ func addBuildTools(s *server.MCPServer, svc *service.Service) {
 		mcp.WithString("repo", mcp.Description("A repository the profile names (or give url)")),
 		mcp.WithString("url", mcp.Description("An https:// or ssh:// URL the profile's repo_patterns allow (or give repo)")),
 		mcp.WithObject("params", mcp.Description("The profile's parameters, name to text value")),
-		mcp.WithString("owner", mcp.Description("The job's owner. Required, unless your permission is limited by a job_scope: then it is your identity")),
+		mcp.WithString("owner", mcp.Description("The job's owner. Required, unless your permission is limited by a job_scope: then it is your identity. With a web-bundle output sink it is \"user:<oidc subject>\" or \"agent:<principal id>\"")),
 		mcp.WithString("id", mcp.Description("The job's id (assigned when left out)")),
 		mcp.WithNumber("priority", mcp.Description("-100 to 100, default 0")),
 		mcp.WithNumber("timeout_min", mcp.Description("Minutes, at most the profile's timeout_min")),

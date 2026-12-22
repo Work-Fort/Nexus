@@ -45,17 +45,50 @@ type OutputSinkReceipt struct {
 	Digest string `json:"digest"`
 }
 
+// OutputSinkType is what Nexus knows of a sink type, checked when a job naming it is submitted.
+type OutputSinkType struct {
+	// CheckTarget checks the target; nil: any non-empty target.
+	CheckTarget func(target string) error
+	// TypedOwner: the job's owner must say what kind of principal it is, "user:<oidc
+	// subject>" or "agent:<principal id>" (see TypedOwner).
+	TypedOwner bool
+}
+
 var (
 	sinkTypesMu sync.RWMutex
-	sinkTypes   = map[string]func(target string) error{}
+	sinkTypes   = map[string]OutputSinkType{}
 )
 
-// RegisterOutputSinkType registers a sink type by name with the check of its target, run
-// when a job naming it is submitted. Registering a name again replaces it.
-func RegisterOutputSinkType(name string, checkTarget func(target string) error) {
+// RegisterOutputSinkType registers a sink type by name. Registering a name again replaces it.
+func RegisterOutputSinkType(name string, t OutputSinkType) {
 	sinkTypesMu.Lock()
 	defer sinkTypesMu.Unlock()
-	sinkTypes[name] = checkTarget
+	sinkTypes[name] = t
+}
+
+// Owner kinds of a typed owner, "<kind>:<id>".
+const (
+	OwnerKindUser  = "user"  // a person, by OIDC subject
+	OwnerKindAgent = "agent" // an agent or service, by principal ID
+)
+
+// TypedOwnerRule says what a typed owner is, for error messages.
+const TypedOwnerRule = `"user:<oidc subject>" or "agent:<principal id>", both parts non-empty`
+
+// TypedOwner splits a typed owner, "user:<id>" or "agent:<id>", into its kind and ID.
+// Anything else, also an owner without a prefix, is not one.
+func TypedOwner(owner string) (kind, id string, ok bool) {
+	kind, id, ok = strings.Cut(owner, ":")
+	if !ok || id == "" || (kind != OwnerKindUser && kind != OwnerKindAgent) || !ValidOwner(owner) {
+		return "", "", false
+	}
+	return kind, id, true
+}
+
+// OutputSinkNeedsTypedOwner reports whether jobs naming this sink type need a typed owner.
+func OutputSinkNeedsTypedOwner(name string) bool {
+	t, ok := outputSinkType(name)
+	return ok && t.TypedOwner
 }
 
 // OutputSinkTypes lists the registered sink types, sorted.
@@ -70,15 +103,16 @@ func OutputSinkTypes() []string {
 	return names
 }
 
-func outputSinkCheck(name string) (func(string) error, bool) {
+func outputSinkType(name string) (OutputSinkType, bool) {
 	sinkTypesMu.RLock()
 	defer sinkTypesMu.RUnlock()
-	c, ok := sinkTypes[name]
-	return c, ok
+	t, ok := sinkTypes[name]
+	return t, ok
 }
 
-// parseOutputSink checks a job's output_sink block.
-func parseOutputSink(raw json.RawMessage) (*OutputSink, []string) {
+// parseOutputSink checks a job's output_sink block, and the job's owner if the sink type
+// needs a typed one.
+func parseOutputSink(raw json.RawMessage, owner string) (*OutputSink, []string) {
 	var s OutputSink
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	dec.DisallowUnknownFields()
@@ -86,17 +120,22 @@ func parseOutputSink(raw json.RawMessage) (*OutputSink, []string) {
 		return nil, []string{"output_sink: an object with type, target and output_names"}
 	}
 	var errs []string
-	check, ok := outputSinkCheck(s.Type)
+	t, ok := outputSinkType(s.Type)
 	switch {
 	case !ok:
 		errs = append(errs, "output_sink.type: one of "+strings.Join(OutputSinkTypes(), ", ")+"; not "+strconv.Quote(ctrlRE.ReplaceAllString(s.Type, "?")))
 	case s.Target == "":
 		errs = append(errs, "output_sink.target: required")
 	default:
-		if check != nil {
-			if err := check(s.Target); err != nil {
+		if t.CheckTarget != nil {
+			if err := t.CheckTarget(s.Target); err != nil {
 				errs = append(errs, "output_sink.target: "+err.Error())
 			}
+		}
+	}
+	if ok && t.TypedOwner {
+		if _, _, typed := TypedOwner(owner); !typed {
+			errs = append(errs, "owner: a job with a "+s.Type+" output sink is owned by "+TypedOwnerRule+"; not "+strconv.Quote(ctrlRE.ReplaceAllString(owner, "?")))
 		}
 	}
 	if len(s.OutputNames) == 0 || len(s.OutputNames) > MaxOutputNames {

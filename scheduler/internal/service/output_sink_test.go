@@ -13,6 +13,7 @@ import (
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	_ "github.com/Work-Fort/Nexus/scheduler/internal/infra/outputsink" // registers the web-bundle sink type
 )
@@ -21,12 +22,12 @@ import (
 const testSinkType = "test-sink"
 
 func init() {
-	domain.RegisterOutputSinkType(testSinkType, func(target string) error {
+	domain.RegisterOutputSinkType(testSinkType, domain.OutputSinkType{CheckTarget: func(target string) error {
 		if target == "refused" {
 			return errors.New("not a test target")
 		}
 		return nil
-	})
+	}})
 }
 
 // fakeSink is an output uploader that keeps what it was given and answers with a receipt (or
@@ -165,7 +166,75 @@ func TestOutputSinkIsChecked(t *testing.T) {
 			t.Errorf("accepted: %s", doc)
 		}
 	}
-	if _, err := be.svc.Submit(context.Background(), []byte(withSink("b12", `{"type":"web-bundle","target":"Proj/app.1","output_names":["web"]}`))); err != nil {
+	webBundle := func(id, owner string) string {
+		return strings.Replace(withSink(id, `{"type":"web-bundle","target":"Proj/app.1","output_names":["web"]}`), `"owner":"agent"`, `"owner":`+owner, 1)
+	}
+	if _, err := be.svc.Submit(context.Background(), []byte(webBundle("b12", `"agent:flow"`))); err != nil {
 		t.Errorf("web-bundle target refused: %v", err)
+	}
+	if _, err := be.svc.Submit(context.Background(), []byte(webBundle("b13", `"user:3f9a-subject"`))); err != nil {
+		t.Errorf("user owner refused: %v", err)
+	}
+	// A web-bundle sink needs a typed owner: an unprefixed or other-kind owner is a 400 that
+	// names the rule. Other sink types take a plain owner.
+	for i, owner := range []string{`"agent"`, `"team:x"`, `"agent:"`, `"user"`, `":x"`} {
+		_, err := be.svc.Submit(context.Background(), []byte(webBundle(fmt.Sprintf("o%d", i), owner)))
+		var ve *domain.ValidationError
+		if !errors.As(err, &ve) || !strings.Contains(err.Error(), "agent:<principal id>") {
+			t.Errorf("owner %s: %v, want a validation error naming the rule", owner, err)
+		}
+	}
+}
+
+// A caller whose build:submit has a job_scope gets its owner from its authenticated identity
+// on a web-bundle job: a person signed in by OIDC is "user:<subject>", any other principal
+// "agent:<subject>". Naming another owner is refused (403).
+func TestOutputSinkOwnerOfAScopedCaller(t *testing.T) {
+	t.Parallel()
+	be := newBuildEnv(t, 8)
+	worker, _ := be.scoped(t)
+	person := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "worker", AuthMethod: "oidc"})
+	doc := func(id, owner string) string {
+		d := sinkDoc(be, id, `"web"`)
+		d = strings.Replace(d, `"type":"test-sink","target":"t1"`, `"type":"web-bundle","target":"p/a"`, 1)
+		if owner == "" {
+			return strings.Replace(d, `"owner":"agent",`, "", 1)
+		}
+		return strings.Replace(d, `"owner":"agent"`, `"owner":`+owner, 1)
+	}
+	for _, c := range []struct {
+		ctx       context.Context
+		id, owner string
+		want      string
+	}{
+		{worker, "s1", "", "agent:worker"},
+		{worker, "s2", `"agent:worker"`, "agent:worker"},
+		{worker, "s3", `"worker"`, "agent:worker"},
+		{person, "s4", "", "user:worker"},
+		{person, "s5", `"user:worker"`, "user:worker"},
+	} {
+		job, err := be.svc.Submit(c.ctx, []byte(doc(c.id, c.owner)))
+		if err != nil {
+			t.Errorf("%s: %v", c.id, err)
+			continue
+		}
+		eq(t, c.id+" owner", job.Owner, c.want)
+	}
+	for _, c := range []struct {
+		ctx       context.Context
+		id, owner string
+	}{
+		{worker, "r1", `"agent:ops"`},
+		{worker, "r2", `"user:worker"`},
+		{person, "r3", `"agent:worker"`},
+		{worker, "r4", `"ops"`},
+	} {
+		if _, err := be.svc.Submit(c.ctx, []byte(doc(c.id, c.owner))); !isForbidden(err) {
+			t.Errorf("%s owner %s: %v, want a refusal", c.id, c.owner, err)
+		}
+	}
+	// The scoped caller still controls its own typed-owner job.
+	if _, err := be.svc.Cancel(worker, "s1"); isForbidden(err) {
+		t.Errorf("cancel own job: %v", err)
 	}
 }

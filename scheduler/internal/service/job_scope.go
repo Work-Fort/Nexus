@@ -67,16 +67,26 @@ func scopeDoc(a auth.JobAccess, raw []byte) ([]byte, error) {
 	if !a.AllowsProfile(profile) {
 		return nil, forbidden("your build:submit permission is limited by a job_scope to build jobs with these profiles: %s", a.Profiles())
 	}
-	if !domain.ValidOwner(a.Subject()) {
-		return nil, forbidden("your identity %q cannot own a job: an owner has only letters, digits, '.', '_' and '-', at most 48", a.Subject())
+	// The owner is the caller's identity, never the job text. A sink that takes a typed owner
+	// gets the identity's typed form: "user:<subject>" for a person signed in by OIDC,
+	// "agent:<subject>" for a certificate or other principal.
+	want := a.Subject()
+	var sink struct {
+		Type string `json:"type"`
+	}
+	if v, ok := doc["output_sink"]; ok && json.Unmarshal(v, &sink) == nil && domain.OutputSinkNeedsTypedOwner(sink.Type) {
+		want = a.TypedSubject()
+	}
+	if !domain.ValidOwner(want) {
+		return nil, forbidden("your identity %q cannot own a job: an owner has only letters, digits, '.', '_' and '-', at most 48, or is %s", a.Subject(), domain.TypedOwnerRule)
 	}
 	if v, ok := doc["owner"]; ok {
 		var owner string
-		if json.Unmarshal(v, &owner) != nil || owner != a.Subject() {
-			return nil, forbidden("owner: your build:submit permission is limited by a job_scope, so your jobs belong to %q (leave owner out)", a.Subject())
+		if json.Unmarshal(v, &owner) != nil || (owner != a.Subject() && owner != want) {
+			return nil, forbidden("owner: your build:submit permission is limited by a job_scope, so your jobs belong to %q (leave owner out)", want)
 		}
 	}
-	doc["owner"], _ = json.Marshal(a.Subject())
+	doc["owner"], _ = json.Marshal(want)
 	doc["build"], _ = json.Marshal(build)
 	return json.Marshal(doc)
 }

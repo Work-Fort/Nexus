@@ -30,9 +30,12 @@ const maxLaunchBytes = 64 << 10
 var webBundleIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 func init() {
-	domain.RegisterOutputSinkType(WebBundleType, func(target string) error {
-		_, _, err := ParseWebBundleTarget(target)
-		return err
+	domain.RegisterOutputSinkType(WebBundleType, domain.OutputSinkType{
+		CheckTarget: func(target string) error {
+			_, _, err := ParseWebBundleTarget(target)
+			return err
+		},
+		TypedOwner: true, // Combine takes the owner as a typed UploadOwner
 	})
 }
 
@@ -90,8 +93,12 @@ func (s WebBundle) UploadOutputs(ctx context.Context, u domain.OutputUpload) (do
 	if launch.GetTitle() == "" {
 		launch.Title = appID
 	}
+	owner, err := uploadOwner(u.Owner)
+	if err != nil {
+		return domain.OutputSinkReceipt{}, err
+	}
 	receipt, err := s.Client.Upload(ctx, Request{ProjectID: projectID, AppID: appID, SourceSHA: u.SourceSHA,
-		JobID: u.JobID, Owner: uploadOwner(u.Owner), Files: files, Launch: launch})
+		JobID: u.JobID, Owner: owner, Files: files, Launch: launch})
 	if err != nil {
 		return domain.OutputSinkReceipt{}, err
 	}
@@ -103,14 +110,13 @@ func webBundleRef(r *combinev1.WebBundleReceipt) string {
 	return fmt.Sprintf("%s/%s@%s", r.GetProjectId(), r.GetAppId(), r.GetSourceSha())
 }
 
-// uploadOwner is the job's owner as Combine's typed owner: "user:<id>" or "agent:<id>"
-// name the kind; any other owner is an agent's principal ID. No owner uploads for Nexus.
-func uploadOwner(owner string) *combinev1.UploadOwner {
-	if owner == "" {
-		return nil
+// uploadOwner is the job's owner as Combine's typed owner. Submit refuses a web-bundle job
+// whose owner is not "user:<id>" or "agent:<id>"; any other owner reaching here (a job stored
+// before the rule) is refused, never guessed.
+func uploadOwner(owner string) (*combinev1.UploadOwner, error) {
+	kind, id, ok := domain.TypedOwner(owner)
+	if !ok {
+		return nil, &Error{Code: "invalid_owner", Message: "the job's owner is not " + domain.TypedOwnerRule, Terminal: true}
 	}
-	if kind, id, ok := strings.Cut(owner, ":"); ok && id != "" && (kind == "user" || kind == "agent") {
-		return &combinev1.UploadOwner{Kind: kind, Id: id}
-	}
-	return &combinev1.UploadOwner{Kind: "agent", Id: owner}
+	return &combinev1.UploadOwner{Kind: kind, Id: id}, nil
 }
