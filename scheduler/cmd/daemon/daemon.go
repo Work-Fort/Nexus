@@ -87,6 +87,8 @@ type Options struct {
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
+	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
+	OnRuntimePolicyLoaded func()
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
 	ConfigPath string
 	// Overrides applies the daemon's command-line overrides (listen flags) to a config; a reload
@@ -780,6 +782,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	seedStates(ctx, svc, cfg.States.SeedDir, log)
 	if err := loadRuntimePolicy(ctx, svc, cfg, log); err != nil {
 		return err
+	}
+	if opts.OnRuntimePolicyLoaded != nil {
+		opts.OnRuntimePolicyLoaded()
 	}
 
 	mux := http.NewServeMux()

@@ -33,6 +33,10 @@ type HostShare struct {
 	AllowSubpaths bool `json:"allow_subpaths,omitempty"`
 	// SubpathsOnly implies AllowSubpaths and forbids attaching the share's root.
 	SubpathsOnly bool `json:"subpaths_only,omitempty"`
+	// Restricted marks a share that only callers granted host-share:attach for it
+	// may attach once a policy with nexus rules is in force. It can't be combined
+	// with AutoAttach.
+	Restricted bool `json:"restricted,omitempty"`
 }
 
 // Select returns the share that entry, "<name>" or "<name>/<subpath>", asks for.
@@ -80,6 +84,9 @@ func ValidateHostShare(s HostShare) error {
 	}
 	if s.SubpathsOnly && s.AutoAttach {
 		return fmt.Errorf("host share %q: subpaths_only and auto_attach cannot be combined: %w", name, ErrValidation)
+	}
+	if s.Restricted && s.AutoAttach {
+		return fmt.Errorf("host share %q: restricted and auto_attach cannot be combined: %w", name, ErrValidation)
 	}
 	return checkShareContainerPath(name, s.ContainerPath)
 }

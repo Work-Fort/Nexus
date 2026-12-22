@@ -254,6 +254,12 @@ func (e *PolicyEngine) Evaluate(p Principal, method, reqPath string) (allowed bo
 	return false, fmt.Sprintf("default deny: missing capability %s", strings.Join(caps, " or "))
 }
 
+// HasNexusRules reports whether e has any rule in its "nexus" section. Without
+// one, capabilities and scopes don't apply and every caller is exempt.
+func (e *PolicyEngine) HasNexusRules() bool {
+	return e != nil && len(e.nexusRules) > 0
+}
+
 // CheckCapability reports whether p is granted capability by the shared "nexus" policy section
 // (or by an admin acl rule when only acls are configured).
 func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, string) {
