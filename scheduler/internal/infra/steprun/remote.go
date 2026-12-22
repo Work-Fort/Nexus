@@ -816,13 +816,20 @@ func (r *RemoteRunner) nonceFor(ctx context.Context, task string) (string, error
 // stepLogFilter picks one step's lines out of a task's log stream. It keeps a
 // partial last line until its newline arrives.
 type stepLogFilter struct {
-	nonce   string
-	known   bool // nonce has been looked up ("" then means: no markers)
-	step    int
-	inStep  bool
-	ended   bool // the step's end marker has been read
-	partial []byte
+	nonce  string
+	known  bool // nonce has been looked up ("" then means: no markers)
+	step   int
+	inStep bool
+	ended  bool // the step's end marker has been read
+	// trailing is set from the step's end marker until the next start marker:
+	// the stager's own lines there (an upload of this step's status or of the
+	// outputs failing) are kept, so the step's log says why it failed.
+	trailing bool
+	partial  []byte
 }
+
+// stagerLinePrefix starts every line the stager itself prints.
+const stagerLinePrefix = "nexus-stager: "
 
 func (f *stepLogFilter) filter(b []byte) []byte {
 	if f.nonce == "" {
@@ -841,12 +848,15 @@ func (f *stepLogFilter) filter(b []byte) []byte {
 		data = data[i+1:]
 		if m, ok := cloudstage.ParseMarker(string(line), f.nonce); ok {
 			f.inStep = m.Kind == cloudstage.MarkerStart && m.Index == f.step
+			if m.Kind == cloudstage.MarkerStart {
+				f.trailing = false
+			}
 			if m.Kind == cloudstage.MarkerEnd && m.Index == f.step {
-				f.ended = true
+				f.ended, f.trailing = true, true
 			}
 			continue
 		}
-		if f.inStep {
+		if f.inStep || (f.trailing && bytes.HasPrefix(line, []byte(stagerLinePrefix))) {
 			out = append(out, line...)
 		}
 	}

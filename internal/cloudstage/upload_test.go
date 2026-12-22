@@ -156,7 +156,29 @@ func TestUploadPOST(t *testing.T) {
 			if r.FileBody != tt.data || r.FileName == "" {
 				t.Errorf("file part = %q (%q), want %q", r.FileBody, r.FileName, tt.data)
 			}
+			// S3's POST upload refuses a chunked body: the length must be sent.
+			if r.Chunked || r.ContentLength <= 0 {
+				t.Errorf("chunked %v, content length %d: want a known length", r.Chunked, r.ContentLength)
+			}
 		})
+	}
+}
+
+// A failed upload carries the start of the store's error document.
+func TestUploadErrorCarriesBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, "<Error>\n  <Code>EntityTooLarge</Code>\n</Error>"+strings.Repeat("x", 2000))
+	}))
+	t.Cleanup(srv.Close)
+	err := UploadBytes(context.Background(), srv.Client(), Upload{Method: UploadPOST, URL: srv.URL + "/"}, []byte("x"))
+	var he *HTTPStatusError
+	if !errors.As(err, &he) || he.Status != http.StatusBadRequest {
+		t.Fatalf("err = %v", err)
+	}
+	if !strings.Contains(err.Error(), "<Code>EntityTooLarge</Code>") || len(he.Body) > maxErrorBody {
+		t.Fatalf("error = %q", err)
 	}
 }
 

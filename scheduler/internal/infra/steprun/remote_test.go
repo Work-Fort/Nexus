@@ -1014,3 +1014,21 @@ func TestMuxTerminateCloudStopsTasksInAnyState(t *testing.T) {
 		}
 	}
 }
+
+// The stager's own lines right after a step's end marker (a failed upload of
+// that step's status) stay in that step's log; other steps' lines do not.
+func TestStepLogFilterKeepsTrailingStagerLines(t *testing.T) {
+	const nonce = "0123456789abcdef"
+	mk := func(kind string, i, exit int) string { return cloudstage.MarkerLine(nonce, kind, i, exit) + "\n" }
+	stream := mk(cloudstage.MarkerStart, 0, 0) + "step0 out\n" + mk(cloudstage.MarkerEnd, 0, 0) +
+		"nexus-stager: upload status of step 0: POST: HTTP 411\n" + "other noise\n" +
+		mk(cloudstage.MarkerStart, 1, 0) + "step1 out\n" + "nexus-stager: not step 0's\n" + mk(cloudstage.MarkerEnd, 1, 0)
+	f := stepLogFilter{nonce: nonce, known: true, step: 0}
+	got := string(f.filter([]byte(stream)))
+	if want := "step0 out\nnexus-stager: upload status of step 0: POST: HTTP 411\n"; got != want {
+		t.Fatalf("step 0 log = %q, want %q", got, want)
+	}
+	if !f.ended {
+		t.Fatal("end marker not seen")
+	}
+}
