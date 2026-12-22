@@ -4,10 +4,12 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.etcd.io/raft/v3/raftpb"
@@ -276,5 +278,64 @@ func TestParsePeersRaftID(t *testing.T) {
 		if _, err := parsePeers(bad); err == nil {
 			t.Errorf("parsePeers(%q) accepted", bad)
 		}
+	}
+}
+
+func TestWitnessMetricsEndpoint(t *testing.T) {
+	t.Parallel()
+	node, handler, err := newWitnessServer("gw-witness", t.TempDir(), "n1=http://10.0.0.1:8377=voter,n2=http://10.0.0.2:8377=voter")
+	if err != nil {
+		t.Fatalf("newWitnessServer: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("/metrics status = %d, want 200", resp.StatusCode)
+	}
+	for _, want := range []string{"nexus_raft_term ", `nexus_raft_peers_total{role="witness"} 1`, `nexus_raft_peers_total{role="voter"} 2`} {
+		if !strings.Contains(string(body), want) {
+			t.Errorf("/metrics missing %q:\n%s", want, body)
+		}
+	}
+}
+
+func TestWitnessMetricsRequiresPeerToken(t *testing.T) {
+	t.Parallel()
+	const secret = "witness-metrics-token"
+	node, handler, _, err := newWitnessServerWithAuth("gw-witness", t.TempDir(),
+		"n1=http://10.0.0.1:8377=voter", auth.MTLSConfig{}, secret)
+	if err != nil {
+		t.Fatalf("newWitnessServerWithAuth: %v", err)
+	}
+	defer func() { _ = node.Close() }()
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated /metrics status = %d, want 401", resp.StatusCode)
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	resp, err = srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "nexus_raft_term ") {
+		t.Fatalf("authenticated /metrics = %d:\n%s", resp.StatusCode, body)
 	}
 }

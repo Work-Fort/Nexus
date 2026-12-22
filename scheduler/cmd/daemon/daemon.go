@@ -851,6 +851,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 				return fmt.Errorf("register metrics: %w", err)
 			}
 		}
+		if raftNode != nil {
+			if err := meter.Register(consensus.NewPrometheusCollector(raftNode)); err != nil {
+				return fmt.Errorf("register raft metrics: %w", err)
+			}
+		}
 		mux.Handle("GET /metrics", meter.Handler(svc))
 	}
 	if uiFS != nil {

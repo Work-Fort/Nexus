@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
@@ -411,6 +412,12 @@ type RaftNode struct {
 	logState    raft.StateType
 	logCampaign string
 	unreachable map[uint64]bool
+	sendErrors  map[string]uint64 // per-peer transport.Send failures, keyed by peer ID; guarded by logMu
+
+	electionsTotal atomic.Uint64
+	elecInit       bool // guarded by mu
+	elecState      raft.StateType
+	elecTerm       uint64
 
 	fsm          *CoordinationFSM
 	clusterFSM   *ClusterFSM
@@ -515,6 +522,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		transport:          cfg.Transport,
 		logger:             cfg.Logger,
 		unreachable:        map[uint64]bool{},
+		sendErrors:         map[string]uint64{},
 		senders:            map[uint64]*peerSender{},
 		fsm:                inMemFSM,
 		clusterFSM:         clusterFSM,
@@ -1474,6 +1482,7 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		n.logCampaignLocked(m)
 	}
 	n.rn.Advance(rd)
+	n.trackElectionLocked()
 	n.logStateLocked()
 
 	needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
@@ -1758,6 +1767,9 @@ type peerSender struct {
 // deliver sends one message and updates reachability bookkeeping.
 func (n *RaftNode) deliver(ctx context.Context, tr RaftTransport, p PeerConfig, m *raftpb.Message, queued int) {
 	if err := tr.Send(ctx, p, m); err != nil {
+		n.logMu.Lock()
+		n.sendErrors[p.ID]++
+		n.logMu.Unlock()
 		n.mu.Lock()
 		if !n.closed {
 			n.rn.ReportUnreachable(p.RaftID)
@@ -1842,6 +1854,11 @@ func (n *RaftNode) pruneSendersLocked() {
 			delete(n.unreachable, id)
 		}
 	}
+	for name := range n.sendErrors {
+		if _, ok := n.idByName[name]; !ok {
+			delete(n.sendErrors, name)
+		}
+	}
 	n.logMu.Unlock()
 }
 
@@ -1862,13 +1879,13 @@ func (n *RaftNode) stopSenders() {
 
 // markPeer logs reachability edge transitions only.
 func (n *RaftNode) markPeer(p PeerConfig, ok bool, err error) {
-	if n.logger == nil {
-		return
-	}
 	n.logMu.Lock()
 	was := n.unreachable[p.RaftID]
 	n.unreachable[p.RaftID] = !ok
 	n.logMu.Unlock()
+	if n.logger == nil {
+		return
+	}
 	switch {
 	case !ok && !was:
 		n.logger.Warn("raft peer unreachable", "node", n.id, "peer", p.ID, "peer_role", string(p.Role), "err", err)

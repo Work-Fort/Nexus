@@ -20,6 +20,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
@@ -156,7 +159,7 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	handler := node.Handler()
+	handler := witnessHandler(node)
 	if peerTok != "" || tlsCfg.Enabled {
 		handler = auth.Middleware(auth.MiddlewareConfig{
 			MTLS:        tlsCfg,
@@ -165,6 +168,16 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 		}, handler)
 	}
 	return node, handler, serverTLS, nil
+}
+
+// witnessHandler serves the Raft RPC endpoints plus GET /metrics with the nexus_raft_* metrics.
+func witnessHandler(node *consensus.RaftNode) http.Handler {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(consensus.NewPrometheusCollector(node))
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	mux.Handle("/", node.Handler())
+	return mux
 }
 
 func main() {
