@@ -1282,6 +1282,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				job.Run.ErrorDetail = err.Error()
 				return finish(domain.OutcomeFailed)
 			} else if err != nil {
+				rec.Error = domain.ReasonOf(err) // cloud_pool_not_brokered ends the job with it
 				job.Run.ErrorDetail = "build step: " + err.Error()
 				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
 				return finish(domain.OutcomeSpawnFailed)
@@ -1297,6 +1298,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				oldTask = job.Run.Build.CloudTask
 				cmd.Remote.TaskName = fmt.Sprintf("%s-r%d", base, job.Run.Resumes+rec.Resumes)
 				cmd.Remote.Resubmit = true
+				if cmd.StepIndex > 0 {
+					// a new task starts from a fresh workspace: it runs the steps before this one again
+					r.log.Info("resubmitted cloud task reruns the steps before the resumed one", "job", job.ID,
+						"task", cmd.Remote.TaskName, "step", rec.Name, "rerun_steps", cmd.StepIndex)
+				}
 			}
 			job.Run.Build.CloudTask = cmd.Remote.TaskName
 			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)

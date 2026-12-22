@@ -242,10 +242,10 @@ const (
 func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildProfile, cmd *domain.StepCommand) error {
 	cr, ok := r.steps.(cloudStepRunner)
 	if !ok {
-		return fmt.Errorf("runtime %q: no cloud pool is brokered by this node", prof.Runtime)
+		return reasonError{reason: domain.CodeCloudPoolNotBrokered, msg: fmt.Sprintf("runtime %q: no cloud pool is brokered by this node", prof.Runtime)}
 	}
 	if _, ok := cr.CloudTaskName(prof.Runtime, job.ID); !ok {
-		return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
+		return reasonError{reason: domain.CodeCloudPoolNotBrokered, msg: fmt.Sprintf("runtime %q: the pool is not brokered by this node", prof.Runtime)}
 	}
 	task := r.cloudTask(cr, prof.Runtime, job)
 	vals := domain.BuildValues(job.Spec.Build, cloudWorkspace, job.Run.Build.Commit, cloudArtifacts)
@@ -650,12 +650,16 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	if !rootdomain.RuntimeKind(cloudRuntime).IsCloud() {
 		cloudRuntime = ""
 	}
+	// keepStaged: collecting a cloud job's outputs failed with cloud_staging; its task has
+	// ended and the staged outputs are kept for a retry (design 7.10 row 10).
+	keepStaged := false
 	if cloudRuntime != "" {
-		// A cloud job's staged objects go once it has ended any way but done (a done job's
-		// outputs are collected, then deleted, in collectArtifacts): failed, cancelled or
-		// timed out (design 7.10).
+		// A cloud job's task is terminated and its staged objects go once it has ended any
+		// way but done (a done job's outputs are collected, then deleted, in
+		// collectArtifacts): failed, cancelled or timed out (design 7.10). A cloud_staging
+		// a step reported while the task still ran ends it too.
 		defer func() {
-			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() && job.Error != domain.CodeCloudStaging {
+			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() && !keepStaged {
 				r.cloudEnd(work, cloudRuntime, job)
 			}
 			if job.Run.Final != "" { // the checkout on disk is only needed while the job runs
@@ -788,6 +792,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			if reason := domain.ReasonOf(err); domain.IsCloudCode(reason) {
 				code = reason // cloud_staging: the staged outputs are kept for a retry (design 10)
 			}
+			keepStaged = code == domain.CodeCloudStaging
 			job.Run.ErrorDetail = "the artifacts could not be kept: " + err.Error()
 		}
 	}
