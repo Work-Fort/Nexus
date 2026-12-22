@@ -696,7 +696,9 @@ func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job
 	r.log.Info("background job running", "job", job.ID, "owner", job.Owner, "mode", mode)
 	if att != nil {
 		r.ledJob(job, domain.UsageStep, att.step)
-		r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
+		if run.pool == "" {
+			r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
+		}
 	} else {
 		r.ledJob(job, domain.UsageSetup, -1)
 	}
