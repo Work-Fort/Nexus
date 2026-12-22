@@ -156,7 +156,7 @@ func (r *Runtime) Run(ctx context.Context, spec domain.WorkloadSpec) (domain.Wor
 	}
 	if _, err := r.findByName(ctx, spec.ID); err == nil {
 		return r.handle(spec.ID), nil
-	} else if !errors.Is(err, domain.ErrNotFound) {
+	} else if !errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil, err
 	}
 	in, err := r.SubmitInput(ctx, spec)
@@ -459,7 +459,7 @@ func (r *Runtime) findByName(ctx context.Context, name string) (types.JobDetail,
 	if id != "" {
 		if j, err := r.describe(ctx, id); err == nil {
 			return j, nil
-		} else if !errors.Is(err, domain.ErrNotFound) {
+		} else if !errors.Is(err, domain.ErrWorkloadNotFound) {
 			return types.JobDetail{}, err
 		}
 	}
@@ -468,7 +468,7 @@ func (r *Runtime) findByName(ctx context.Context, name string) (types.JobDetail,
 		return types.JobDetail{}, err
 	}
 	if len(sums) == 0 {
-		return types.JobDetail{}, fmt.Errorf("aws batch: task %s: %w", name, domain.ErrNotFound)
+		return types.JobDetail{}, fmt.Errorf("aws batch: task %s: %w", name, domain.ErrWorkloadNotFound)
 	}
 	sort.SliceStable(sums, func(i, j int) bool {
 		return aws.ToInt64(sums[i].CreatedAt) < aws.ToInt64(sums[j].CreatedAt)
@@ -523,7 +523,7 @@ func (r *Runtime) describe(ctx context.Context, id string) (types.JobDetail, err
 		return types.JobDetail{}, fmt.Errorf("aws batch: describe %s: %w", id, err)
 	}
 	if len(out.Jobs) == 0 {
-		return types.JobDetail{}, fmt.Errorf("aws batch: job %s: %w", id, domain.ErrNotFound)
+		return types.JobDetail{}, fmt.Errorf("aws batch: job %s: %w", id, domain.ErrWorkloadNotFound)
 	}
 	return out.Jobs[0], nil
 }
@@ -636,7 +636,7 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 // no longer lists, is not an error (Teardown treats a vanished task the same).
 func (r *Runtime) Stop(ctx context.Context, id string, _ time.Duration) error {
 	j, err := r.findByName(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -655,7 +655,7 @@ func (r *Runtime) Stop(ctx context.Context, id string, _ time.Duration) error {
 // terminal. Staged objects are removed by the remote runner.
 func (r *Runtime) Teardown(ctx context.Context, id string) error {
 	j, err := r.findByName(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
+	if errors.Is(err, domain.ErrWorkloadNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -731,7 +731,7 @@ func (h *handle) Wait(ctx context.Context) (domain.ExitRecord, error) {
 		if err != nil && ctx.Err() != nil {
 			return domain.ExitRecord{}, ctx.Err()
 		}
-		if err != nil && !errors.Is(err, domain.ErrNotFound) && !transient(err) {
+		if err != nil && !errors.Is(err, domain.ErrWorkloadNotFound) && !transient(err) {
 			return domain.ExitRecord{}, err
 		}
 		if err == nil && st.Exit != nil {
