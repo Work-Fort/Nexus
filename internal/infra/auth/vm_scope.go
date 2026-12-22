@@ -70,7 +70,7 @@ func (s *VMScope) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
-// checkScopeKeys rejects a null vm_scope or job_scope, and scope keys that are
+// checkScopeKeys rejects a null vm_scope, job_scope or share_scope, and scope keys that are
 // misspelled or in the wrong place. Decoding would ignore them and leave the
 // rule unscoped.
 func checkScopeKeys(std []byte) error {
@@ -78,8 +78,10 @@ func checkScopeKeys(std []byte) error {
 	if err := json.Unmarshal(std, &top); err != nil {
 		return fmt.Errorf("decode policy document: %w", err)
 	}
-	if _, ok := top["job_scope"]; ok {
-		return errors.New("job_scope belongs in a nexus rule, not at the top level")
+	for _, key := range []string{"job_scope", "share_scope"} {
+		if _, ok := top[key]; ok {
+			return fmt.Errorf("%s belongs in a nexus rule, not at the top level", key)
+		}
 	}
 	var doc struct {
 		ACLs  []map[string]json.RawMessage `json:"acls"`
@@ -93,8 +95,8 @@ func checkScopeKeys(std []byte) error {
 			if !strings.Contains(strings.ToLower(key), "scope") {
 				continue
 			}
-			if !allowed || (key != "vm_scope" && key != "job_scope") {
-				return fmt.Errorf("%s: unknown key %q (vm_scope and job_scope belong in a nexus rule)", where, key)
+			if !allowed || (key != "vm_scope" && key != "job_scope" && key != "share_scope") {
+				return fmt.Errorf("%s: unknown key %q (vm_scope, job_scope and share_scope belong in a nexus rule)", where, key)
 			}
 			if string(bytes.TrimSpace(val)) == "null" {
 				return fmt.Errorf("%s: %s must not be null", where, key)
@@ -162,12 +164,16 @@ func grantsAll(rule NexusPolicyRule) bool {
 func (e *PolicyEngine) checkScopesSparePeers() error {
 	anyPeer := e.expandIdentities(Principal{AuthMethod: "mtls", Groups: []string{groupClusterPeers}})
 	for i, rule := range e.nexusRules {
-		if (rule.VMScope == nil && rule.JobScope == nil) || !matchSrc(rule.Principals, anyPeer) {
+		if (rule.VMScope == nil && rule.JobScope == nil && rule.ShareScope == nil) || !matchSrc(rule.Principals, anyPeer) {
 			continue
 		}
 		key := "vm_scope"
-		if rule.VMScope == nil {
+		switch {
+		case rule.VMScope != nil:
+		case rule.JobScope != nil:
 			key = "job_scope"
+		default:
+			key = "share_scope"
 		}
 		return fmt.Errorf("nexus[%d]: %s cannot limit \"*\" or %q, which match every cluster peer; name the identities or a group of them", i, key, groupClusterPeers)
 	}

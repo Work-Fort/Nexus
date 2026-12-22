@@ -170,7 +170,9 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //   - add, remove or change an ordinary rule naming a protected identity or group,
 //   - change a group whose name is protected (named by a super-admin rule or a bootstrap admin,
 //     or reachable from such a group), or
-//   - change the membership of any group a protected identity belongs to.
+//   - change the membership of any group a protected identity belongs to,
+//   - add, remove or change any rule granting host-share:attach, or change a group such a
+//     rule names (or a group reachable from it).
 func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
 	if len(strings.TrimSpace(string(oldRaw))) == 0 {
 		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
@@ -191,49 +193,78 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 		return fmt.Errorf("super-admin rules (granting \"*\" or %s) changed: %w", CapPolicyAdmin, ErrDelegatedPolicyChange)
 	}
 
-	protected := map[string]bool{}
-	addName := func(n string) {
-		n = normIdentity(n)
-		if n != "" && n != "*" {
-			protected[n] = true
-		}
+	if a, b := shareAttachRules(oldDoc), shareAttachRules(newDoc); strings.Join(a, "\n") != strings.Join(b, "\n") {
+		return fmt.Errorf("rules granting %s changed: %w", CapHostShareAttach, ErrDelegatedPolicyChange)
 	}
+
+	protected := map[string]bool{}
 	for _, r := range oldDoc.Nexus {
 		if grantsSuper(r) {
-			for _, pr := range r.Principals {
-				addName(pr)
+			addNames(protected, r.Principals...)
+		}
+	}
+	addNames(protected, bootstrap...)
+	closeOverGroups(protected, oldDoc, newDoc)
+
+	if a, b := rulesNaming(oldDoc, protected), rulesNaming(newDoc, protected); strings.Join(a, "\n") != strings.Join(b, "\n") {
+		return fmt.Errorf("rules naming a super-admin changed: %w", ErrDelegatedPolicyChange)
+	}
+	if g := changedGuardedGroup(protected, true, oldDoc, newDoc); g != "" {
+		return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
+	}
+
+	// Who may attach restricted host shares is super-admin tier too, so the groups those
+	// rules name may not change either.
+	sharers := map[string]bool{}
+	for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+		for _, r := range doc.Nexus {
+			if !grantsSuper(r) && grantsShareAttach(r) {
+				addNames(sharers, r.Principals...)
 			}
 		}
 	}
-	for _, b := range bootstrap {
-		addName(b)
+	closeOverGroups(sharers, oldDoc, newDoc)
+	if g := changedGuardedGroup(sharers, false, oldDoc, newDoc); g != "" {
+		return fmt.Errorf("group %q grants %s (super-admin tier): %w", g, CapHostShareAttach, ErrDelegatedPolicyChange)
 	}
-	// Members of protected groups are protected too (identities and nested groups share one
-	// namespace), up to a fixpoint.
+	return nil
+}
+
+func addNames(set map[string]bool, names ...string) {
+	for _, n := range names {
+		if n = normIdentity(n); n != "" && n != "*" {
+			set[n] = true
+		}
+	}
+}
+
+// closeOverGroups adds the members of every group in set to set (identities and nested groups
+// share one namespace), up to a fixpoint, across docs.
+func closeOverGroups(set map[string]bool, docs ...PolicyDocument) {
 	for changed := true; changed; {
 		changed = false
-		for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+		for _, doc := range docs {
 			// Iterate every group key and compare its normalized name, so padded or
 			// "group: x" spellings the policy engine treats as "x" cannot dodge the check.
 			for gName, members := range doc.Groups {
-				if !protected[normIdentity(gName)] {
+				if !set[normIdentity(gName)] {
 					continue
 				}
 				for _, m := range members {
 					n := normIdentity(m)
-					if n != "" && n != "*" && !protected[n] {
-						protected[n] = true
+					if n != "" && n != "*" && !set[n] {
+						set[n] = true
 						changed = true
 					}
 				}
 			}
 		}
 	}
+}
 
-	if a, b := rulesNaming(oldDoc, protected), rulesNaming(newDoc, protected); strings.Join(a, "\n") != strings.Join(b, "\n") {
-		return fmt.Errorf("rules naming a super-admin changed: %w", ErrDelegatedPolicyChange)
-	}
-
+// changedGuardedGroup returns a group that guarded covers (by name, or, with byMember,
+// because it lists a guarded member) and whose membership or existence differs between oldDoc and newDoc, or "".
+func changedGuardedGroup(guarded map[string]bool, byMember bool, oldDoc, newDoc PolicyDocument) string {
 	names := map[string]bool{}
 	for n := range oldDoc.Groups {
 		names[n] = true
@@ -241,27 +272,44 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 	for n := range newDoc.Groups {
 		names[n] = true
 	}
-	for g := range names {
-		guarded := protected[normIdentity(g)]
-		if !guarded {
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	for _, g := range sorted {
+		isGuarded := guarded[normIdentity(g)]
+		if !isGuarded && byMember {
 			for _, doc := range []PolicyDocument{oldDoc, newDoc} {
 				for _, m := range doc.Groups[g] {
-					if protected[normIdentity(m)] {
-						guarded = true
+					if guarded[normIdentity(m)] {
+						isGuarded = true
 					}
 				}
 			}
 		}
-		if guarded && memberSet(oldDoc.Groups[g]) != memberSet(newDoc.Groups[g]) {
-			return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
+		if !isGuarded {
+			continue
 		}
 		_, inOld := oldDoc.Groups[g]
 		_, inNew := newDoc.Groups[g]
-		if guarded && inOld != inNew {
-			return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
+		if inOld != inNew || memberSet(oldDoc.Groups[g]) != memberSet(newDoc.Groups[g]) {
+			return g
 		}
 	}
-	return nil
+	return ""
+}
+
+// shareAttachRules returns the canonical rules granting host-share:attach, sorted.
+func shareAttachRules(doc PolicyDocument) []string {
+	var out []string
+	for _, r := range doc.Nexus {
+		if grantsShareAttach(r) {
+			out = append(out, canonicalJSON(r))
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // normIdentity reduces a group key, group member or rule principal to the bare name the

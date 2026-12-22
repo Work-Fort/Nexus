@@ -60,6 +60,9 @@ type NexusPolicyRule struct {
 	VMScope *VMScope `json:"vm_scope,omitempty"`
 	// JobScope limits the rule's build:submit to some jobs. nil = all jobs.
 	JobScope *JobScope `json:"job_scope,omitempty"`
+	// ShareScope limits the rule's host-share:attach to some host shares.
+	// nil = all restricted shares.
+	ShareScope *ShareScope `json:"share_scope,omitempty"`
 }
 
 // PolicyDocument is the JSON/HuJSON authorization policy configuration.
@@ -166,12 +169,16 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		if err := checkJobScope(rule); err != nil {
 			return nil, fmt.Errorf("nexus[%d]: %w", i, err)
 		}
+		if err := checkShareScope(rule); err != nil {
+			return nil, fmt.Errorf("nexus[%d]: %w", i, err)
+		}
 		nexusRules[i] = NexusPolicyRule{
 			Principals:   append([]string(nil), rule.Principals...),
 			Capabilities: append([]string(nil), rule.Capabilities...),
 			Limits:       rule.Limits,
 			VMScope:      rule.VMScope,
 			JobScope:     rule.JobScope,
+			ShareScope:   rule.ShareScope,
 		}
 	}
 
