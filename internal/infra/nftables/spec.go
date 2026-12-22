@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -99,7 +100,7 @@ func metadataCgroupRules(addrs []string, cgroups []CgroupMatch) ([]CompiledRule,
 	for _, m := range ms {
 		for _, r := range fwd {
 			r.Chain = "output"
-			r.Comment += "@" + m.Path
+			r.Comment += fmt.Sprintf("@%s#%d", m.Path, m.ID)
 			r.CgroupLevel, r.CgroupID = m.Level, m.ID
 			out = append(out, r)
 		}
@@ -125,6 +126,47 @@ func MetadataAddressesFromComments(comments []string) []string {
 		out = append(out, a)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// LiveCgroupRule is one live output-hook metadata-block rule: the address it
+// drops and the cgroup (path and ID) it matches, read from its comment.
+type LiveCgroupRule struct {
+	Address string `json:"address"`
+	Path    string `json:"path"`
+	ID      uint64 `json:"id"`
+}
+
+// LiveMetadataStatus is the live metadata block: the addresses the forward
+// chain drops and the output-hook rules per workload cgroup.
+type LiveMetadataStatus struct {
+	Forward []string         `json:"forward"`
+	Output  []LiveCgroupRule `json:"output"`
+}
+
+// LiveCgroupRulesFromComments parses output-hook metadata-block rule comments
+// ("metadata-block:<addr>@<cgroup>#<id>"); other comments are skipped.
+func LiveCgroupRulesFromComments(comments []string) []LiveCgroupRule {
+	var out []LiveCgroupRule
+	for _, c := range comments {
+		rest, ok := strings.CutPrefix(c, MetadataBlockCommentPrefix)
+		if !ok {
+			continue
+		}
+		addr, cg, ok := strings.Cut(rest, "@")
+		if !ok || addr == "" {
+			continue
+		}
+		i := strings.LastIndexByte(cg, '#')
+		if i <= 0 {
+			continue
+		}
+		id, err := strconv.ParseUint(cg[i+1:], 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		out = append(out, LiveCgroupRule{Address: addr, Path: cg[:i], ID: id})
+	}
 	return out
 }
 

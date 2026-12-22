@@ -46,8 +46,8 @@ func WithApply(run func(ctx context.Context, payload []byte) error) EnforcerOpti
 	return func(e *HelperEnforcer) { e.run = run }
 }
 
-// WithStatus replaces the helper's metadata-status call (a JSON list of the
-// metadata addresses the live table drops).
+// WithStatus replaces the helper's metadata-status call (the JSON
+// LiveMetadataStatus of the live table).
 func WithStatus(status func(ctx context.Context) ([]byte, error)) EnforcerOption {
 	return func(e *HelperEnforcer) { e.status = status }
 }
@@ -106,41 +106,96 @@ func (e *HelperEnforcer) runStatus(ctx context.Context) ([]byte, error) {
 	return out, nil
 }
 
-// LiveMetadataBlock returns the metadata addresses the live kernel table drops
-// (read through the helper), so an nft flush or a foreign table swap shows.
-func (e *HelperEnforcer) LiveMetadataBlock(ctx context.Context) ([]string, error) {
+// LiveMetadataStatus reads the live metadata block through the helper: the
+// forward-chain addresses and the output-hook rules per cgroup, so an nft
+// flush, a deleted chain or a foreign table swap shows. A bare JSON list (an
+// older helper) is read as forward addresses with no output rules.
+func (e *HelperEnforcer) LiveMetadataStatus(ctx context.Context) (LiveMetadataStatus, error) {
+	var st LiveMetadataStatus
 	if e.helperBin == "" {
-		return nil, fmt.Errorf("live metadata block needs the nexus-nft helper: %w", domain.ErrValidation)
+		return st, fmt.Errorf("live metadata block needs the nexus-nft helper: %w", domain.ErrValidation)
 	}
 	out, err := e.status(ctx)
 	if err != nil {
-		return nil, err
+		return st, err
 	}
-	var addrs []string
-	if err := json.Unmarshal(out, &addrs); err != nil {
-		return nil, fmt.Errorf("parse nexus-nft metadata-status: %w", err)
+	trimmed := bytes.TrimSpace(out)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &st.Forward); err != nil {
+			return st, fmt.Errorf("parse nexus-nft metadata-status: %w", err)
+		}
+		return st, nil
 	}
-	return addrs, nil
+	if err := json.Unmarshal(trimmed, &st); err != nil {
+		return st, fmt.Errorf("parse nexus-nft metadata-status: %w", err)
+	}
+	return st, nil
 }
 
-// EnsureMetadataBlock re-applies the table when the live table lacks any of the
-// remembered metadata addresses. It reports whether it re-applied; with no
-// block set it does nothing.
+// LiveMetadataBlock returns the metadata addresses the live forward chain drops.
+func (e *HelperEnforcer) LiveMetadataBlock(ctx context.Context) ([]string, error) {
+	st, err := e.LiveMetadataStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return st.Forward, nil
+}
+
+// EnsureMetadataBlock re-applies the table when the live block differs from the
+// remembered one: a forward address is missing, or an output-hook rule is
+// missing for a matched cgroup and address, or matches a cgroup ID that is no
+// longer the cgroup's current ID (the slice was recreated, e.g. after a user
+// manager restart). The matched cgroups are re-stat'ed on every call; one that
+// cannot be resolved also forces a re-apply, whose error is returned (the block
+// cannot be guaranteed). It reports whether it re-applied; with no block set it
+// does nothing.
 func (e *HelperEnforcer) EnsureMetadataBlock(ctx context.Context) (bool, error) {
 	e.mu.Lock()
 	wanted := append([]string(nil), e.metadata...)
+	cgroups := append([]string(nil), e.cgroups...)
 	e.mu.Unlock()
 	if len(wanted) == 0 {
 		return false, nil
 	}
-	live, err := e.LiveMetadataBlock(ctx)
-	if err == nil && domain.CheckMetadataBlockInstalled(wanted, live).Status == domain.MetadataCheckOK {
-		return false, nil
+	if !e.liveBlockMatches(ctx, wanted, cgroups) {
+		if err := e.Reapply(ctx); err != nil {
+			return true, err
+		}
+		return true, nil
 	}
-	if rerr := e.Reapply(ctx); rerr != nil {
-		return true, rerr
+	return false, nil
+}
+
+// liveBlockMatches reports whether the live table holds the forward rules for
+// wanted and, for each cgroup in cgroups (re-resolved now), an output rule per
+// wanted address matching the cgroup's current ID.
+func (e *HelperEnforcer) liveBlockMatches(ctx context.Context, wanted, cgroups []string) bool {
+	live, err := e.LiveMetadataStatus(ctx)
+	if err != nil {
+		return false
 	}
-	return true, nil
+	if domain.CheckMetadataBlockInstalled(wanted, live.Forward).Status != domain.MetadataCheckOK {
+		return false
+	}
+	if len(cgroups) == 0 {
+		return true
+	}
+	have := make(map[LiveCgroupRule]struct{}, len(live.Output))
+	for _, r := range live.Output {
+		have[r] = struct{}{}
+	}
+	for _, p := range cgroups {
+		m, err := ResolveCgroup(p, e.statCgroup)
+		if err != nil {
+			return false
+		}
+		for _, a := range wanted {
+			if _, ok := have[LiveCgroupRule{Address: a, Path: m.Path, ID: m.ID}]; !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // applyLocked applies the remembered networks and forwards; e.mu is held.

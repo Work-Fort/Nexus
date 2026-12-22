@@ -246,33 +246,48 @@ func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, r
 	}
 }
 
-// LiveMetadataBlockNetlink returns the metadata addresses the live `inet nexus`
-// forward chain drops (rules whose comment carries MetadataBlockCommentPrefix).
-// No table or chain means no block.
-func LiveMetadataBlockNetlink() ([]string, error) {
+// LiveMetadataStatusNetlink reads the live metadata block from the `inet nexus`
+// table: the addresses the forward chain drops and the output-hook rules per
+// workload cgroup (from the comments Nexus writes on those rules). No table or
+// chain means no block there.
+func LiveMetadataStatusNetlink() (LiveMetadataStatus, error) {
+	var st LiveMetadataStatus
 	conn, err := nftables.New()
 	if err != nil {
-		return nil, fmt.Errorf("open nftables netlink: %w", err)
+		return st, fmt.Errorf("open nftables netlink: %w", err)
 	}
 	tbl, err := conn.ListTableOfFamily(nexusTableName, nftables.TableFamilyINet)
 	if err != nil || tbl == nil {
-		return nil, nil
+		return st, nil
 	}
-	chain, err := conn.ListChain(tbl, "forward")
-	if err != nil || chain == nil {
-		return nil, nil
-	}
-	rules, err := conn.GetRules(tbl, chain)
-	if err != nil {
-		return nil, fmt.Errorf("list forward rules: %w", err)
-	}
-	var comments []string
-	for _, r := range rules {
-		if c, ok := userdata.GetString(r.UserData, userdata.TypeComment); ok {
-			comments = append(comments, c)
+	comments := func(name string) ([]string, error) {
+		chain, err := conn.ListChain(tbl, name)
+		if err != nil || chain == nil {
+			return nil, nil
 		}
+		rules, err := conn.GetRules(tbl, chain)
+		if err != nil {
+			return nil, fmt.Errorf("list %s rules: %w", name, err)
+		}
+		var out []string
+		for _, r := range rules {
+			if c, ok := userdata.GetString(r.UserData, userdata.TypeComment); ok {
+				out = append(out, c)
+			}
+		}
+		return out, nil
 	}
-	return MetadataAddressesFromComments(comments), nil
+	fwd, err := comments("forward")
+	if err != nil {
+		return st, err
+	}
+	outc, err := comments("output")
+	if err != nil {
+		return st, err
+	}
+	st.Forward = MetadataAddressesFromComments(fwd)
+	st.Output = LiveCgroupRulesFromComments(outc)
+	return st, nil
 }
 
 // TeardownNetlink idempotently removes the `inet nexus` table.

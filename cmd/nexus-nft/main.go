@@ -54,20 +54,23 @@ func main() {
 			os.Exit(1)
 		}
 	case "metadata-status":
-		// prints the metadata addresses the live table drops, as a JSON list
+		// prints the live metadata block (forward addresses and output-hook cgroup rules) as JSON
 		if err := caps.RaiseAmbient(unix.CAP_NET_ADMIN); err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-nft: raise CAP_NET_ADMIN: %v\n", err)
 			os.Exit(1)
 		}
-		addrs, err := nftables.LiveMetadataBlockNetlink()
+		st, err := nftables.LiveMetadataStatusNetlink()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-nft: metadata-status: %v\n", err)
 			os.Exit(1)
 		}
-		if addrs == nil {
-			addrs = []string{}
+		if st.Forward == nil {
+			st.Forward = []string{}
 		}
-		if err := json.NewEncoder(os.Stdout).Encode(addrs); err != nil {
+		if st.Output == nil {
+			st.Output = []nftables.LiveCgroupRule{}
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(st); err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-nft: encode: %v\n", err)
 			os.Exit(1)
 		}

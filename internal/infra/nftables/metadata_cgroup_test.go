@@ -56,10 +56,10 @@ func TestBuildPlanMetadataCgroupOutputRules(t *testing.T) {
 		level   uint32
 		id      uint64
 	}{
-		{"metadata-block:169.254.169.254@nexus.slice", "169.254.169.254/32", 1, 11},
-		{"metadata-block:fd00:ec2::254@nexus.slice", "fd00:ec2::254/128", 1, 11},
-		{"metadata-block:169.254.169.254@nexus.slice/nexus-tools.slice", "169.254.169.254/32", 2, 22},
-		{"metadata-block:fd00:ec2::254@nexus.slice/nexus-tools.slice", "fd00:ec2::254/128", 2, 22},
+		{"metadata-block:169.254.169.254@nexus.slice#11", "169.254.169.254/32", 1, 11},
+		{"metadata-block:fd00:ec2::254@nexus.slice#11", "fd00:ec2::254/128", 1, 11},
+		{"metadata-block:169.254.169.254@nexus.slice/nexus-tools.slice#22", "169.254.169.254/32", 2, 22},
+		{"metadata-block:fd00:ec2::254@nexus.slice/nexus-tools.slice#22", "fd00:ec2::254/128", 2, 22},
 	}
 	for i, w := range want {
 		r := plan.OutputRules[i]
