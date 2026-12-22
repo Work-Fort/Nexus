@@ -17,6 +17,47 @@ type Drive struct {
 	MountPath   string            `json:"mount_path"` // where it mounts inside the VM
 	Attachments []DriveAttachment `json:"attachments"`
 	CreatedAt   time.Time         `json:"created_at"`
+	// Tier says where the drive's data lives: on the hot volume backend or
+	// as a send stream in the cold drive store. Empty means hot.
+	Tier DriveTier `json:"tier,omitempty"`
+	// PinHot keeps the drive on the hot tier: idle tiering never moves it.
+	PinHot bool `json:"pin_hot,omitempty"`
+	// TierUpdatedAt is when Tier last changed; nil if it never did.
+	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty"`
+}
+
+// DriveTier is the storage tier a drive's data lives on.
+type DriveTier string
+
+const (
+	// DriveTierHot: the drive is a volume on the hot backend, ready to mount.
+	DriveTierHot DriveTier = "hot"
+	// DriveTierCold: the drive is a send stream in the cold drive store and
+	// has no hot volume. It is staged back before anything uses it.
+	DriveTierCold DriveTier = "cold"
+	// DriveTierMigratingToCold: the hot volume is being written to the cold
+	// store.
+	DriveTierMigratingToCold DriveTier = "migrating_to_cold"
+	// DriveTierMigratingToHot: the cold stream is being received into a hot
+	// volume.
+	DriveTierMigratingToHot DriveTier = "migrating_to_hot"
+)
+
+// Valid reports whether t is a known tier (empty counts as hot).
+func (t DriveTier) Valid() bool {
+	switch t {
+	case "", DriveTierHot, DriveTierCold, DriveTierMigratingToCold, DriveTierMigratingToHot:
+		return true
+	}
+	return false
+}
+
+// EffectiveTier returns the drive's tier, with empty reported as hot.
+func (d *Drive) EffectiveTier() DriveTier {
+	if d.Tier == "" {
+		return DriveTierHot
+	}
+	return d.Tier
 }
 
 // DriveAttachment is one VM's attachment of a drive.

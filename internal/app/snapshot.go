@@ -70,6 +70,12 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 			return nil, fmt.Errorf("get drives: %w", err)
 		}
 	}
+	// Cold drives are staged back first, so they can be snapshotted.
+	releaseDrives, err := s.holdDrivesHot(ctx, drives)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseDrives()
 
 	snap := &domain.Snapshot{
 		ID:        nxid.New(),
@@ -210,6 +216,12 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 		if err != nil {
 			return fmt.Errorf("get drives: %w", err)
 		}
+		// Restoring replaces the hot volume, so cold drives come back first.
+		releaseDrives, err := s.holdDrivesHot(ctx, drives)
+		if err != nil {
+			return err
+		}
+		defer releaseDrives()
 		for _, d := range drives {
 			driveSnapName := d.Name + "@" + snap.Name
 			if err := s.storage.RestoreVolume(ctx, driveSnapName, d.Name); err != nil {

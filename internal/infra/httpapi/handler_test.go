@@ -470,6 +470,24 @@ func (m *mockStore) DeleteDrive(_ context.Context, id string) error {
 	return nil
 }
 
+func (m *mockStore) UpdateDriveTier(_ context.Context, id string, tier domain.DriveTier, updatedAt time.Time) error {
+	d, ok := m.drives[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	d.Tier, d.TierUpdatedAt = tier, &updatedAt
+	return nil
+}
+
+func (m *mockStore) UpdateDrivePinHot(_ context.Context, id string, pinHot bool) error {
+	d, ok := m.drives[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	d.PinHot = pinHot
+	return nil
+}
+
 // --- mock Runtime ---
 
 type mockRuntime struct {

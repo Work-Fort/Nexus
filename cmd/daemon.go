@@ -516,6 +516,36 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		storageBackend = ns
 	}
 	svcOpts = append(svcOpts, app.WithStorage(store, storageBackend))
+	if coldDir := strings.TrimSpace(config.GetString("cold-drives-dir")); coldDir != "" {
+		if !isBtrfs {
+			log.Error("cold-drives-dir is set but the drives dir is not on btrfs; drive tiering stays off "+
+				"and cold drives can't be used", "drives_dir", drivesDir)
+			// Still remove a deleted drive's stream from the cold directory.
+			if cold, err := storage.NewPOSIXColdDriveStore(coldDir, false); err == nil {
+				svcOpts = append(svcOpts, app.WithColdDrives(app.ColdDriveConfig{}, cold))
+			}
+		} else {
+			compress := config.GetBool("cold-drives-compress")
+			cold, err := storage.NewPOSIXColdDriveStore(coldDir, compress)
+			if err != nil {
+				return nil, fmt.Errorf("init cold drive store: %w", err)
+			}
+			if err := cold.Ready(context.Background()); err != nil {
+				// Not fatal: the store may be mounted later. Tiering checks
+				// again before every scan and stage.
+				log.Error("cold drive store not ready; offloads and recovery wait for it", "err", err)
+			}
+			svcOpts = append(svcOpts, app.WithColdDrives(app.ColdDriveConfig{
+				Enabled:       true,
+				NoOffload:     !config.GetBool("cold-drives-offload"),
+				Dir:           coldDir,
+				Compress:      compress,
+				IdleCooldown:  config.GetDuration("cold-drives-cooldown"),
+				ScanInterval:  config.GetDuration("cold-drives-scan-interval"),
+				MaxConcurrent: config.GetInt("cold-drives-max-concurrent"),
+			}, cold))
+		}
+	}
 	// Local ownership holds and the cluster outbox: a small file of their own,
 	// synced on every write, so a hold is on disk before what it guards.
 	if err := os.MkdirAll(config.GlobalPaths.StateDir, 0o700); err != nil {
@@ -623,6 +653,8 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	if err := svc.SyncDNS(context.Background()); err != nil {
 		return nil, fmt.Errorf("sync dns: %w", err)
 	}
+	// Interrupted tier transitions are settled before any VM starts.
+	svc.PrepareDriveTiering(context.Background())
 	svc.RestoreVMs(context.Background())
 
 	if dnsProcess != nil {
@@ -636,6 +668,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svc.StartCrashMonitor(monitorCtx)
 	svc.StartHealthMonitor(monitorCtx)
 	svc.StartReaper(monitorCtx, 30*time.Second)
+	svc.StartDriveTiering(monitorCtx)
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc
@@ -783,6 +816,13 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("snapshotter", config.DefaultSnapshotter, "Containerd snapshotter for new VMs (default: overlayfs). "+
 		"root_size requires btrfs; Kata VMs on btrfs need a Kata configuration that allows block devices")
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
+	cmd.Flags().String("cold-drives-dir", "", "Existing directory (local or NFSv4.2), marked once with `nexus drive cold-init`, for cold drive send streams; "+
+		"set to tier idle btrfs drives off the drives dir (empty disables tiering; stage every drive hot before unsetting it)")
+	cmd.Flags().Bool("cold-drives-offload", true, "Offload idle drives to the cold tier; false keeps only staging cold drives back (to drain the cold tier before turning tiering off)")
+	cmd.Flags().Duration("cold-drives-cooldown", app.DefaultColdDriveCooldown, "How long a drive's VMs must be stopped (or the drive detached) before it moves to the cold tier")
+	cmd.Flags().Bool("cold-drives-compress", true, "Compress cold drive streams with zstd")
+	cmd.Flags().Duration("cold-drives-scan-interval", app.DefaultColdDriveScanInterval, "How often to look for idle drives to move to the cold tier")
+	cmd.Flags().Int("cold-drives-max-concurrent", app.DefaultColdDriveConcurrency, "How many drives may move to the cold tier at once")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
 	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")

@@ -228,35 +228,45 @@ func (s *VMService) deleteVMAndDrivesLocked(ctx context.Context, id string) erro
 	}
 	var errs []error
 	for _, d := range drives {
-		cur, err := s.driveStore.GetDrive(ctx, d.ID)
-		if errors.Is(err, domain.ErrNotFound) {
-			continue
+		if err := s.deleteDetachedDrive(ctx, id, d); err != nil {
+			errs = append(errs, err)
 		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf("drive %s: %w", d.Name, err))
-			continue
-		}
-		if _, still := cur.Attachment(id); still {
-			errs = append(errs, fmt.Errorf("drive %s: still attached to the deleted VM", cur.Name))
-			continue
-		}
-		if cur.Attached() {
-			log.Info("drive kept: another VM uses it", "drive", cur.Name, "attached", describeAttachments(cur))
-			continue
-		}
-		if s.storage != nil {
-			if err := s.storage.DeleteVolume(ctx, cur.Name); err != nil {
-				errs = append(errs, fmt.Errorf("delete volume of drive %s: %w", cur.Name, err))
-				continue
-			}
-		}
-		if err := s.driveStore.DeleteDrive(ctx, cur.ID); err != nil {
-			errs = append(errs, fmt.Errorf("delete drive record %s: %w", cur.Name, err))
-			continue
-		}
-		s.syncDriveDeleted(ctx, cur.ID)
 	}
 	return errors.Join(errs...)
+}
+
+// deleteDetachedDrive deletes drive d, which was attached to the deleted VM
+// vmID, unless another VM still uses it. It holds the drive's tier lock, so
+// no tier transition runs meanwhile, and removes the data from whichever
+// tier holds it.
+func (s *VMService) deleteDetachedDrive(ctx context.Context, vmID string, d *domain.Drive) error {
+	unlock, err := s.lockDriveTier(ctx, d.ID)
+	if err != nil {
+		return fmt.Errorf("drive %s: %w", d.Name, err)
+	}
+	defer unlock()
+	cur, err := s.driveStore.GetDrive(ctx, d.ID)
+	if errors.Is(err, domain.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("drive %s: %w", d.Name, err)
+	}
+	if _, still := cur.Attachment(vmID); still {
+		return fmt.Errorf("drive %s: still attached to the deleted VM", cur.Name)
+	}
+	if cur.Attached() {
+		log.Info("drive kept: another VM uses it", "drive", cur.Name, "attached", describeAttachments(cur))
+		return nil
+	}
+	if err := s.deleteDriveDataLocked(ctx, cur); err != nil {
+		return fmt.Errorf("delete data of drive %s: %w", cur.Name, err)
+	}
+	if err := s.driveStore.DeleteDrive(ctx, cur.ID); err != nil {
+		return fmt.Errorf("delete drive record %s: %w", cur.Name, err)
+	}
+	s.syncDriveDeleted(ctx, cur.ID)
+	return nil
 }
 
 // EvictWorkloads migrates local running non-pinned VMs matching req.SourceTaints onto eligible

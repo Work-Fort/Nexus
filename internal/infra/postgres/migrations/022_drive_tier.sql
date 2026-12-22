@@ -1,0 +1,9 @@
+-- +goose Up
+ALTER TABLE drives ADD COLUMN tier TEXT NOT NULL DEFAULT 'hot';
+ALTER TABLE drives ADD COLUMN pin_hot BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE drives ADD COLUMN tier_updated_at TIMESTAMPTZ;
+
+-- +goose Down
+ALTER TABLE drives DROP COLUMN tier_updated_at;
+ALTER TABLE drives DROP COLUMN pin_hot;
+ALTER TABLE drives DROP COLUMN tier;

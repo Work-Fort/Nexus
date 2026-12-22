@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Work-Fort/Nexus/client"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 )
 
 func newDriveCmd(rt *Runtime) *cobra.Command {
@@ -31,10 +32,10 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 					return rt.printJSON(drives)
 				}
 				w := newTabWriter()
-				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE")
+				fmt.Fprintln(w, "ID\tNAME\tSIZE\tMOUNT_PATH\tVM\tMODE\tTIER")
 				for _, d := range drives {
 					vms, modes := driveAttachmentColumns(d)
-					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vms, modes)
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath, vms, modes, driveTierColumn(d))
 				}
 				flushTabWriter(w)
 				return nil
@@ -55,7 +56,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				w := newTabWriter()
 				fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nSize:\t%s\nMount Path:\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath)
 				vms, modes := driveAttachmentColumns(*d)
-				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nCreated:\t%s\n", vms, modes, d.CreatedAt)
+				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nTier:\t%s\nCreated:\t%s\n", vms, modes, driveTierColumn(*d), d.CreatedAt)
 				flushTabWriter(w)
 				return nil
 			},
@@ -76,6 +77,9 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		newDriveAttachCmd(rt),
 		newDriveCloneCmd(rt),
 		newDriveDetachCmd(rt),
+		newDrivePinHotCmd(rt),
+		newDriveStageHotCmd(rt),
+		newDriveColdInitCmd(),
 	)
 	return cmd
 }
@@ -98,6 +102,88 @@ func newDriveDetachCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&vmRef, "vm", "", "VM (ID or name) to detach from; required when the drive is attached to several VMs")
 	return cmd
+}
+
+func newDrivePinHotCmd(rt *Runtime) *cobra.Command {
+	var unpin bool
+	cmd := &cobra.Command{
+		Use:   "pin-hot <id>",
+		Short: "Keep a drive on the hot tier",
+		Long: "Pin a drive on the hot tier so idle tiering never moves it, or release\n" +
+			"it with --unpin. Pinning a cold drive does not stage it back immediately.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := rt.client().SetDrivePinHot(cmd.Context(), args[0], !unpin)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			if unpin {
+				fmt.Println("Unpinned")
+			} else {
+				fmt.Println("Pinned")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&unpin, "unpin", false, "Let idle tiering move the drive to the cold tier again")
+	return cmd
+}
+
+func newDriveStageHotCmd(rt *Runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "stage-hot <id>",
+		Short: "Stage a cold drive back to the hot tier now",
+		Long: "Receive a cold drive's stream back into a hot volume now, instead of when\n" +
+			"it is next used. Does nothing to a hot drive. Stage every drive hot before\n" +
+			"turning drive tiering off or downgrading the daemon.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := rt.client().StageDriveHot(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			fmt.Printf("Drive %s is %s\n", d.Name, driveTierColumn(*d))
+			return nil
+		},
+	}
+}
+
+func newDriveColdInitCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cold-init <dir>",
+		Short: "Mark a directory as the cold drive store",
+		Long: "Write the marker file that makes an existing directory usable as the\n" +
+			"daemon's cold-drives-dir. Run it on this machine, once, with the directory\n" +
+			"mounted. The daemon never offloads into, or settles drives against, a\n" +
+			"directory without the marker, so an unmounted network share is never\n" +
+			"mistaken for an empty store. It does not create the directory.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			if err := storage.InitPOSIXColdDriveStore(args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Marked %s as a cold drive store\n", args[0])
+			return nil
+		},
+	}
+}
+
+// driveTierColumn is a drive's tier, marked when it is pinned hot.
+func driveTierColumn(d client.Drive) string {
+	tier := d.Tier
+	if tier == "" { // older daemon
+		tier = "hot"
+	}
+	if d.PinHot {
+		tier += " (pinned)"
+	}
+	return tier
 }
 
 // driveAttachmentColumns lists a drive's attached VMs and their mount modes

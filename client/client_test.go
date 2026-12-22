@@ -432,3 +432,28 @@ func TestResetNetwork(t *testing.T) {
 		t.Fatalf("ResetNetwork: %v", err)
 	}
 }
+
+func TestSetDrivePinHot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			t.Errorf("expected PUT, got %s", r.Method)
+		}
+		if r.URL.Path != "/v1/drives/data/pin-hot" {
+			t.Errorf("expected /v1/drives/data/pin-hot, got %s", r.URL.Path)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if got := strings.TrimSpace(string(body)); got != `{"pin_hot":true}` {
+			t.Errorf("body = %s", got)
+		}
+		_, _ = io.WriteString(w, `{"id":"d1","name":"data","tier":"cold","pin_hot":true,"tier_updated_at":"2026-01-02T03:04:05Z"}`)
+	}))
+	defer srv.Close()
+
+	d, err := New(srv.URL).SetDrivePinHot(context.Background(), "data", true)
+	if err != nil {
+		t.Fatalf("SetDrivePinHot: %v", err)
+	}
+	if d.Tier != "cold" || !d.PinHot || d.TierUpdatedAt == nil {
+		t.Errorf("drive = %+v", d)
+	}
+}

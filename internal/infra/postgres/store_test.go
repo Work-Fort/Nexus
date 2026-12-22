@@ -321,6 +321,7 @@ func TestDriveStore(t *testing.T) {
 	d := &domain.Drive{
 		ID: "drv-1", NodeID: "node-a", Owner: "owner-a", Name: "secrets",
 		SizeBytes: 1 << 20, MountPath: "/run/secrets", CreatedAt: now,
+		Tier: domain.DriveTierHot,
 	}
 	must(t, s.CreateDrive(ctx, d))
 

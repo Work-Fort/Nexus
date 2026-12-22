@@ -406,8 +406,10 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after commit
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, d.CreatedAt.UTC()); err != nil {
+		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, d.CreatedAt.UTC(),
+		string(d.EffectiveTier()), d.PinHot, d.TierUpdatedAt); err != nil {
 		return err
 	}
 	for _, a := range d.Attachments {
@@ -529,6 +531,39 @@ func (s *Store) GetDrivesByVM(ctx context.Context, vmID string) ([]*domain.Drive
 func (s *Store) DeleteDrive(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM drives WHERE id = $1`, id)
 	return err
+}
+
+// UpdateDriveTier records the drive's storage tier and when it changed. A
+// committed PostgreSQL transaction is durable (synchronous_commit on, the
+// default), as the port requires.
+func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.DriveTier, updatedAt time.Time) error {
+	if tier == "" {
+		tier = domain.DriveTierHot
+	}
+	return s.updateDrive(ctx, id, `UPDATE drives SET tier = $1, tier_updated_at = $2 WHERE id = $3`,
+		string(tier), updatedAt.UTC(), id)
+}
+
+// UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
+func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = $1 WHERE id = $2`, pinHot, id)
+}
+
+// updateDrive runs an update of one drive row, returning domain.ErrNotFound
+// if there is no such drive.
+func (s *Store) updateDrive(ctx context.Context, id, query string, args ...any) error {
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return fmt.Errorf("update drive %s: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update drive %s: %w", id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("drive %s: %w", id, domain.ErrNotFound)
+	}
+	return nil
 }
 
 // --- domain.DeviceStore ---
@@ -697,9 +732,9 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels,
 	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at`
 
-const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at`
+const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -854,8 +889,14 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var sizeBytes int64
 	var createdAt time.Time
 
-	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt); err != nil {
+	var tierAt sql.NullTime
+
+	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt,
+		&d.Tier, &d.PinHot, &tierAt); err != nil {
 		return nil, err
+	}
+	if tierAt.Valid {
+		d.TierUpdatedAt = &tierAt.Time
 	}
 	d.SizeBytes = uint64(sizeBytes)
 	d.CreatedAt = createdAt

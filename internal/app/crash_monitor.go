@@ -463,6 +463,12 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return fmt.Errorf("refresh network: %w", err)
 	}
+	// Cold drives are staged back first, and stay hot while it starts.
+	releaseDrives, err := s.holdAttachedDrivesHot(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
+	defer releaseDrives()
 	startOpts, err := s.buildStartOpts(ctx, vm)
 	if err != nil {
 		return err

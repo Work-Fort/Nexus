@@ -14,7 +14,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
@@ -170,9 +174,29 @@ func (s *BtrfsStorage) ReceiveVolume(ctx context.Context, name string, r io.Read
 // more than maxBytes, by its qgroup (when quotas are on) or by the blocks its
 // files allocate (qgroups may be off or not yet updated).
 func checkUsage(path string, maxBytes uint64) error {
-	if u, err := btrfs.GetQuotaUsage(path); err == nil && u.Referenced > maxBytes {
-		return fmt.Errorf("received %d bytes, over the %d byte limit: %w", u.Referenced, maxBytes, domain.ErrValidation)
+	used, err := subvolumeUsage(path, maxBytes)
+	if err != nil {
+		return fmt.Errorf("check received usage: %w", err)
 	}
+	if used > maxBytes {
+		return fmt.Errorf("received %d bytes, over the %d byte limit: %w", used, maxBytes, domain.ErrValidation)
+	}
+	return nil
+}
+
+// subvolumeUsage returns the larger of the subvolume's qgroup referenced
+// bytes (when quotas are on) and the blocks its files allocate. With
+// stopAbove > 0 it may stop counting, and return early, once the usage is
+// over stopAbove.
+func subvolumeUsage(path string, stopAbove uint64) (uint64, error) {
+	var qgroup uint64
+	if u, err := btrfs.GetQuotaUsage(path); err == nil {
+		qgroup = u.Referenced
+		if stopAbove > 0 && qgroup > stopAbove {
+			return qgroup, nil
+		}
+	}
+	errOver := errors.New("over")
 	type inode struct{ dev, ino uint64 }
 	seen := make(map[inode]struct{})
 	var used uint64
@@ -195,15 +219,86 @@ func checkUsage(path string, maxBytes uint64) error {
 			}
 			used += uint64(st.Blocks) * 512
 		}
-		if used > maxBytes {
-			return fmt.Errorf("received files use over %d bytes: %w", maxBytes, domain.ErrValidation)
+		if stopAbove > 0 && used > stopAbove {
+			return errOver
 		}
 		return nil
 	})
+	if err != nil && !errors.Is(err, errOver) {
+		return 0, err
+	}
+	return max(used, qgroup), nil
+}
+
+// VolumeUsage returns how many bytes the named volume uses, measured the way
+// ReceiveVolume checks its maxBytes limit.
+func (s *BtrfsStorage) VolumeUsage(_ context.Context, name string) (uint64, error) {
+	used, err := subvolumeUsage(filepath.Join(s.basePath, name), 0)
 	if err != nil {
-		return fmt.Errorf("check received usage: %w", err)
+		return 0, fmt.Errorf("usage of volume %s: %w", name, err)
+	}
+	return used, nil
+}
+
+// SyncVolumes commits the drives filesystem (syncfs), so that volumes just
+// received, renamed or deleted survive a power cut.
+func (s *BtrfsStorage) SyncVolumes(context.Context) error {
+	return syncFS(s.basePath)
+}
+
+// syncFS flushes the whole filesystem holding path.
+func syncFS(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("sync filesystem of %s: %w", path, err)
+	}
+	defer f.Close() //nolint:errcheck // read-only
+	if err := unix.Syncfs(int(f.Fd())); err != nil {
+		return fmt.Errorf("sync filesystem of %s: %w", path, err)
 	}
 	return nil
+}
+
+// QuarantinePrefix starts the names QuarantineVolume moves volumes to.
+const QuarantinePrefix = ".quarantine-"
+
+// QuarantineVolume moves the volume aside, out of use but intact, to
+// "<drives dir>/.quarantine-<name>-<UTC timestamp>", syncs the filesystem and
+// returns the new path. Recovery uses it instead of deleting a volume whose
+// data it can't prove is held elsewhere.
+func (s *BtrfsStorage) QuarantineVolume(_ context.Context, name string) (string, error) {
+	return quarantineIn(s.basePath, name)
+}
+
+// quarantineIn renames dir/name to a fresh quarantine name in dir and syncs
+// the filesystem.
+func quarantineIn(dir, name string) (string, error) {
+	if name == "" || filepath.Base(name) != name || strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("quarantine volume %q: bad name", name)
+	}
+	src := filepath.Join(dir, name)
+	dst := filepath.Join(dir, QuarantinePrefix+name+"-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(src, dst); err != nil {
+		return "", fmt.Errorf("quarantine volume %s: %w", name, err)
+	}
+	if err := syncFS(dir); err != nil {
+		return dst, fmt.Errorf("quarantine volume %s: %w", name, err)
+	}
+	return dst, nil
+}
+
+// RemoveStaleStaging removes receive staging directories (".receive-*") an
+// interrupted ReceiveVolume left behind, with any subvolume in them. Call it
+// only while no receive can be running, such as at daemon start.
+func (s *BtrfsStorage) RemoveStaleStaging(context.Context) (int, error) {
+	matches, err := filepath.Glob(filepath.Join(s.basePath, ".receive-*"))
+	if err != nil {
+		return 0, err
+	}
+	for _, m := range matches {
+		discardStaging(m)
+	}
+	return len(matches), nil
 }
 
 // discardStaging removes a receive staging directory and any subvolume a

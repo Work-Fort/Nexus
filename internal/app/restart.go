@@ -223,10 +223,16 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 						return
 					}
 				}
-				startOpts, err := s.buildStartOpts(ctx, vm)
+				// Cold drives are staged back first, and stay hot while it starts.
+				releaseDrives, err := s.holdAttachedDrivesHot(ctx, vm.ID)
 				if err == nil {
-					if err = s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
-						s.releaseSecretMount(ctx, vm.ID)
+					defer releaseDrives()
+					var startOpts []domain.CreateOpt
+					startOpts, err = s.buildStartOpts(ctx, vm)
+					if err == nil {
+						if err = s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
+							s.releaseSecretMount(ctx, vm.ID)
+						}
 					}
 				}
 				if err != nil {
