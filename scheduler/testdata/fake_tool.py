@@ -3,9 +3,28 @@ server's /health, and writes tiny span files (skipping ones that exist, like the
 import argparse
 import json
 import sys
+import socket
 import time
-import urllib.request
 from pathlib import Path
+
+
+def get_ok(url, timeout=5):
+    """GET url (plain http, no proxy) and raise unless the answer is a 2xx or 3xx. A raw socket,
+    not urllib.request: importing that pulls in ssl, email and tempfile, which costs more than
+    the whole rest of this tool at every step start."""
+    rest = url.split("://", 1)[1]
+    hostport, _, path = rest.partition("/")
+    host, _, port = hostport.rpartition(":")
+    host = host.strip("[]")
+    with socket.create_connection((host, int(port)), timeout=timeout) as s:
+        s.settimeout(timeout)
+        s.sendall(f"GET /{path} HTTP/1.0\r\nHost: {hostport}\r\nConnection: close\r\n\r\n".encode())
+        data = b""
+        while chunk := s.recv(65536):
+            data += chunk
+    status = int(data.split(b" ", 2)[1])
+    if not 200 <= status < 400:
+        raise OSError(f"HTTP {status}")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("sub")
@@ -53,7 +72,7 @@ if a.needs and not Path(a.needs).exists():
     sys.exit(70)
 if not a.ignore_server:
     try:
-        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(a.base_url + "/health", timeout=5).read()
+        get_ok(a.base_url + "/health")
         if a.no_server:
             sys.exit(9)  # the model server answers during a step that runs with it stopped
     except Exception:

@@ -20,6 +20,8 @@ import (
 
 // Runner works through the queue: one job at a time, in priority order.
 type Runner struct {
+	// gpuNow: the clock of the GPU status reading's cache (gpuClock); nil: the system's.
+	gpuNow func() time.Time
 	// pol is the live policy, shared with the Service; ReloadPolicy swaps it (policy.go).
 	pol *atomic.Pointer[domain.Policy]
 	// admitMu: a member's admission of a placed job and the lanes' decisions to start a job

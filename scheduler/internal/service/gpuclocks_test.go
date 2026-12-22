@@ -710,6 +710,19 @@ func TestGPUQueueIdleRead(t *testing.T) {
 	stub := &readStub{GPUClocker: e.gpu}
 	e.gpu = stub
 	e.build()
+	// the cache's clock is stepped past the cache time instead of sleeping through it
+	var clockMu sync.Mutex
+	var ahead time.Duration
+	service.SetGPUClockForTest(e.runner, func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return time.Now().Add(ahead)
+	})
+	pastCache := func() {
+		clockMu.Lock()
+		ahead += 2100 * time.Millisecond
+		clockMu.Unlock()
+	}
 	ctx := context.Background()
 	q, err := queueRead(ctx, e.svc)
 	if err != nil || q.GPUClocks == nil || q.GPUClocks.Level != "auto" || q.GPUClocks.Clocks["sclk"] != 600 || q.GPUClocks.Reason != "" || q.GPUClocks.Pinned || q.GPUClocks.Sampling {
@@ -719,7 +732,7 @@ func TestGPUQueueIdleRead(t *testing.T) {
 		_, _ = queueRead(ctx, e.svc)
 	}
 	eq(t, "reads within the cache time", stub.count(), 1)
-	time.Sleep(2100 * time.Millisecond)
+	pastCache()
 	_, _ = queueRead(ctx, e.svc)
 	eq(t, "reads after it", stub.count(), 2)
 
@@ -727,7 +740,7 @@ func TestGPUQueueIdleRead(t *testing.T) {
 	stub.mu.Lock()
 	stub.fail = true
 	stub.mu.Unlock()
-	time.Sleep(2100 * time.Millisecond)
+	pastCache()
 	q, _ = queueRead(ctx, e.svc)
 	if g := q.GPUClocks; g == nil || !g.Available || g.Reason != "clocks_unreadable" || g.Level != "" || len(g.Clocks) != 0 || len(g.Domains) == 0 {
 		t.Fatalf("unreadable: %+v", g)

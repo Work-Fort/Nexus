@@ -344,6 +344,11 @@ func TestDiskScanSurvivesARestart(t *testing.T) {
 	stop := e.start()
 	waitFor(t, "the scan", func() bool { return e.disk().Scan.At != nil && !e.disk().Scan.Scanning })
 	at := *e.disk().Scan.At
+	// the scan shows before it is stored; a stop in between would drop it
+	waitFor(t, "the scan to be stored", func() bool {
+		_, ok, _ := e.store.GetSetting(context.Background(), "disk_scan")
+		return ok
+	})
 	stop()
 	e.build()
 	d := e.disk()
