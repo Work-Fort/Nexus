@@ -68,6 +68,11 @@ func (s *httpStore) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPut:
 		data, _ = io.ReadAll(r.Body)
 	case http.MethodPost:
+		// Like S3's POST upload: a body without a length is refused.
+		if len(r.TransferEncoding) > 0 || r.ContentLength < 0 {
+			http.Error(w, "<Error><Code>MissingContentLength</Code></Error>", http.StatusLengthRequired)
+			return
+		}
 		if err := r.ParseMultipartForm(32 << 20); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
