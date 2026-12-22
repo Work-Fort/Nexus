@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const secret = "wJalrXUtnFEMI-NOT-A-REAL-SECRET"
@@ -64,7 +65,73 @@ credential_process = helper
 `,
 			profile: "broker",
 			want: &Profile{Name: "broker", CredentialProcess: "helper", Chain: []string{"broker", "base"},
-				RoleARN: "arn:aws:iam::000000000000:role/batch"},
+				RoleARN: "arn:aws:iam::000000000000:role/batch",
+				Roles:   []Role{{Profile: "broker", ARN: "arn:aws:iam::000000000000:role/batch"}}},
+		},
+		{
+			name: "two role hops with options",
+			content: `[profile outer]
+role_arn = arn:aws:iam::000000000000:role/outer
+source_profile = inner
+role_session_name = nexus
+[profile inner]
+role_arn = arn:aws:iam::000000000000:role/inner
+source_profile = base
+external_id = ext
+duration_seconds = 900
+[profile base]
+credential_process = helper
+`,
+			profile: "outer",
+			want: &Profile{Name: "outer", CredentialProcess: "helper", Chain: []string{"outer", "inner", "base"},
+				RoleARN: "arn:aws:iam::000000000000:role/outer",
+				Roles: []Role{
+					{Profile: "inner", ARN: "arn:aws:iam::000000000000:role/inner", ExternalID: "ext", Duration: 900 * time.Second},
+					{Profile: "outer", ARN: "arn:aws:iam::000000000000:role/outer", SessionName: "nexus"},
+				}},
+		},
+		{
+			// The awsbatch loader used to accept a role sourcing its own helper;
+			// Check refuses it, and Check is now the only rule set.
+			name: "role sourcing itself refused",
+			content: `[default]
+role_arn = r
+source_profile = default
+credential_process = helper
+`,
+			errHas: "ambiguous",
+		},
+		{
+			// The awsbatch loader refused mfa_serial; Check used not to.
+			name: "mfa_serial refused",
+			content: `[default]
+role_arn = r
+source_profile = base
+mfa_serial = arn:aws:iam::000000000000:mfa/u
+[base]
+credential_process = helper
+`,
+			errHas: "mfa_serial",
+		},
+		{
+			// The awsbatch loader refused any sso_ setting; Check listed only some.
+			name: "any sso_ setting refused",
+			content: `[default]
+credential_process = helper
+sso_region = us-east-1
+`,
+			errHas: "sso_region",
+		},
+		{
+			name: "bad duration_seconds refused",
+			content: `[default]
+role_arn = r
+source_profile = base
+duration_seconds = soon
+[base]
+credential_process = helper
+`,
+			errHas: "duration_seconds",
 		},
 		{
 			name:    "static key refused",

@@ -14,9 +14,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // ErrRefused is wrapped by every error that refuses a credentials file or
@@ -31,9 +34,27 @@ type Profile struct {
 	CredentialProcess string
 	// Chain lists the profile names followed, starting with Name.
 	Chain []string
-	// RoleARN is the role assumed by the named profile, empty when the
-	// named profile uses its credential helper directly.
+	// RoleARN is the named profile's role_arn, empty if it sets none.
 	RoleARN string
+	// Roles are the roles to assume on top of the helper's credentials, in
+	// order: Roles[0] is assumed with the helper's credentials, each later
+	// role with the credentials of the one before it. Empty when no
+	// profile in Chain sets role_arn.
+	Roles []Role
+}
+
+// Role is one role_arn hop of a profile chain.
+type Role struct {
+	// Profile is the profile that sets the role.
+	Profile string
+	// ARN is the profile's role_arn.
+	ARN string
+	// SessionName is role_session_name, empty for the provider default.
+	SessionName string
+	// ExternalID is external_id, empty when not set.
+	ExternalID string
+	// Duration is duration_seconds, zero for the provider default.
+	Duration time.Duration
 }
 
 // staticKeys are long-lived secrets that must never appear in the chain.
@@ -42,8 +63,11 @@ var staticKeys = []string{"aws_access_key_id", "aws_secret_access_key", "aws_ses
 // unsupportedKeys select credential sources other than a helper.
 var unsupportedKeys = []string{
 	"sso_session", "sso_start_url", "sso_account_id", "sso_role_name",
-	"web_identity_token_file", "credential_source",
+	"web_identity_token_file", "credential_source", "mfa_serial",
 }
+
+// unsupportedPrefix selects any SSO setting not listed in unsupportedKeys.
+const unsupportedPrefix = "sso_"
 
 // envKeys are the environment variables reported by StaticKeysInEnv.
 var envKeys = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
@@ -115,7 +139,7 @@ func resolve(path, profile string, sections map[string]map[string]string) (*Prof
 			return nil, fmt.Errorf("%w: profile %q in %s carries static keys (%s); remove them and use credential_process",
 				ErrRefused, name, path, strings.Join(found, ", "))
 		}
-		if found := present(keys, unsupportedKeys); len(found) > 0 {
+		if found := unsupported(keys); len(found) > 0 {
 			return nil, fmt.Errorf("%w: profile %q in %s uses an unsupported credential source (%s); use credential_process",
 				ErrRefused, name, path, strings.Join(found, ", "))
 		}
@@ -126,6 +150,18 @@ func resolve(path, profile string, sections map[string]map[string]string) (*Prof
 		if name == profile {
 			out.RoleARN = role
 		}
+		var hop *Role
+		if role != "" {
+			hop = &Role{Profile: name, ARN: role, SessionName: keys["role_session_name"], ExternalID: keys["external_id"]}
+			if v := keys["duration_seconds"]; v != "" {
+				n, err := strconv.Atoi(v)
+				if err != nil || n <= 0 {
+					return nil, fmt.Errorf("%w: profile %q in %s has a bad duration_seconds; use a positive number of seconds",
+						ErrRefused, name, path)
+				}
+				hop.Duration = time.Duration(n) * time.Second
+			}
+		}
 		if role != "" && source == "" {
 			return nil, fmt.Errorf("%w: profile %q in %s has role_arn but no source_profile; set source_profile to a profile with credential_process",
 				ErrRefused, name, path)
@@ -133,6 +169,10 @@ func resolve(path, profile string, sections map[string]map[string]string) (*Prof
 		if helper != "" && source != "" {
 			return nil, fmt.Errorf("%w: profile %q in %s has both credential_process and source_profile, which is ambiguous; keep only one",
 				ErrRefused, name, path)
+		}
+		if hop != nil {
+			// Walking outward-in; Roles is kept helper-first.
+			out.Roles = append([]Role{*hop}, out.Roles...)
 		}
 		if helper != "" {
 			out.CredentialProcess = helper
@@ -154,6 +194,19 @@ func present(m map[string]string, keys []string) []string {
 			found = append(found, k)
 		}
 	}
+	return found
+}
+
+// unsupported returns the names of keys in m that select a credential source
+// other than a helper: unsupportedKeys plus any sso_ setting, sorted.
+func unsupported(m map[string]string) []string {
+	found := present(m, unsupportedKeys)
+	for k := range m {
+		if strings.HasPrefix(k, unsupportedPrefix) && !slices.Contains(found, k) {
+			found = append(found, k)
+		}
+	}
+	sort.Strings(found)
 	return found
 }
 

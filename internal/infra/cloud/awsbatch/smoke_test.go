@@ -16,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cloud/credentials"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/s3stage"
 )
 
@@ -50,7 +51,11 @@ func TestCloudSmoke(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
-	cfg, err := HelperConfig(file, profile, region)
+	prof, err := credentials.Check(file, profile, os.Getuid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := HelperConfig(prof, region)
 	if err != nil {
 		t.Fatal(err)
 	}
