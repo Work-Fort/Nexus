@@ -427,6 +427,11 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if _, err := s.store.GetByName(ctx, manifest.VM.Name); err == nil {
 		return nil, fmt.Errorf("VM name %q already exists: %w", manifest.VM.Name, domain.ErrAlreadyExists)
 	}
+	for _, d := range manifest.Drives {
+		if err := domain.CheckNotSecretsPath(fmt.Sprintf("drive %q mount_path", d.Name), d.MountPath); err != nil {
+			return nil, err
+		}
+	}
 	if s.driveStore != nil {
 		for _, d := range manifest.Drives {
 			if _, err := s.driveStore.GetDriveByName(ctx, d.Name); err == nil {

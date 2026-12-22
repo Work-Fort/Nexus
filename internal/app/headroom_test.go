@@ -299,3 +299,27 @@ func TestDoNotReapAloneReservesNothing(t *testing.T) {
 	// A stopped do-not-reap VM is not counted: the whole cap stays free.
 	wantNoErr(t, "create big", createKata(svc, "big", 32))
 }
+
+// A start with secret files also needs room for their tmpfs.
+func TestStartHeadroomCountsSecretsTmpfs(t *testing.T) {
+	ctx := context.Background()
+	p := roomyProbe()
+	store := newMockStore()
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: runcRT}),
+		app.WithHostMemory(p, app.HeadroomConfig{MinShmFreeBytes: app.HeadroomAuto, MinHostMemFreeBytes: gib}),
+		app.WithSecretFS(newFakeSecretFS()))
+	p.mem.MemAvailableBytes = gib + domain.SecretsTmpfsBytes/2
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartVM(ctx, "plain"); err != nil {
+		t.Fatalf("start without secret files: %v", err)
+	}
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "box", SecretFiles: []domain.SecretFile{{Name: "t", Content: domain.SecretContent("x")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartVM(ctx, "box"); !errors.Is(err, domain.ErrInsufficientCapacity) {
+		t.Fatalf("start with secret files: err = %v, want insufficient capacity", err)
+	}
+}

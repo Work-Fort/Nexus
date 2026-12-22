@@ -831,14 +831,26 @@ func newSecretFS() domain.SecretFS {
 		log.Warn("secrets helper not found, secret files disabled", "helper", helper)
 		return nil
 	}
-	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-	if runtimeDir == "" {
-		runtimeDir = fmt.Sprintf("/tmp/nexus-secrets-%d", os.Getuid())
+	root, err := secretsRoot(os.Getenv("XDG_RUNTIME_DIR"))
+	if err != nil {
+		log.Warn("secret files disabled", "err", err)
+		return nil
 	}
-	fs, err := secretfs.New(filepath.Join(runtimeDir, "nexus", "secrets"), resolved)
+	fs, err := secretfs.New(root, resolved)
 	if err != nil {
 		log.Warn("secret files disabled", "err", err)
 		return nil
 	}
 	return fs
+}
+
+// secretsRoot returns the directory for VMs' secret files under the user's
+// runtime directory. Without one there is no private, non-swapped place to
+// use, so secret files are refused rather than put in a predictable path
+// under /tmp.
+func secretsRoot(runtimeDir string) (string, error) {
+	if runtimeDir == "" || !filepath.IsAbs(runtimeDir) {
+		return "", fmt.Errorf("XDG_RUNTIME_DIR must be set to an absolute path for secret files (run the daemon in a systemd user session, or set it to a private directory such as /run/user/%d)", os.Getuid())
+	}
+	return filepath.Join(runtimeDir, "nexus", "secrets"), nil
 }

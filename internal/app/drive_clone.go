@@ -121,6 +121,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if mountPath == "" {
 		mountPath = src.MountPath
 	}
+	if err := domain.CheckNotSecretsPath("mount_path", mountPath); err != nil {
+		return nil, err
+	}
 
 	snapName := params.SnapshotName
 	retainSnapshot := snapName != ""

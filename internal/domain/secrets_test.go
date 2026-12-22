@@ -80,3 +80,20 @@ func TestVMLabels(t *testing.T) {
 		t.Errorf("missing: %v", l)
 	}
 }
+
+func TestCheckNotSecretsPath(t *testing.T) {
+	for _, p := range []string{"/run/nexus/secrets", "/run/nexus/secrets/", "/run/nexus/secrets/x", "/run/nexus/./secrets/a/b", "/run/nexus/secrets/../secrets"} {
+		if err := CheckNotSecretsPath("mount_path", p); !errors.Is(err, ErrValidation) {
+			t.Errorf("%q: err = %v, want validation error", p, err)
+		}
+	}
+	for _, p := range []string{"", "/data", "/run", "/run/nexus", "/run/nexus/secrets2", "/run/nexus/secretsx/y"} {
+		if err := CheckNotSecretsPath("mount_path", p); err != nil {
+			t.Errorf("%q: err = %v, want nil", p, err)
+		}
+	}
+	err := ValidateHostShare(HostShare{Name: "s", HostPath: "/srv/s", ContainerPath: "/run/nexus/secrets/s"})
+	if !errors.Is(err, ErrValidation) {
+		t.Errorf("host share under the secrets path: err = %v, want validation error", err)
+	}
+}
