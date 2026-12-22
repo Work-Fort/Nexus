@@ -40,6 +40,52 @@ const (
 	CodeWorkspaceNoMemory = "workspace_no_room"
 )
 
+// Error codes of a cloud build job (design section 10). A cloud step that ends with one
+// of them ends the job with it.
+const (
+	CodeCloudLost            = "cloud_lost"            // the task could not be found again
+	CodeCloudStaging         = "cloud_staging"         // staging the source or the outputs failed
+	CodeCloudCapacity        = "cloud_capacity"        // the task did not start within max_queue_minutes
+	CodeCloudCredentials     = "cloud_credentials"     // the provider refused the pool's credentials
+	CodeCloudCredentialsTTL  = "cloud_credentials_ttl" // the credentials cannot sign URLs that live long enough
+	CodeCloudPoolNotBrokered = "cloud_pool_not_brokered"
+	CodeCloudImagePull       = "cloud_image_pull"  // the provider could not pull the image
+	CodeCloudSecret          = "cloud_secret"      // a secret the task names could not be read
+	CodeCloudLimits          = "cloud_limits"      // the task asked more than the pool allows
+	CodeCloudInterrupted     = "cloud_interrupted" // the provider reclaimed the task (spot)
+)
+
+// IsCloudCode says whether code is one of the cloud error codes.
+func IsCloudCode(code string) bool {
+	switch code {
+	case CodeCloudLost, CodeCloudStaging, CodeCloudCapacity, CodeCloudCredentials, CodeCloudCredentialsTTL, CodeCloudPoolNotBrokered,
+		CodeCloudImagePull, CodeCloudSecret, CodeCloudLimits, CodeCloudInterrupted:
+		return true
+	}
+	return false
+}
+
+// ReasonReporter is a StepProcess that can say, once it is done, the machine-readable
+// reason it ended with (a cloud error code or claim_exceeded; "" for a plain exit).
+type ReasonReporter interface {
+	Reason() string
+}
+
+// ReasonedError is an error that carries a machine-readable reason (a cloud error code).
+type ReasonedError interface {
+	error
+	StepReason() string
+}
+
+// ReasonOf is the reason an error carries anywhere in its chain, "" when none.
+func ReasonOf(err error) string {
+	var re ReasonedError
+	if errors.As(err, &re) {
+		return re.StepReason()
+	}
+	return ""
+}
+
 // BuildTool is the tool name of a build job's steps: no configured tool can have it (a
 // tool's name may not start with '@'), so nothing of a tool's settings applies to them.
 const BuildTool = "@build"
@@ -837,6 +883,8 @@ type BuildRun struct {
 	Workspace string `json:"workspace,omitempty"`
 	Reused    bool   `json:"reused,omitempty"`
 	Commit    string `json:"commit,omitempty"`
+	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
+	CloudTask string `json:"cloud_task,omitempty"`
 	// Artifacts: the files kept, in the job's artifacts directory; ArtifactBytes their sum.
 	Artifacts     []Artifact `json:"artifacts,omitempty"`
 	ArtifactBytes int64      `json:"artifact_bytes,omitempty"`

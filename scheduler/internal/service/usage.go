@@ -134,7 +134,9 @@ func (r *Runner) laneOf(job *domain.Job) (domain.UsageLane, bool) {
 	if b == nil {
 		return r.led.mainLane(), true
 	}
-	if n := b.slotOf(job.ID); n > 0 {
+	if n := b.slotOf(job.ID); n >= cloudSlotBase {
+		return domain.UsageLane{}, false // a cloud job uses none of this machine's slots: no ledger entry (7.7)
+	} else if n > 0 {
 		return r.led.slotLaneOf(b.lane, n), true
 	}
 	return domain.UsageLane{}, false
@@ -213,6 +215,9 @@ func (r *Runner) ledMachineWork(kind, detail string) {
 // ledIdleSlot records that a background slot has no job. Without force a slot a job holds
 // is left alone.
 func (r *Runner) ledIdleSlot(lane string, slot int, paused, halted bool, rv *domain.Reservation, force bool) {
+	if slot >= cloudSlotBase {
+		return // a cloud pool's slot is not this machine's
+	}
 	kind := domain.UsageIdleEmpty
 	switch {
 	case halted:

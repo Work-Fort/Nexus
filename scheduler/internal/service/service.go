@@ -689,6 +689,9 @@ func (s *Service) inventoryValidate(ctx context.Context, spec *domain.JobSpec) e
 	if len(spec.DeviceClasses) == 0 && len(spec.Capabilities) == 0 {
 		return nil
 	}
+	if s.runner != nil && s.runner.cloudPoolOf(&domain.Job{Spec: *spec}) != "" {
+		return nil // a cloud job's devices are the pool's, not this host's (7.7)
+	}
 	if s.inv == nil {
 		return &domain.ValidationError{Problems: []string{"host inventory is unavailable to satisfy requested device_classes/capabilities"}}
 	}

@@ -278,6 +278,9 @@ func (s *Service) PauseJob(ctx context.Context, id, mode, server string) (*Pause
 	if job.Spec.ClusterJob {
 		return nil, &domain.ValidationError{Problems: []string{"a cluster job cannot be paused: it holds every member (cancel it instead)"}}
 	}
+	if s.runner != nil && s.runner.cloudPoolOf(job) != "" {
+		return nil, &domain.ValidationError{Problems: []string{"a cloud job cannot be paused: its task runs every step at once in the pool (cancel it instead)"}}
+	}
 	if job.State == domain.JobPaused && server == domain.ServerYield {
 		return s.releasePaused(ctx, job, mode)
 	}

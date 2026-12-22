@@ -157,6 +157,25 @@ func (r *Runner) leaveSteps() bool {
 	return r.cfg.KeepStepOnStop && r.steps.Detached() && !r.stopJob.Load()
 }
 
+// leaveStep is leaveSteps for one step: a running cloud step is always left, whatever
+// KeepStepOnStop says, because stopping the daemon must not cost a resubmission; the
+// task's run timeout and start deadline bound it.
+func (r *Runner) leaveStep(rec *domain.StepResult) bool {
+	if domain.IsCloudStepUnit(rec.Unit) {
+		return !r.stopJob.Load()
+	}
+	return r.leaveSteps()
+}
+
+// attachUnit is the unit name a takeover passes to Attach: a systemd unit or a cloud
+// step's unit; any other name is blanked.
+func attachUnit(unit string) string {
+	if strings.HasSuffix(unit, ".service") || domain.IsCloudStepUnit(unit) {
+		return unit
+	}
+	return ""
+}
+
 // now is the runner's clock (Config.Now, else the system's).
 // clusterLinks is the head's link graph with live RDMA health overlaid.
 func (r *Runner) clusterLinks() []domain.ClusterPair {
@@ -1159,6 +1178,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	if limit == 0 {
 		limit = job.Spec.Guards.StepTimeoutMin
 	}
+	// a step that was interrupted had its cloud task terminated: it must not be adopted
+	interrupted := rec.Outcome == domain.OutcomeInterrupted
 	if att == nil {
 		now := r.now().UTC()
 		rec.Out, rec.Log, rec.StartedAt, rec.Outcome, rec.Exit = out, filepath.Join(dir, rec.Name+".log"), &now, domain.OutcomeRunning, nil
@@ -1267,16 +1288,94 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.Container = cmd.ContainerName
 		}
-		if r.steps.Detached() {
+		var oldTask string
+		if cmd.Remote != nil {
+			// A cloud step: what finds the task again is stored before it is submitted,
+			// and if that store fails nothing is submitted.
+			if cr, ok := r.steps.(cloudStepRunner); ok && interrupted && job.Run.Build.CloudTask != "" {
+				base, _ := cr.CloudTaskName(cmd.Runtime, job.ID)
+				oldTask = job.Run.Build.CloudTask
+				cmd.Remote.TaskName = fmt.Sprintf("%s-r%d", base, job.Run.Resumes+rec.Resumes)
+				cmd.Remote.Resubmit = true
+			}
+			job.Run.Build.CloudTask = cmd.Remote.TaskName
+			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)
+			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
+			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
+			if err := r.store.UpdateJob(work, job); err != nil {
+				job.Run.ErrorDetail = "cloud step: store the unit before submitting: " + err.Error()
+				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+				return finish(domain.OutcomeSpawnFailed)
+			}
+			if cr, ok := r.steps.(cloudStepRunner); ok && oldTask != "" && oldTask != cmd.Remote.TaskName {
+				stopCtx, cancel := context.WithTimeout(work, time.Minute)
+				_ = cr.StopCloudTask(stopCtx, cmd.Runtime, oldTask)
+				cancel()
+				r.cloudCleanup(work, cmd.Runtime, oldTask, job.ID)
+			}
+		} else if domain.DetachedFor(r.steps, cmd) {
 			// what finds the step again is stored before it starts
 			cmd.Name = fmt.Sprintf("nexus-step-%s-%d-r%d", job.ID, i+1, job.Run.Resumes+rec.Resumes)
 			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
 			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
 			_ = r.store.UpdateJob(work, job)
 		}
+		// Staging and submitting a cloud task can take long: a cancel of the job or a stop
+		// of the daemon ends it.
+		startCtx, endStart := context.WithCancel(work)
+		var cancelled, watched chan struct{}
+		if cmd.Remote != nil && (cmd.StepIndex == 0 || cmd.Remote.Resubmit) {
+			cancelled, watched = make(chan struct{}), make(chan struct{})
+			done := startCtx.Done()
+			go func() {
+				defer close(watched)
+				stop := ctx.Done()
+				for {
+					select {
+					case id := <-sig.cancel:
+						if id != job.ID {
+							continue
+						}
+						close(cancelled)
+					case <-stop:
+					case <-done:
+						return
+					}
+					endStart()
+					return
+				}
+			}()
+		}
 		var err error
-		if proc, err = r.steps.Start(work, cmd); err != nil {
+		proc, err = r.steps.Start(startCtx, cmd)
+		endStart()
+		var why string
+		if watched != nil {
+			<-watched
+			switch {
+			case isClosed(cancelled):
+				why = domain.OutcomeCancelled
+			case err != nil && ctx.Err() != nil:
+				why = domain.OutcomeInterrupted
+			}
+		}
+		if why != "" {
+			if proc != nil {
+				proc.Stop(work)
+			}
+			r.cloudGiveUp(work, job, cmd)
+			return finish(why)
+		}
+		if err != nil {
 			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+			if cmd.Remote != nil {
+				// a cloud step: the typed reason is the job's error code (design section 10)
+				job.Run.ErrorDetail = "cloud step not started: " + err.Error()
+				if reason := domain.ReasonOf(err); reason != "" {
+					rec.Error = reason
+				}
+				r.cloudGiveUp(work, job, cmd)
+			}
 			return finish(domain.OutcomeSpawnFailed)
 		}
 		h := proc.Handle()
@@ -1322,6 +1421,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	seen := map[string]bool{}
 	misses := 0
 	guard := func() string {
+		if domain.IsCloudStepUnit(rec.Unit) {
+			return "" // a cloud step claims no local memory: the local floor does not apply
+		}
 		mem, err := r.mach.MemAvailableGiB(work)
 		if err != nil {
 			if misses++; misses >= r.cfg.GuardMaxReadFailures {
@@ -1419,6 +1521,13 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	if why == "" && !r.now().Before(deadline) {
 		why = onTimeout()
 	}
+	if why == "" && att != nil {
+		// a cancel stored while no daemon watched (or before this run took the signal)
+		// still stops a step taken over
+		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+			why = domain.OutcomeCancelled
+		}
+	}
 	for why == "" {
 		select {
 		case <-proc.Done():
@@ -1429,6 +1538,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			_ = r.stallCheck(work, job, rec, 0)
 			code := proc.ExitCode()
 			rec.Exit = &code
+			if reason := stepReason(proc); code != 0 && domain.IsCloudCode(reason) {
+				rec.Error = reason
+				job.Run.ErrorDetail = "cloud step ended: " + reason
+				return finish(domain.OutcomeFailed)
+			}
 			if code != 0 && job.Spec.IsBuild() && oomKilled(proc) {
 				rec.Error = domain.CodeClaimExceeded
 				job.Run.ErrorDetail = fmt.Sprintf("a step used more memory than the %d GiB the build claims and was killed", job.Spec.Build.MemoryGiB)
@@ -1465,7 +1579,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():
-			if r.leaveSteps() {
+			if r.leaveStep(rec) {
 				// the daemon stops (a new version, say); the step runs on and the next
 				// daemon takes it over
 				r.collectSpans(work, job, rec, seen)
@@ -1851,6 +1965,9 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 				return r.yieldJob(work, job, i)
 			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 				stopped = outcome
+			}
+			if domain.IsCloudCode(rec.Error) {
+				stopped = rec.Error // a cloud failure: the task is gone, the later steps do not run
 			}
 			if rec.Error == domain.CodeYieldLimit {
 				stopped = domain.CodeYieldLimit // too many yields: the job ends here, the later steps do not run
@@ -2260,11 +2377,7 @@ func (r *Runner) reattach(work context.Context) *domain.Job {
 			if rec.Outcome != domain.OutcomeRunning || rec.StatusFile == "" {
 				continue
 			}
-			unit := ""
-			if strings.HasSuffix(rec.Unit, ".service") {
-				unit = rec.Unit
-			}
-			proc, state := r.steps.Attach(work, domain.StepHandle{Unit: unit, PID: rec.PID, Status: rec.StatusFile})
+			proc, state := r.steps.Attach(work, domain.StepHandle{Unit: attachUnit(rec.Unit), PID: rec.PID, Status: rec.StatusFile})
 			switch state {
 			case domain.StepRunning:
 				r.log.Info("a running step was found; taking it over", "job", job.ID, "step", rec.Name, "pid", rec.PID)
