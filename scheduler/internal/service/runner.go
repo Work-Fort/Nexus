@@ -572,9 +572,10 @@ func (r *Runner) halt(work context.Context, err error) {
 	// whatever the code, the engine goes first: nothing may leave two servers for the port
 	if eerr := r.stopEngine(work); eerr != nil {
 		r.log.Error("the engine could not be stopped after the fatal error", "error", errText(eerr))
-		// a container that cannot be removed is the thing to look at, whatever halted the queue
+		// an engine that did not stop, or a container that cannot be removed, is the thing to
+		// look at, whatever halted the queue: it may still hold memory, so the halt holds every lane
 		var stuck *domain.FatalError
-		if errors.As(eerr, &stuck) && stuck.Code == domain.CodeEngineStopFailed {
+		if errors.As(eerr, &stuck) && (stuck.Code == domain.CodeEngineStopFailed || stuck.Code == domain.CodeEngineStop) {
 			code, detail = stuck.Code, stuck.Detail
 		}
 	}
@@ -1284,6 +1285,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				job.Run.ErrorDetail = err.Error()
 				return finish(domain.OutcomeFailed)
 			} else if err != nil {
+				rec.Error = domain.ReasonOf(err) // cloud_pool_not_brokered ends the job with it
 				job.Run.ErrorDetail = "build step: " + err.Error()
 				r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
 				return finish(domain.OutcomeSpawnFailed)
@@ -1299,6 +1301,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				oldTask = job.Run.Build.CloudTask
 				cmd.Remote.TaskName = fmt.Sprintf("%s-r%d", base, job.Run.Resumes+rec.Resumes)
 				cmd.Remote.Resubmit = true
+				if cmd.StepIndex > 0 {
+					// a new task starts from a fresh workspace: it runs the steps before this one again
+					r.log.Info("resubmitted cloud task reruns the steps before the resumed one", "job", job.ID,
+						"task", cmd.Remote.TaskName, "step", rec.Name, "rerun_steps", cmd.StepIndex)
+				}
 			}
 			job.Run.Build.CloudTask = cmd.Remote.TaskName
 			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)

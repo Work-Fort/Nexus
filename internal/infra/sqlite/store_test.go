@@ -324,7 +324,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 		Runtime:         "runc",
 		RootSize:        4 << 30,
 		Cores:           8,
-		MemoryGiB:       16,
+		MemoryMiB:       16 << 10,
 		IdleTimeoutSec:  900,
 		MaxDurationSec:  3600,
 		Shares:          []string{"ca-bundle", "workfort-tools"},
@@ -340,7 +340,7 @@ func TestStoreVMResourcesAndDriveOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get VM: %v", err)
 	}
-	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryGiB != 16 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 || len(gotVM.Shares) != 2 || gotVM.Shares[0] != "ca-bundle" || gotVM.Shares[1] != "workfort-tools" {
+	if gotVM.Owner != "agent-builder" || gotVM.Cores != 8 || gotVM.MemoryMiB != 16<<10 || gotVM.IdleTimeoutSec != 900 || gotVM.MaxDurationSec != 3600 || len(gotVM.Shares) != 2 || gotVM.Shares[0] != "ca-bundle" || gotVM.Shares[1] != "workfort-tools" {
 		t.Fatalf("Get VM resource fields = %+v", gotVM)
 	}
 
@@ -592,22 +592,22 @@ func TestStoreUpdateResources(t *testing.T) {
 	}
 	for _, id := range []string{"vm-a", "vm-b"} {
 		must(s.Create(ctx, &domain.VM{
-			ID: id, Name: id, Owner: "agent", State: domain.VMStateStopped, Image: "img", Runtime: "r", Cores: 2, MemoryGiB: 4,
+			ID: id, Name: id, Owner: "agent", State: domain.VMStateStopped, Image: "img", Runtime: "r", Cores: 2, MemoryMiB: 4 << 10,
 			RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
 		}))
 	}
 	want, err := s.Get(ctx, "vm-a")
 	must(err)
-	for _, v := range [][2]int{{6, 12}, {0, 0}} {
+	for _, v := range [][2]int{{6, 768}, {0, 0}} {
 		must(s.UpdateResources(ctx, "vm-a", v[0], v[1]))
-		want.Cores, want.MemoryGiB = v[0], v[1]
+		want.Cores, want.MemoryMiB = v[0], v[1]
 		got, err := s.Get(ctx, "vm-a")
 		must(err)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("after update to %v:\n got %+v\nwant %+v", v, got, want)
 		}
 	}
-	if other, err := s.Get(ctx, "vm-b"); err != nil || other.Cores != 2 || other.MemoryGiB != 4 {
+	if other, err := s.Get(ctx, "vm-b"); err != nil || other.Cores != 2 || other.MemoryMiB != 4<<10 {
 		t.Errorf("other VM = %+v, %v", other, err)
 	}
 }

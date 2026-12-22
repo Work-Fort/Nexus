@@ -645,7 +645,11 @@ type QueueState struct {
 	Halted string `json:"halted,omitempty"`
 	// HaltedDetail says what the halt's code does not (the container that could not be
 	// removed). EngineSweeps: containers the queue removed lately because no job owned them.
-	HaltedDetail string           `json:"halted_detail,omitempty"`
+	HaltedDetail string `json:"halted_detail,omitempty"`
+	// HeldLanes names the lanes the halt holds: only "main" for a halt that concerns the
+	// model server (its baseline, an engine), every lane of the machine otherwise. Empty
+	// when the queue is not halted.
+	HeldLanes    []string         `json:"held_lanes,omitempty"`
 	EngineSweeps []ContainerSweep `json:"engine_sweeps,omitempty"`
 	// Machine is machine.name: what the page and the notifications call this machine.
 	Machine string `json:"machine,omitempty"`

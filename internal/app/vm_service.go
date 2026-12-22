@@ -477,7 +477,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if params.RootSize > 0 && params.RootSize < minRootSize {
 		return nil, fmt.Errorf("root_size minimum is 64M: %w", domain.ErrValidation)
 	}
-	if err := validateResources(params.Cores, params.MemoryGiB); err != nil {
+	if err := validateResources(params.Cores, params.MemoryMiB); err != nil {
 		return nil, err
 	}
 	if params.IdleTimeoutSec < 0 {
@@ -506,6 +506,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		params.HealthCheck = check
 	}
 
+	if err := domain.ValidateMemoryForRuntime(params.Runtime, params.MemoryMiB); err != nil {
+		return nil, err
+	}
 	if err := domain.ValidateNestedContainers(params.Runtime, params.NestedContainers); err != nil {
 		return nil, err
 	}
@@ -560,7 +563,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	vmID := nxid.New()
 	// A reserve-memory VM's memory is held until the VM is stored, so a
 	// concurrent create or start can't spend it meanwhile.
-	releaseMem, err := s.checkCreateHeadroom(ctx, &domain.VM{ID: vmID, Runtime: params.Runtime, MemoryGiB: params.MemoryGiB, Tags: params.Tags})
+	releaseMem, err := s.checkCreateHeadroom(ctx, &domain.VM{ID: vmID, Runtime: params.Runtime, MemoryMiB: params.MemoryMiB, Tags: params.Tags})
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +600,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Runtime:          params.Runtime,
 		RootSize:         params.RootSize,
 		Cores:            params.Cores,
-		MemoryGiB:        params.MemoryGiB,
+		MemoryMiB:        params.MemoryMiB,
 		IdleTimeoutSec:   idleTimeoutSec,
 		MaxDurationSec:   maxDurationSec,
 		StoppedTTLSec:    stoppedTTLSec,
@@ -673,8 +676,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if vm.NestedContainers {
 		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
-	if vm.MemoryGiB > 0 {
-		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	if vm.MemoryMiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)))
 	}
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
@@ -957,7 +960,7 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain
 	// Start reuses the container's spec, so limits changed since it was built
 	// have to be passed, also when there is none any more.
 	startOpts = append(startOpts, domain.WithReplaceLimits(),
-		domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30),
+		domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)),
 		domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	if vm.NetNSPath != "" {
 		startOpts = append(startOpts, domain.WithNetNS(vm.NetNSPath))
@@ -1498,7 +1501,7 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 			if !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
 				return nil, fmt.Errorf("%q may not add tag %q to a VM it does not own: %w", principal.Subject, domain.TagDoNotReap, domain.ErrForbidden)
 			}
-			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, vm.ID, vm.Cores, vm.MemoryGiB); err != nil {
+			if err := s.enforcePersistentPolicy(ctx, limits, principal.Subject, vm.ID, vm.Cores, vm.MemoryMiB); err != nil {
 				return nil, err
 			}
 		}
@@ -1594,8 +1597,8 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if vm.NestedContainers {
 		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
-	if vm.MemoryGiB > 0 {
-		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	if vm.MemoryMiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)))
 	}
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
@@ -1716,12 +1719,12 @@ func (s *VMService) restoreOldImage(ctx context.Context, vm *domain.VM) string {
 	return fmt.Sprintf("the VM's container was created from the old image %s again, with a new root filesystem", vm.Image)
 }
 
-func validateResources(cores, memoryGiB int) error {
+func validateResources(cores, memoryMiB int) error {
 	if cores < 0 {
 		return fmt.Errorf("cores must be non-negative: %w", domain.ErrValidation)
 	}
-	if memoryGiB < 0 {
-		return fmt.Errorf("memory_gib must be non-negative: %w", domain.ErrValidation)
+	if memoryMiB < 0 {
+		return fmt.Errorf("memory_mib must be non-negative: %w", domain.ErrValidation)
 	}
 	return nil
 }
@@ -1730,9 +1733,12 @@ func validateResources(cores, memoryGiB int) error {
 // stopped. nil leaves a limit as it is, and 0 removes it. The next start applies
 // them; everything else about the VM, its root filesystem included, stays.
 // It cancels a pending crash restart: the VM stays stopped until it is started.
-func (s *VMService) UpdateResources(ctx context.Context, ref string, cores, memoryGiB *int) (*domain.VM, error) {
-	if cores == nil && memoryGiB == nil {
-		return nil, fmt.Errorf("cores or memory_gib is required: %w", domain.ErrValidation)
+//
+// memoryMiB is in MiB; callers that take memory_gib convert it with
+// domain.ResolveMemoryMiB.
+func (s *VMService) UpdateResources(ctx context.Context, ref string, cores, memoryMiB *int) (*domain.VM, error) {
+	if cores == nil && memoryMiB == nil {
+		return nil, fmt.Errorf("cores, memory_mib or memory_gib is required: %w", domain.ErrValidation)
 	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
@@ -1744,17 +1750,17 @@ func (s *VMService) UpdateResources(ctx context.Context, ref string, cores, memo
 		return nil, err
 	}
 	defer unlock()
-	if vm, err = s.storeResources(ctx, vm.ID, cores, memoryGiB); err != nil {
+	if vm, err = s.storeResources(ctx, vm.ID, cores, memoryMiB); err != nil {
 		return nil, err
 	}
 	s.cancelRestart(vm.ID)
-	log.Info("resources updated", "id", vm.ID, "name", vm.Name, "cores", vm.Cores, "memory_gib", vm.MemoryGiB)
+	log.Info("resources updated", "id", vm.ID, "name", vm.Name, "cores", vm.Cores, "memory_mib", vm.MemoryMiB)
 	return s.visible(ctx, vm), nil
 }
 
 // storeResources checks and stores new limits for VM id, and returns the VM with
 // them. The caller holds the VM's lock.
-func (s *VMService) storeResources(ctx context.Context, id string, cores, memoryGiB *int) (*domain.VM, error) {
+func (s *VMService) storeResources(ctx context.Context, id string, cores, memoryMiB *int) (*domain.VM, error) {
 	// Held across the check and the write so concurrent calls can't both pass.
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
@@ -1769,25 +1775,28 @@ func (s *VMService) storeResources(ctx context.Context, id string, cores, memory
 	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
 		return nil, err
 	}
-	newCores, newMemGiB := vm.Cores, vm.MemoryGiB
+	newCores, newMemMiB := vm.Cores, vm.MemoryMiB
 	if cores != nil {
 		newCores = *cores
 	}
-	if memoryGiB != nil {
-		newMemGiB = *memoryGiB
+	if memoryMiB != nil {
+		newMemMiB = *memoryMiB
 	}
-	if err := validateResources(newCores, newMemGiB); err != nil {
+	if err := validateResources(newCores, newMemMiB); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateMemoryForRuntime(vm.Runtime, newMemMiB); err != nil {
 		return nil, err
 	}
 	if p, pe := s.CallerPolicy(ctx); pe != nil {
-		if err := s.enforceResourceChange(ctx, pe, p, vm, newCores, newMemGiB); err != nil {
+		if err := s.enforceResourceChange(ctx, pe, p, vm, newCores, newMemMiB); err != nil {
 			return nil, err
 		}
 	}
-	if err := s.store.UpdateResources(ctx, vm.ID, newCores, newMemGiB); err != nil {
+	if err := s.store.UpdateResources(ctx, vm.ID, newCores, newMemMiB); err != nil {
 		return nil, fmt.Errorf("store update resources: %w", err)
 	}
-	vm.Cores, vm.MemoryGiB = newCores, newMemGiB
+	vm.Cores, vm.MemoryMiB = newCores, newMemMiB
 	return vm, nil
 }
 
@@ -2491,8 +2500,8 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	if vm.NestedContainers {
 		createOpts = append(createOpts, domain.WithNestedContainers())
 	}
-	if vm.MemoryGiB > 0 {
-		createOpts = append(createOpts, domain.WithMemoryLimit(int64(vm.MemoryGiB)<<30))
+	if vm.MemoryMiB > 0 {
+		createOpts = append(createOpts, domain.WithMemoryLimit(domain.MemoryBytes(vm.MemoryMiB)))
 	}
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
@@ -2957,7 +2966,7 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 	}
 
 	inflight := s.reserved[p.Subject]
-	count, usedCores, usedMemGiB := inflight.vms, inflight.cores, inflight.memGiB
+	count, usedCores, usedMemMiB := inflight.vms, inflight.cores, inflight.memMiB
 	usedStorageBytes := inflight.storage
 	for _, vm := range vms {
 		if strings.TrimSpace(vm.Owner) != p.Subject {
@@ -2965,7 +2974,7 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 		}
 		count++
 		usedCores += vm.Cores
-		usedMemGiB += vm.MemoryGiB
+		usedMemMiB += vm.MemoryMiB
 		usedStorageBytes += vm.RootSize
 	}
 	if limits.MaxStorageGiB > 0 {
@@ -2984,14 +2993,14 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 	if limits.MaxCores > 0 && params.Cores <= 0 {
 		return limits, fmt.Errorf("policy caps cpu cores at %d: explicit cores (> 0) is required: %w", limits.MaxCores, domain.ErrForbidden)
 	}
-	if limits.MaxMemoryGiB > 0 && params.MemoryGiB <= 0 {
-		return limits, fmt.Errorf("policy caps memory at %d GiB: explicit memory_gib (> 0) is required: %w", limits.MaxMemoryGiB, domain.ErrForbidden)
+	if limits.MaxMemoryGiB > 0 && params.MemoryMiB <= 0 {
+		return limits, fmt.Errorf("policy caps memory at %d GiB: explicit memory_mib or memory_gib (> 0) is required: %w", limits.MaxMemoryGiB, domain.ErrForbidden)
 	}
 	if limits.MaxCores > 0 && usedCores+params.Cores > limits.MaxCores {
 		return limits, fmt.Errorf("cpu cores quota exceeded (%d > %d): %w", usedCores+params.Cores, limits.MaxCores, domain.ErrForbidden)
 	}
-	if limits.MaxMemoryGiB > 0 && usedMemGiB+params.MemoryGiB > limits.MaxMemoryGiB {
-		return limits, fmt.Errorf("memory quota exceeded (%d GiB > %d GiB): %w", usedMemGiB+params.MemoryGiB, limits.MaxMemoryGiB, domain.ErrForbidden)
+	if limits.MaxMemoryGiB > 0 && usedMemMiB+params.MemoryMiB > capMiB(limits.MaxMemoryGiB) {
+		return limits, fmt.Errorf("memory quota exceeded (%d MiB > %d GiB): %w", usedMemMiB+params.MemoryMiB, limits.MaxMemoryGiB, domain.ErrForbidden)
 	}
 	if limits.MaxStorageGiB > 0 {
 		maxBytes := int64(limits.MaxStorageGiB) << 30
@@ -3005,15 +3014,15 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 // enforcePersistentPolicy checks the do-not-reap persistent sub-ceiling for
 // owner: the policy must allow the tag, and owner's existing do-not-reap VMs
 // (excluding excludeID) plus the new cores/memory must fit max_persistent_*.
-func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.NexusPolicyLimits, owner, excludeID string, cores, memGiB int) error {
+func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.NexusPolicyLimits, owner, excludeID string, cores, memMiB int) error {
 	if !limits.AllowDoNotReap {
 		return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagDoNotReap, owner, domain.ErrForbidden)
 	}
 	if limits.MaxPersistentCores > 0 && cores <= 0 {
 		return fmt.Errorf("persistent policy caps cpu cores at %d: explicit cores (> 0) is required: %w", limits.MaxPersistentCores, domain.ErrForbidden)
 	}
-	if limits.MaxPersistentMemoryGiB > 0 && memGiB <= 0 {
-		return fmt.Errorf("persistent policy caps memory at %d GiB: explicit memory_gib (> 0) is required: %w", limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
+	if limits.MaxPersistentMemoryGiB > 0 && memMiB <= 0 {
+		return fmt.Errorf("persistent policy caps memory at %d GiB: explicit memory_mib or memory_gib (> 0) is required: %w", limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
 	}
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
@@ -3021,14 +3030,14 @@ func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.Nex
 	}
 	inflight := s.reserved[owner]
 	count := 1 + inflight.persistentVMs
-	usedCores, usedMem := cores+inflight.persistentCores, memGiB+inflight.persistentMemGiB
+	usedCores, usedMem := cores+inflight.persistentCores, memMiB+inflight.persistentMemMiB
 	for _, vm := range vms {
 		if vm.ID == excludeID || strings.TrimSpace(vm.Owner) != owner || !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
 			continue
 		}
 		count++
 		usedCores += vm.Cores
-		usedMem += vm.MemoryGiB
+		usedMem += vm.MemoryMiB
 	}
 	if limits.MaxPersistentVMs > 0 && count > limits.MaxPersistentVMs {
 		return fmt.Errorf("persistent vm quota exceeded (%d > %d): %w", count, limits.MaxPersistentVMs, domain.ErrForbidden)
@@ -3036,8 +3045,8 @@ func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.Nex
 	if limits.MaxPersistentCores > 0 && usedCores > limits.MaxPersistentCores {
 		return fmt.Errorf("persistent cpu cores quota exceeded (%d > %d): %w", usedCores, limits.MaxPersistentCores, domain.ErrForbidden)
 	}
-	if limits.MaxPersistentMemoryGiB > 0 && usedMem > limits.MaxPersistentMemoryGiB {
-		return fmt.Errorf("persistent memory quota exceeded (%d GiB > %d GiB): %w", usedMem, limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
+	if limits.MaxPersistentMemoryGiB > 0 && usedMem > capMiB(limits.MaxPersistentMemoryGiB) {
+		return fmt.Errorf("persistent memory quota exceeded (%d MiB > %d GiB): %w", usedMem, limits.MaxPersistentMemoryGiB, domain.ErrForbidden)
 	}
 	return nil
 }

@@ -33,7 +33,7 @@ type VMStore interface {
 	// empty templateID means none.
 	UpdateImage(ctx context.Context, id, image, templateID string) error
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
-	UpdateResources(ctx context.Context, id string, cores, memoryGiB int) error
+	UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
 	UpdateRunsAs(ctx context.Context, id, runsAs string) error
 	// SetDrain stores the drain deadline (nil = not draining) and the stop

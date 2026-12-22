@@ -127,7 +127,7 @@ func TestVMStore(t *testing.T) {
 	vm := testVM("vm-1", "one", "agent", "blue")
 	vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID = "10.0.0.2", "10.0.0.1", "/run/netns/one", "net-1"
 	vm.DNSConfig = &domain.DNSConfig{Servers: []string{"10.0.0.1"}, Search: []string{"nexus"}}
-	vm.RootSize, vm.Cores, vm.MemoryGiB = 1<<30, 2, 4
+	vm.RootSize, vm.Cores, vm.MemoryMiB = 1<<30, 2, 768
 	vm.IdleTimeoutSec, vm.MaxDurationSec, vm.StoppedTTLSec = 60, 120, 600
 	vm.StopGraceSec = 1800
 	vm.Shell, vm.Init, vm.TemplateID, vm.ScriptOverride = "/bin/bash", true, "tpl-1", "exec init"
@@ -187,13 +187,13 @@ func TestVMStore(t *testing.T) {
 	must(t, s.UpdateEnv(ctx, "vm-1", nil))
 	must(t, s.UpdateShares(ctx, "vm-1", []string{"accounts/a", "src"}))
 	must(t, s.UpdateImage(ctx, "vm-1", "alpine:edge", ""))
-	must(t, s.UpdateResources(ctx, "vm-1", 6, 12))
+	must(t, s.UpdateResources(ctx, "vm-1", 6, 1536))
 	must(t, s.SetTags(ctx, "vm-1", []string{"red"}))
 	got := get()
 	if got.RootSize != 7 || got.RestartPolicy != domain.RestartPolicyAlways ||
 		got.RestartStrategy != domain.RestartStrategyImmediate || got.Shell != "/bin/ash" ||
 		got.IP != "10.0.0.3" || got.Gateway != "10.0.0.9" || got.NetNSPath != "/run/netns/two" ||
-		len(got.Env) != 0 || !slices.Equal(got.Shares, []string{"accounts/a", "src"}) || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryGiB != 12 || !slices.Equal(got.Tags, []string{"red"}) {
+		len(got.Env) != 0 || !slices.Equal(got.Shares, []string{"accounts/a", "src"}) || got.Image != "alpine:edge" || got.Cores != 6 || got.MemoryMiB != 1536 || !slices.Equal(got.Tags, []string{"red"}) {
 		t.Fatalf("after updates: %+v", got)
 	}
 	must(t, s.UpdateShares(ctx, "vm-1", nil))

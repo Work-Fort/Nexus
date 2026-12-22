@@ -174,6 +174,9 @@ func clusterStatusMarkdown(ctx context.Context, svc *service.Service) string {
 		switch {
 		case q.Halted != "":
 			fmt.Fprintf(&b, "- **State:** halted (%s)\n", mdCode(q.Halted))
+			if len(q.HeldLanes) > 0 {
+				fmt.Fprintf(&b, "- **Held lanes:** %s\n", strings.Join(q.HeldLanes, ", "))
+			}
 		case q.Paused:
 			b.WriteString("- **State:** paused\n")
 		default:

@@ -840,9 +840,8 @@ overridden per submission.
 - **Job queue time limit (required).** The operator's job queue must carry
   `jobStateTimeLimitActions` with action `CANCEL`, state `RUNNABLE` and
   `maxTimeSeconds` at most the pool's `max_queue_minutes` × 60, for each of
-  the reasons the provider offers (insufficient instance capacity, compute
-  environment maximum too small, job resource requirement unmet, service
-  role permissions). The provider accepts 600 to 86 400 seconds, so
+  the reasons the provider accepts there (insufficient instance capacity,
+  compute environment maximum too small, job resource requirement unmet). The provider accepts 600 to 86 400 seconds, so
   `max_queue_minutes` is 10 to 1440. `cloud check` reads the queue
   (`DescribeJobQueues`) and fails the pool if any reason is missing or any
   limit is longer. A pool that fails the check admits no jobs. These

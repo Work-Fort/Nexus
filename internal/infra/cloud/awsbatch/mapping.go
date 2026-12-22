@@ -41,12 +41,12 @@ func terminal(s types.JobStatus) bool {
 }
 
 // queueCancelReasons are the status reasons the job queue's time-limit
-// actions report when they cancel a queued job.
+// actions report when they cancel a queued job. They are exactly the reasons
+// AWS Batch accepts in jobStateTimeLimitActions; it refuses any other reason.
 var queueCancelReasons = []string{
 	"CAPACITY:INSUFFICIENT_INSTANCE_CAPACITY",
 	"MISCONFIGURATION:COMPUTE_ENVIRONMENT_MAX_RESOURCE",
 	"MISCONFIGURATION:JOB_RESOURCE_REQUIREMENT",
-	"MISCONFIGURATION:SERVICE_ROLE_PERMISSIONS",
 }
 
 // MapReason maps a provider status reason and the main container's reason to
