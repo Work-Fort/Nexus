@@ -181,6 +181,7 @@ func (r *Runtime) Recreate(ctx context.Context, id, image, runtimeHandler string
 	if err != nil {
 		return fmt.Errorf("build spec %s: %w", id, err)
 	}
+	auditRoot(id, image, cfg, spec)
 	if cfg.RootSize > 0 && hold.present {
 		if err := r.setSnapshotQuota(ctx, snapshotter, snapKey, cfg.RootSize); err != nil {
 			return fmt.Errorf("set root size quota: %w", err)

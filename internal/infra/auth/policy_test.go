@@ -240,3 +240,28 @@ func TestRemoteDeviceRoutesNeedDeviceUse(t *testing.T) {
 		t.Error("an authenticated caller may connect its own devices")
 	}
 }
+
+func TestEffectiveLimits_AllowRoot(t *testing.T) {
+	pe, err := ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["alice", "bob"], "capabilities": ["vm:launch"], "limits": {"max_vms": 4}},
+			{"principals": ["alice"], "capabilities": ["vm:launch"], "limits": {"allow_root": true}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lim, ok := pe.EffectiveLimits(Principal{Subject: "alice"}); !ok || !lim.AllowRoot {
+		t.Errorf("alice limits = %+v, want allow_root OR'd across rules", lim)
+	}
+	if lim, ok := pe.EffectiveLimits(Principal{Subject: "bob"}); !ok || lim.AllowRoot {
+		t.Errorf("bob limits = %+v, want no allow_root by default", lim)
+	}
+	if lim, ok := pe.EffectiveLimits(Principal{Subject: "carol"}); ok || lim.AllowRoot {
+		t.Errorf("unmatched carol limits = %+v (matched %v), want no allow_root", lim, ok)
+	}
+	var none *PolicyEngine
+	if lim, _ := none.EffectiveLimits(Principal{Subject: "x"}); !lim.AllowRoot {
+		t.Errorf("no policy: limits = %+v, want allow_root", lim)
+	}
+}

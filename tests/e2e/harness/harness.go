@@ -1586,7 +1586,33 @@ func (c *Client) get(path string) (*http.Response, error) {
 }
 
 func (c *Client) post(path, body string) (*http.Response, error) {
+	if path == "/v1/vms" {
+		body = RootOptIn(body)
+	}
 	return c.http.Post(c.base+path, "application/json", strings.NewReader(body))
+}
+
+// RootOptIn adds allow_root and a reason to a VM create body that names
+// neither a user nor allow_root: the test images run as root, which Nexus
+// refuses without the opt-in. RawRequest bodies are sent as they are.
+func RootOptIn(body string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) != nil {
+		return body
+	}
+	if _, ok := m["allow_root"]; ok {
+		return body
+	}
+	if _, ok := m["user"]; ok {
+		return body
+	}
+	m["allow_root"] = true
+	m["allow_root_reason"] = "e2e test image runs as root"
+	b, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return string(b)
 }
 
 func (c *Client) put(path, body string) (*http.Response, error) {

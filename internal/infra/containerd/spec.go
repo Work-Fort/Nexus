@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/charmbracelet/log"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -74,12 +75,18 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 	}
 	specOpts = append(specOpts, oci.WithProcessCwd(cwd))
 
-	if imgCfg.User != "" {
-		uid, gid, err := parseNumericUser(imgCfg.User)
-		if err != nil {
-			return nil, fmt.Errorf("non-numeric USER %q in image %s (see README known limitations): %w", imgCfg.User, image, err)
-		}
+	uid, gid, err := resolveProcessUser(imgCfg, image, createCfg)
+	if err != nil {
+		return nil, err
+	}
+	if createCfg.User != "" || imgCfg.User != "" {
 		specOpts = append(specOpts, oci.WithUIDGID(uid, gid))
+	}
+	if len(createCfg.AdditionalGIDs) > 0 {
+		specOpts = append(specOpts, withAdditionalGIDs(createCfg.AdditionalGIDs))
+	}
+	if err := checkRootPolicy(uid, image, createCfg); err != nil {
+		return nil, err
 	}
 
 	if createCfg.Hostname != "" {
@@ -323,6 +330,61 @@ func withSharedPropagation(_ context.Context, _ oci.Client, _ *containers.Contai
 	}
 	s.Linux.RootfsPropagation = "shared"
 	return nil
+}
+
+// resolveProcessUser returns the uid and gid the container process runs as:
+// createCfg.User (strict UID:GID) if set, else the image's USER, else root.
+func resolveProcessUser(imgCfg ocispec.ImageConfig, image string, createCfg domain.CreateConfig) (uint32, uint32, error) {
+	if createCfg.User != "" {
+		return domain.ParseUIDGID(createCfg.User)
+	}
+	if imgCfg.User == "" {
+		return 0, 0, nil
+	}
+	uid, gid, err := parseNumericUser(imgCfg.User)
+	if err != nil {
+		return 0, 0, fmt.Errorf("non-numeric USER %q in image %s (see README known limitations); set a numeric user (UID:GID) on the VM instead: %w", imgCfg.User, image, err)
+	}
+	return uid, gid, nil
+}
+
+// checkRootPolicy refuses a VM container that would run as uid 0 without an
+// explicit opt-in. Containers without a RootPolicy are not checked.
+func checkRootPolicy(uid uint32, image string, createCfg domain.CreateConfig) error {
+	if createCfg.RootPolicy == nil || uid != 0 || createCfg.RootPolicy.Allow {
+		return nil
+	}
+	return fmt.Errorf("image %s runs as root (uid 0): set a non-root USER in the image or a user (UID:GID) on the VM, "+
+		"or opt in with allow_root: true and an allow_root_reason: %w", image, domain.ErrForbidden)
+}
+
+// withAdditionalGIDs adds supplementary groups to the process by number, so
+// nothing is looked up in the rootfs's /etc/group. The groups already there
+// (oci.WithUIDGID adds the primary GID) are kept.
+func withAdditionalGIDs(gids []uint32) oci.SpecOpts {
+	return func(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+		if s.Process == nil {
+			s.Process = &specs.Process{}
+		}
+		for _, g := range gids {
+			if !slices.Contains(s.Process.User.AdditionalGids, g) {
+				s.Process.User.AdditionalGids = append(s.Process.User.AdditionalGids, g)
+			}
+		}
+		return nil
+	}
+}
+
+// auditRoot logs a VM container that was allowed to run as root.
+func auditRoot(id, image string, cfg domain.CreateConfig, spec *oci.Spec) {
+	if cfg.RootPolicy == nil || !cfg.RootPolicy.Allow || spec == nil || spec.Process == nil || spec.Process.User.UID != 0 {
+		return
+	}
+	log.Warn("audit: VM container runs as root by opt-in",
+		"vm", id, "name", cfg.RootPolicy.VMName, "owner", cfg.RootPolicy.Owner, "image", image,
+		"user", fmt.Sprintf("%d:%d", spec.Process.User.UID, spec.Process.User.GID),
+		"additional_gids", spec.Process.User.AdditionalGids,
+		"allow_root_reason", cfg.RootPolicy.Reason)
 }
 
 // parseNumericUser parses "UID" or "UID:GID" strings into numeric values.

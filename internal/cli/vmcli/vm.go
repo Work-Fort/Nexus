@@ -4,6 +4,7 @@ package vmcli
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -103,6 +104,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var health healthFlags
 	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr, memoryStr string
 	var labelArgs []string
+	var additionalGIDs []uint
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
@@ -114,6 +116,12 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 				return err
 			}
 			params.Labels = labels
+			for _, g := range additionalGIDs {
+				if g > math.MaxUint32 {
+					return fmt.Errorf("invalid --additional-gid %d: out of range", g)
+				}
+				params.AdditionalGIDs = append(params.AdditionalGIDs, uint32(g))
+			}
 			if cmd.Flags().Changed("memory") {
 				mib, err := parseMemoryMiB(memoryStr)
 				if err != nil {
@@ -167,6 +175,10 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringSliceVar(&params.Tags, "tag", nil, "VM tag (can be repeated)")
 	cmd.Flags().StringArrayVar(&labelArgs, "label", nil, "VM label as key=value (can be repeated)")
+	cmd.Flags().StringVar(&params.User, "user", "", "Numeric UID:GID the container runs as, e.g. 1000:1000 (default: the image's USER)")
+	cmd.Flags().UintSliceVar(&additionalGIDs, "additional-gid", nil, "Supplementary numeric group ID (can be repeated)")
+	cmd.Flags().BoolVar(&params.AllowRoot, "allow-root", false, "Allow the container to run as uid 0 (needs --allow-root-reason)")
+	cmd.Flags().StringVar(&params.AllowRootReason, "allow-root-reason", "", "Why the VM must run as root (audited)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "OCI image")
 	cmd.Flags().StringVar(&params.Runtime, "runtime", "", "Container runtime handler, e.g. io.containerd.kata.v2 (default: the daemon's)")
 	cmd.Flags().StringVar(&params.NetworkID, "network", "", "Virtual network ID or name")
@@ -557,6 +569,19 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 			pairs = append(pairs, k+"="+vm.Labels[k])
 		}
 		fmt.Fprintf(w, "Labels:\t%s\n", strings.Join(pairs, ", "))
+	}
+	if vm.User != "" {
+		fmt.Fprintf(w, "User:\t%s\n", vm.User)
+	}
+	if len(vm.AdditionalGIDs) > 0 {
+		gids := make([]string, len(vm.AdditionalGIDs))
+		for i, g := range vm.AdditionalGIDs {
+			gids[i] = strconv.FormatUint(uint64(g), 10)
+		}
+		fmt.Fprintf(w, "Additional GIDs:\t%s\n", strings.Join(gids, ", "))
+	}
+	if vm.AllowRoot {
+		fmt.Fprintf(w, "Allow Root:\t%s\n", vm.AllowRootReason)
 	}
 	fmt.Fprintf(w, "State:\t%s\n", displayState(vm))
 	if vm.DrainDeadline != nil {

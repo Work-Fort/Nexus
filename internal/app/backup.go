@@ -42,6 +42,10 @@ type ManifestVM struct {
 	Name             string            `json:"name"`
 	Tags             []string          `json:"tags,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
+	User             string            `json:"user,omitempty"`
+	AdditionalGIDs   []uint32          `json:"additional_gids,omitempty"`
+	AllowRoot        bool              `json:"allow_root,omitempty"`
+	AllowRootReason  string            `json:"allow_root_reason,omitempty"`
 	Image            string            `json:"image"`
 	Runtime          string            `json:"runtime"`
 	RootSize         string            `json:"root_size,omitempty"`
@@ -172,6 +176,10 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 			Name:             vm.Name,
 			Tags:             vm.Tags,
 			Labels:           vm.Labels,
+			User:             vm.User,
+			AdditionalGIDs:   vm.AdditionalGIDs,
+			AllowRoot:        vm.AllowRoot,
+			AllowRootReason:  vm.AllowRootReason,
 			Image:            vm.Image,
 			Runtime:          vm.Runtime,
 			Cores:            vm.Cores,
@@ -462,6 +470,13 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := domain.ValidateLabels(manifest.VM.Labels); err != nil {
 		return nil, err
 	}
+	cu, err := domain.ContainerUser{
+		User: manifest.VM.User, AdditionalGIDs: manifest.VM.AdditionalGIDs,
+		AllowRoot: manifest.VM.AllowRoot, AllowRootReason: manifest.VM.AllowRootReason,
+	}.Normalize()
+	if err != nil {
+		return nil, err
+	}
 	if err := s.authorizeNewVM(ctx, owner, manifest.VM.Tags); err != nil {
 		return nil, err
 	}
@@ -493,7 +508,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize}, driveBytes)
+		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize, AllowRoot: cu.AllowRoot}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -552,6 +567,10 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Name:             manifest.VM.Name,
 		Tags:             manifest.VM.Tags,
 		Labels:           copyLabels(manifest.VM.Labels),
+		User:             cu.User,
+		AdditionalGIDs:   cu.AdditionalGIDs,
+		AllowRoot:        cu.AllowRoot,
+		AllowRootReason:  cu.AllowRootReason,
 		State:            domain.VMStateCreated,
 		Image:            manifest.VM.Image,
 		Runtime:          runtime,
@@ -737,6 +756,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
 
+	createOpts = append(createOpts, domain.ContainerUserOpts(vm.ContainerUser(), vm)...)
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		removeRecords()
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck

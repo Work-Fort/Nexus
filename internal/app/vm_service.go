@@ -494,6 +494,14 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateLabels(params.Labels); err != nil {
 		return nil, err
 	}
+	cu, err := domain.ContainerUser{
+		User: params.User, AdditionalGIDs: params.AdditionalGIDs,
+		AllowRoot: params.AllowRoot, AllowRootReason: params.AllowRootReason,
+	}.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	params.User, params.AdditionalGIDs, params.AllowRootReason = cu.User, cu.AdditionalGIDs, cu.AllowRootReason
 	if params.IdleTimeoutSec < 0 {
 		return nil, fmt.Errorf("idle_timeout_sec must be non-negative: %w", domain.ErrValidation)
 	}
@@ -610,6 +618,10 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Name:             params.Name,
 		Tags:             params.Tags,
 		Labels:           copyLabels(params.Labels),
+		User:             params.User,
+		AdditionalGIDs:   params.AdditionalGIDs,
+		AllowRoot:        params.AllowRoot,
+		AllowRootReason:  params.AllowRootReason,
 		State:            domain.VMStateCreated,
 		Image:            params.Image,
 		Runtime:          params.Runtime,
@@ -749,6 +761,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
+
+	createOpts = append(createOpts, domain.ContainerUserOpts(vm.ContainerUser(), vm)...)
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.releaseRemoteDevices(ctx, vm.ID)
@@ -1689,6 +1703,8 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		}
 	}
 
+	createOpts = append(createOpts, domain.ContainerUserOpts(vm.ContainerUser(), vm)...)
+
 	// Everything that can fail on the new image happens before the old container
 	// is deleted, so that a failure leaves the VM as it was.
 	if err := s.runtime.CheckCreate(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
@@ -2567,6 +2583,11 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
+
+	// The VM was admitted when it was created (or its image updated), so
+	// recreating its container keeps its user but does not check root again:
+	// VMs made before the root check keep working.
+	createOpts = append(createOpts, domain.WithUser(vm.User), domain.WithAdditionalGIDs(vm.AdditionalGIDs))
 
 	// Not Delete and Create: that would discard the VM's rootfs.
 	if err := s.runtime.Recreate(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {

@@ -427,6 +427,25 @@ type mockRuntime struct {
 	stopErrs           map[string]error                    // optional per-ID error from Stop
 	stopFn             func(context.Context, string) error // optional hook invoked without lock held
 	startErr           error                               // optional error from Start
+	createCfgs         []domain.CreateConfig               // config of every Create and Recreate
+	checkCfgs          []domain.CreateConfig               // config of every CheckCreate
+	rootImages         map[string]bool                     // images whose USER is root
+}
+
+// rootRefused is the containerd runtime's root check, for images in
+// m.rootImages.
+func (m *mockRuntime) rootRefused(image string, cfg *domain.CreateConfig) error {
+	if cfg.RootPolicy == nil || cfg.RootPolicy.Allow {
+		return nil
+	}
+	root := m.rootImages[image]
+	if cfg.User != "" {
+		root = strings.HasPrefix(cfg.User, "0:")
+	}
+	if root {
+		return fmt.Errorf("image %s runs as root: %w", image, domain.ErrForbidden)
+	}
+	return nil
 }
 
 func newMockRuntime() *mockRuntime {
@@ -446,8 +465,12 @@ func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.opOrder = append(m.opOrder, "create")
+	m.createCfgs = append(m.createCfgs, *cfg)
 	if m.createErr != nil {
 		return m.createErr
+	}
+	if err := m.rootRefused(image, cfg); err != nil {
+		return err
 	}
 	if err := m.createImageErrs[image]; err != nil {
 		return err
@@ -469,6 +492,13 @@ func (m *mockRuntime) CheckCreate(_ context.Context, _, image, _ string, opts ..
 	cfg := &domain.CreateConfig{}
 	for _, opt := range opts {
 		opt(cfg)
+	}
+	m.mu.Lock()
+	m.checkCfgs = append(m.checkCfgs, *cfg)
+	err := m.rootRefused(image, cfg)
+	m.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	if cfg.RootSize > 0 && m.checkRootSizeErr != nil {
 		return m.checkRootSizeErr
