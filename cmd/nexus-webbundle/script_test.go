@@ -19,7 +19,7 @@ d=$(dirname "$last")
 case "$FAKE_MODE" in
   ok) for e in html js wasm pck png; do echo "$e" >"$d/index.$e"; done ;;
   nothing) ;;
-  many) echo x >"$d/index.html"; i=0; while [ $i -lt 300 ]; do echo $i >"$d/f$i.js"; i=$((i+1)); done ;;
+  many) for e in html js wasm pck; do echo "$e" >"$d/index.$e"; done; i=0; while [ $i -lt 300 ]; do echo $i >"$d/f$i.js"; i=$((i+1)); done ;;
   fail) exit 3 ;;
 esac
 `
@@ -107,6 +107,43 @@ func TestEntryScript(t *testing.T) {
 	}
 }
 
+// TestEntryScriptInProject: the profile layout, output under <project>/nexus-out, with a
+// cover copied from the project and a CRLF export_presets.cfg.
+func TestEntryScriptInProject(t *testing.T) {
+	bin, project := setup(t)
+	cfg := filepath.Join(project, "export_presets.cfg")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(strings.ReplaceAll(string(b), "\n", "\r\n")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "cover.png"), []byte("\x89PNG\r\n\x1a\nrest"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(project, ".godot"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(project, "nexus-out", "web")
+	if o, err := runScript(t, bin, "ok", "--project", project, "--out", out, "--cover", "cover.png"); err != nil {
+		t.Fatalf("script: %v\n%s", err, o)
+	}
+	for _, f := range []string{"nexus-out/.gdignore", "nexus-out/web/cover.png", "nexus-out/web-index.json", "nexus-out/launch.json"} {
+		if _, err := os.Stat(filepath.Join(project, f)); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(project, ".godot")); err == nil {
+		t.Error("stale .godot was not removed")
+	}
+	var launch struct{ Cover string }
+	b, _ = os.ReadFile(filepath.Join(project, "nexus-out", "launch.json"))
+	if err := json.Unmarshal(b, &launch); err != nil || launch.Cover != "cover.png" {
+		t.Errorf("launch.json = %s (%v)", b, err)
+	}
+}
+
 func TestEntryScriptRefuses(t *testing.T) {
 	bin, project := setup(t)
 	noPresets := t.TempDir()
@@ -123,6 +160,9 @@ func TestEntryScriptRefuses(t *testing.T) {
 		{"export fails", "fail", "export of preset", []string{"--project", project}},
 		{"too many files", "many", "more than 256 files", []string{"--project", project}},
 		{"bad arg", "ok", "unknown argument", []string{"--bogus"}},
+		{"out inside project", "ok", "is inside the project", []string{"--project", project, "--out", filepath.Join(project, "assets", "web")}},
+		{"out contains project", "ok", "contains the project", []string{"--project", project, "--out", filepath.Dir(project)}},
+		{"crlf presets ok but bad preset", "ok", `export preset "Nope" not found`, []string{"--project", project, "--preset", "Nope"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

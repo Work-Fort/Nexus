@@ -196,21 +196,82 @@ type LaunchOptions struct {
 	Cover      string // overrides
 }
 
+// readSource reads the optional nexus-launch.json of a project.
+func readSource(projectDir string) (LaunchSource, error) {
+	var src LaunchSource
+	if projectDir == "" {
+		return src, nil
+	}
+	b, err := os.ReadFile(filepath.Join(projectDir, "nexus-launch.json"))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return src, nil
+	case err != nil:
+		return src, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&src); err != nil {
+		return src, fmt.Errorf("nexus-launch.json: %w", err)
+	}
+	return src, nil
+}
+
+// CopyCover copies the cover image named by the options (flag, else nexus-launch.json)
+// from the project into the bundle root at the same relative path, because an export
+// packs the project's images into the .pck and writes none of them loose. It does
+// nothing when there is no cover or the bundle already has a file at that path, and
+// refuses paths that break the rules, symlinks and anything not a regular file.
+func CopyCover(o LaunchOptions, root string) error {
+	src, err := readSource(o.ProjectDir)
+	if err != nil {
+		return err
+	}
+	cover := first(o.Cover, src.Cover)
+	if cover == "" || o.ProjectDir == "" {
+		return nil
+	}
+	if err := ValidatePath(cover); err != nil {
+		return fmt.Errorf("launch: cover: %w", err)
+	}
+	dst := filepath.Join(root, filepath.FromSlash(cover))
+	if _, err := os.Lstat(dst); err == nil {
+		return nil
+	}
+	from := filepath.Join(o.ProjectDir, filepath.FromSlash(cover))
+	// Every component must be a real directory or file: no symlink out of the project.
+	cur := o.ProjectDir
+	for _, seg := range strings.Split(cover, "/") {
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("launch: cover %q: %w", cover, err)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("launch: cover %q: symlinks are not allowed", cover)
+		}
+	}
+	if fi, _ := os.Lstat(from); !fi.Mode().IsRegular() {
+		return fmt.Errorf("launch: cover %q: not a regular file", cover)
+	}
+	if err := checkCover(from); err != nil {
+		return fmt.Errorf("launch: cover %q: %w", cover, err)
+	}
+	b, err := os.ReadFile(from)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, b, 0o644)
+}
+
 // BuildLaunch assembles and checks the launch metadata against the file index.
 func BuildLaunch(o LaunchOptions, files []*combinev1.WebBundleFile, root string) (*combinev1.WebBundleLaunch, error) {
-	var src LaunchSource
-	if o.ProjectDir != "" {
-		b, err := os.ReadFile(filepath.Join(o.ProjectDir, "nexus-launch.json"))
-		switch {
-		case err == nil:
-			dec := json.NewDecoder(bytes.NewReader(b))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&src); err != nil {
-				return nil, fmt.Errorf("nexus-launch.json: %w", err)
-			}
-		case !errors.Is(err, fs.ErrNotExist):
-			return nil, err
-		}
+	src, err := readSource(o.ProjectDir)
+	if err != nil {
+		return nil, err
 	}
 	l := &combinev1.WebBundleLaunch{EntryPoint: first(o.EntryPoint, src.EntryPoint, "index.html"), Title: first(o.Title, src.Title), Cover: first(o.Cover, src.Cover)}
 	if l.Title == "" && o.ProjectDir != "" {

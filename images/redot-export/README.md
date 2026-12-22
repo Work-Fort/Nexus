@@ -14,7 +14,11 @@ bundle types (`workfort.combine.v1.WebBundleFile`, `WebBundleLaunch`).
   at export time: run it with no network.
 - `nexus-webbundle` — checks Combine's limits and path rules, writes the index and launch
   metadata (source: `cmd/nexus-webbundle`, `pkg/webbundle`).
-- `redot-web-export` — the entry point. Runs as the unprivileged user 10001.
+- `redot-web-export` — the entry point. The image sets no `USER`: a build step's checkout
+  is mounted as is (mode 0700, owned by whoever runs the daemon), so a fixed uid could not
+  enter it. Started as root, the script drops to the checkout's owner with `setpriv`
+  before doing anything else, so the editor runs unprivileged and every file it writes
+  belongs to the workspace's owner.
 
 To move to another Redot version, change `REDOT_VERSION` and both `*_SHA256` build
 arguments in the `Containerfile` together (the sums are the release's asset digests).
@@ -39,20 +43,23 @@ redot-web-export [--project DIR] [--preset NAME] [--out DIR] [--title T] [--cove
 |-------------|------------------|---------|
 | `--project` | `/src`           | project directory (holds `project.godot` and `export_presets.cfg`) |
 | `--preset`  | `Web`            | export preset name |
-| `--out`     | `/artifacts/web` | output directory; emptied first |
+| `--out`     | `/artifacts/web` | output directory, emptied first; outside the project or under `<project>/nexus-out` (never a symlink, never a parent of the project) |
 | `--title`   | from project     | title in `launch.json` |
 | `--cover`   | from project     | path in the bundle of a PNG, JPEG or WebP cover |
 
-It runs `redot --headless --import`, then `--export-release <preset> <out>/index.html`, then
+It removes a stale `<project>/.godot` import cache, runs `redot --headless --import`, then `--export-release <preset> <out>/index.html`, then
 writes `<out>/../web-index.json` (`{"files":[{path, sha256, size, media_type}]}`) and
 `<out>/../launch.json` (`{entry_point, title, cover, controls}`), both snake_case ProtoJSON,
 and prints the bundle digest. It fails with a clear message when `export_presets.cfg` or the
 preset is missing, the export fails or writes nothing, a path breaks Combine's rules
 (UTF-8 NFC, `/` only, no `.`/`..`/empty segments, 1–1024 bytes), the output holds a symlink,
-a file is over 2 GiB, the bundle is over 2 GiB, or there are more than 256 files.
+the export lacks `index.html`, `.js`, `.wasm` or `.pck`, a file is over 2 GiB, the bundle is over 2 GiB, or there are more than 256 files.
 
 Launch metadata comes from `--title`/`--cover`, else an optional `nexus-launch.json` at the
-project root, else (title only) `config/name` in `project.godot`:
+project root, else (title only) `config/name` in `project.godot`. The export packs the
+project's images into the `.pck`, so a cover named this way is copied from the project into
+the bundle at the same relative path (keep it at the project root when the build profile
+collects `nexus-out/web/*`, which matches files only):
 
 ```json
 {"title": "My Game", "cover": "cover.png", "controls": [{"input": "Arrow keys", "action": "Move"}]}

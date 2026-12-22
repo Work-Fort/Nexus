@@ -165,3 +165,26 @@ func TestMarshalIndexRoundTrip(t *testing.T) {
 		t.Fatalf("round trip: %v %v", &m, err)
 	}
 }
+
+func TestCopyCover(t *testing.T) {
+	root, proj := t.TempDir(), t.TempDir()
+	write(t, proj, "art/cover.webp", "RIFF\x00\x00\x00\x00WEBPVP8 ")
+	write(t, proj, "bad.png", "nope")
+	if err := CopyCover(LaunchOptions{ProjectDir: proj, Cover: "art/cover.webp"}, root); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "art", "cover.webp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(proj, "art"), filepath.Join(proj, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"bad.png", "missing.png", "../x.png", "link/cover.webp"} {
+		if err := CopyCover(LaunchOptions{ProjectDir: proj, Cover: c}, t.TempDir()); err == nil {
+			t.Errorf("CopyCover(%q): want error", c)
+		}
+	}
+	if err := CopyCover(LaunchOptions{ProjectDir: proj}, t.TempDir()); err != nil {
+		t.Errorf("no cover: %v", err)
+	}
+}

@@ -55,11 +55,15 @@ func run(args []string) error {
 			return fmt.Errorf("%s: must be outside the bundle directory", out)
 		}
 	}
+	opts := webbundle.LaunchOptions{ProjectDir: *project, Title: *title, EntryPoint: *entry, Cover: *cover}
+	if err := webbundle.CopyCover(opts, root); err != nil {
+		return err
+	}
 	files, err := webbundle.Scan(root, webbundle.DefaultLimits)
 	if err != nil {
 		return err
 	}
-	l, err := webbundle.BuildLaunch(webbundle.LaunchOptions{ProjectDir: *project, Title: *title, EntryPoint: *entry, Cover: *cover}, files, root)
+	l, err := webbundle.BuildLaunch(opts, files, root)
 	if err != nil {
 		return err
 	}

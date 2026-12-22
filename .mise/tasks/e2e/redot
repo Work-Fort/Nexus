@@ -6,21 +6,23 @@ set -euo pipefail
 IMAGE=$(mise run build:redot-export-image | grep -E '^[^ ]+:[0-9a-f]{16}$' | tail -1)
 [ -n "$IMAGE" ] || { echo "could not determine the image tag" >&2; exit 1; }
 
+# Like a build step: a 0700 checkout owned by the user running the daemon, mounted at the
+# same path, output under <checkout>/nexus-out, no network, the memory claim enforced.
 work=$(mktemp -d)
 trap 'podman unshare rm -rf "$work" 2>/dev/null || rm -rf "$work"' EXIT
-cp -r testdata/redot/minimal-2d "$work/src"
-mkdir -p "$work/artifacts"
-chmod -R a+rwX "$work"
+src="$work/workspace"
+cp -r testdata/redot/minimal-2d "$src"
+chmod 700 "$src"
 
-podman run --rm --network none --memory 4g --memory-swap 4g --userns keep-id:uid=10001,gid=10001 \
-  -v "$work/src:/src:Z" -v "$work/artifacts:/artifacts:Z" "$IMAGE"
+podman run --rm --network none --memory 4g --memory-swap 4g -v "$src:$src:Z" -w "$src" "$IMAGE" \
+  --project "$src" --preset Web --out "$src/nexus-out/web"
 
-out="$work/artifacts/web"
+out="$src/nexus-out/web"
 for f in index.html index.js index.wasm index.pck; do
   [ -s "$out/$f" ] || { echo "FAIL: $f missing from the export" >&2; ls -la "$out" >&2; exit 1; }
 done
-index="$work/artifacts/web-index.json"
-launch="$work/artifacts/launch.json"
+index="$src/nexus-out/web-index.json"
+launch="$src/nexus-out/launch.json"
 [ -s "$index" ] && [ -s "$launch" ] || { echo "FAIL: web-index.json or launch.json missing" >&2; exit 1; }
 
 # The index lists exactly the files on disk, with matching sizes and sha256 sums.

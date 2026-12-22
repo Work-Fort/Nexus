@@ -48,7 +48,10 @@ COPY --from=webbundle /out/nexus-webbundle /usr/local/bin/nexus-webbundle
 COPY images/redot-export/redot-web-export /usr/local/bin/redot-web-export
 # The editor looks for templates in $XDG_DATA_HOME/redot/export_templates/<version>.
 ENV XDG_DATA_HOME=/opt/redot/data
-RUN useradd --uid 10001 --user-group --no-create-home --home-dir /tmp redot
-USER 10001:10001
+# No USER: a build step's checkout is mounted as is, owned by whoever runs the daemon
+# (mode 0700), so a fixed uid could not enter it. redot-web-export starts as root only to
+# drop to the checkout's owner (setpriv) before doing any work; the editor never runs as
+# root unless the checkout itself belongs to root.
+ENV HOME=/tmp
 WORKDIR /tmp
 ENTRYPOINT ["/usr/local/bin/redot-web-export"]
