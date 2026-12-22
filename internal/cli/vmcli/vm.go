@@ -196,7 +196,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
-	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Allowlisted host share to attach: <share> or <share>/<subpath> (repeatable)")
+	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Configured host share to attach: <share> or <share>/<subpath> (repeatable); read-only unless the share has read_only: false, which lets the VM write to the host directory")
 	return cmd
 }
 

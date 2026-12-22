@@ -111,7 +111,7 @@ host_shares:
   - name: models
     host_path: /srv/models
     container_path: /models
-    read_only: true        # the default
+    read_only: true        # the default; false lets the VM write to /srv/models
     auto_attach: false     # true: every new VM gets it
 ```
 
@@ -147,6 +147,13 @@ nexus vm shares worker --set ""                                         # none
 ```
 
 `auto_attach` shares always stay. In the API: `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or `PUT` with `shares`.
+
+Access:
+
+- A share is read-only unless the operator configured it with `read_only: false`; then the VM can write to the host
+  directory.
+- `vm:launch` on a VM lets a caller attach every configured share, writable ones included.
+- Anyone with `vm:exec` on a VM can read and write what its shares expose.
 
 ## Networks
 
