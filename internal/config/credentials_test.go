@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,7 +153,12 @@ urls:
 
 func TestSelectHealthyDaemon(t *testing.T) {
 	ctx := context.Background()
-	if got := config.SelectHealthyDaemon(ctx, nil, 100*time.Millisecond); got != "" {
+	// Cases that are not about the probe deadline get a generous budget: every
+	// probe in them completes or fails fast on loopback, so the budget is only
+	// an upper bound and never decides the outcome, even on a loaded CI runner.
+	const generous = 10 * time.Second
+
+	if got := config.SelectHealthyDaemon(ctx, nil, generous); got != "" {
 		t.Fatalf("empty = %q, want empty", got)
 	}
 
@@ -161,7 +167,7 @@ func TestSelectHealthyDaemon(t *testing.T) {
 	closedSrv.Close()
 
 	// Single URL skips probing even if unreachable.
-	if got := config.SelectHealthyDaemon(ctx, []string{closedURL}, 100*time.Millisecond); got != closedURL {
+	if got := config.SelectHealthyDaemon(ctx, []string{closedURL}, generous); got != closedURL {
 		t.Fatalf("single url = %q, want %q", got, closedURL)
 	}
 
@@ -175,7 +181,7 @@ func TestSelectHealthyDaemon(t *testing.T) {
 	defer healthySrv.Close()
 
 	// Closed primary fails over to healthy secondary.
-	if got := config.SelectHealthyDaemon(ctx, []string{closedURL, healthySrv.URL}, 250*time.Millisecond); got != healthySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{closedURL, healthySrv.URL}, generous); got != healthySrv.URL {
 		t.Fatalf("closed primary failover = %q, want %q", got, healthySrv.URL)
 	}
 
@@ -185,31 +191,62 @@ func TestSelectHealthyDaemon(t *testing.T) {
 	defer unhealthySrv.Close()
 
 	// 503 primary fails over to healthy secondary.
-	if got := config.SelectHealthyDaemon(ctx, []string{unhealthySrv.URL, healthySrv.URL}, 250*time.Millisecond); got != healthySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{unhealthySrv.URL, healthySrv.URL}, generous); got != healthySrv.URL {
 		t.Fatalf("503 primary failover = %q, want %q", got, healthySrv.URL)
 	}
 
-	// Slow-but-healthy primary still wins priority over faster secondary.
+	// Slow-but-healthy primary still wins priority over a faster secondary. The
+	// primary answers only after the secondary has been probed, so the order is
+	// forced by a signal rather than a sleep.
+	secondaryProbed := make(chan struct{})
+	var secondaryOnce sync.Once
+	fastSecondarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/health" {
+			secondaryOnce.Do(func() { close(secondaryProbed) })
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer fastSecondarySrv.Close()
 	slowHealthySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/health" {
-			time.Sleep(40 * time.Millisecond)
+			select {
+			case <-secondaryProbed:
+			case <-r.Context().Done():
+				return
+			}
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer slowHealthySrv.Close()
-	if got := config.SelectHealthyDaemon(ctx, []string{slowHealthySrv.URL, healthySrv.URL}, 500*time.Millisecond); got != slowHealthySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{slowHealthySrv.URL, fastSecondarySrv.URL}, generous); got != slowHealthySrv.URL {
 		t.Fatalf("priority order = %q, want %q", got, slowHealthySrv.URL)
 	}
 
-	// Blackholed primary times out and fails over to secondary.
+	// Blackholed primary times out and fails over to secondary. The blackhole
+	// never answers, so only the probe deadline can end its probe; the handler
+	// reports that its request was cancelled, which proves the deadline fired.
+	// The budget only has to cover one loopback request to the healthy
+	// secondary, so it is kept well clear of CI scheduling noise.
+	blackholeCancelled := make(chan struct{}, 1)
 	blackholeSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
+		select {
+		case blackholeCancelled <- struct{}{}:
+		default:
+		}
 	}))
 	defer blackholeSrv.Close()
-	if got := config.SelectHealthyDaemon(ctx, []string{blackholeSrv.URL, healthySrv.URL}, 120*time.Millisecond); got != healthySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{blackholeSrv.URL, healthySrv.URL}, time.Second); got != healthySrv.URL {
 		t.Fatalf("blackholed primary failover = %q, want %q", got, healthySrv.URL)
+	}
+	select {
+	case <-blackholeCancelled:
+	case <-time.After(generous):
+		t.Fatal("blackholed primary probe was never cancelled by the probe deadline")
 	}
 
 	// Standalone daemon without /v1/health falls back to /health.
@@ -221,12 +258,12 @@ func TestSelectHealthyDaemon(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer vmOnlySrv.Close()
-	if got := config.SelectHealthyDaemon(ctx, []string{closedURL, vmOnlySrv.URL}, 250*time.Millisecond); got != vmOnlySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{closedURL, vmOnlySrv.URL}, generous); got != vmOnlySrv.URL {
 		t.Fatalf("vm-only /health failover = %q, want %q", got, vmOnlySrv.URL)
 	}
 
 	// All daemons unhealthy falls back to urls[0].
-	if got := config.SelectHealthyDaemon(ctx, []string{unhealthySrv.URL, closedURL}, 150*time.Millisecond); got != unhealthySrv.URL {
+	if got := config.SelectHealthyDaemon(ctx, []string{unhealthySrv.URL, closedURL}, generous); got != unhealthySrv.URL {
 		t.Fatalf("all-down fallback = %q, want %q", got, unhealthySrv.URL)
 	}
 }
