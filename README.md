@@ -390,11 +390,11 @@ test without Podman.
 | `GET` | `/v1/vms/{id}` | Get a VM |
 | `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell, `stop_grace_sec` or `runs_as` |
 | `DELETE` | `/v1/vms/{id}` | Delete a VM |
-| `POST` | `/v1/vms/{id}/start` | Start a VM |
+| `POST` | `/v1/vms/{id}/start` | Start a VM; 409 with `"check": "held"` while it is held |
 | `POST` | `/v1/vms/{id}/stop` | Stop a VM (see [Stopping VMs](#stopping-vms)) |
 | `POST` | `/v1/vms/{id}/interrupt` | Pause and hold a VM (see [Interrupting a VM](#interrupting-a-vm)) |
 | `POST` | `/v1/vms/{id}/pause` | Freeze a running VM in place |
-| `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 while it is held |
+| `POST` | `/v1/vms/{id}/resume` | Thaw a paused VM; 409 with `"check": "held"` while it is held |
 | `POST` | `/v1/vms/{id}/hold` | Keep anything from starting or resuming the VM |
 | `DELETE` | `/v1/vms/{id}/hold` | Release the hold named by `?generation=N`; a paused VM is stopped unless `resume=true` |
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
@@ -638,6 +638,8 @@ An interrupt holds the VM and, if it is running, pauses it:
 - **Hold** (`nexus vm hold`) keeps the VM as it is: no restart policy, pending or
   boot restart, health restart, reaper, start or resume brings it back, also
   across daemon restarts. `held` is true meanwhile. Stop and delete still work.
+  Starting or resuming a held VM answers `409` with `"code": "held"` and
+  `"check": "held"`; other `409`s on start or resume carry no `check`.
   A hold and an interrupt take an optional opaque `hold_id` and a `reason`
   (`--hold-id`, `--reason`); each new hold increments the VM's
   `hold_generation`. Get and list show `hold_generation`, `hold_id`,

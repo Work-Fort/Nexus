@@ -17,9 +17,13 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
+// ErrHeld is returned when something would start or resume a held VM. It
+// matches domain.ErrInvalidState too.
+var ErrHeld = fmt.Errorf("held: %w", domain.ErrInvalidState)
+
 // errHeld is returned when something would start or resume a held VM.
 func errHeld(vm *domain.VM) error {
-	return fmt.Errorf("vm %s is held; release the hold first: %w", vm.Name, domain.ErrInvalidState)
+	return fmt.Errorf("vm %s is held; release the hold first: %w", vm.Name, ErrHeld)
 }
 
 func (s *VMService) pauser() (domain.Pauser, error) {
