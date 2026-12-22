@@ -73,18 +73,31 @@ func (n *RaftNode) applyConfigAddrsLocked(peers []PeerConfig) {
 // mergeDirectoryLocked applies the directory's node records to the peer table: each record with
 // a Raft ID sets that peer's name, address, fallback addresses and role. Peers the directory
 // doesn't name are kept (seeds and members not registered yet). This node's own Raft ID never
-// changes at run time. It reports whether the table changed. Caller holds n.mu.
+// changes at run time. A removed record drops its peer once the membership no longer has it. It
+// reports whether the table changed. Caller holds n.mu.
 func (n *RaftNode) mergeDirectoryLocked() bool {
 	if n.clusterFSM == nil {
 		return false
 	}
-	nodes, err := n.clusterFSM.Nodes()
+	nodes, err := n.clusterFSM.allNodes()
 	if err != nil {
 		return false
 	}
 	changed := false
 	for _, rec := range nodes {
 		if rec.RaftID == 0 || rec.ID == "" {
+			continue
+		}
+		if rec.Removed {
+			// Still a member (the configuration change hasn't applied): keep reaching it.
+			p, ok := n.peersByID[rec.RaftID]
+			if ok && p.ID == rec.ID && rec.RaftID != n.raftID && !n.isMemberLocked(rec.RaftID) {
+				delete(n.peersByID, rec.RaftID)
+				if n.idByName[rec.ID] == rec.RaftID {
+					delete(n.idByName, rec.ID)
+				}
+				changed = true
+			}
 			continue
 		}
 		if rec.ID == n.id && n.raftID != 0 && rec.RaftID != n.raftID {
@@ -129,19 +142,39 @@ func samePeer(a, b PeerConfig) bool {
 		slices.Equal(a.FallbackAddrs, b.FallbackAddrs)
 }
 
-// Directory returns the node records replicated in the state machine (nil without one).
+func (n *RaftNode) isMemberLocked(rid uint64) bool {
+	return n.confState != nil && (slices.Contains(n.confState.Voters, rid) || slices.Contains(n.confState.Learners, rid))
+}
+
+// RemovedNodes returns the names of the nodes the directory marks removed.
+func (n *RaftNode) RemovedNodes() map[string]bool {
+	out := map[string]bool{}
+	for _, rec := range n.allDirectory() {
+		if rec.Removed {
+			out[rec.ID] = true
+		}
+	}
+	return out
+}
+
+// Directory returns the live node records replicated in the state machine (nil without one).
 func (n *RaftNode) Directory() []ClusterNodeRecord {
+	return liveNodes(n.allDirectory())
+}
+
+func (n *RaftNode) allDirectory() []ClusterNodeRecord {
 	if n.clusterFSM == nil {
 		return nil
 	}
-	nodes, err := n.clusterFSM.Nodes()
+	nodes, err := n.clusterFSM.allNodes()
 	if err != nil {
 		return nil
 	}
 	return nodes
 }
 
-// AddDirectoryListener registers fn to be called with the full directory whenever it changes.
+// AddDirectoryListener registers fn to be called with the full directory, removed records
+// included so that fn can drop them, whenever it changes.
 // fn is called once right away when the directory is not empty.
 func (n *RaftNode) AddDirectoryListener(fn func([]ClusterNodeRecord)) {
 	if fn == nil {
@@ -150,7 +183,7 @@ func (n *RaftNode) AddDirectoryListener(fn func([]ClusterNodeRecord)) {
 	n.dirMu.Lock()
 	n.dirListeners = append(n.dirListeners, fn)
 	n.dirMu.Unlock()
-	if nodes := n.Directory(); len(nodes) > 0 {
+	if nodes := n.allDirectory(); len(nodes) > 0 {
 		fn(nodes)
 	}
 }
@@ -162,7 +195,7 @@ func (n *RaftNode) notifyDirectory() {
 	if len(ls) == 0 {
 		return
 	}
-	nodes := n.Directory()
+	nodes := n.allDirectory()
 	for _, fn := range ls {
 		fn(nodes)
 	}
@@ -214,8 +247,9 @@ func (n *RaftNode) RegisterNode(ctx context.Context, rec ClusterNodeRecord) (Clu
 func (n *RaftNode) RegisterNodeCommand(rec ClusterNodeRecord) (CoordinationCommand, error) {
 	n.mu.Lock()
 	floor := n.maxKnownRaftIDLocked()
+	member := rec.RaftID != 0 && n.idByName[rec.ID] == rec.RaftID && n.isMemberLocked(rec.RaftID)
 	n.mu.Unlock()
-	raw, err := json.Marshal(RegisterNodePayload{Node: rec, MinRaftID: floor})
+	raw, err := json.Marshal(RegisterNodePayload{Node: rec, MinRaftID: floor, Member: member})
 	if err != nil {
 		return CoordinationCommand{}, err
 	}
@@ -333,7 +367,8 @@ func (n *RaftNode) EnsureDirectory(ctx context.Context, client *http.Client, sel
 	}
 	stale := !ok || rec.RaftID == 0 || (rec.Role != want.Role) ||
 		(want.Addr != "" && (rec.Addr != want.Addr || !slices.Equal(rec.FallbackAddrs, want.FallbackAddrs)))
-	if stale {
+	// A removed node does not register itself again; it has to be added with a new ID.
+	if stale && !(ok && rec.Removed && rec.RaftID == ownRID) {
 		cmd, err := n.RegisterNodeCommand(want)
 		if err == nil {
 			err = n.ProposeOrForward(ctx, client, cmd)

@@ -107,12 +107,17 @@ func (s *Service) SyncBundle(ctx context.Context, name string, peers []string) (
 	pool := s.nodeCtrl.peerPool
 	knownNames := append([]string(nil), s.nodeCtrl.peerNames...)
 	selfName := s.nodeCtrl.nodeName
+	raftNode := s.nodeCtrl.raft
 	s.nodeCtrl.mu.RUnlock()
+	var removed map[string]bool
+	if raftNode != nil {
+		removed = raftNode.RemovedNodes()
+	}
 
 	targets := peers
 	if len(targets) == 0 {
 		for _, p := range knownNames {
-			if p != "" && p != selfName {
+			if p != "" && p != selfName && !removed[p] {
 				targets = append(targets, p)
 			}
 		}

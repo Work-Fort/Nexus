@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,9 @@ type ClusterNodeRecord struct {
 	Cordoned  bool              `json:"cordoned,omitempty"`
 	Draining  bool              `json:"draining,omitempty"`
 	UpdatedAt int64             `json:"updated_at,omitempty"`
+	// Removed marks a node that left the cluster. The record stays so its RaftID is never
+	// handed out again; it is hidden from node listings.
+	Removed bool `json:"removed,omitempty"`
 }
 
 // ClusterVMRecord holds replicated cluster-wide VM placement and lifecycle metadata.
@@ -177,7 +181,8 @@ CREATE TABLE IF NOT EXISTS cluster_nodes (
 	taints_json TEXT NOT NULL DEFAULT '[]',
 	cordoned    INTEGER NOT NULL DEFAULT 0,
 	draining    INTEGER NOT NULL DEFAULT 0,
-	updated_at  INTEGER NOT NULL DEFAULT 0
+	updated_at  INTEGER NOT NULL DEFAULT 0,
+	removed     INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cluster_jobs (
 	job_id        TEXT PRIMARY KEY,
@@ -535,9 +540,13 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		if id == "" {
 			id = cmd.Key
 		}
-		_, err := f.x().Exec("DELETE FROM cluster_nodes WHERE id = ?", id)
-		f.nodesDirty.Store(true)
-		return err
+		var p deleteNodePayload
+		if len(cmd.Payload) > 0 {
+			if err := json.Unmarshal(cmd.Payload, &p); err != nil {
+				return fmt.Errorf("decode delete node payload: %w", err)
+			}
+		}
+		return f.deleteNodeLocked(id, p.RaftID, ts)
 
 	case OpUpsertVM:
 		var rec ClusterVMRecord
@@ -722,7 +731,9 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 func (f *ClusterFSM) SnapshotState() (ClusterStateSnapshot, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	return f.snapshotLocked()
+	snap, err := f.snapshotLocked()
+	snap.Nodes = liveNodes(snap.Nodes)
+	return snap, err
 }
 
 func (f *ClusterFSM) snapshotLocked() (ClusterStateSnapshot, error) {
@@ -808,10 +819,10 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 			taintsJSON = string(b)
 		}
 		if _, err := tx.Exec(
-			`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at, removed)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			rec.ID, rec.RaftID, rec.Addr, stringsJSON(rec.FallbackAddrs), rec.Zone, string(rec.Role), boolInt(rec.Ephemeral),
-			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), rec.UpdatedAt,
+			labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), rec.UpdatedAt, boolInt(rec.Removed),
 		); err != nil {
 			return err
 		}
@@ -914,11 +925,21 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 	return nil
 }
 
-// Nodes returns all registered cluster nodes sorted by id.
+// Nodes returns the registered cluster nodes, without removed ones, sorted by id.
 func (f *ClusterFSM) Nodes() ([]ClusterNodeRecord, error) {
+	all, err := f.allNodes()
+	return liveNodes(all), err
+}
+
+// allNodes returns every node record, removed ones included.
+func (f *ClusterFSM) allNodes() ([]ClusterNodeRecord, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.nodesLocked()
+}
+
+func liveNodes(nodes []ClusterNodeRecord) []ClusterNodeRecord {
+	return slices.DeleteFunc(nodes, func(r ClusterNodeRecord) bool { return r.Removed })
 }
 
 func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
@@ -940,7 +961,7 @@ func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
 	return out, rows.Err()
 }
 
-// Node returns one node record by id.
+// Node returns one node record by id, removed or not.
 func (f *ClusterFSM) Node(id string) (ClusterNodeRecord, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
@@ -964,9 +985,9 @@ func (f *ClusterFSM) nodeLocked(id string) (ClusterNodeRecord, bool, error) {
 
 func scanClusterNode(sc interface{ Scan(...any) error }) (ClusterNodeRecord, error) {
 	var rec ClusterNodeRecord
-	var ephem, cordoned, draining int64
+	var ephem, cordoned, draining, removed int64
 	var roleStr, labelsStr, taintsStr, fallbackStr string
-	if err := sc.Scan(&rec.ID, &rec.RaftID, &rec.Addr, &fallbackStr, &rec.Zone, &roleStr, &ephem, &labelsStr, &taintsStr, &cordoned, &draining, &rec.UpdatedAt); err != nil {
+	if err := sc.Scan(&rec.ID, &rec.RaftID, &rec.Addr, &fallbackStr, &rec.Zone, &roleStr, &ephem, &labelsStr, &taintsStr, &cordoned, &draining, &rec.UpdatedAt, &removed); err != nil {
 		return ClusterNodeRecord{}, err
 	}
 	if fallbackStr != "" && fallbackStr != "[]" {
@@ -976,6 +997,7 @@ func scanClusterNode(sc interface{ Scan(...any) error }) (ClusterNodeRecord, err
 	rec.Ephemeral = ephem != 0
 	rec.Cordoned = cordoned != 0
 	rec.Draining = draining != 0
+	rec.Removed = removed != 0
 	if labelsStr != "" && labelsStr != "{}" {
 		_ = json.Unmarshal([]byte(labelsStr), &rec.Labels)
 	}

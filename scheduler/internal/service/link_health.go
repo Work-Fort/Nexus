@@ -122,7 +122,12 @@ func (s *Service) ExchangeGossip(ctx context.Context) (reached int) {
 	s.nodeCtrl.mu.RLock()
 	pool := s.nodeCtrl.peerPool
 	self := s.nodeCtrl.nodeName
+	raftNode := s.nodeCtrl.raft
 	s.nodeCtrl.mu.RUnlock()
+	var removed map[string]bool
+	if raftNode != nil {
+		removed = raftNode.RemovedNodes()
+	}
 	seen := map[string]bool{}
 	for n := range s.peerURLs {
 		seen[n] = true
@@ -134,7 +139,7 @@ func (s *Service) ExchangeGossip(ctx context.Context) (reached int) {
 	}
 	names := make([]string, 0, len(seen))
 	for n := range seen {
-		if n != "" && n != self {
+		if n != "" && n != self && !removed[n] {
 			names = append(names, n)
 		}
 	}

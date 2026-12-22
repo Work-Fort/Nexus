@@ -10,7 +10,7 @@ import (
 )
 
 // nodeColumns is the column list every cluster_nodes SELECT reads, in scanClusterNode's order.
-const nodeColumns = `id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at`
+const nodeColumns = `id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at, removed`
 
 // metaRaftIDCounter is the cluster_meta key of the highest Raft ID ever handed out.
 const metaRaftIDCounter = "raft_id_counter"
@@ -23,11 +23,17 @@ CREATE TABLE IF NOT EXISTS cluster_meta (
 
 // RegisterNodePayload is the OpRegisterNode payload.
 //
-// Node.ID is required. A node keeps its Raft ID for life: when the record already has one, a
+// Node.ID is required. A node keeps its Raft ID until it is removed: when the record already has one, a
 // different non-zero Node.RaftID is refused (raft_id_mismatch). When it has none, Node.RaftID is
 // used if set (refused with raft_id_in_use when another node holds it), else the next ID is
 // allocated from the counter: one more than the highest of the counter, every recorded Raft ID
 // and MinRaftID. MinRaftID lets the proposer cover members that predate the directory.
+//
+// Raft IDs are never reused. A removed record counts as having no Raft ID, so registering its
+// name again allocates a new one. An explicit Node.RaftID at or below the counter is refused
+// (raft_id_in_use) unless the live record already has it, or Member is set: the proposer's Raft
+// membership holds that ID under this name, as for members that predate the directory, which may
+// be registered in any order.
 //
 // A non-empty Node.Addr replaces the address and the fallback addresses together; an empty one
 // keeps both. A non-empty Zone or Role replaces the stored one. Labels, taints, cordon and drain
@@ -35,6 +41,13 @@ CREATE TABLE IF NOT EXISTS cluster_meta (
 type RegisterNodePayload struct {
 	Node      ClusterNodeRecord `json:"node"`
 	MinRaftID uint64            `json:"min_raft_id,omitempty"`
+	Member    bool              `json:"member,omitempty"`
+}
+
+// deleteNodePayload is the optional OpDeleteNode payload. RaftID names the ID of a member that
+// has no record yet, so it is retired all the same.
+type deleteNodePayload struct {
+	RaftID uint64 `json:"raft_id,omitempty"`
 }
 
 // clusterFSMLocalSchema holds this node's own bookkeeping about the tables. It is not
@@ -94,6 +107,7 @@ func initClusterFSMSchema(db *sql.DB) error {
 	for _, c := range []struct{ table, column, ddl string }{
 		{"cluster_nodes", "fallback_json", `ALTER TABLE cluster_nodes ADD COLUMN fallback_json TEXT NOT NULL DEFAULT '[]'`},
 		{"cluster_nodes", "zone", `ALTER TABLE cluster_nodes ADD COLUMN zone TEXT NOT NULL DEFAULT ''`},
+		{"cluster_nodes", "removed", `ALTER TABLE cluster_nodes ADD COLUMN removed INTEGER NOT NULL DEFAULT 0`},
 		{"cluster_vms", "owner_node", `ALTER TABLE cluster_vms ADD COLUMN owner_node TEXT NOT NULL DEFAULT ''`},
 		{"cluster_vms", "epoch", `ALTER TABLE cluster_vms ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0`},
 		{"cluster_vms", "move_id", `ALTER TABLE cluster_vms ADD COLUMN move_id TEXT NOT NULL DEFAULT ''`},
@@ -217,7 +231,10 @@ func (f *ClusterFSM) registerNodeLocked(p RegisterNodePayload, ts int64) error {
 	if err != nil {
 		return err
 	}
-	rid := existing.RaftID
+	var rid uint64
+	if !existing.Removed {
+		rid = existing.RaftID
+	}
 	switch {
 	case rid != 0 && in.RaftID != 0 && in.RaftID != rid:
 		return &ConflictError{Check: CheckRaftIDMismatch, Detail: fmt.Sprintf("node %s has raft id %d, not %d", in.ID, rid, in.RaftID)}
@@ -228,6 +245,9 @@ func (f *ClusterFSM) registerNodeLocked(p RegisterNodePayload, ts int64) error {
 		}
 		if holder != "" && holder != in.ID {
 			return &ConflictError{Check: CheckRaftIDInUse, Detail: fmt.Sprintf("raft id %d belongs to node %s", in.RaftID, holder)}
+		}
+		if err := f.checkNewRaftIDLocked(existing, in.RaftID, p.Member); err != nil {
+			return err
 		}
 		rid = in.RaftID
 	case rid == 0:
@@ -249,6 +269,7 @@ func (f *ClusterFSM) registerNodeLocked(p RegisterNodePayload, ts int64) error {
 	if !exists {
 		rec = ClusterNodeRecord{ID: in.ID, Role: RoleVoter}
 	}
+	rec.Removed = false
 	rec.RaftID = rid
 	if addr := strings.TrimRight(strings.TrimSpace(in.Addr), "/"); addr != "" {
 		rec.Addr = addr
@@ -266,8 +287,54 @@ func (f *ClusterFSM) registerNodeLocked(p RegisterNodePayload, ts int64) error {
 	return f.writeNodeLocked(rec, ts)
 }
 
+// checkNewRaftIDLocked refuses giving a record that has no live Raft ID one that was already
+// handed out. See RegisterNodePayload for member.
+func (f *ClusterFSM) checkNewRaftIDLocked(existing ClusterNodeRecord, rid uint64, member bool) error {
+	counter, err := f.raftIDCounterLocked()
+	if err != nil {
+		return err
+	}
+	retired := existing.Removed && existing.RaftID == rid
+	if retired || (rid <= counter && !member) {
+		return &ConflictError{Check: CheckRaftIDInUse, Detail: fmt.Sprintf("raft id %d was already handed out", rid)}
+	}
+	return nil
+}
+
+// deleteNodeLocked is OpDeleteNode: it clears the record and marks it removed, keeping its Raft
+// ID so the ID stays known. raftID is used when the record has none.
+func (f *ClusterFSM) deleteNodeLocked(id string, raftID uint64, ts int64) error {
+	if id == "" {
+		return nil
+	}
+	existing, exists, err := f.nodeLocked(id)
+	if err != nil {
+		return err
+	}
+	rid := existing.RaftID
+	if rid == 0 && raftID != 0 {
+		holder, err := f.raftIDOwnerLocked(raftID)
+		if err != nil {
+			return err
+		}
+		if holder == "" || holder == id {
+			rid = raftID
+		}
+	}
+	if !exists && rid == 0 {
+		return nil
+	}
+	if rid != 0 {
+		if err := f.setRaftIDCounterLocked(rid); err != nil {
+			return err
+		}
+	}
+	return f.writeNodeLocked(ClusterNodeRecord{ID: id, RaftID: rid, Role: RoleVoter, Removed: true}, ts)
+}
+
 // upsertNodeLocked is OpUpsertNode: it replaces the record but keeps a stored Raft ID, address
-// and fallback addresses the payload leaves empty, and refuses a Raft ID held by another node.
+// and fallback addresses the payload leaves empty, and refuses a Raft ID held by another node or
+// already handed out. Upserting a removed node brings it back with a new Raft ID.
 func (f *ClusterFSM) upsertNodeLocked(rec ClusterNodeRecord, ts int64) error {
 	if rec.Role == "" {
 		rec.Role = RoleVoter
@@ -276,7 +343,8 @@ func (f *ClusterFSM) upsertNodeLocked(rec ClusterNodeRecord, ts int64) error {
 	if err != nil {
 		return err
 	}
-	if exists {
+	rec.Removed = false
+	if exists && !existing.Removed {
 		if rec.RaftID == 0 {
 			rec.RaftID = existing.RaftID
 		} else if existing.RaftID != 0 && existing.RaftID != rec.RaftID {
@@ -292,13 +360,31 @@ func (f *ClusterFSM) upsertNodeLocked(rec ClusterNodeRecord, ts int64) error {
 			rec.Zone = existing.Zone
 		}
 	}
-	if rec.RaftID != 0 {
+	if existing.Removed && rec.RaftID == 0 {
+		counter, err := f.raftIDCounterLocked()
+		if err != nil {
+			return err
+		}
+		maxRec, err := f.maxNodeRaftIDLocked()
+		if err != nil {
+			return err
+		}
+		rec.RaftID = max(counter, maxRec) + 1
+		if err := f.setRaftIDCounterLocked(rec.RaftID); err != nil {
+			return err
+		}
+	} else if rec.RaftID != 0 {
 		holder, err := f.raftIDOwnerLocked(rec.RaftID)
 		if err != nil {
 			return err
 		}
 		if holder != "" && holder != rec.ID {
 			return &ConflictError{Check: CheckRaftIDInUse, Detail: fmt.Sprintf("raft id %d belongs to node %s", rec.RaftID, holder)}
+		}
+		if existing.Removed || existing.RaftID != rec.RaftID {
+			if err := f.checkNewRaftIDLocked(existing, rec.RaftID, false); err != nil {
+				return err
+			}
 		}
 		if err := f.setRaftIDCounterLocked(rec.RaftID); err != nil {
 			return err
@@ -321,8 +407,8 @@ func (f *ClusterFSM) writeNodeLocked(rec ClusterNodeRecord, ts int64) error {
 		}
 	}
 	_, err := f.x().Exec(
-		`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at, removed)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   raft_id=excluded.raft_id,
 		   addr=excluded.addr,
@@ -334,9 +420,10 @@ func (f *ClusterFSM) writeNodeLocked(rec ClusterNodeRecord, ts int64) error {
 		   taints_json=excluded.taints_json,
 		   cordoned=excluded.cordoned,
 		   draining=excluded.draining,
-		   updated_at=excluded.updated_at`,
+		   updated_at=excluded.updated_at,
+		   removed=excluded.removed`,
 		rec.ID, int64(rec.RaftID), rec.Addr, stringsJSON(rec.FallbackAddrs), rec.Zone, string(rec.Role), boolInt(rec.Ephemeral),
-		labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), ts,
+		labelsJSON, taintsJSON, boolInt(rec.Cordoned), boolInt(rec.Draining), ts, boolInt(rec.Removed),
 	)
 	if err == nil {
 		f.nodesDirty.Store(true)
