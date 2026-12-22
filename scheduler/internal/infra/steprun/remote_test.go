@@ -204,6 +204,10 @@ func TestRemoteStartStagesAndSubmitsOnce(t *testing.T) {
 	if spec.ID != c.Remote.TaskName || spec.Init == nil || spec.Init.Image != "stager:1" || spec.Labels["nexus.job"] != "job-1" {
 		t.Fatalf("spec = %+v", spec)
 	}
+	// The stager image's ENTRYPOINT is the binary; the command is its arguments.
+	if got := strings.Join(spec.Init.Command, " "); got != "init" {
+		t.Fatalf("init command = %q", got)
+	}
 	if got := p.Handle().Unit; got != CloudUnit(testPool, c.Remote.TaskName, 0) {
 		t.Fatalf("unit = %q", got)
 	}
