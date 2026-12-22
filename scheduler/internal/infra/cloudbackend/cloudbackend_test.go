@@ -9,7 +9,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
@@ -85,6 +87,9 @@ func TestFactoryBuildsPool(t *testing.T) {
 	if r.ClusterID != "node-a" || r.Prefix != "nexus/" {
 		t.Errorf("runner cluster %q prefix %q", r.ClusterID, r.Prefix)
 	}
+	if _, err := b.Runtime.Run(t.Context(), rootdomain.WorkloadSpec{ID: "elsewhere-job", Runtime: b.Runtime.Kind(), Image: "registry.example.com/team/x@" + testDigest, Timeout: time.Minute}); err == nil || !strings.Contains(err.Error(), `"nexus-node-a-"`) {
+		t.Errorf("runtime name prefix: %v", err)
+	}
 	mux := &steprun.Mux{Remote: runners}
 	if mux.RemoteFor("cloud:aws") != r {
 		t.Error("mux does not route cloud:aws to the remote runner")
@@ -128,6 +133,7 @@ func TestClusterID(t *testing.T) {
 	long := "A.Very_Long.Host-Name.example.internal.lan"
 	for in, want := range map[string]string{
 		"node-a":   "node-a",
+		"worker-1": "worker-1",
 		"Node_A.1": "node-a-1",
 		"":         "nexus",
 		"--":       "nexus",
@@ -154,7 +160,7 @@ func TestClusterID(t *testing.T) {
 		t.Errorf("ClusterID from consensus node_id = %q", id)
 	}
 	// nexus-<id>- plus a job ID and step suffix fits the 128-character job name limit
-	if n := len("nexus-" + got + "-") + 64; n > 128 {
+	if n := len("nexus-"+got+"-") + 64; n > 128 {
 		t.Errorf("name prefix too long: %d", n)
 	}
 }

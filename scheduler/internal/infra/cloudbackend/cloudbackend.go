@@ -30,13 +30,15 @@ import (
 // ProviderAWSBatch is the only pool provider with an adapter.
 const ProviderAWSBatch = "aws-batch"
 
-// maxClusterID bounds the cluster ID so "nexus-<id>-" plus job and step IDs stay well
-// inside the provider's 128-character job name limit.
-const maxClusterID = 24
+// maxClusterID bounds the cluster ID: task names carry only its first 8 characters
+// (steprun.CloudTaskName, design 7.6), so a longer ID would not match NamePrefix.
+// "nexus-" + 8 + "-" + a job ID stays well inside the provider's 128-character limit.
+const maxClusterID = 8
 
 // ClusterID derives a stable cluster ID from the config: cluster.consensus.node_id when
-// set, else machine.name. The result is [a-z0-9-], at most 24 characters; a longer name
-// is cut and given a short hash of the full name, so it stays unique and stable.
+// set, else machine.name. The result is [a-z0-9-], at most 8 characters; a longer name
+// keeps its first 4 characters plus 4 hex digits of a hash of the full name, so it
+// stays stable across restarts and distinct between nodes.
 func ClusterID(cfg *config.Config) string {
 	src := ""
 	if cfg.Cluster != nil && cfg.Cluster.Consensus != nil {
@@ -48,7 +50,7 @@ func ClusterID(cfg *config.Config) string {
 	return SanitizeClusterID(src)
 }
 
-// SanitizeClusterID maps s to [a-z0-9-], at most 24 characters ("nexus" when empty).
+// SanitizeClusterID maps s to [a-z0-9-], at most 8 characters ("nexus" when empty).
 func SanitizeClusterID(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
@@ -68,7 +70,7 @@ func SanitizeClusterID(s string) string {
 	}
 	if len(out) > maxClusterID {
 		sum := sha256.Sum256([]byte(s))
-		out = strings.TrimRight(out[:maxClusterID-9], "-") + "-" + hex.EncodeToString(sum[:])[:8]
+		out = strings.TrimRight(out[:4], "-") + hex.EncodeToString(sum[:])[:4]
 	}
 	return out
 }
@@ -175,7 +177,7 @@ func (f *Factory) build(name string, pool *domain.CloudPool) (steprun.CloudBacke
 	rt, err := awsbatch.NewFromConfig(awsCfg, awsbatch.Options{
 		Pool:             name,
 		ClusterID:        f.ClusterID,
-		NamePrefix:       "nexus-" + f.ClusterID + "-",
+		NamePrefix:       steprun.CloudTaskName(f.ClusterID, ""),
 		JobQueue:         ab.JobQueue,
 		Platform:         ab.Platform,
 		ExecutionRoleARN: ab.ExecutionRoleARN,
