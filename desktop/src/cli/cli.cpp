@@ -210,8 +210,8 @@ bool Cli::handles(const QStringList &args) {
         return false;
     const QString &first = args.first();
     return first == "-h" || first == "--help" || first == "-v" || first == "--version" || first == "status"
-           || first == "lend" || first == "reclaim" || first == "toggle-lend" || first == "cordon" || first == "uncordon"
-           || first == "drain" || first == "endpoints" || first == "bar";
+           || first == "lend" || first == "reclaim" || first == "toggle-lend" || first == "cordon"
+           || first == "uncordon" || first == "drain" || first == "endpoints" || first == "bar";
 }
 
 int Cli::run(const QStringList &args, StatusService &service) {
