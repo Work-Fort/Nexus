@@ -131,26 +131,35 @@ func needsHolds(j *domain.Job) bool {
 
 // clusterJobNow is the head's cluster job that drains or holds the members now: the active one,
 // else the first pending one in the queue's order; nil for none.
+//
+// It reads the main lane in one query. Two queries (the active jobs, then the pending ones) leave
+// a window: a cluster job that starts between them (pending to installing) is in neither, the
+// gate lifts for that pass and placement puts a job on a member the cluster job holds. One
+// SELECT sees each job in exactly one state; ListJobs puts the active jobs first and the pending
+// ones in the queue's order, so a page holds every active job, and a later page is read only
+// when the first has no cluster job.
 func (r *Runner) clusterJobNow(ctx context.Context) *domain.Job {
 	if r.head == nil {
 		return nil
 	}
-	if active, _, err := r.store.ListJobs(ctx, domain.JobFilter{Lane: domain.LaneMain, Limit: 10,
-		States: []domain.JobState{domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}}); err == nil {
-		for _, j := range active {
-			if j.Spec.ClusterJob {
+	const page = 500
+	f := domain.JobFilter{Lane: domain.LaneMain, Limit: page, States: []domain.JobState{domain.JobPending,
+		domain.JobInstalling, domain.JobRunning, domain.JobCollecting, domain.JobRestoring}}
+	for {
+		jobs, _, err := r.store.ListJobs(ctx, f)
+		if err != nil {
+			return nil
+		}
+		for _, j := range jobs {
+			if j.Spec.ClusterJob && (j.State != domain.JobPending || !j.CancelRequested) {
 				return j
 			}
 		}
-	}
-	if pending, err := r.store.PendingInOrder(ctx, domain.LaneMain, ""); err == nil {
-		for _, j := range pending {
-			if j.Spec.ClusterJob && !j.CancelRequested {
-				return j
-			}
+		if len(jobs) < page {
+			return nil
 		}
+		f.Offset += page
 	}
-	return nil
 }
 
 // gateWords is what the jobs to place say while a cluster job drains or holds the members.
