@@ -743,6 +743,8 @@ const (
 	// checkHoldGeneration: a release named no hold generation, or not the
 	// VM's current one.
 	checkHoldGeneration = "hold_generation"
+	// checkHeld: a start or resume was refused because the VM is held.
+	checkHeld = "held"
 )
 
 // codedError is huma's problem response with a fixed code, for errors that
@@ -769,6 +771,12 @@ func mapDomainError(err error) error {
 			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
 			Code:       checkHoldGeneration,
 			Check:      checkHoldGeneration,
+		}
+	case errors.Is(err, app.ErrHeld): // also an ErrInvalidState
+		return &codedError{
+			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
+			Code:       checkHeld,
+			Check:      checkHeld,
 		}
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
@@ -1071,7 +1079,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Start a VM",
 		Description: "Starts a created or stopped VM. secret_files replaces the VM's secret files for this run; " +
 			"without it, the run gets the files given at create (or kept for a restart), if any. Restarting a VM " +
-			"with new secret files is a stop and a start with secret_files.",
+			"with new secret files is a stop and a start with secret_files. A held VM is refused with 409 and " +
+			"check held until its hold is released.",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"VMs"},
 	}, func(ctx context.Context, input *StartVMInput) (*struct{}, error) {
@@ -1104,7 +1113,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	vmAction("pause-vm", http.MethodPost, "/v1/vms/{id}/pause", "Pause a VM",
 		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
 	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
-		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
+		"Thaws a paused VM. A held VM is refused with 409 and check held until its hold is released.", svc.ResumeVM)
 	huma.Register(api, huma.Operation{
 		OperationID: "hold-vm",
 		Method:      http.MethodPost,

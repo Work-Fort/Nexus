@@ -1317,3 +1317,47 @@ func TestHoldReleaseGeneration(t *testing.T) {
 		t.Fatalf("force-released vm = %v", vm)
 	}
 }
+
+func TestStartResumeHeldVM(t *testing.T) {
+	h := setupHandler()
+	createRec := doRequest(h, "POST", "/v1/vms", map[string]any{
+		"name": "heldstart", "tags": []string{"agent"}, "image": "alpine:latest", "runtime": "runc",
+	})
+	var created map[string]any
+	decodeJSON(t, createRec, &created)
+	id := created["id"].(string)
+	if rec := doRequest(h, "POST", "/v1/vms/"+id+"/start", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+
+	wantConflict := func(name, path, check string) {
+		t.Helper()
+		rec := doRequest(h, "POST", "/v1/vms/"+id+path, nil)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("%s: %d %s, want 409", name, rec.Code, rec.Body.String())
+		}
+		var e map[string]any
+		decodeJSON(t, rec, &e)
+		gotCheck, _ := e["check"].(string)
+		gotCode, _ := e["code"].(string)
+		if gotCheck != check || gotCode != check {
+			t.Fatalf("%s: body %v, want code and check %q", name, e, check)
+		}
+		if check == "held" && !strings.Contains(e["detail"].(string), "is held") {
+			t.Fatalf("%s: detail %q does not say the VM is held", name, e["detail"])
+		}
+	}
+
+	// Starting a running VM is a plain 409.
+	wantConflict("start running", "/start", "")
+
+	if rec := doRequest(h, "POST", "/v1/vms/"+id+"/interrupt", nil); rec.Code != http.StatusOK {
+		t.Fatalf("interrupt: %d %s", rec.Code, rec.Body.String())
+	}
+	wantConflict("resume held", "/resume", "held")
+
+	if rec := doRequest(h, "POST", "/v1/vms/"+id+"/stop", nil); rec.Code/100 != 2 {
+		t.Fatalf("stop: %d %s", rec.Code, rec.Body.String())
+	}
+	wantConflict("start held", "/start", "held")
+}
