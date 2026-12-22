@@ -21,6 +21,9 @@ const (
 	OwnershipReleasing OwnershipState = "releasing"
 	// OwnershipIncoming: being received for a move. May not start until the move commits.
 	OwnershipIncoming OwnershipState = "incoming"
+	// OwnershipFenced: another node owns the VM in the cluster with no move from here to
+	// explain it. The copy is kept, never claimed again, and may not start.
+	OwnershipFenced OwnershipState = "fenced"
 )
 
 // OwnershipHold is the local hold record of one VM. A VM without one is not held here.
@@ -52,8 +55,12 @@ type OutboxEntry struct {
 
 // OutboxStore is the durable per-node proposal outbox.
 type OutboxStore interface {
-	// PutOutbox adds key, or replaces it (resetting its attempts) when present.
+	// PutOutbox adds key, or replaces it (resetting its attempts) when present. It is for
+	// local changes, which are due at once.
 	PutOutbox(ctx context.Context, key string, now time.Time) error
+	// EnsureOutbox adds key, and leaves an entry that is already pending as it is, so a
+	// periodic resync doesn't cut its backoff short.
+	EnsureOutbox(ctx context.Context, key string, now time.Time) error
 	ListOutbox(ctx context.Context) ([]OutboxEntry, error)
 	// DeleteOutbox removes key when its Seq is still seq (not replaced meanwhile).
 	DeleteOutbox(ctx context.Context, key string, seq int64) error
@@ -68,7 +75,13 @@ type VMOwnership struct {
 	OwnerNode string
 	Epoch     uint64
 	MoveID    string
+	State     string    // the VM's state as last reported, or VMRecordCreating
+	UpdatedAt time.Time // when the record last changed
 }
+
+// VMRecordCreating is the state of a VM record that only reserves a name: the owning node has
+// not reported the VM yet.
+const VMRecordCreating = "creating"
 
 // VMMove is the cluster's record of one VM move.
 type VMMove struct {

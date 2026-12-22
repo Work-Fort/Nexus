@@ -131,6 +131,15 @@ func (s *Store) ListHolds(ctx context.Context) ([]domain.OwnershipHold, error) {
 
 // PutOutbox adds or replaces key, due now.
 func (s *Store) PutOutbox(ctx context.Context, key string, now time.Time) error {
+	return s.putOutbox(ctx, key, now, `DO UPDATE SET seq=excluded.seq, attempts=0, next_at=excluded.next_at`)
+}
+
+// EnsureOutbox adds key, due now, unless it is already pending.
+func (s *Store) EnsureOutbox(ctx context.Context, key string, now time.Time) error {
+	return s.putOutbox(ctx, key, now, `DO NOTHING`)
+}
+
+func (s *Store) putOutbox(ctx context.Context, key string, now time.Time, onConflict string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -143,7 +152,7 @@ func (s *Store) PutOutbox(ctx context.Context, key string, now time.Time) error 
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO cluster_outbox(key, seq, attempts, next_at) VALUES (?, ?, 0, ?)
-		 ON CONFLICT(key) DO UPDATE SET seq=excluded.seq, attempts=0, next_at=excluded.next_at`,
+		 ON CONFLICT(key) `+onConflict,
 		key, seq, now.UnixMilli()); err != nil {
 		return err
 	}

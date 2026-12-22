@@ -68,7 +68,10 @@ func (s *VMService) checkHeld(ctx context.Context, id string) error {
 		return nil
 	}
 	detail := "this node does not hold the vm"
-	if ok {
+	switch {
+	case ok && h.State == domain.OwnershipFenced:
+		detail = "the vm is fenced here: another node owns it"
+	case ok:
 		detail = fmt.Sprintf("the vm is %s here for move %s", h.State, h.MoveID)
 	}
 	return &domain.ConflictError{Check: domain.CheckFenced, VMID: id, Detail: detail}
@@ -82,7 +85,8 @@ func (s *VMService) holdNewVM(ctx context.Context, id string) error {
 	return s.holds.PutHold(ctx, domain.OwnershipHold{VMID: id, State: domain.OwnershipHeld, Epoch: 1, UpdatedAt: s.clock.now()})
 }
 
-// ClaimLocalVMs gives every local VM without a hold the held hold at epoch 1. It runs before any
+// ClaimLocalVMs gives every local VM without a hold the held hold at epoch 1; a VM with any
+// hold, fenced included, is left as it is. It runs before any
 // VM starts at boot, so VMs from before ownership keep working; the cluster records are claimed
 // by the resync that follows.
 func (s *VMService) ClaimLocalVMs(ctx context.Context) (int, error) {
@@ -112,17 +116,15 @@ func (s *VMService) ClaimLocalVMs(ctx context.Context) (int, error) {
 }
 
 // reserveVMName reserves the VM's cluster-unique name when the node is in a cluster. The returned
-// release undoes the reservation (for a create that fails later).
+// release undoes the reservation (for a create that fails later). It only removes the record of
+// vmID, so it is safe to repeat and when nothing was reserved. A reservation that fails without
+// a refusal may still have been applied (a timeout, a lost leader), so it is released here.
 func (s *VMService) reserveVMName(ctx context.Context, vmID, name string) (release func(), err error) {
 	own := s.ownership()
 	if own == nil {
 		return func() {}, nil
 	}
-	node := s.nodeID()
-	if err := own.ReserveVMName(ctx, vmID, name, node); err != nil {
-		return nil, err
-	}
-	return func() {
+	release = func() {
 		s.syncMu.RLock()
 		cs := s.clusterSync
 		s.syncMu.RUnlock()
@@ -132,8 +134,26 @@ func (s *VMService) reserveVMName(ctx context.Context, vmID, name string) (relea
 			log.Warn("release reserved vm name", "vm", vmID, "name", name, "err", err)
 			s.enqueueOutbox(ctx, outboxVMKey+vmID)
 		}
-	}, nil
+	}
+	if err := own.ReserveVMName(ctx, vmID, name, s.nodeID()); err != nil {
+		if !isConflict(err) { // a refusal reserved nothing
+			release()
+		}
+		return nil, err
+	}
+	return release, nil
 }
+
+// markCreating records that a create of vmID is running, so reconcile leaves its name
+// reservation alone however long it takes. The returned func ends it.
+func (s *VMService) markCreating(vmID string) (done func()) {
+	s.creating.Store(vmID, struct{}{})
+	return func() { s.creating.Delete(vmID) }
+}
+
+// creatingGrace is how old a name reservation with no local VM must be before reconcile
+// releases it.
+const creatingGrace = 10 * time.Minute
 
 const (
 	outboxVMKey    = "vm:"
@@ -146,13 +166,26 @@ func outboxBackoff(attempts int) time.Duration {
 	return min(d, time.Minute)
 }
 
-// enqueueOutbox records that key must be reported to the cluster. It returns false when there
-// is no outbox, so the caller reports directly.
+// enqueueOutbox records that key changed and must be reported to the cluster now; a pending
+// entry starts over, without its backoff. It returns false when there is no outbox, so the
+// caller reports directly.
 func (s *VMService) enqueueOutbox(ctx context.Context, key string) bool {
 	if s.outbox == nil {
 		return false
 	}
-	if err := s.outbox.PutOutbox(context.WithoutCancel(ctx), key, s.clock.now()); err != nil {
+	return s.writeOutbox(ctx, key, s.outbox.PutOutbox)
+}
+
+// ensureOutbox queues a repair report of key, for a resync or reconcile: nothing changed, so a
+// pending entry keeps its attempts and backoff.
+func (s *VMService) ensureOutbox(ctx context.Context, key string) {
+	if s.outbox != nil {
+		s.writeOutbox(ctx, key, s.outbox.EnsureOutbox)
+	}
+}
+
+func (s *VMService) writeOutbox(ctx context.Context, key string, put func(context.Context, string, time.Time) error) bool {
+	if err := put(context.WithoutCancel(ctx), key, s.clock.now()); err != nil {
 		log.Warn("cluster outbox write failed", "key", key, "err", err)
 		return false
 	}
@@ -261,7 +294,7 @@ func (s *VMService) ResyncCluster(ctx context.Context) error {
 		return err
 	}
 	for _, vm := range vms {
-		s.enqueueOutbox(ctx, outboxVMKey+vm.ID)
+		s.ensureOutbox(ctx, outboxVMKey+vm.ID)
 	}
 	if s.driveStore != nil {
 		drives, err := s.driveStore.ListDrives(ctx)
@@ -269,14 +302,14 @@ func (s *VMService) ResyncCluster(ctx context.Context) error {
 			return err
 		}
 		for _, d := range drives {
-			s.enqueueOutbox(ctx, outboxDriveKey+d.ID)
+			s.ensureOutbox(ctx, outboxDriveKey+d.ID)
 		}
 	}
 	if own := s.ownership(); own != nil {
 		ids, err := own.DriveIDs(s.nodeID())
 		if err == nil {
 			for _, id := range ids {
-				s.enqueueOutbox(ctx, outboxDriveKey+id)
+				s.ensureOutbox(ctx, outboxDriveKey+id)
 			}
 		}
 	}
@@ -360,7 +393,10 @@ func logReconcile(rep domain.ReconcileReport) {
 //   - a releasing hold whose move was aborted is held again; an incoming one whose move
 //     committed to this node becomes held;
 //   - a VM another node owns with no move from here to explain it (an operator's force_owner)
-//     is stopped and its hold dropped, but kept;
+//     is stopped and fenced, but kept; it is held again only if the cluster later gives it
+//     back to this node at a newer epoch;
+//   - a name reservation (a "creating" record) of this node with no local VM and no create
+//     running, older than creatingGrace, is released;
 //   - anything else it can't explain (a VM held here with no record, a record owned here with
 //     no VM) is reported and left alone.
 //
@@ -415,6 +451,8 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 			reason := "held here, but the cluster has no record of it"
 			if !hasHold {
 				reason = "not held here, and the cluster has no record of it"
+			} else if h.State == domain.OwnershipFenced {
+				reason = "fenced here, and the cluster has no record of it"
 			} else if h.State != domain.OwnershipHeld {
 				reason = fmt.Sprintf("%s here for move %s, but the cluster has no record of it", h.State, h.MoveID)
 			}
@@ -422,7 +460,7 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 			if hasHold && h.State == domain.OwnershipHeld {
 				action = "reported to the cluster"
 				if !dryRun {
-					s.enqueueOutbox(ctx, outboxVMKey+vm.ID)
+					s.ensureOutbox(ctx, outboxVMKey+vm.ID)
 				}
 			}
 			unexplained(vm.ID, vm.Name, action, reason)
@@ -435,6 +473,14 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 					done(vm, "held", "owned by this node in the cluster")
 				} else {
 					unexplained(vm.ID, vm.Name, "none", "owned here with move "+rec.MoveID+" open, but not held")
+				}
+			case h.State == domain.OwnershipFenced:
+				// Only a newer epoch unfences: a replica that is behind must not.
+				if rec.Epoch > h.Epoch && rec.MoveID == "" {
+					put(domain.OwnershipHold{VMID: vm.ID, State: domain.OwnershipHeld, Epoch: rec.Epoch})
+					done(vm, "held", "the cluster gave the vm back to this node")
+				} else {
+					unexplained(vm.ID, vm.Name, "none", "owned by this node in the cluster, but fenced here")
 				}
 			case h.State == domain.OwnershipHeld:
 				if h.Epoch != rec.Epoch {
@@ -484,12 +530,12 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 					continue // fenced until the move is decided
 				}
 			}
-			if !hasHold && vm.State != domain.VMStateRunning {
+			if (!hasHold || h.State == domain.OwnershipFenced) && vm.State != domain.VMStateRunning {
 				unexplained(vm.ID, vm.Name, "none", "owned by "+rec.OwnerNode+" in the cluster; not held here")
 				continue
 			}
 			if !dryRun {
-				errs = append(errs, s.fenceForReconcile(ctx, vm.ID))
+				errs = append(errs, s.fenceForReconcile(ctx, vm.ID, rec.Epoch))
 			}
 			unexplained(vm.ID, vm.Name, "stopped and fenced", fmt.Sprintf("owned by %s at epoch %d in the cluster, with no move from this node to explain it", rec.OwnerNode, rec.Epoch))
 		}
@@ -520,9 +566,31 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 		return rep, err
 	}
 	for _, rec := range owned {
-		if !local[rec.VMID] {
-			unexplained(rec.VMID, rec.Name, "none", "the cluster has it owned by this node, but there is no local vm")
+		if local[rec.VMID] {
+			continue
 		}
+		if rec.State == domain.VMRecordCreating && rec.MoveID == "" {
+			// Checked before the store: a create stores its VM before it stops being marked.
+			if _, running := s.creating.Load(rec.VMID); running {
+				continue
+			}
+			if _, err := s.store.Get(ctx, rec.VMID); err == nil {
+				continue // created since the list above
+			} else if !errors.Is(err, domain.ErrNotFound) {
+				return rep, err
+			}
+			if s.clock.now().Sub(rec.UpdatedAt) > creatingGrace {
+				if !dryRun {
+					if err := s.releaseReservation(ctx, rec.VMID); err != nil {
+						errs = append(errs, fmt.Errorf("release name of vm %s: %w", rec.VMID, err))
+						continue
+					}
+				}
+				rep.Done = append(rep.Done, domain.ReconcileItem{VMID: rec.VMID, Name: rec.Name, Action: "released", Reason: "name reserved by a create that never finished"})
+				continue
+			}
+		}
+		unexplained(rec.VMID, rec.Name, "none", "the cluster has it owned by this node, but there is no local vm")
 	}
 	return rep, errors.Join(errs...)
 }
@@ -557,16 +625,24 @@ func (s *VMService) deleteForReconcile(ctx context.Context, id string) error {
 	return nil
 }
 
-// fenceForReconcile drops the hold of a VM another node owns and stops it. The hold goes first,
-// so no restart can slip in between.
-func (s *VMService) fenceForReconcile(ctx context.Context, id string) error {
+// releaseReservation deletes the cluster record of a create that never finished.
+func (s *VMService) releaseReservation(ctx context.Context, vmID string) error {
+	s.syncMu.RLock()
+	cs := s.clusterSync
+	s.syncMu.RUnlock()
+	return cs.DeleteVM(ctx, vmID)
+}
+
+// fenceForReconcile marks the hold of a VM another node owns, at epoch, as fenced and stops it.
+// The hold goes first, so no restart can slip in between.
+func (s *VMService) fenceForReconcile(ctx context.Context, id string, epoch uint64) error {
 	unlock, err := s.lockVM(ctx, id)
 	if err != nil {
 		return err
 	}
 	defer unlock()
 	s.cancelRestart(id)
-	if err := s.holds.DeleteHold(ctx, id); err != nil {
+	if err := s.holds.PutHold(ctx, domain.OwnershipHold{VMID: id, State: domain.OwnershipFenced, Epoch: epoch, UpdatedAt: s.clock.now()}); err != nil {
 		return err
 	}
 	vm, err := s.store.Get(ctx, id)

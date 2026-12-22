@@ -175,7 +175,8 @@ func (s *raftClusterSyncer) ReserveVMName(ctx context.Context, vmID, name, node 
 }
 
 func toOwnership(r consensus.ClusterVMRecord) domain.VMOwnership {
-	return domain.VMOwnership{VMID: r.ID, Name: r.Name, OwnerNode: r.Owner(), Epoch: r.Epoch, MoveID: r.MoveID}
+	return domain.VMOwnership{VMID: r.ID, Name: r.Name, OwnerNode: r.Owner(), Epoch: r.Epoch, MoveID: r.MoveID,
+		State: r.State, UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC()}
 }
 
 func toMove(m consensus.ClusterMoveRecord) domain.VMMove {

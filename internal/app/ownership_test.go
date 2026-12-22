@@ -48,7 +48,10 @@ type fakeOwnCluster struct {
 	refuse      bool              // proposals are refused with not_owner
 	downDeletes bool              // only deletes fail as unreachable
 	connected   bool
-	syncs       []string // "vm:<id>", "delvm:<id>", "drive:<id>", "deldrive:<id>"
+	lostReply   bool             // reservations apply, but the reply is lost
+	onReserve   func()           // runs after a reservation is applied
+	now         func() time.Time // stamps reservations
+	syncs       []string         // "vm:<id>", "delvm:<id>", "drive:<id>", "deldrive:<id>"
 }
 
 func newFakeOwnCluster() *fakeOwnCluster {
@@ -88,6 +91,7 @@ func (f *fakeOwnCluster) SyncVM(_ context.Context, vm *domain.VM) error {
 	if !ok {
 		rec = domain.VMOwnership{VMID: vm.ID, Name: vm.Name, OwnerNode: vm.NodeID, Epoch: 1}
 	}
+	rec.State = string(vm.State)
 	f.recs[vm.ID] = rec
 	return nil
 }
@@ -135,6 +139,14 @@ func (f *fakeOwnCluster) SyncNetwork(context.Context, *domain.VirtualNetwork) er
 func (f *fakeOwnCluster) DeleteNetwork(context.Context, string) error               { return nil }
 
 func (f *fakeOwnCluster) ReserveVMName(_ context.Context, vmID, name, node string) error {
+	err := f.reserve(vmID, name, node)
+	if err == nil && f.onReserve != nil {
+		f.onReserve()
+	}
+	return err
+}
+
+func (f *fakeOwnCluster) reserve(vmID, name, node string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.down {
@@ -144,7 +156,14 @@ func (f *fakeOwnCluster) ReserveVMName(_ context.Context, vmID, name, node strin
 		return &domain.ConflictError{Check: domain.CheckNameExists, VMID: other, Detail: "name " + name + " is taken"}
 	}
 	f.names[name] = vmID
-	f.recs[vmID] = domain.VMOwnership{VMID: vmID, Name: name, OwnerNode: node, Epoch: 1}
+	rec := domain.VMOwnership{VMID: vmID, Name: name, OwnerNode: node, Epoch: 1, State: domain.VMRecordCreating}
+	if f.now != nil {
+		rec.UpdatedAt = f.now()
+	}
+	f.recs[vmID] = rec
+	if f.lostReply {
+		return domain.ErrUnavailable
+	}
 	return nil
 }
 
@@ -256,6 +275,7 @@ var notHeld = []struct {
 	}},
 	{"releasing", func(t *testing.T, st ownStore, id string) { putHold(t, st, id, domain.OwnershipReleasing, "mv-1", 1) }},
 	{"incoming", func(t *testing.T, st ownStore, id string) { putHold(t, st, id, domain.OwnershipIncoming, "mv-1", 1) }},
+	{"fenced", func(t *testing.T, st ownStore, id string) { putHold(t, st, id, domain.OwnershipFenced, "", 2) }},
 }
 
 func TestOwnership_CreateHoldsTheVM(t *testing.T) {
@@ -399,7 +419,7 @@ func TestOwnership_BootStartNeedsHold(t *testing.T) {
 // A task that kept running while the daemon was down is stopped when the node no longer holds
 // the VM (it was fenced for a move when the daemon died).
 func TestOwnership_BootStopsLiveTaskNotHeld(t *testing.T) {
-	for _, state := range []domain.OwnershipState{domain.OwnershipReleasing, domain.OwnershipIncoming} {
+	for _, state := range []domain.OwnershipState{domain.OwnershipReleasing, domain.OwnershipIncoming, domain.OwnershipFenced} {
 		t.Run(string(state), func(t *testing.T) {
 			e, st := newOwnEnv(t)
 			id := e.run(domain.CreateVMParams{Name: "web", RestartPolicy: domain.RestartPolicyAlways})
@@ -459,6 +479,7 @@ func newClusterOwnEnv(t *testing.T) (*stopEnv, ownStore, *fakeOwnCluster) {
 	t.Helper()
 	e, st := newOwnEnv(t)
 	fc := newFakeOwnCluster()
+	fc.now = e.clock.now
 	e.svc.SetClusterSync(fc, "node-a")
 	return e, st, fc
 }
@@ -811,7 +832,7 @@ var reconcileCases = []reconcileCase{
 			fc.set(func() { fc.recs[id] = domain.VMOwnership{VMID: id, Name: "web", OwnerNode: "node-b", Epoch: 2} })
 			return id
 		},
-		action: "stopped and fenced", unexplained: true, exists: true,
+		action: "stopped and fenced", unexplained: true, exists: true, hold: domain.OwnershipFenced, epoch: 2,
 	},
 	{
 		name: "owned here with an older hold epoch updates it",
@@ -960,5 +981,177 @@ func TestOwnership_ReconcileReportsOrphans(t *testing.T) {
 	}
 	if _, ok := getHold(t, st, "vm-held"); !ok {
 		t.Fatal("unexplained hold removed")
+	}
+}
+
+func TestOwnership_UnknownReserveOutcomeReleases(t *testing.T) {
+	ctx := context.Background()
+	for _, releaseDown := range []bool{false, true} {
+		e, st, fc := newClusterOwnEnv(t)
+		fc.set(func() { fc.lostReply, fc.downDeletes = true, releaseDown })
+		if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"}); !errors.Is(err, domain.ErrUnavailable) {
+			t.Fatalf("err = %v", err)
+		}
+		if releaseDown {
+			if entries, _ := st.ListOutbox(ctx); len(entries) != 1 {
+				t.Fatalf("outbox = %+v", entries)
+			}
+			fc.set(func() { fc.downDeletes = false })
+			e.svc.FlushClusterOutbox(ctx, e.clock.now())
+		}
+		if len(fc.names) != 0 || len(fc.recs) != 0 {
+			t.Fatalf("releaseDown=%v: kept %v %v", releaseDown, fc.names, fc.recs)
+		}
+	}
+}
+
+func TestOwnership_RefusedReserveDoesNotRelease(t *testing.T) {
+	e, _, fc := newClusterOwnEnv(t)
+	fc.set(func() { fc.names["db"] = "vm-elsewhere" })
+	if _, err := e.svc.CreateVM(context.Background(), domain.CreateVMParams{Name: "db"}); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := fc.calls(); len(got) != 0 || fc.names["db"] != "vm-elsewhere" {
+		t.Fatalf("calls = %v, names = %v", got, fc.names)
+	}
+}
+
+func TestOwnership_ReconcileReleasesStaleReservations(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		age      time.Duration
+		state    string
+		owner    string
+		move     string
+		released bool
+	}{
+		{"stale", 10*time.Minute + time.Millisecond, domain.VMRecordCreating, "node-a", "", true},
+		{"at the grace period", 10 * time.Minute, domain.VMRecordCreating, "node-a", "", false},
+		{"reported vm", time.Hour, "stopped", "node-a", "", false},
+		{"another node's", time.Hour, domain.VMRecordCreating, "node-b", "", false},
+		{"open move", time.Hour, domain.VMRecordCreating, "node-a", "mv-1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, fc := newClusterOwnEnv(t)
+			fc.set(func() {
+				fc.names["web"] = "vm-lost"
+				fc.recs["vm-lost"] = domain.VMOwnership{VMID: "vm-lost", Name: "web", OwnerNode: tc.owner, Epoch: 1,
+					State: tc.state, MoveID: tc.move, UpdatedAt: e.clock.now()}
+			})
+			e.clock.advance(tc.age)
+			for _, dry := range []bool{true, false} {
+				rep, err := e.svc.ReconcileOwnership(ctx, dry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				it, ok := findItem(rep.Done, "vm-lost")
+				if ok != tc.released || (ok && it.Action != "released") {
+					t.Fatalf("dry=%v: report = %+v", dry, rep)
+				}
+				_, kept := fc.names["web"]
+				if want := dry || !tc.released; kept != want {
+					t.Fatalf("dry=%v: name kept = %v, want %v", dry, kept, want)
+				}
+			}
+		})
+	}
+}
+
+func TestOwnership_ReconcileKeepsReservationOfRunningCreate(t *testing.T) {
+	ctx := context.Background()
+	e, _, fc := newClusterOwnEnv(t)
+	ran := false
+	fc.onReserve = func() {
+		e.clock.advance(time.Hour)
+		rep, err := e.svc.ReconcileOwnership(ctx, false)
+		if err != nil || len(rep.Done) != 0 || len(rep.Unexplained) != 0 {
+			t.Errorf("report during create = %+v, %v", rep, err)
+		}
+		ran = true
+	}
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"})
+	if err != nil || !ran || fc.names["web"] != vm.ID {
+		t.Fatalf("create = %v, ran %v, names %v", err, ran, fc.names)
+	}
+}
+
+func TestOwnership_FencedSurvivesRestartUntilGivenBack(t *testing.T) {
+	ctx := context.Background()
+	e, st, fc := newClusterOwnEnv(t)
+	id := e.run(domain.CreateVMParams{Name: "web", RestartPolicy: domain.RestartPolicyAlways})
+	fc.set(func() { r := fc.recs[id]; r.OwnerNode, r.Epoch = "node-b", 2; fc.recs[id] = r })
+	if _, err := e.svc.ReconcileOwnership(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	e.restart()
+	e.svc.SetClusterSync(fc, "node-a")
+	if h, _ := getHold(t, st, id); h.State != domain.OwnershipFenced || h.Epoch != 2 {
+		t.Fatalf("hold after restart = %+v", h)
+	}
+	wantFenced(t, e.svc.StartVM(ctx, id), id)
+
+	// A replica that is behind, showing this node at the fenced epoch, doesn't unfence.
+	fc.set(func() { r := fc.recs[id]; r.OwnerNode = "node-a"; fc.recs[id] = r })
+	if _, err := e.svc.ReconcileOwnership(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	wantFenced(t, e.svc.StartVM(ctx, id), id)
+
+	fc.set(func() { r := fc.recs[id]; r.Epoch = 3; fc.recs[id] = r })
+	if _, err := e.svc.ReconcileOwnership(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.StartVM(ctx, id); err != nil {
+		t.Fatalf("start once given back: %v", err)
+	}
+}
+
+func TestOwnership_ResyncKeepsBackoff(t *testing.T) {
+	ctx := context.Background()
+	e, st, fc := newClusterOwnEnv(t)
+	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"}); err != nil {
+		t.Fatal(err)
+	}
+	fc.set(func() { fc.down = true })
+	for i := range 4 {
+		e.svc.FlushClusterOutbox(ctx, e.clock.now().Add(time.Duration(i)*time.Minute))
+	}
+	before, _ := st.ListOutbox(ctx)
+	if err := e.svc.ResyncCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.ListOutbox(ctx)
+	if len(before) != 1 || !slices.Equal(before, after) || after[0].Attempts != 4 {
+		t.Fatalf("resync changed the backoff: %+v -> %+v", before, after)
+	}
+}
+
+// failingHolds is a hold store whose writes fail.
+type failingHolds struct {
+	ownStore
+	err error
+}
+
+func (f failingHolds) PutHold(context.Context, domain.OwnershipHold) error { return f.err }
+
+func TestOwnership_FailedHoldWriteFailsCreate(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	st := openOwnStore(t)
+	boom := errors.New("disk full")
+	e.opts = ownershipOpts(failingHolds{ownStore: st, err: boom})
+	e.boot()
+	fc := newFakeOwnCluster()
+	e.svc.SetClusterSync(fc, "node-a")
+
+	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the hold write error", err)
+	}
+	if vms, _ := e.svc.ListVMs(ctx, domain.VMFilter{}); len(vms) != 0 {
+		t.Fatalf("vm record kept: %+v", vms[0])
+	}
+	if len(fc.names) != 0 || len(fc.recs) != 0 {
+		t.Fatalf("reservation kept: %v %v", fc.names, fc.recs)
 	}
 }
