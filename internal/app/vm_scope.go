@@ -176,12 +176,14 @@ func (s *VMService) VMEnv(ctx context.Context, ref string) (map[string]string, e
 // visible returns vm as the caller may see it: without its environment when
 // that is not theirs to read.
 func (s *VMService) visible(ctx context.Context, vm *domain.VM) *domain.VM {
-	if vm == nil || vm.Env == nil || s.SecretAccess(ctx).Allows(vm.Owner, vm.Tags) {
-		return vm
+	if vm == nil {
+		return nil
 	}
-	cp := *vm
-	cp.Env = nil
-	return &cp
+	vm = s.withSecrets(vm)
+	if vm.Env != nil && !s.SecretAccess(ctx).Allows(vm.Owner, vm.Tags) {
+		vm.Env = nil
+	}
+	return vm
 }
 
 // visibleVM is visible for the results of a store read.

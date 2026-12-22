@@ -27,6 +27,7 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-netns" ./cmd/nexus-netns/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-cni-exec" ./cmd/nexus-cni-exec/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-quota" ./cmd/nexus-quota/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-secrets" ./cmd/nexus-secrets/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-nft" ./cmd/nexus-nft/
@@ -38,6 +39,7 @@ package() {
     install -Dm750 "$srcdir/nexus-netns" "${pkgdir}/usr/bin/nexus-netns"
     install -Dm750 "$srcdir/nexus-cni-exec" "${pkgdir}/usr/bin/nexus-cni-exec"
     install -Dm750 "$srcdir/nexus-quota" "${pkgdir}/usr/bin/nexus-quota"
+    install -Dm750 "$srcdir/nexus-secrets" "${pkgdir}/usr/bin/nexus-secrets"
     install -Dm750 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm750 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
     install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"

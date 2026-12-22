@@ -472,6 +472,11 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 			Options:     []string{"rbind", "ro"},
 		})
 	}
+	if len(cfg.RemoveMounts) > 0 {
+		spec.Mounts = slices.DeleteFunc(spec.Mounts, func(m specs.Mount) bool {
+			return slices.Contains(cfg.RemoveMounts, m.Destination)
+		})
+	}
 	for _, m := range cfg.Mounts {
 		spec.Mounts = upsertBindMount(spec.Mounts, specs.Mount{
 			Destination: m.ContainerPath,
@@ -493,6 +498,9 @@ func bindMountOptions(m domain.Mount) []string {
 	}
 	if m.NoDev {
 		opts = append(opts, "nodev")
+	}
+	if m.NoExec {
+		opts = append(opts, "noexec")
 	}
 	return opts
 }

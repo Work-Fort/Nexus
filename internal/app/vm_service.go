@@ -163,6 +163,12 @@ type VMService struct {
 	memMu       sync.Mutex
 	memInflight map[string]inflightMem
 
+	// secretFS puts secret files on the host; nil = secret files disabled.
+	// secretsMu guards secretSets, the VMs' secret files, held in memory only.
+	secretFS   domain.SecretFS
+	secretsMu  sync.Mutex
+	secretSets map[string]*secretSet
+
 	// statHostPath checks that a host share's host_path exists before a VM
 	// starts. Tests replace it so they never touch the host.
 	statHostPath func(string) (os.FileInfo, error)
@@ -219,6 +225,7 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		healthMonitors:  make(map[string]*healthMonitor),
 		clock:           realStopClock(),
 		vmLocks:         make(map[string]*vmLock),
+		secretSets:      make(map[string]*secretSet),
 		statHostPath:    os.Stat,
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
@@ -511,6 +518,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 	}
 
+	secretFiles, secretsOnRestart, err := s.normalizeSecrets(params.SecretFiles, params.SecretFilesOnRestart)
+	if err != nil {
+		return nil, err
+	}
+
 	params.Init = domain.WantsInit(params.Init, params.TemplateName)
 
 	owner := strings.TrimSpace(params.Owner)
@@ -597,6 +609,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		RestartMaxTries:  params.RestartMaxTries,
 		HealthCheck:      params.HealthCheck,
 		NestedContainers: params.NestedContainers,
+		SecretsExpected:  len(secretFiles) > 0,
 		CreatedAt:        time.Now().UTC(),
 	}
 
@@ -734,6 +747,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("store create: %w", err)
 	}
 
+	s.holdSecrets(vm.ID, secretFiles, secretsOnRestart)
 	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 	if vm.NetworkID != "" {
@@ -769,6 +783,17 @@ func (s *VMService) ListVMs(ctx context.Context, filter domain.VMFilter) ([]*dom
 // cancels a pending restart and forgets the automatic restarts so far; a failed
 // one leaves a pending restart to try again.
 func (s *VMService) StartVM(ctx context.Context, ref string) error {
+	return s.StartVMWithOptions(ctx, ref, StartVMOptions{})
+}
+
+// StartVMWithOptions is StartVM, with the secret files to give the VM.
+func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts StartVMOptions) error {
+	var err error
+	if opts.SecretFilesOnRestart != "" || opts.ReplaceSecrets {
+		if opts.SecretFiles, opts.SecretFilesOnRestart, err = s.normalizeSecrets(opts.SecretFiles, opts.SecretFilesOnRestart); err != nil {
+			return err
+		}
+	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
 		return err
@@ -778,11 +803,13 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 		return err
 	}
 	defer unlock()
-	return s.startVMLocked(ctx, vm.ID)
+	return s.startVMLocked(ctx, vm.ID, &opts)
 }
 
-// startVMLocked is StartVM for VM id, whose lock the caller holds.
-func (s *VMService) startVMLocked(ctx context.Context, id string) error {
+// startVMLocked is StartVM for VM id, whose lock the caller holds. opts is nil
+// for a start the caller didn't ask for, which leaves the secret files as they
+// are.
+func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMOptions) error {
 	vm, err := s.store.Get(ctx, id)
 	if err != nil {
 		return err
@@ -795,6 +822,13 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 	}
 	if vm.Held {
 		return errHeld(vm)
+	}
+	if opts != nil {
+		if opts.ReplaceSecrets {
+			s.holdSecrets(vm.ID, opts.SecretFiles, opts.SecretFilesOnRestart)
+		} else if opts.SecretFilesOnRestart != "" {
+			s.setSecretsOnRestart(vm.ID, opts.SecretFilesOnRestart)
+		}
 	}
 
 	if err := s.checkVMHostShares(vm); err != nil {
@@ -821,6 +855,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 		return err
 	}
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
+		s.releaseSecretMount(ctx, vm.ID)
 		return fmt.Errorf("%w: start: %w", domain.ErrRuntimeFailed, err)
 	}
 	unrecorded := func() {
@@ -859,6 +894,15 @@ func (s *VMService) startVMLocked(ctx context.Context, id string) error {
 			log.Warn("start: reset restart tries", "id", vm.ID, "err", err)
 		}
 		vm.RestartTries, vm.RestartGaveUp = 0, false
+	}
+	if opts != nil {
+		// An explicit start decides whether the VM has secret files.
+		if expected := len(s.heldSecrets(vm.ID)) > 0; expected != vm.SecretsExpected {
+			s.setSecretsExpected(ctx, vm.ID, expected)
+			vm.SecretsExpected = expected
+		}
+	} else {
+		s.noteAutoStartSecrets(vm)
 	}
 	s.armHealth(vm)
 	s.touchActivity(vm.ID)
@@ -973,7 +1017,12 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain
 			startOpts = append(startOpts, domain.WithDevices(cdiDevices))
 		}
 	}
-	return startOpts, nil
+	// Last, so nothing can fail after the secret files are on the host.
+	secretOpts, err := s.secretStartOpts(ctx, vm)
+	if err != nil {
+		return nil, err
+	}
+	return append(startOpts, secretOpts...), nil
 }
 
 func isKataRuntime(runtime string) bool {
@@ -1077,6 +1126,8 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 	}
 	// The VM is gone, so memory held for an unrecorded task of it is free.
 	s.dropHold(vm.ID)
+	s.dropSecrets(vm.ID)
+	s.releaseSecretMount(ctx, vm.ID)
 
 	s.releaseRemoteDevices(ctx, vm.ID)
 	if err := s.network.Teardown(ctx, vm.ID); err != nil {

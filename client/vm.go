@@ -52,47 +52,53 @@ type Health struct {
 
 // VM represents a virtual machine returned by the API.
 type VM struct {
-	ID               string            `json:"id"`
-	NodeID           string            `json:"node_id,omitempty"`
-	Owner            string            `json:"owner,omitempty"`
-	Name             string            `json:"name"`
-	Tags             []string          `json:"tags"`
-	State            string            `json:"state"`
-	Image            string            `json:"image"`
-	Runtime          string            `json:"runtime"`
-	IP               string            `json:"ip,omitempty"`
-	Gateway          string            `json:"gateway,omitempty"`
-	NetworkID        string            `json:"network_id,omitempty"`
-	DNS              *DNSConfig        `json:"dns,omitempty"`
-	RootSize         *string           `json:"root_size,omitempty"`
-	Cores            int               `json:"cores,omitempty"`
-	MemoryGiB        int               `json:"memory_gib,omitempty"`
-	IdleTimeoutSec   int               `json:"idle_timeout_sec,omitempty"`
-	MaxDurationSec   int               `json:"max_duration_sec,omitempty"`
-	StoppedTTLSec    int               `json:"stopped_ttl_sec,omitempty"`
-	StopGraceSec     int               `json:"stop_grace_sec,omitempty"`
-	RunsAs           string            `json:"runs_as,omitempty"`
-	Draining         bool              `json:"draining,omitempty"`
-	DrainDeadline    *string           `json:"drain_deadline,omitempty"`
-	StopHold         bool              `json:"stop_hold"`         // stays stopped until started explicitly
-	Held             bool              `json:"held"`              // nothing starts or resumes it until released
-	HoldGeneration   int64             `json:"hold_generation"`   // incremented by each hold; a release names it
-	HoldID           string            `json:"hold_id,omitempty"` // the caller's opaque id of the current hold
-	HoldReason       string            `json:"hold_reason,omitempty"`
-	HeldBy           string            `json:"held_by,omitempty"` // principal that set the current hold
-	LastExitCode     *int              `json:"last_exit_code,omitempty"`
-	ExitReason       string            `json:"exit_reason,omitempty"` // exited, crashed, oom_killed, runtime_lost or stopped
-	ExitDetail       string            `json:"exit_detail,omitempty"` // diagnostic detail on ExitReason
-	RestartPolicy    string            `json:"restart_policy"`
-	RestartStrategy  string            `json:"restart_strategy"`
-	RestartMaxTries  int               `json:"restart_max_tries,omitempty"`
-	RestartTries     int               `json:"restart_tries,omitempty"`
-	RestartGaveUp    bool              `json:"restart_gave_up,omitempty"`
-	HealthCheck      *HealthCheck      `json:"health_check,omitempty"`
-	Health           *Health           `json:"health,omitempty"`
-	Shell            string            `json:"shell,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	Shares           []string          `json:"shares,omitempty"`
+	ID              string            `json:"id"`
+	NodeID          string            `json:"node_id,omitempty"`
+	Owner           string            `json:"owner,omitempty"`
+	Name            string            `json:"name"`
+	Tags            []string          `json:"tags"`
+	State           string            `json:"state"`
+	Image           string            `json:"image"`
+	Runtime         string            `json:"runtime"`
+	IP              string            `json:"ip,omitempty"`
+	Gateway         string            `json:"gateway,omitempty"`
+	NetworkID       string            `json:"network_id,omitempty"`
+	DNS             *DNSConfig        `json:"dns,omitempty"`
+	RootSize        *string           `json:"root_size,omitempty"`
+	Cores           int               `json:"cores,omitempty"`
+	MemoryGiB       int               `json:"memory_gib,omitempty"`
+	IdleTimeoutSec  int               `json:"idle_timeout_sec,omitempty"`
+	MaxDurationSec  int               `json:"max_duration_sec,omitempty"`
+	StoppedTTLSec   int               `json:"stopped_ttl_sec,omitempty"`
+	StopGraceSec    int               `json:"stop_grace_sec,omitempty"`
+	RunsAs          string            `json:"runs_as,omitempty"`
+	Draining        bool              `json:"draining,omitempty"`
+	DrainDeadline   *string           `json:"drain_deadline,omitempty"`
+	StopHold        bool              `json:"stop_hold"`         // stays stopped until started explicitly
+	Held            bool              `json:"held"`              // nothing starts or resumes it until released
+	HoldGeneration  int64             `json:"hold_generation"`   // incremented by each hold; a release names it
+	HoldID          string            `json:"hold_id,omitempty"` // the caller's opaque id of the current hold
+	HoldReason      string            `json:"hold_reason,omitempty"`
+	HeldBy          string            `json:"held_by,omitempty"` // principal that set the current hold
+	LastExitCode    *int              `json:"last_exit_code,omitempty"`
+	ExitReason      string            `json:"exit_reason,omitempty"` // exited, crashed, oom_killed, runtime_lost or stopped
+	ExitDetail      string            `json:"exit_detail,omitempty"` // diagnostic detail on ExitReason
+	RestartPolicy   string            `json:"restart_policy"`
+	RestartStrategy string            `json:"restart_strategy"`
+	RestartMaxTries int               `json:"restart_max_tries,omitempty"`
+	RestartTries    int               `json:"restart_tries,omitempty"`
+	RestartGaveUp   bool              `json:"restart_gave_up,omitempty"`
+	HealthCheck     *HealthCheck      `json:"health_check,omitempty"`
+	Health          *Health           `json:"health,omitempty"`
+	Shell           string            `json:"shell,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	Shares          []string          `json:"shares,omitempty"`
+	// Secrets are the secret files of the VM's current or next run, without
+	// their content.
+	Secrets []SecretInfo `json:"secrets,omitempty"`
+	// Labels are set by Nexus: nexus.secrets=missing when the VM was given
+	// secret files it no longer has.
+	Labels           map[string]string `json:"labels,omitempty"`
 	Init             bool              `json:"init"`
 	NestedContainers bool              `json:"nested_containers"`
 	TemplateID       string            `json:"template_id,omitempty"`
@@ -129,6 +135,37 @@ type CreateVMParams struct {
 	Init             bool              `json:"init,omitempty"`
 	NestedContainers bool              `json:"nested_containers,omitempty"`
 	Template         string            `json:"template,omitempty"`
+	// SecretFiles are delivered to the VM's first run at
+	// /run/nexus/secrets/<name>, and held in the daemon's memory only.
+	SecretFiles []SecretFile `json:"secret_files,omitempty"`
+	// SecretFilesOnRestart is "drop" (default) or "keep".
+	SecretFilesOnRestart string `json:"secret_files_on_restart,omitempty"`
+}
+
+// SecretFile is a file for one run of a VM. Content is sent base64-encoded.
+type SecretFile struct {
+	Name    string `json:"name"`
+	Content []byte `json:"content_b64"`
+	Mode    uint32 `json:"mode,omitempty"` // permission bits; 0 = 0400
+	UID     uint32 `json:"uid,omitempty"`
+	GID     uint32 `json:"gid,omitempty"`
+}
+
+// SecretInfo is what the API shows of a secret file.
+type SecretInfo struct {
+	Name string `json:"name"`
+	Mode uint32 `json:"mode"`
+	UID  uint32 `json:"uid"`
+	GID  uint32 `json:"gid"`
+}
+
+// StartVMOptions are the options of StartVMWithOptions.
+type StartVMOptions struct {
+	// SecretFiles, if not nil, replaces the VM's secret files for this run
+	// (an empty slice: none).
+	SecretFiles []SecretFile `json:"secret_files,omitempty"`
+	// SecretFilesOnRestart is "drop" or "keep"; empty leaves it as it is.
+	SecretFilesOnRestart string `json:"secret_files_on_restart,omitempty"`
 }
 
 // ExecResult holds command output from a VM.
@@ -279,6 +316,19 @@ func (c *Client) ReleaseVM(ctx context.Context, ref string, opts ReleaseOptions)
 // InterruptVM holds a VM and pauses it if it is running.
 func (c *Client) InterruptVM(ctx context.Context, ref string, opts HoldOptions) (*VM, error) {
 	return c.vmAction(ctx, http.MethodPost, ref, "interrupt", opts)
+}
+
+// StartVMWithOptions starts a VM with the secret files to give it. Restarting a
+// VM with new secret files is a stop and a start with them.
+func (c *Client) StartVMWithOptions(ctx context.Context, ref string, opts StartVMOptions) error {
+	body := map[string]any{}
+	if opts.SecretFiles != nil {
+		body["secret_files"] = opts.SecretFiles
+	}
+	if opts.SecretFilesOnRestart != "" {
+		body["secret_files_on_restart"] = opts.SecretFilesOnRestart
+	}
+	return c.postExpectStatus(ctx, "/v1/vms/"+url.PathEscape(ref)+"/start", body, http.StatusNoContent)
 }
 
 // StopVM stops a running VM and waits until it has stopped. The VM then stays

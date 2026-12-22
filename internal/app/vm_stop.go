@@ -188,6 +188,9 @@ func (s *VMService) beginStop(ctx context.Context, id string, opts StopVMOptions
 		}
 	}
 	if vm.State == domain.VMStateStopped {
+		// An explicit stop wipes secret files kept for a restart, also of a
+		// VM that isn't running.
+		s.secretsAfterExit(ctx, vm, true)
 		if !vm.StopHold {
 			// Keeps it stopped across daemon restarts, whatever its policy.
 			if err := s.store.SetDrain(ctx, id, nil, true); err != nil {
@@ -364,6 +367,8 @@ func (s *VMService) recordStop(vm *domain.VM, st *vmStop, hold bool, stopErr err
 
 	// A stopped VM holds no remote device: its leases end with it.
 	s.releaseRemoteDevices(ctx, vm.ID)
+	// Nor secret files: an explicit stop wipes them.
+	s.secretsAfterExit(ctx, vm, hold)
 	now := time.Now().UTC()
 	if err := s.store.RecordExit(ctx, vm.ID, nil, domain.ExitReasonStopped, "", now); err != nil {
 		log.Error("stop: record exit", "id", vm.ID, "err", err)

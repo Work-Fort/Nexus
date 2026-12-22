@@ -256,9 +256,18 @@ type VM struct {
 	RestartMaxTries int
 	RestartTries    int  // tries so far; only counted with a limit
 	RestartGaveUp   bool // the limit was reached; cleared by an explicit start
-	CreatedAt       time.Time
-	StartedAt       *time.Time
-	StoppedAt       *time.Time
+	// SecretsExpected is set while the VM was last given secret files (stored;
+	// the files never are).
+	SecretsExpected bool
+	// Secrets are the VM's secret files in the daemon's memory, without their
+	// content. Filled in for callers, never stored.
+	Secrets []SecretInfo
+	// SecretsMissing is set when SecretsExpected is but the daemon holds no
+	// secret files for the VM. Filled in for callers, never stored.
+	SecretsMissing bool
+	CreatedAt      time.Time
+	StartedAt      *time.Time
+	StoppedAt      *time.Time
 }
 
 // ValidateRunsAs checks a VM's runs_as setting: an identity name, or empty.
@@ -335,6 +344,12 @@ type CreateVMParams struct {
 	// RemoteDevices are leased to the VM as it is created; their endpoints
 	// are injected as NEXUS_DEVICE_<KIND>.
 	RemoteDevices []RemoteDeviceSelector
+	// SecretFiles are delivered to the VM's first run at SecretsMountPath and
+	// held in the daemon's memory only.
+	SecretFiles []SecretFile
+	// SecretFilesOnRestart says whether automatic restarts keep the secret
+	// files; empty = SecretsDrop.
+	SecretFilesOnRestart SecretsOnRestart
 }
 
 // ExecResult holds the output of a command executed inside a VM.

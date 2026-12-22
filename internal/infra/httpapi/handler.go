@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +57,64 @@ type CreateVMInput struct {
 		Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares to attach: a share's name or, if the share allows it, <share>/<subpath>"`
 		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
+		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
+		SecretFilesOn    string              `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What a restart by the restart policy or health check does with the secret files: drop (default) starts the VM without them, labelled nexus.secrets=missing; keep reuses the daemon's in-memory copy while the daemon runs"`
 	}
+}
+
+// secretFileBody is a secret file of a create or start request.
+type secretFileBody struct {
+	Name       string `json:"name" pattern:"^[A-Za-z0-9._-]{1,64}$" doc:"File name under /run/nexus/secrets; not . or .."`
+	ContentB64 string `json:"content_b64" doc:"Content, base64 (standard encoding); at most 64 KiB decoded, 256 KiB for all files"`
+	Mode       uint32 `json:"mode,omitempty" maximum:"511" doc:"Permission bits as a number, e.g. 256 for 0400 (the default when omitted or 0)"`
+	UID        uint32 `json:"uid,omitempty" doc:"Owner (numeric) inside the VM; default 0"`
+	GID        uint32 `json:"gid,omitempty" doc:"Group (numeric) inside the VM; default 0"`
+}
+
+// toSecretFiles decodes the secret files of a request.
+func toSecretFiles(in []secretFileBody) ([]domain.SecretFile, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	out := make([]domain.SecretFile, len(in))
+	for i, f := range in {
+		content, err := base64.StdEncoding.DecodeString(f.ContentB64)
+		if err != nil {
+			return nil, fmt.Errorf("secret_files[%d].content_b64 is not valid base64: %w", i, domain.ErrValidation)
+		}
+		out[i] = domain.SecretFile{Name: f.Name, Content: content, Mode: f.Mode, UID: f.UID, GID: f.GID}
+	}
+	return out, nil
+}
+
+// startVMBody is the optional body of a start request. Clients send none,
+// or JSON null.
+type startVMBody struct {
+	_             struct{}         `nullable:"true"`
+	SecretFiles   []secretFileBody `json:"secret_files,omitempty" maxItems:"16" doc:"Replaces the VM's secret files for this run (an empty list: none). Omitted: the files given at create, or kept for a restart, if any; else none"`
+	SecretFilesOn string           `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What restarts by the restart policy or health check do with the secret files from now on: drop or keep"`
+}
+
+type StartVMInput struct {
+	ID string `path:"id" doc:"VM ID or name"`
+	// A pointer makes the body optional.
+	Body *startVMBody
+}
+
+// startOptions returns the options of a start request's body.
+func startOptions(body *startVMBody) (app.StartVMOptions, error) {
+	if body == nil {
+		return app.StartVMOptions{}, nil
+	}
+	files, err := toSecretFiles(body.SecretFiles)
+	if err != nil {
+		return app.StartVMOptions{}, err
+	}
+	return app.StartVMOptions{
+		ReplaceSecrets:       body.SecretFiles != nil,
+		SecretFiles:          files,
+		SecretFilesOnRestart: domain.SecretsOnRestart(body.SecretFilesOn),
+	}, nil
 }
 
 type remoteDeviceSel struct {
@@ -423,6 +481,8 @@ type vmResponse struct {
 	Init             bool                `json:"init" doc:"Whether init injection is enabled"`
 	NestedContainers bool                `json:"nested_containers" doc:"Whether the VM may run containers of its own"`
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
+	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
+	Labels           map[string]string   `json:"labels,omitempty" doc:"Labels set by Nexus: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). For reconciliation only, not an authorization signal"`
 	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
 	TemplateID       string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride   string              `json:"script_override,omitempty" doc:"Per-VM script override"`
@@ -588,6 +648,11 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	r.Init = vm.Init
 	r.NestedContainers = vm.NestedContainers
 	r.Env = vm.Env
+	r.Secrets = vm.Secrets
+	if r.Secrets == nil {
+		r.Secrets = []domain.SecretInfo{}
+	}
+	r.Labels = vm.Labels()
 	r.Shares = vm.Shares
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
@@ -878,6 +943,10 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			}
 			rootSize = int64(sz)
 		}
+		secretFiles, err := toSecretFiles(input.Body.SecretFiles)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
 
 		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
 			Owner:            input.Body.Owner,
@@ -907,6 +976,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Shares:           input.Body.Shares,
 			Principal:        input.Body.Principal,
 			RemoteDevices:    toRemoteDeviceSelectors(input.Body.RemoteDevices),
+
+			SecretFiles:          secretFiles,
+			SecretFilesOnRestart: domain.SecretsOnRestart(input.Body.SecretFilesOn),
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -969,14 +1041,21 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	})
 
 	huma.Register(api, huma.Operation{
-		OperationID:   "start-vm",
-		Method:        http.MethodPost,
-		Path:          "/v1/vms/{id}/start",
-		Summary:       "Start a VM",
+		OperationID: "start-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/start",
+		Summary:     "Start a VM",
+		Description: "Starts a created or stopped VM. secret_files replaces the VM's secret files for this run; " +
+			"without it, the run gets the files given at create (or kept for a restart), if any. Restarting a VM " +
+			"with new secret files is a stop and a start with secret_files.",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"VMs"},
-	}, func(ctx context.Context, input *VMPathInput) (*struct{}, error) {
-		if err := svc.StartVM(ctx, input.ID); err != nil {
+	}, func(ctx context.Context, input *StartVMInput) (*struct{}, error) {
+		opts, err := startOptions(input.Body)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		if err := svc.StartVMWithOptions(ctx, input.ID, opts); err != nil {
 			return nil, mapDomainError(err)
 		}
 		return nil, nil

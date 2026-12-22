@@ -35,6 +35,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
+	"github.com/Work-Fort/Nexus/internal/infra/secretfs"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/internal/infra/vmmetrics"
@@ -481,6 +482,9 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		},
 	}))
 	svcOpts = append(svcOpts, app.WithDNS(dnsManager))
+	if secretFS := newSecretFS(); secretFS != nil {
+		svcOpts = append(svcOpts, app.WithSecretFS(secretFS))
+	}
 
 	drivesDir := config.GetString("drives-dir")
 	if drivesDir == "" {
@@ -760,6 +764,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
+	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
 	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs Kata VMs' output (empty to discard it)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
@@ -812,4 +817,28 @@ func parseImportMaxSize(v string) (int64, error) {
 		return 0, fmt.Errorf("import-max-size %q is too large", v)
 	}
 	return int64(n), nil
+}
+
+// newSecretFS returns where VMs' secret files go, nil when the nexus-secrets
+// helper is not available: requests with secret files are refused then.
+func newSecretFS() domain.SecretFS {
+	helper := config.GetString("secrets-helper")
+	if helper == "" {
+		return nil
+	}
+	resolved, err := exec.LookPath(helper)
+	if err != nil {
+		log.Warn("secrets helper not found, secret files disabled", "helper", helper)
+		return nil
+	}
+	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
+	if runtimeDir == "" {
+		runtimeDir = fmt.Sprintf("/tmp/nexus-secrets-%d", os.Getuid())
+	}
+	fs, err := secretfs.New(filepath.Join(runtimeDir, "nexus", "secrets"), resolved)
+	if err != nil {
+		log.Warn("secret files disabled", "err", err)
+		return nil
+	}
+	return fs
 }

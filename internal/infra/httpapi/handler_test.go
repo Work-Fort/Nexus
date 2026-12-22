@@ -179,6 +179,10 @@ func (m *mockStore) UpdateRunsAs(_ context.Context, id, runsAs string) error {
 	return m.update(id, func(vm *domain.VM) { vm.RunsAs = runsAs })
 }
 
+func (m *mockStore) SetSecretsExpected(_ context.Context, id string, expected bool) error {
+	return m.update(id, func(vm *domain.VM) { vm.SecretsExpected = expected })
+}
+
 func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -709,3 +709,38 @@ func TestUpdateImageTemplate(t *testing.T) {
 		}
 	}
 }
+
+func TestStoreVMSecretsExpected(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID: "vm-secrets", Name: "secrets", Tags: []string{"sec"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		SecretsExpected: true, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	if err := s.Create(ctx, vm); err != nil {
+		t.Fatal(err)
+	}
+	check := func(step string, want bool) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := s.List(ctx, domain.VMFilter{Tags: []string{"sec"}})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: list: %v", step, err)
+		}
+		if got.SecretsExpected != want || listed[0].SecretsExpected != want {
+			t.Fatalf("%s: secrets_expected %v / %v, want %v", step, got.SecretsExpected, listed[0].SecretsExpected, want)
+		}
+	}
+	check("created", true)
+	if err := s.SetSecretsExpected(ctx, vm.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	check("cleared", false)
+	if err := s.SetSecretsExpected(ctx, vm.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	check("set", true)
+}

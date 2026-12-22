@@ -12,6 +12,7 @@ go build -tags ui -ldflags="-X github.com/Work-Fort/Nexus/cmd.Version=dev-$GIT_S
 go build -o build/nexus-netns ./cmd/nexus-netns/
 go build -o build/nexus-cni-exec ./cmd/nexus-cni-exec/
 go build -o build/nexus-quota ./cmd/nexus-quota/
+go build -o build/nexus-secrets ./cmd/nexus-secrets/
 go build -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -o build/nexus-dns ./cmd/nexus-dns/
 go build -o build/nexus-vm-logger ./cmd/nexus-vm-logger/

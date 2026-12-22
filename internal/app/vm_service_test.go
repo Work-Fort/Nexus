@@ -214,6 +214,10 @@ func (m *mockStore) UpdateRunsAs(_ context.Context, id, runsAs string) error {
 	return m.update(id, func(vm *domain.VM) { vm.RunsAs = runsAs })
 }
 
+func (m *mockStore) SetSecretsExpected(_ context.Context, id string, expected bool) error {
+	return m.update(id, func(vm *domain.VM) { vm.SecretsExpected = expected })
+}
+
 func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -394,6 +398,7 @@ type mockRuntime struct {
 	distros            map[string]string // by image, before detectDistro
 	lastMounts         []domain.Mount
 	lastStartMounts    []domain.Mount
+	lastStartRemoved   []string // RemoveMounts of the last Start
 	lastStartEnv       []string
 	lastCreateEnv      []string
 	lastStartLimits    []int64 // CPU quota, CPU period, memory bytes; nil = kept
@@ -500,6 +505,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	}
 	m.lastNested = cfg.NestedContainers
 	m.lastStartMounts = cfg.Mounts
+	m.lastStartRemoved = cfg.RemoveMounts
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
 	m.lastStartNetNS = cfg.NetNSPath
