@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Opt-in e2e: build the Redot export image and export testdata/redot/minimal-2d (needs podman + network for the build; not part of ci)"
+#MISE description="Opt-in e2e: build the example Redot export image and export testdata/redot/minimal-2d (needs podman + network for the build; not part of ci)"
 set -euo pipefail
 
 IMAGE=$(mise run build:redot-export-image | grep -E '^[^ ]+:[0-9a-f]{16}$' | tail -1)

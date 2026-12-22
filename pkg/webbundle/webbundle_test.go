@@ -95,34 +95,34 @@ func TestBuildLaunch(t *testing.T) {
 	write(t, root, "index.html", "x")
 	write(t, root, "cover.png", "\x89PNG\r\n\x1a\nrest")
 	write(t, root, "fake.png", "not an image")
-	write(t, proj, "project.godot", "config_version=5\n\n[application]\n\nconfig/name=\"From Project\"\n")
 	files, err := Scan(root, DefaultLimits)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// No nexus-launch.json: only the entry point; title, cover and controls are optional.
 	l, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Title != "From Project" || l.EntryPoint != "index.html" || l.Cover != "" {
+	if l.Title != "" || l.EntryPoint != "index.html" || l.Cover != "" || len(l.Controls) != 0 {
 		t.Errorf("launch = %v", l)
 	}
-	write(t, proj, "nexus-launch.json", `{"title":"Game","cover":"cover.png","controls":[{"input":"Arrow keys","action":"Move"}]}`)
+	write(t, proj, "nexus-launch.json", `{"title":"Example App","cover":"cover.png","controls":[{"input":"Arrow keys","action":"Move"}]}`)
 	l, err = BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Title != "Game" || l.Cover != "cover.png" || len(l.Controls) != 1 || l.Controls[0].Action != "Move" {
+	if l.Title != "Example App" || l.Cover != "cover.png" || len(l.Controls) != 1 || l.Controls[0].Action != "Move" {
 		t.Errorf("launch = %v", l)
 	}
 	if l, err = BuildLaunch(LaunchOptions{ProjectDir: proj, Title: "Flag"}, files, root); err != nil || l.Title != "Flag" {
 		t.Errorf("title flag: %v %v", l, err)
 	}
 	for name, o := range map[string]LaunchOptions{
-		"missing entry": {ProjectDir: proj, EntryPoint: "game.html"},
+		"missing entry": {ProjectDir: proj, EntryPoint: "app.html"},
 		"missing cover": {ProjectDir: proj, Cover: "nope.png"},
 		"fake cover":    {ProjectDir: proj, Cover: "fake.png"},
-		"no title":      {},
+		"control title": {Title: "a\x01b"},
 	} {
 		if _, err := BuildLaunch(o, files, root); err == nil {
 			t.Errorf("%s: want error", name)
@@ -132,11 +132,47 @@ func TestBuildLaunch(t *testing.T) {
 	if _, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root); err == nil {
 		t.Error("unknown field: want error")
 	}
+	write(t, proj, "nexus-launch.json", `{"controls":[{"input":"Space"}]}`)
+	if _, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root); err == nil {
+		t.Error("control without action: want error")
+	}
+}
+
+// TestStaticSite indexes a plain HTML/JS/CSS build that no engine produced, with no
+// nexus-launch.json: the helper works for any static web build.
+func TestStaticSite(t *testing.T) {
+	root := filepath.Join("testdata", "static-site")
+	files, err := Scan(root, DefaultLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range files {
+		got = append(got, f.Path+" "+f.MediaType)
+	}
+	want := []string{
+		"assets/app.js text/javascript; charset=utf-8",
+		"assets/style.css text/css; charset=utf-8",
+		"index.html text/html; charset=utf-8",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("files:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	l, err := BuildLaunch(LaunchOptions{}, files, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.EntryPoint != "index.html" || l.Title != "" {
+		t.Errorf("launch = %v", l)
+	}
+	if d := Digest(files, l); len(d) != 64 {
+		t.Errorf("digest %q", d)
+	}
 }
 
 // TestDigestSample checks Digest against Proto's published sample and digest.
 func TestDigestSample(t *testing.T) {
-	// testdata copy of Proto v0.17.0 samples/combine/v1/begin_web_bundle_upload_request.json
+	// testdata copy of Proto v0.30.0 samples/combine/v1/begin_web_bundle_upload_request.json
 	b, err := os.ReadFile("testdata/begin_web_bundle_upload_request.json")
 	if err != nil {
 		t.Fatal(err)

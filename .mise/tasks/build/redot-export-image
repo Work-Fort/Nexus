@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Build the Redot headless web export image (linux/amd64), tagged by content hash"
+#MISE description="Build the example Redot headless web export image (linux/amd64), tagged by content hash"
 #USAGE arg "[repo]" help="Image repository" default="localhost/nexus-redot-export"
 set -euo pipefail
 

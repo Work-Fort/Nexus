@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-package main
+// Package redotexport holds the tests of the example Redot web export image's entry
+// script. The image is one example toolchain image; no Nexus code depends on it.
+package redotexport
 
 import (
 	"encoding/json"
@@ -30,7 +32,7 @@ func setup(t *testing.T) (bin, project string) {
 		t.Skip("no sh")
 	}
 	bin = t.TempDir()
-	build := exec.Command("go", "build", "-o", filepath.Join(bin, "nexus-webbundle"), ".")
+	build := exec.Command("go", "build", "-o", filepath.Join(bin, "nexus-webbundle"), "../../cmd/nexus-webbundle")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -53,7 +55,7 @@ func setup(t *testing.T) (bin, project string) {
 
 func runScript(t *testing.T, bin, mode string, args ...string) (string, error) {
 	t.Helper()
-	script, _ := filepath.Abs("../../images/redot-export/redot-web-export")
+	script, _ := filepath.Abs("redot-web-export")
 	cmd := exec.Command("sh", append([]string{script}, args...)...)
 	cmd.Env = append(os.Environ(), "REDOT_BIN="+filepath.Join(bin, "redot"), "NEXUS_WEBBUNDLE_BIN="+filepath.Join(bin, "nexus-webbundle"), "FAKE_MODE="+mode)
 	out, err := cmd.CombinedOutput()

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package webbundle turns a directory of static web files (for example a Redot
-// web export) into the file index and launch metadata of a Combine web bundle
-// (workfort.combine.v1.WebBundleFile / WebBundleLaunch), checking Combine's path
-// rules and size limits first. A rule that is broken is refused, never corrected.
+// Package webbundle turns a directory of static web files (the output of any static
+// web build) into the file index and launch metadata of a Combine web bundle
+// (workfort.combine.v1.WebBundleFile / WebBundleLaunch / WebBundleManifest), checking
+// Combine's path rules and size limits first. A rule that is broken is refused, never
+// corrected. It knows nothing about the tool that produced the files.
 package webbundle
 
 import (
@@ -79,7 +80,6 @@ var mediaTypes = map[string]string{
 	".css":  "text/css; charset=utf-8",
 	".json": "application/json",
 	".wasm": "application/wasm",
-	".pck":  "application/octet-stream",
 	".png":  "image/png",
 	".jpg":  "image/jpeg",
 	".jpeg": "image/jpeg",
@@ -176,7 +176,8 @@ func hashFile(p string) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-// LaunchSource is the optional nexus-launch.json at the root of a project.
+// LaunchSource is the optional nexus-launch.json at the root of a project: generic
+// launch metadata for the app. Every field is optional.
 type LaunchSource struct {
 	EntryPoint string `json:"entry_point"`
 	Title      string `json:"title"`
@@ -187,10 +188,9 @@ type LaunchSource struct {
 	} `json:"controls"`
 }
 
-// LaunchOptions say where launch metadata comes from. Flags win over nexus-launch.json,
-// which wins over project.godot (title only).
+// LaunchOptions say where launch metadata comes from. Flags win over nexus-launch.json.
 type LaunchOptions struct {
-	ProjectDir string // reads nexus-launch.json and project.godot from here, if present
+	ProjectDir string // reads nexus-launch.json from here, if present
 	Title      string // overrides
 	EntryPoint string // overrides; default index.html
 	Cover      string // overrides
@@ -218,8 +218,8 @@ func readSource(projectDir string) (LaunchSource, error) {
 }
 
 // CopyCover copies the cover image named by the options (flag, else nexus-launch.json)
-// from the project into the bundle root at the same relative path, because an export
-// packs the project's images into the .pck and writes none of them loose. It does
+// from the project into the bundle root at the same relative path, because a build tool
+// need not write the project's images loose into its output. It does
 // nothing when there is no cover or the bundle already has a file at that path, and
 // refuses paths that break the rules, symlinks and anything not a regular file.
 func CopyCover(o LaunchOptions, root string) error {
@@ -274,18 +274,12 @@ func BuildLaunch(o LaunchOptions, files []*combinev1.WebBundleFile, root string)
 		return nil, err
 	}
 	l := &combinev1.WebBundleLaunch{EntryPoint: first(o.EntryPoint, src.EntryPoint, "index.html"), Title: first(o.Title, src.Title), Cover: first(o.Cover, src.Cover)}
-	if l.Title == "" && o.ProjectDir != "" {
-		l.Title = ProjectName(filepath.Join(o.ProjectDir, "project.godot"))
-	}
 	for _, c := range src.Controls {
 		l.Controls = append(l.Controls, &combinev1.WebBundleControl{Input: c.Input, Action: c.Action})
 	}
 	byPath := map[string]*combinev1.WebBundleFile{}
 	for _, f := range files {
 		byPath[f.Path] = f
-	}
-	if l.Title == "" {
-		return nil, errors.New("launch: no title (pass --title, set title in nexus-launch.json or config/name in project.godot)")
 	}
 	if strings.ContainsFunc(l.Title, isControl) {
 		return nil, errors.New("launch: title contains a control character")
@@ -337,33 +331,6 @@ func checkCover(p string) error {
 		return nil
 	}
 	return errors.New("not a PNG, JPEG or WebP image")
-}
-
-// ProjectName reads config/name from a project.godot file, "" when absent.
-func ProjectName(projectFile string) string {
-	b, err := os.ReadFile(projectFile)
-	if err != nil {
-		return ""
-	}
-	section := ""
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = line
-			continue
-		}
-		if section != "[application]" {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || strings.TrimSpace(k) != "config/name" {
-			continue
-		}
-		if s, err := strconv.Unquote(strings.TrimSpace(v)); err == nil {
-			return s
-		}
-	}
-	return ""
 }
 
 // Digest is the bundle digest over the canonical form defined in web_bundle.proto.

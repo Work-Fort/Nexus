@@ -1,7 +1,9 @@
-# A build daemon that exports a Redot project to the web. Start it with
+# Example: a build daemon that exports a Redot project to a static web bundle, using the
+# example Redot toolchain image (images/redot-export). Redot is one engine like any other:
+# any image that writes static web files can use the same profile shape. Start it with
 #   nexus --config examples/redot-web-export.yaml daemon
 # Everything marked CHANGE is yours to fill in. A job names the profile "redot-web",
-# the repository "my-game" and a ref.
+# the repository "my-project" and a ref.
 
 vm-enabled: false    # the scheduler only
 scheduler:
@@ -36,7 +38,7 @@ scheduler:
     serve_artifacts: true                               # let clients list and fetch the artifacts
     profiles:
       redot-web:
-        repos: {my-game: "https://git.example.org/team/my-game.git"}   # CHANGE
+        repos: {my-project: "https://git.example.org/team/my-project.git"}   # CHANGE
         runtime: containerd
         # CHANGE: a placeholder. Use the digest printed by "mise run build:redot-export-image".
         image: "registry.example/nexus/redot-export@sha256:0000000000000000000000000000000000000000000000000000000000000000"

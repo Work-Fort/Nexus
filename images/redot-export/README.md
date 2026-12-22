@@ -1,6 +1,11 @@
-# Redot web export image
+# Redot web export image (example toolchain image)
 
-Turns a Redot project at an exact source commit into an immutable static web bundle:
+This is **one example toolchain image**: Redot is an engine like any other, packaged the
+same way any static web build tool could be. No Nexus code path imports or depends on it.
+The bundle helper it calls (`cmd/nexus-webbundle`, `pkg/webbundle`) is generic and indexes
+the output of any static web build.
+
+It turns a Redot project at an exact source commit into an immutable static web bundle:
 the export files plus a file index and launch metadata in the shape of Combine's web
 bundle types (`workfort.combine.v1.WebBundleFile`, `WebBundleLaunch`).
 
@@ -44,8 +49,8 @@ redot-web-export [--project DIR] [--preset NAME] [--out DIR] [--title T] [--cove
 | `--project` | `/src`           | project directory (holds `project.godot` and `export_presets.cfg`) |
 | `--preset`  | `Web`            | export preset name |
 | `--out`     | `/artifacts/web` | output directory, emptied first; outside the project or under `<project>/nexus-out` (never a symlink, never a parent of the project) |
-| `--title`   | from project     | title in `launch.json` |
-| `--cover`   | from project     | path in the bundle of a PNG, JPEG or WebP cover |
+| `--title`   | `nexus-launch.json` | optional title in `launch.json` |
+| `--cover`   | `nexus-launch.json` | optional path in the bundle of a PNG, JPEG or WebP cover |
 
 It removes a stale `<project>/.godot` import cache, runs `redot --headless --import`, then `--export-release <preset> <out>/index.html`, then
 writes `<out>/../web-index.json` (`{"files":[{path, sha256, size, media_type}]}`) and
@@ -55,14 +60,15 @@ preset is missing, the export fails or writes nothing, a path breaks Combine's r
 (UTF-8 NFC, `/` only, no `.`/`..`/empty segments, 1–1024 bytes), the output holds a symlink,
 the export lacks `index.html`, `.js`, `.wasm` or `.pck`, a file is over 2 GiB, the bundle is over 2 GiB, or there are more than 256 files.
 
-Launch metadata comes from `--title`/`--cover`, else an optional `nexus-launch.json` at the
-project root, else (title only) `config/name` in `project.godot`. The export packs the
+Launch metadata comes from `--title`/`--cover`, else an optional, generic
+`nexus-launch.json` at the project root. Only the entry point is required; title, cover
+and controls are optional and left empty when not given. The export packs the
 project's images into the `.pck`, so a cover named this way is copied from the project into
 the bundle at the same relative path (keep it at the project root when the build profile
 collects `nexus-out/web/*`, which matches files only):
 
 ```json
-{"title": "My Game", "cover": "cover.png", "controls": [{"input": "Arrow keys", "action": "Move"}]}
+{"title": "My App", "cover": "cover.png", "controls": [{"input": "Arrow keys", "action": "Move"}]}
 ```
 
 Use a preset with thread support off (`variant/thread_support=false`): threaded exports need

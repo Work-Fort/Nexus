@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// nexus-webbundle indexes a static web export for a Combine web bundle: it checks
+// nexus-webbundle indexes any static web build for a Combine web bundle: it checks
 // Combine's path rules and limits, then writes the file index (web-index.json) and the
 // launch metadata (launch.json) as snake_case ProtoJSON, and prints the bundle digest.
 //
@@ -30,10 +30,10 @@ func run(args []string) error {
 	dir := fl.String("dir", "", "bundle root to index (required)")
 	index := fl.String("index", "", "where to write the file index (default <dir>/../web-index.json)")
 	launch := fl.String("launch", "", "where to write the launch metadata (default <dir>/../launch.json)")
-	project := fl.String("project", "", "project directory with nexus-launch.json / project.godot")
-	title := fl.String("title", "", "title shown to players (overrides the project)")
+	project := fl.String("project", "", "project directory with an optional nexus-launch.json")
+	title := fl.String("title", "", "optional title shown to users (overrides nexus-launch.json)")
 	entry := fl.String("entry", "", "entry point (default index.html)")
-	cover := fl.String("cover", "", "cover image path in the bundle (overrides the project)")
+	cover := fl.String("cover", "", "optional cover image path in the bundle (overrides nexus-launch.json)")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}

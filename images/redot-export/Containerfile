@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Example toolchain image (one engine like any other; no Nexus code depends on it).
 # Redot headless web export image: the Redot editor (Linux x86_64) plus its web export
 # templates at ONE pinned version, both from the official Redot GitHub release and checked
 # against the sha256 sums below, and the redot-web-export entry script. No network is
