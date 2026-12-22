@@ -262,7 +262,9 @@ type WorkloadSpec struct {
 // WorkloadInit is a container run to completion before a workload's main
 // container, sharing a volume mounted at SharedPath in both.
 type WorkloadInit struct {
-	Image      string
+	Image string
+	// Command replaces the image's CMD; the image's ENTRYPOINT stays, so it
+	// holds arguments when the image has one.
 	Command    []string
 	Env        []string
 	SharedPath string

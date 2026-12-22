@@ -2,6 +2,7 @@
 package awsbatch
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -113,6 +114,20 @@ func mainDetails(j types.JobDetail) (exit *int32, reason, stream string) {
 	return nil, "", ""
 }
 
+// initExit is the stager init container's exit code, nil when it has none.
+func initExit(j types.JobDetail) *int32 {
+	if j.EcsProperties != nil {
+		for _, tp := range j.EcsProperties.TaskProperties {
+			for _, c := range tp.Containers {
+				if deref(c.Name) == initContainer {
+					return c.ExitCode
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // ExitFor builds the ExitRecord for a terminal job. It returns nil for a job
 // that has not ended.
 func ExitFor(j types.JobDetail) *domain.ExitRecord {
@@ -136,6 +151,9 @@ func ExitFor(j types.JobDetail) *domain.ExitRecord {
 			}
 		}
 		msg := strings.TrimSpace(strings.Join(nonEmpty(sreason, creason), ": "))
+		if ic := initExit(j); ic != nil && *ic != 0 {
+			msg = strings.TrimSpace(strings.Join(nonEmpty(msg, fmt.Sprintf("stager init exited %d", *ic)), ": "))
+		}
 		rec.Error = msg
 	}
 	if isOOM(creason) {

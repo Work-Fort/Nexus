@@ -489,8 +489,10 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	}
 	if r.StagerImage != "" {
 		spec.Init = &rootdomain.WorkloadInit{
-			Image:      r.StagerImage,
-			Command:    []string{"/nexus-stager", "init"},
+			Image: r.StagerImage,
+			// Arguments only: a provider's command replaces the image's CMD
+			// and keeps its ENTRYPOINT, which is the stager binary.
+			Command:    []string{"init"},
 			Env:        []string{"NEXUS_STAGE_MANIFEST_URL=" + manifestURL},
 			SharedPath: "/nexus",
 		}

@@ -573,6 +573,20 @@ func mainC(code *int32, reason string) *types.EcsPropertiesDetail {
 	}}}}
 }
 
+// A failed stager init container is named in the error; the main container
+// never ran.
+func TestExitRecordNamesFailedInit(t *testing.T) {
+	j := types.JobDetail{Status: types.JobStatusFailed, StatusReason: aws.String("Task failed to start"),
+		EcsProperties: &types.EcsPropertiesDetail{TaskProperties: []types.EcsTaskDetails{{Containers: []types.TaskContainerDetails{
+			{Name: aws.String(initContainer), ExitCode: aws.Int32(2)},
+			{Name: aws.String(mainContainer)},
+		}}}}}
+	got := ExitFor(j)
+	if got == nil || got.ExitCode != 1 || got.Error != "Task failed to start: stager init exited 2" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
 func TestExitRecords(t *testing.T) {
 	cases := []struct {
 		name   string
