@@ -4,6 +4,7 @@ package vmcli
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -101,12 +102,18 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	var params client.CreateVMParams
 	var health healthFlags
 	var idleTimeoutStr, maxDurationStr, stoppedTTLStr, stopGraceStr, memoryStr string
+	var labelArgs []string
 	cmd := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a VM",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			params.Name = args[0]
+			labels, err := parseLabelFlags(labelArgs)
+			if err != nil {
+				return err
+			}
+			params.Labels = labels
 			if cmd.Flags().Changed("memory") {
 				mib, err := parseMemoryMiB(memoryStr)
 				if err != nil {
@@ -159,6 +166,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&params.Tags, "tag", nil, "VM tag (can be repeated)")
+	cmd.Flags().StringArrayVar(&labelArgs, "label", nil, "VM label as key=value (can be repeated)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "OCI image")
 	cmd.Flags().StringVar(&params.Runtime, "runtime", "", "Container runtime handler, e.g. io.containerd.kata.v2 (default: the daemon's)")
 	cmd.Flags().StringVar(&params.NetworkID, "network", "", "Virtual network ID or name")
@@ -538,6 +546,18 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	fmt.Fprintf(w, "ID:\t%s\n", vm.ID)
 	fmt.Fprintf(w, "Name:\t%s\n", vm.Name)
 	fmt.Fprintf(w, "Tags:\t%s\n", strings.Join(vm.Tags, ", "))
+	if len(vm.Labels) > 0 {
+		keys := make([]string, 0, len(vm.Labels))
+		for k := range vm.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		pairs := make([]string, 0, len(keys))
+		for _, k := range keys {
+			pairs = append(pairs, k+"="+vm.Labels[k])
+		}
+		fmt.Fprintf(w, "Labels:\t%s\n", strings.Join(pairs, ", "))
+	}
 	fmt.Fprintf(w, "State:\t%s\n", displayState(vm))
 	if vm.DrainDeadline != nil {
 		fmt.Fprintf(w, "Drain Deadline:\t%s\n", *vm.DrainDeadline)
@@ -713,4 +733,21 @@ func newVMActionCmd(rt *Runtime, use, short, done string, fn func(context.Contex
 			return nil
 		},
 	}
+}
+
+// parseLabelFlags reads repeated --label key=value flags; the daemon checks
+// the keys and values.
+func parseLabelFlags(args []string) (map[string]string, error) {
+	if len(args) == 0 {
+		return nil, nil
+	}
+	labels := make(map[string]string, len(args))
+	for _, a := range args {
+		k, v, ok := strings.Cut(a, "=")
+		if !ok || k == "" {
+			return nil, fmt.Errorf("invalid --label %q: want key=value", a)
+		}
+		labels[k] = v
+	}
+	return labels, nil
 }

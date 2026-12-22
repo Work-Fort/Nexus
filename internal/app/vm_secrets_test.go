@@ -160,7 +160,7 @@ func TestSecretFiles_Lifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []domain.SecretInfo{{Name: "token", Mode: 0o400, UID: 1000, GID: 1000}}
-	if !slices.Equal(vm.Secrets, want) || vm.SecretsMissing || vm.Labels() != nil {
+	if !slices.Equal(vm.Secrets, want) || vm.SecretsMissing || vm.AllLabels() != nil {
 		t.Fatalf("created: secrets %+v, missing %v", vm.Secrets, vm.SecretsMissing)
 	}
 	wantNoCanary(t, "the created VM", vm)
@@ -275,8 +275,8 @@ func TestSecretFiles_CrashRestart(t *testing.T) {
 			if vm.SecretsMissing != tc.wantMissing {
 				t.Fatalf("missing = %v, secrets %+v", vm.SecretsMissing, vm.Secrets)
 			}
-			if tc.wantMissing && vm.Labels()[domain.SecretsLabel] != domain.SecretsLabelMissing {
-				t.Fatalf("labels = %v", vm.Labels())
+			if tc.wantMissing && vm.AllLabels()[domain.SecretsLabel] != domain.SecretsLabelMissing {
+				t.Fatalf("labels = %v", vm.AllLabels())
 			}
 			// The crash monitor publishes the event just after the runtime
 			// counts the start, so wait for it when one is expected.
@@ -367,7 +367,7 @@ func TestSecretFiles_DaemonRestart(t *testing.T) {
 	}
 	for _, id := range []string{lost, booted} {
 		vm := get(id)
-		if !vm.SecretsMissing || len(vm.Secrets) != 0 || vm.Labels()[domain.SecretsLabel] != domain.SecretsLabelMissing {
+		if !vm.SecretsMissing || len(vm.Secrets) != 0 || vm.AllLabels()[domain.SecretsLabel] != domain.SecretsLabelMissing {
 			t.Fatalf("%s: missing %v, secrets %+v", vm.Name, vm.SecretsMissing, vm.Secrets)
 		}
 		if _, mounted := fs.state(id); mounted {

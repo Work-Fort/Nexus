@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"reflect"
@@ -743,4 +744,59 @@ func TestStoreVMSecretsExpected(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("set", true)
+}
+
+func TestStoreVMLabels(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	labels := map[string]string{"example.org/item": "wi_x", "team": "build"}
+	vm := &domain.VM{
+		ID: "vm-labels", Name: "labels", Tags: []string{"lab"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		Labels: labels, RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	plain := &domain.VM{
+		ID: "vm-plain", Name: "plain", State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	for _, v := range []*domain.VM{vm, plain} {
+		if err := s.Create(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(step string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byRef, err := s.Resolve(ctx, vm.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged, err := s.List(ctx, domain.VMFilter{Tags: []string{"lab"}})
+		if err != nil || len(tagged) != 1 {
+			t.Fatalf("%s: list by tag: %v", step, err)
+		}
+		for _, l := range []map[string]string{got.Labels, byRef.Labels, tagged[0].Labels} {
+			if !maps.Equal(l, labels) {
+				t.Fatalf("%s: labels %v, want %v", step, l, labels)
+			}
+		}
+		all, err := s.List(ctx, domain.VMFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range all {
+			if want := map[string]string(nil); v.ID == plain.ID && !maps.Equal(v.Labels, want) {
+				t.Fatalf("%s: plain VM labels %v", step, v.Labels)
+			} else if v.ID == vm.ID && !maps.Equal(v.Labels, labels) {
+				t.Fatalf("%s: listed labels %v", step, v.Labels)
+			}
+		}
+	}
+	check("created")
+	if err := s.UpdateImage(ctx, vm.ID, "alpine:edge", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("image updated")
 }

@@ -385,7 +385,7 @@ test without Podman.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/v1/vms` | Create a VM |
+| `POST` | `/v1/vms` | Create a VM (optional `labels`, see [Labels](#labels)) |
 | `GET` | `/v1/vms` | List VMs (optional `?role=agent\|service`) |
 | `GET` | `/v1/vms/{id}` | Get a VM |
 | `PATCH` | `/v1/vms/{id}` | Update a VM's root size, shell, `stop_grace_sec` or `runs_as` |
@@ -406,6 +406,31 @@ test without Podman.
 | `POST` | `/v1/drives/{id}/attach` | Attach a drive to a stopped VM, optionally read-only (see [Sharing a drive between VMs](#sharing-a-drive-between-vms)) |
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
+
+### Labels
+
+A VM can carry free `key=value` labels, set when it is created. Nexus gives them
+no meaning: they are for the creator's own bookkeeping, and for webhook
+subscriptions to select the VM's events by.
+
+```bash
+nexus vm create web --label team=build --label example.org/item=42
+```
+
+```json
+{"name": "web", "labels": {"team": "build", "example.org/item": "42"}}
+```
+
+- The rules are those of job labels: at most 32 labels; keys are 1 to 63
+  characters of letters, digits, `.`, `_`, `/` and `-`; values are at most 256
+  characters. Anything else answers `400`.
+- Get, list (`nexus vm get` shows them too), the VM event stream
+  (`GET /v1/vms/events`) and the VM's webhook events carry them in `labels`,
+  together with the labels Nexus sets itself (such as `nexus.secrets`), which
+  replace a VM label of the same key.
+- They can't be changed after create. Changing the image, recreating the
+  container, a clone, an export and import, and a migration keep them.
+- Unlike tags, labels play no part in policies or authorization.
 
 ### Changing cores and memory
 
@@ -662,7 +687,10 @@ noticed. The hold never waits for any runner or Flow acknowledgement.
 Holds, releases, pauses and resumes are sent to the webhook subscriptions as
 `vm.held`, `vm.released`, `vm.paused` and `vm.resumed` (Standard Webhooks, the
 same outbox as the job events; subscriptions can select them with `events`).
-The data is a `workfort.nexus.v1.VmEvent` with the VM's id, name and `runs_as`,
+Each event carries the VM's [labels](#labels) as its labels, so a subscription's
+`label_filter` selects the events of the VMs with those labels; a VM without
+labels only reaches subscriptions without a filter.
+The data is a `workfort.nexus.v1.VmEvent` with the VM's id, name, `runs_as`, `labels`,
 the hold's `reason`, and in `metadata` its `hold_generation`, `hold_id`, the
 `principal` and, for a release, the `outcome` (`stopped`, `resumed` or
 `released`). The identity a VM runs as may not pause, resume, hold or release it.

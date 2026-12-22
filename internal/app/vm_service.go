@@ -491,6 +491,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.CheckUserEnvKeys(params.Env); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateLabels(params.Labels); err != nil {
+		return nil, err
+	}
 	if params.IdleTimeoutSec < 0 {
 		return nil, fmt.Errorf("idle_timeout_sec must be non-negative: %w", domain.ErrValidation)
 	}
@@ -606,6 +609,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Owner:            owner,
 		Name:             params.Name,
 		Tags:             params.Tags,
+		Labels:           copyLabels(params.Labels),
 		State:            domain.VMStateCreated,
 		Image:            params.Image,
 		Runtime:          params.Runtime,
@@ -3542,4 +3546,16 @@ func (s *VMService) hostSharesForVM(vm *domain.VM) ([]domain.HostShare, error) {
 		shares = append(shares, sh)
 	}
 	return shares, nil
+}
+
+// copyLabels returns a copy of labels, nil for none.
+func copyLabels(labels map[string]string) map[string]string {
+	if len(labels) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(labels))
+	for k, v := range labels {
+		out[k] = v
+	}
+	return out
 }

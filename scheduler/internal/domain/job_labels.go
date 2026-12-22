@@ -4,47 +4,26 @@ package domain
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
-	"sort"
 	"strings"
 	"unicode/utf8"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Job labels: free key=value pairs a job carries for its submitter's own bookkeeping (and for
-// webhook subscriptions and the job list to select by). Nexus gives them no meaning.
+// webhook subscriptions and the job list to select by). Nexus gives them no meaning. Jobs and
+// VMs share the rules, in the root domain package.
 const (
-	MaxJobLabels        = 32
-	MaxJobLabelValueLen = 256
+	MaxJobLabels        = rootdomain.MaxLabels
+	MaxJobLabelValueLen = rootdomain.MaxLabelValueLen
 )
-
-var jobLabelKeyRE = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,63}$`)
 
 // ValidJobLabelKey reports whether k is a valid job label key: 1 to 63 characters of
 // letters, digits, '.', '_', '/' and '-'.
-func ValidJobLabelKey(k string) bool { return jobLabelKeyRE.MatchString(k) }
+func ValidJobLabelKey(k string) bool { return rootdomain.ValidLabelKey(k) }
 
 // ValidateJobLabels returns every problem with a set of job labels.
-func ValidateJobLabels(labels map[string]string) []string {
-	var errs []string
-	if len(labels) > MaxJobLabels {
-		errs = append(errs, fmt.Sprintf("labels: at most %d labels", MaxJobLabels))
-	}
-	keys := make([]string, 0, len(labels))
-	for k := range labels {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		if !ValidJobLabelKey(k) {
-			errs = append(errs, fmt.Sprintf("labels: key %q: 1 to 63 characters of letters, digits, '.', '_', '/' and '-'", ctrlRE.ReplaceAllString(trunc(k, 70), "?")))
-			continue
-		}
-		if utf8.RuneCountInString(labels[k]) > MaxJobLabelValueLen {
-			errs = append(errs, fmt.Sprintf("labels: the value of %s: at most %d characters", k, MaxJobLabelValueLen))
-		}
-	}
-	return errs
-}
+func ValidateJobLabels(labels map[string]string) []string { return rootdomain.LabelProblems(labels) }
 
 func trunc(s string, n int) string {
 	if len(s) > n {
