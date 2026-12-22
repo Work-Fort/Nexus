@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Opt-in e2e: build the Redot export image and export testdata/redot/minimal-2d (needs podman + network for the build; not part of ci)"
+set -euo pipefail
+
+IMAGE=$(mise run build:redot-export-image | grep -E '^[^ ]+:[0-9a-f]{16}$' | tail -1)
+[ -n "$IMAGE" ] || { echo "could not determine the image tag" >&2; exit 1; }
+
+work=$(mktemp -d)
+trap 'podman unshare rm -rf "$work" 2>/dev/null || rm -rf "$work"' EXIT
+cp -r testdata/redot/minimal-2d "$work/src"
+mkdir -p "$work/artifacts"
+chmod -R a+rwX "$work"
+
+podman run --rm --network none --memory 4g --memory-swap 4g --userns keep-id:uid=10001,gid=10001 \
+  -v "$work/src:/src:Z" -v "$work/artifacts:/artifacts:Z" "$IMAGE"
+
+out="$work/artifacts/web"
+for f in index.html index.js index.wasm index.pck; do
+  [ -s "$out/$f" ] || { echo "FAIL: $f missing from the export" >&2; ls -la "$out" >&2; exit 1; }
+done
+index="$work/artifacts/web-index.json"
+launch="$work/artifacts/launch.json"
+[ -s "$index" ] && [ -s "$launch" ] || { echo "FAIL: web-index.json or launch.json missing" >&2; exit 1; }
+
+# The index lists exactly the files on disk, with matching sizes and sha256 sums.
+diff <(cd "$out" && find . -type f | sed 's|^\./||' | LC_ALL=C sort) <(jq -r '.files[].path' "$index" | LC_ALL=C sort)
+jq -r '.files[] | "\(.sha256)  \(.path)"' "$index" | (cd "$out" && sha256sum -c --quiet -)
+jq -r '.files[] | "\(.size // "0") \(.path)"' "$index" | while read -r size path; do
+  [ "$(stat -c %s "$out/$path")" = "$size" ] || { echo "FAIL: size of $path" >&2; exit 1; }
+done
+[ "$(jq -r .entry_point "$launch")" = index.html ] && [ "$(jq -r .title "$launch")" = "Minimal 2D" ] || { echo "FAIL: launch.json" >&2; cat "$launch" >&2; exit 1; }
+echo "✓ Redot web export e2e passed ($(jq '.files | length' "$index") files)"

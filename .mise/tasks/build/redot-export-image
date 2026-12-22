@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the Redot headless web export image (linux/amd64), tagged by content hash"
+#USAGE arg "[repo]" help="Image repository" default="localhost/nexus-redot-export"
+set -euo pipefail
+
+REPO="${usage_repo:-localhost/nexus-redot-export}"
+# Content hash of everything the image is built from: the recipe, the entry script and
+# the helper's sources and modules. Same inputs, same tag.
+HASH=$(
+  {
+    find images/redot-export pkg/webbundle cmd/nexus-webbundle -type f -not -name '*_test.go' -not -path '*/testdata/*' | LC_ALL=C sort
+    echo go.mod
+    echo go.sum
+  } | xargs sha256sum | sha256sum | cut -c1-16
+)
+IMAGE="$REPO:$HASH"
+if podman image exists "$IMAGE"; then
+  echo "✓ $IMAGE already built"
+else
+  podman build --platform linux/amd64 -t "$IMAGE" -f images/redot-export/Containerfile .
+fi
+echo "$IMAGE"
+echo "✓ push it to a registry the build machines can pull and pin it by digest in the build profile"

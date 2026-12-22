@@ -1,0 +1,68 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# redot-web-export: export a Redot project to a static web bundle and index it.
+#
+#   redot-web-export [--project DIR] [--preset NAME] [--out DIR] [--title T] [--cover PATH]
+#
+# Defaults: --project /src, --preset Web, --out /artifacts/web. Writes the export to
+# <out>/index.html (+ .js, .wasm, .pck, ...), then <out>/../web-index.json (the file
+# index) and <out>/../launch.json (launch metadata), refusing anything over Combine's
+# limits (256 files, 2 GiB per file, 2 GiB per bundle) or breaking its path rules.
+set -eu
+
+REDOT="${REDOT_BIN:-redot}"
+WEBBUNDLE="${NEXUS_WEBBUNDLE_BIN:-nexus-webbundle}"
+project=/src preset=Web out=/artifacts/web title="" cover=""
+
+die() { echo "redot-web-export: $*" >&2; exit 1; }
+need() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value"; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --project) need "$@"; project=$2; shift 2 ;;
+    --preset)  need "$@"; preset=$2; shift 2 ;;
+    --out)     need "$@"; out=$2; shift 2 ;;
+    --title)   need "$@"; title=$2; shift 2 ;;
+    --cover)   need "$@"; cover=$2; shift 2 ;;
+    -h|--help) sed -n '3,10p' "$0"; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+
+[ -d "$project" ] || die "project directory $project does not exist"
+project=$(cd "$project" && pwd -P)
+[ -f "$project/project.godot" ] || die "$project/project.godot not found: not a Redot project"
+[ -f "$project/export_presets.cfg" ] || die "$project/export_presets.cfg not found: add an export preset named \"$preset\" in the editor (Project > Export) and commit the file"
+grep -qxF "name=\"$preset\"" "$project/export_presets.cfg" || die "export preset \"$preset\" not found in $project/export_presets.cfg"
+
+mkdir -p "$out"
+out=$(cd "$out" && pwd -P)
+case "$out" in
+  /|"$project") die "--out $out: refusing to use / or the project directory itself" ;;
+esac
+parent=$(dirname "$out")
+# Start from a clean output: a reused workspace must not carry old files into the bundle.
+find "$out" -mindepth 1 -delete
+rm -f "$parent/web-index.json" "$parent/launch.json"
+# Output inside the project: keep the editor from importing it into the next pack.
+case "$out/" in
+  "$project"/*) [ "$parent" = "$project" ] || : >"$parent/.gdignore" ;;
+esac
+
+# Editor settings and caches go to a scratch directory; the templates come from the image.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+export HOME="${HOME:-$scratch}"
+export XDG_CONFIG_HOME="$scratch/config" XDG_CACHE_HOME="$scratch/cache"
+
+echo "redot-web-export: importing $project"
+"$REDOT" --headless --path "$project" --import || die "import of $project failed"
+echo "redot-web-export: exporting preset \"$preset\" to $out"
+"$REDOT" --headless --path "$project" --export-release "$preset" "$out/index.html" || die "export of preset \"$preset\" failed"
+[ -s "$out/index.html" ] || die "the export wrote no $out/index.html"
+[ -n "$(find "$out" -mindepth 1 -type f -print -quit)" ] || die "the export wrote nothing to $out"
+
+set -- --dir "$out" --index "$parent/web-index.json" --launch "$parent/launch.json" --project "$project"
+[ -z "$title" ] || set -- "$@" --title "$title"
+[ -z "$cover" ] || set -- "$@" --cover "$cover"
+"$WEBBUNDLE" "$@" || die "the export breaks Combine's web bundle rules (see above)"

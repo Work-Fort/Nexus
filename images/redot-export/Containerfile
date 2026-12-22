@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+# Redot headless web export image: the Redot editor (Linux x86_64) plus its web export
+# templates at ONE pinned version, both from the official Redot GitHub release and checked
+# against the sha256 sums below, and the redot-web-export entry script. No network is
+# needed at export time. Build context: the repository root
+# (see `mise run build:redot-export-image`).
+ARG REDOT_VERSION=26.3
+ARG GO_IMAGE=docker.io/library/golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+ARG BASE_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+
+# nexus-webbundle: checks Combine's limits and path rules, writes the index and launch.json.
+FROM ${GO_IMAGE} AS webbundle
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY pkg/webbundle ./pkg/webbundle
+COPY cmd/nexus-webbundle ./cmd/nexus-webbundle
+RUN CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /out/nexus-webbundle ./cmd/nexus-webbundle
+
+FROM ${BASE_IMAGE} AS fetch
+ARG REDOT_VERSION
+# sha256 from the release's asset digests (redot-${REDOT_VERSION}-stable).
+ARG REDOT_EDITOR_SHA256=7d5155b80f4262f0a394c5040e539bb330cb63dd147bedd9172d83ec2efdbd91
+ARG REDOT_TEMPLATES_SHA256=a05e5d34d8c09b6ac1bcfe9cdca8452dedf5efe42c6b63f7ae5e62c1d04ef410
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip && rm -rf /var/lib/apt/lists/*
+WORKDIR /fetch
+RUN set -eu; \
+    base="https://github.com/Redot-Engine/redot-engine/releases/download/redot-${REDOT_VERSION}-stable"; \
+    curl -fsSL --retry 3 -o editor.zip "$base/Redot_v${REDOT_VERSION}-stable_linux_x64.zip"; \
+    echo "${REDOT_EDITOR_SHA256}  editor.zip" | sha256sum -c -; \
+    unzip -q editor.zip -d editor; \
+    install -D -m 0755 editor/redot.linuxbsd.editor.x86_64 /out/usr/local/bin/redot; \
+    rm -rf editor editor.zip; \
+    curl -fsSL --retry 3 -o templates.tpz "$base/Redot_v${REDOT_VERSION}-stable_export_templates.tpz"; \
+    echo "${REDOT_TEMPLATES_SHA256}  templates.tpz" | sha256sum -c -; \
+    unzip -q templates.tpz templates/version.txt templates/web_release.zip templates/web_nothreads_release.zip; \
+    rm templates.tpz; \
+    ver=$(tr -d '[:space:]' < templates/version.txt); \
+    case "$ver" in "${REDOT_VERSION}".*) ;; *) echo "templates are $ver, expected ${REDOT_VERSION}.*" >&2; exit 1 ;; esac; \
+    dest="/out/opt/redot/data/redot/export_templates/$ver"; \
+    mkdir -p "$dest"; \
+    cp templates/version.txt templates/web_release.zip templates/web_nothreads_release.zip "$dest/"; \
+    chmod -R a+rX /out/opt/redot
+
+FROM ${BASE_IMAGE}
+COPY --from=fetch /out/ /
+COPY --from=webbundle /out/nexus-webbundle /usr/local/bin/nexus-webbundle
+COPY images/redot-export/redot-web-export /usr/local/bin/redot-web-export
+# The editor looks for templates in $XDG_DATA_HOME/redot/export_templates/<version>.
+ENV XDG_DATA_HOME=/opt/redot/data
+RUN useradd --uid 10001 --user-group --no-create-home --home-dir /tmp redot
+USER 10001:10001
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/redot-web-export"]
