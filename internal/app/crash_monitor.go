@@ -406,6 +406,14 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 		return nil
 	}
 	p.strategy = vm.RestartStrategy
+	// Restarts (after an exit or for health) need the VM held, like every start.
+	if err := s.checkHeld(ctx, id); err != nil {
+		log.Warn("vm not restarted: not held by this node", "id", id, "name", vm.Name, "err", err)
+		if p.health {
+			s.endHealthRestart(id)
+		}
+		return nil
+	}
 
 	if err := s.startAgain(ctx, vm); err != nil {
 		if !p.recorded {

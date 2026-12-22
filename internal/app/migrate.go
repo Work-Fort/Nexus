@@ -96,6 +96,11 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 		return nil, err
 	}
 	defer unlock()
+	// Only the holder may move a VM away: a fenced or releasing copy must not
+	// reappear, held, on another node.
+	if err := s.checkHeld(ctx, vm.ID); err != nil {
+		return nil, err
+	}
 	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
 		return nil, err
 	}

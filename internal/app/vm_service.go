@@ -172,6 +172,13 @@ type VMService struct {
 	// statHostPath checks that a host share's host_path exists before a VM
 	// starts. Tests replace it so they never touch the host.
 	statHostPath func(string) (os.FileInfo, error)
+
+	// holds are the local ownership holds (nil: every VM may start, as before
+	// ownership). outbox makes cluster reports durable (nil: reported directly).
+	holds      domain.OwnershipStore
+	outbox     domain.OutboxStore
+	outboxKick chan struct{}
+	creating   sync.Map // IDs of the VMs a create is running for
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -227,6 +234,7 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		vmLocks:         make(map[string]*vmLock),
 		secretSets:      make(map[string]*secretSet),
 		statHostPath:    os.Stat,
+		outboxKick:      make(chan struct{}, 1),
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
@@ -383,6 +391,9 @@ func (s *VMService) syncVM(ctx context.Context, vm *domain.VM) {
 	if cs == nil || vm == nil {
 		return
 	}
+	if s.enqueueOutbox(ctx, outboxVMKey+vm.ID) {
+		return
+	}
 	cp := *vm
 	if cp.NodeID == "" {
 		cp.NodeID = nid
@@ -399,9 +410,16 @@ func (s *VMService) syncVMDeleted(ctx context.Context, id string) {
 	if cs == nil {
 		return
 	}
-	if err := cs.DeleteVM(ctx, id); err != nil {
-		log.Warn("cluster vm delete sync failed", "vm", id, "err", err)
+	// Delete at once, so a create that reuses the name right after doesn't find it taken;
+	// queue (and retry with backoff) only when the cluster can't be reached.
+	err := cs.DeleteVM(ctx, id)
+	if err == nil || isConflict(err) {
+		return
 	}
+	if s.enqueueOutbox(ctx, outboxVMKey+id) {
+		return
+	}
+	log.Warn("cluster vm delete sync failed", "vm", id, "err", err)
 }
 
 func (s *VMService) syncDrive(ctx context.Context, d *domain.Drive) {
@@ -410,6 +428,9 @@ func (s *VMService) syncDrive(ctx context.Context, d *domain.Drive) {
 	nid := s.config.NodeID
 	s.syncMu.RUnlock()
 	if cs == nil || d == nil {
+		return
+	}
+	if s.enqueueOutbox(ctx, outboxDriveKey+d.ID) {
 		return
 	}
 	cp := *d
@@ -426,6 +447,9 @@ func (s *VMService) syncDriveDeleted(ctx context.Context, id string) {
 	cs := s.clusterSync
 	s.syncMu.RUnlock()
 	if cs == nil {
+		return
+	}
+	if s.enqueueOutbox(ctx, outboxDriveKey+id) {
 		return
 	}
 	if err := cs.DeleteDrive(ctx, id); err != nil {
@@ -575,6 +599,19 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, err
 	}
 	vmID := nxid.New()
+	// The name is unique in the cluster: reserve it first, so a second create
+	// with the same name fails before it allocates anything.
+	defer s.markCreating(vmID)()
+	releaseName, err := s.reserveVMName(ctx, vmID, params.Name)
+	if err != nil {
+		return nil, err
+	}
+	created := false
+	defer func() {
+		if !created {
+			releaseName()
+		}
+	}()
 	// A reserve-memory VM's memory is held until the VM is stored, so a
 	// concurrent create or start can't spend it meanwhile.
 	releaseMem, err := s.checkCreateHeadroom(ctx, &domain.VM{ID: vmID, Runtime: params.Runtime, MemoryMiB: params.MemoryMiB, Tags: params.Tags})
@@ -764,6 +801,27 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create: %w", err)
 	}
+	// Held before anything can start it. A crash before this line leaves the VM
+	// unheld; the boot claim takes it.
+	if err := s.holdNewVM(ctx, vm.ID); err != nil {
+		ctx := context.WithoutCancel(ctx)
+		// A record that can't be removed keeps its name; the boot claim takes it.
+		if dErr := s.store.Delete(ctx, vm.ID); dErr != nil {
+			created = true
+			log.Warn("remove unheld vm record", "id", vm.ID, "err", dErr)
+		} else if dErr := s.holds.DeleteHold(ctx, vm.ID); dErr != nil {
+			log.Warn("delete ownership hold failed", "id", vm.ID, "err", dErr)
+		}
+		if !created {
+			s.releaseRemoteDevices(ctx, vm.ID)
+			s.runtime.Delete(ctx, vm.ID)     //nolint:errcheck // best-effort rollback
+			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+			s.network.Teardown(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
+		}
+		return nil, fmt.Errorf("write ownership hold: %w", err)
+	}
+	created = true
 
 	s.holdSecrets(vm.ID, secretFiles, secretsOnRestart)
 	secretsHeld = true
@@ -836,6 +894,9 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMOptions) error {
 	vm, err := s.store.Get(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.checkHeld(ctx, vm.ID); err != nil {
 		return err
 	}
 	if vm.State == domain.VMStateRunning {
@@ -1127,6 +1188,9 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return err
 	}
 	defer unlock()
+	if err := s.checkDeletable(ctx, vm.ID); err != nil {
+		return err
+	}
 	return s.deleteVMLocked(ctx, vm.ID)
 }
 
@@ -1198,6 +1262,11 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 
 	if err := s.store.Delete(ctx, vm.ID); err != nil {
 		return fmt.Errorf("store delete: %w", err)
+	}
+	if s.holds != nil {
+		if err := s.holds.DeleteHold(ctx, vm.ID); err != nil {
+			log.Warn("delete ownership hold failed", "id", vm.ID, "err", err)
+		}
 	}
 	s.clearActivity(vm.ID)
 	s.forgetRestarts(vm.ID)

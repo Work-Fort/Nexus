@@ -51,17 +51,19 @@ func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 		return nil, nil
 	}
 	var out []consensus.PeerConfig
+	seenIDs := map[uint64]string{}
 	for _, entry := range strings.Split(raw, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
 		}
 		parts := strings.Split(entry, "=")
-		if len(parts) < 2 || len(parts) > 3 {
-			return nil, fmt.Errorf("invalid peer %q (expected id=addr[=role])", entry)
+		if len(parts) < 2 || len(parts) > 4 {
+			return nil, fmt.Errorf("invalid peer %q (expected id=addr[=role[=raft_id]])", entry)
 		}
+		id := strings.TrimSpace(parts[0])
 		role := consensus.RoleVoter
-		if len(parts) == 3 && parts[2] != "" {
+		if len(parts) >= 3 && parts[2] != "" {
 			role = consensus.NodeRole(parts[2])
 			switch role {
 			case consensus.RoleVoter, consensus.RoleWitness, consensus.RoleNonVoter:
@@ -69,10 +71,23 @@ func parsePeers(raw string) ([]consensus.PeerConfig, error) {
 				return nil, fmt.Errorf("invalid peer role %q for %s", role, parts[0])
 			}
 		}
+		var raftID uint64
+		if len(parts) == 4 && strings.TrimSpace(parts[3]) != "" {
+			v, err := strconv.ParseUint(strings.TrimSpace(parts[3]), 10, 64)
+			if err != nil || v == 0 {
+				return nil, fmt.Errorf("invalid raft_id %q for %s (expected a positive integer)", parts[3], id)
+			}
+			if prev, dup := seenIDs[v]; dup && prev != id {
+				return nil, fmt.Errorf("raft_id %d is used by both %s and %s", v, prev, id)
+			}
+			seenIDs[v] = id
+			raftID = v
+		}
 		out = append(out, consensus.PeerConfig{
-			ID:   strings.TrimSpace(parts[0]),
-			Addr: strings.TrimRight(strings.TrimSpace(parts[1]), "/"),
-			Role: role,
+			ID:     id,
+			Addr:   strings.TrimRight(strings.TrimSpace(parts[1]), "/"),
+			Role:   role,
+			RaftID: raftID,
 		})
 	}
 	return out, nil
@@ -156,7 +171,7 @@ func main() {
 	id := flag.String("id", envOr("NEXUS_WITNESS_ID", "witness"), "Witness node identifier (env: NEXUS_WITNESS_ID)")
 	listen := flag.String("listen", envOr("NEXUS_WITNESS_LISTEN", "0.0.0.0:8379"), "HTTP listen address (env: NEXUS_WITNESS_LISTEN)")
 	dataDir := flag.String("data-dir", envOr("NEXUS_WITNESS_DATA_DIR", "/var/lib/nexus-witness"), "Raft state directory (env: NEXUS_WITNESS_DATA_DIR)")
-	peersRaw := flag.String("peers", envOr("NEXUS_WITNESS_PEERS", ""), "Comma-separated id=http://host:port[=role] entries (env: NEXUS_WITNESS_PEERS)")
+	peersRaw := flag.String("peers", envOr("NEXUS_WITNESS_PEERS", ""), "Comma-separated id=http://host:port[=role[=raft_id]] entries (env: NEXUS_WITNESS_PEERS)")
 	tickMS := flag.Int("tick-ms", envIntOr("NEXUS_WITNESS_TICK_MS", 100), "Raft tick interval in milliseconds (env: NEXUS_WITNESS_TICK_MS)")
 	tlsCA := flag.String("tls-ca", envOr("NEXUS_WITNESS_TLS_CA", ""), "mTLS CA certificate path (env: NEXUS_WITNESS_TLS_CA)")
 	tlsCert := flag.String("tls-cert", envOr("NEXUS_WITNESS_TLS_CERT", ""), "mTLS server/client certificate path (env: NEXUS_WITNESS_TLS_CERT)")

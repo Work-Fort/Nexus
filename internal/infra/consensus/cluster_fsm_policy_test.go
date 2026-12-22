@@ -56,7 +56,11 @@ func TestClusterFSM_SetPolicyRevisionsConflictAndObserver(t *testing.T) {
 		t.Fatalf("apply second: %v", err)
 	}
 	// stale expected revision is rejected without writing
-	if err := fsm.Apply(setPolicyCmd(t, "p3", i64(1))); !errors.Is(err, ErrPolicyRevisionConflict) {
+	var stale CoordinationCommand
+	if err := json.Unmarshal(setPolicyCmd(t, "p3", i64(1)), &stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyResult(t, fsm, stale); !errors.Is(err, ErrPolicyRevisionConflict) {
 		t.Fatalf("stale apply err = %v, want conflict", err)
 	}
 	active, ok, err := fsm.ActivePolicy()

@@ -97,8 +97,9 @@ type healthEnv struct {
 	stop   context.CancelFunc
 }
 
-func newHealthEnv(t *testing.T) *healthEnv {
+func newHealthEnv(t *testing.T, opts ...func(*app.VMService)) *healthEnv {
 	se := newStopEnv(t)
+	se.opts = opts
 	cr := &crashRuntime{
 		crashingRuntime: &crashingRuntime{stopRuntime: se.rt, events: make(chan string), seen: make(chan struct{})},
 		starts:          map[string]int{},
@@ -127,7 +128,8 @@ func newHealthEnv(t *testing.T) *healthEnv {
 
 // bootHealth replaces the service, as a new daemon process would.
 func (e *healthEnv) bootHealth() {
-	e.svc = app.NewVMService(e.store, e.hr, &cni.NoopNetwork{}, app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after))
+	opts := append([]func(*app.VMService){app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after)}, e.opts...)
+	e.svc = app.NewVMService(e.store, e.hr, &cni.NoopNetwork{}, opts...)
 	ctx, cancel := context.WithCancel(context.Background())
 	e.t.Cleanup(cancel)
 	// Waits, so that the old process can't take an exit event from the new one.

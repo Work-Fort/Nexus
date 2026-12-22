@@ -259,7 +259,7 @@ var otherOps = []string{
 	"create-drive", "list-drives", "get-drive", "delete-drive",
 	"create-device", "list-devices", "get-device", "delete-device",
 	"create-template", "list-templates", "get-template", "update-template", "delete-template",
-	"reset-network", "prometheus-targets",
+	"reset-network", "prometheus-targets", "reconcile-node",
 	"create-network", "list-networks", "get-network", "update-network-policy", "delete-network", "vpn-status",
 }
 

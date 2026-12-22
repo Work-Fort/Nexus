@@ -196,6 +196,7 @@ type stopEnv struct {
 	clock *fakeClock
 	svc   *app.VMService
 	cfg   app.VMServiceConfig
+	opts  []func(*app.VMService) // extra service options for every boot
 }
 
 func newStopEnv(t *testing.T) *stopEnv {
@@ -208,7 +209,8 @@ func newStopEnv(t *testing.T) *stopEnv {
 
 // boot replaces the service, as a new daemon process would.
 func (e *stopEnv) boot() {
-	e.svc = app.NewVMService(e.store, e.rt, &cni.NoopNetwork{}, app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after))
+	opts := append([]func(*app.VMService){app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after)}, e.opts...)
+	e.svc = app.NewVMService(e.store, e.rt, &cni.NoopNetwork{}, opts...)
 }
 
 func (e *stopEnv) restart() {

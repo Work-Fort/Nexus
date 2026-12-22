@@ -698,6 +698,9 @@ type ConsensusPeerConfig struct {
 	Role              string   `koanf:"role" json:"role,omitempty"` // voter, witness, non_voter
 	Address           string   `koanf:"address" json:"address"`
 	FallbackAddresses []string `koanf:"fallback_addresses" json:"fallback_addresses,omitempty"`
+	// RaftID pins the peer's Raft ID (0: derived as before, or taken from the directory). Pin it
+	// when the directory or a join descriptor already gave the node one, so they never disagree.
+	RaftID uint64 `koanf:"raft_id" json:"raft_id,omitempty"`
 }
 
 // LinkFailoverConfig configures automatic primary-link carrier detection, fast failover onto
@@ -727,6 +730,10 @@ type ConsensusConfig struct {
 	TickMS   int                   `koanf:"tick_ms" json:"tick_ms,omitempty"`
 	Peers    []ConsensusPeerConfig `koanf:"peers" json:"peers,omitempty"`
 	VIP      *VIPConfig            `koanf:"vip" json:"vip,omitempty"`
+	// Join makes a node with no Raft state yet join an existing cluster instead of bootstrapping
+	// one from peers: it learns membership and the directory from the leader. The node must
+	// already be a member there, and its entry in peers must carry its raft_id.
+	Join bool `koanf:"join" json:"join,omitempty"`
 }
 
 // TaintConfig defines a Kubernetes-style node taint configured statically on startup.
@@ -978,6 +985,21 @@ func (c *Config) EffectiveConsensusPeers() []ConsensusPeerConfig {
 	return out
 }
 
+// validateConsensusRaftIDs rejects two peers pinned to the same non-zero raft_id.
+func validateConsensusRaftIDs(peers []ConsensusPeerConfig) error {
+	seen := make(map[uint64]string, len(peers))
+	for i, p := range peers {
+		if p.RaftID == 0 {
+			continue
+		}
+		if prev, dup := seen[p.RaftID]; dup && prev != p.ID {
+			return fmt.Errorf("config: cluster.consensus.peers[%d].raft_id %d is also used by peer %q", i, p.RaftID, prev)
+		}
+		seen[p.RaftID] = p.ID
+	}
+	return nil
+}
+
 func (c *Config) validateCluster() error {
 	cl := c.Cluster
 	if cl == nil {
@@ -1061,6 +1083,24 @@ func (c *Config) validateCluster() error {
 			case "", "voter", "witness", "non_voter":
 			default:
 				return fmt.Errorf("config: cluster.consensus.peers[%d].role must be voter, witness or non_voter", i)
+			}
+		}
+		if err := validateConsensusRaftIDs(cl.Consensus.Peers); err != nil {
+			return err
+		}
+		if cl.Consensus.Join {
+			self := strings.TrimSpace(cl.Consensus.NodeID)
+			if self == "" {
+				self = strings.TrimSpace(c.Machine.Name)
+			}
+			hasID := false
+			for _, p := range cl.Consensus.Peers {
+				if strings.TrimSpace(p.ID) == self && p.RaftID != 0 {
+					hasID = true
+				}
+			}
+			if !hasID {
+				return errors.New("config: cluster.consensus.join needs this node's raft_id in cluster.consensus.peers")
 			}
 		}
 		if cl.Consensus.VIP != nil && cl.Consensus.VIP.Enabled {

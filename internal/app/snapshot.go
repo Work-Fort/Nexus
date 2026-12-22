@@ -428,6 +428,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		discard()
 		return nil, err
 	}
+	if err := s.holdNewVMOrUndo(ctx, newID); err != nil {
+		return nil, err
+	}
 
 	// Recreate container with drives mounted.
 	if len(clonedDrives) > 0 {

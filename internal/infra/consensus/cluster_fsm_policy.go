@@ -56,27 +56,22 @@ func (f *ClusterFSM) notifyPolicy(rev ClusterPolicyRevision, ok bool) {
 	}
 }
 
-func (f *ClusterFSM) applySetPolicy(payload json.RawMessage) (ClusterPolicyRevision, error) {
+// applySetPolicyLocked runs inside the entry's transaction (see ApplyIndexed).
+func (f *ClusterFSM) applySetPolicyLocked(payload json.RawMessage) (ClusterPolicyRevision, error) {
 	var p SetPolicyPayload
 	if err := json.Unmarshal(payload, &p); err != nil {
-		return ClusterPolicyRevision{}, fmt.Errorf("decode policy payload: %w", err)
+		return ClusterPolicyRevision{}, invalidCommand("decode policy payload: %v", err)
 	}
 	if p.RawPolicy == "" {
-		return ClusterPolicyRevision{}, errors.New("policy payload has no raw_policy")
+		return ClusterPolicyRevision{}, invalidCommand("policy payload has no raw_policy")
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	tx, err := f.db.Begin()
-	if err != nil {
-		return ClusterPolicyRevision{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	var latest int64
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(revision), 0) FROM cluster_policy_revisions`).Scan(&latest); err != nil {
+	if err := f.x().QueryRow(`SELECT COALESCE(MAX(revision), 0) FROM cluster_policy_revisions`).Scan(&latest); err != nil {
 		return ClusterPolicyRevision{}, err
 	}
 	if p.ExpectedRevision != nil && *p.ExpectedRevision != latest {
-		return ClusterPolicyRevision{}, fmt.Errorf("active revision is %d, expected %d: %w", latest, *p.ExpectedRevision, ErrPolicyRevisionConflict)
+		return ClusterPolicyRevision{}, &ConflictError{Check: CheckPolicyRevision,
+			Detail: fmt.Sprintf("active revision is %d, expected %d", latest, *p.ExpectedRevision)}
 	}
 	rev := ClusterPolicyRevision{
 		Revision:  latest + 1,
@@ -86,14 +81,11 @@ func (f *ClusterFSM) applySetPolicy(payload json.RawMessage) (ClusterPolicyRevis
 		Comment:   p.Comment,
 		CreatedAt: p.CreatedAt,
 	}
-	if _, err := tx.Exec(
+	if _, err := f.x().Exec(
 		`INSERT INTO cluster_policy_revisions(revision, raw_policy, sha256, updated_by, comment, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		rev.Revision, rev.RawPolicy, rev.SHA256, rev.UpdatedBy, rev.Comment, rev.CreatedAt,
 	); err != nil {
-		return ClusterPolicyRevision{}, err
-	}
-	if err := tx.Commit(); err != nil {
 		return ClusterPolicyRevision{}, err
 	}
 	return rev, nil
@@ -111,7 +103,7 @@ func scanClusterPolicy(sc interface{ Scan(...any) error }) (ClusterPolicyRevisio
 func (f *ClusterFSM) ActivePolicy() (ClusterPolicyRevision, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	rec, err := scanClusterPolicy(f.db.QueryRow(
+	rec, err := scanClusterPolicy(f.x().QueryRow(
 		`SELECT ` + clusterPolicyColumns + ` FROM cluster_policy_revisions ORDER BY revision DESC LIMIT 1`))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterPolicyRevision{}, false, nil
@@ -126,7 +118,7 @@ func (f *ClusterFSM) ActivePolicy() (ClusterPolicyRevision, bool, error) {
 func (f *ClusterFSM) PolicyRevision(revision int64) (ClusterPolicyRevision, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
-	rec, err := scanClusterPolicy(f.db.QueryRow(
+	rec, err := scanClusterPolicy(f.x().QueryRow(
 		`SELECT `+clusterPolicyColumns+` FROM cluster_policy_revisions WHERE revision = ?`, revision))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterPolicyRevision{}, false, nil
@@ -151,7 +143,7 @@ func (f *ClusterFSM) policyRevisionsLocked(withRaw bool) ([]ClusterPolicyRevisio
 	if withRaw {
 		q = `SELECT ` + clusterPolicyColumns + ` FROM cluster_policy_revisions ORDER BY revision ASC`
 	}
-	rows, err := f.db.Query(q)
+	rows, err := f.x().Query(q)
 	if err != nil {
 		return nil, err
 	}

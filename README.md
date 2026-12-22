@@ -61,6 +61,11 @@ see "Webhooks" in [scheduler/README.md](scheduler/README.md).
 `/metrics`; `GET /v1/prometheus/targets` on its listener lists the VMs'
 node_exporter targets.
 
+In a cluster with consensus, upgrade every node (witness included) to the
+release that adds VM ownership records together, and don't roll back below it
+afterwards: see "Upgrading a cluster to ownership records" in
+[docs/vm-mobility-design.md](docs/vm-mobility-design.md).
+
 ### Snapshotter
 
 `snapshotter` picks the containerd snapshotter for new VMs' root filesystems.

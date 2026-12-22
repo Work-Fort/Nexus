@@ -910,6 +910,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			tickInterval = time.Duration(cfg.Cluster.Consensus.TickMS) * time.Millisecond
 		}
 		go runConsensusTick(runnerCtx, raftNode, tickInterval)
+		dirClient := &http.Client{Timeout: 5 * time.Second, Transport: peerRT}
+		go raftNode.RunDirectoryKeeper(runnerCtx, dirClient, consensusSelfPeer(cfg, raftNode.ID()), 30*time.Second)
 	}
 	if linkMon != nil {
 		go linkMon.Run(runnerCtx)
@@ -1157,6 +1159,34 @@ func (a checkoutFetcherAdapter) FetchCommit(ctx context.Context, repoURL, commit
 	return err
 }
 
+// applyDirectoryToPools points every pool at the addresses the directory records for each node
+// other than self, and drops removed nodes from them. Other nodes without an address keep their
+// configured endpoints.
+func applyDirectoryToPools(self string, nodes []consensus.ClusterNodeRecord, pools ...*transport.EndpointPool) {
+	for _, rec := range nodes {
+		if rec.ID == "" || rec.ID == self || (rec.Addr == "" && !rec.Removed) {
+			continue
+		}
+		for _, p := range pools {
+			if p != nil {
+				// A removed record has no address, which removes the peer.
+				p.SetPeer(rec.ID, rec.Addr, rec.FallbackAddrs...)
+			}
+		}
+	}
+}
+
+// consensusSelfPeer is this node's own entry in the effective consensus peers: the address it
+// registers in the directory.
+func consensusSelfPeer(cfg *config.Config, nodeID string) consensus.PeerConfig {
+	for _, p := range cfg.EffectiveConsensusPeers() {
+		if p.ID == nodeID {
+			return consensus.PeerConfig{ID: p.ID, RaftID: p.RaftID, Addr: p.Address, FallbackAddrs: append([]string(nil), p.FallbackAddresses...)}
+		}
+	}
+	return consensus.PeerConfig{ID: nodeID}
+}
+
 func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -1396,6 +1426,7 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 		}
 		peers = append(peers, consensus.PeerConfig{
 			ID:            p.ID,
+			RaftID:        p.RaftID,
 			Role:          r,
 			Addr:          p.Address,
 			FallbackAddrs: append([]string(nil), p.FallbackAddresses...),
@@ -1433,8 +1464,9 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 		}
 	}
 
+	consensusPool := buildConsensusEndpointPool(cfg)
 	var raftTransport consensus.RaftTransport = &consensus.HTTPTransport{
-		Pool: buildConsensusEndpointPool(cfg),
+		Pool: consensusPool,
 		Client: &http.Client{
 			Timeout:   5 * time.Second,
 			Transport: peerRT,
@@ -1451,10 +1483,16 @@ func initConsensus(cfg *config.Config, log *slog.Logger, peerRT http.RoundTrippe
 		OnLeadershipChange: onLead,
 		AsyncSend:          true,
 		Logger:             log,
+		Join:               cc.Join,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("init consensus raft: %w", err)
 	}
+	// The directory feeds both endpoint pools live: Raft messages, VM forwarding, migration,
+	// eviction and gossip reach a node added or re-addressed at run time without a restart.
+	rn.AddDirectoryListener(func(nodes []consensus.ClusterNodeRecord) {
+		applyDirectoryToPools(nodeID, nodes, consensusPool, peerPool)
+	})
 	return rn, vipMgr, nil
 }
 

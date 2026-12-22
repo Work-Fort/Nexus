@@ -83,6 +83,18 @@ const (
 	OpUpsertAPIKey  CoordinationOp = "upsert_api_key"
 	OpRevokeAPIKey  CoordinationOp = "revoke_api_key"
 	OpSetPolicy     CoordinationOp = "set_policy"
+
+	// OpRegisterNode writes a node's directory record (addresses, zone, role) and allocates its
+	// Raft ID from the never-reused counter when it has none. Other node fields are kept.
+	OpRegisterNode CoordinationOp = "register_node"
+
+	// VM ownership (see cluster_fsm_ownership.go). All are conditional; a refused condition
+	// is a *ConflictError and changes nothing.
+	OpReserveVM  CoordinationOp = "reserve_vm"
+	OpBeginMove  CoordinationOp = "begin_move"
+	OpCommitMove CoordinationOp = "commit_move"
+	OpAbortMove  CoordinationOp = "abort_move"
+	OpForceOwner CoordinationOp = "force_owner"
 )
 
 // CoordinationCommand is a serialized state-machine command replicated via Raft.
@@ -95,12 +107,56 @@ type CoordinationCommand struct {
 	Cordoned bool            `json:"cordoned,omitempty"`
 	Key      string          `json:"key,omitempty"`
 	Payload  json.RawMessage `json:"payload,omitempty"`
+	// RequestID, when set, makes every node remember the command's outcome so the proposer can
+	// read it back (see ProposeChecked). It does not change how the command applies.
+	RequestID string `json:"request_id,omitempty"`
 	// Precondition, for OpSetConfig: the sha256 (hex) of the section body the proposer
 	// read, or ConfigAbsent when it read none. Empty: no precondition. A command whose
 	// precondition no longer holds changes nothing, so two concurrent edits do not
 	// silently overwrite each other. The body hash is used rather than updated_at because
 	// updated_at is each node's own apply time.
 	Precondition string `json:"precondition,omitempty"`
+	// ProposedAt is the proposer's clock (Unix milliseconds) when the command was proposed.
+	// Records it writes take their updated_at from it, so every node holds the same value.
+	// Entries from older releases carry none and use the applying node's clock.
+	ProposedAt int64 `json:"proposed_at,omitempty"`
+}
+
+// IndexedFSM is a state machine that knows which entries it already holds: its state outlives
+// restarts, so the committed entries RaftNode replays on start may already be in it. RaftNode
+// applies entries through ApplyIndexed when the state machine has it.
+type IndexedFSM interface {
+	ApplyIndexed(index uint64, cmdBytes []byte) error
+}
+
+// IndexedRestorer is a state machine that checks a snapshot's data against the snapshot's Raft
+// index before replacing its state.
+type IndexedRestorer interface {
+	RestoreIndexed(index uint64, data []byte) error
+}
+
+func restoreSnapshot(sm FSM, index uint64, data []byte) error {
+	if ix, ok := sm.(IndexedRestorer); ok {
+		return ix.RestoreIndexed(index, data)
+	}
+	return sm.Restore(data)
+}
+
+// markConfChangeApplied advances an indexed state machine's applied index past a conf change
+// entry (which carries no command), so a healthy state machine's applied index always equals
+// the node's last applied index and a snapshot taken at that index can be checked against it.
+func markConfChangeApplied(sm FSM, index uint64) error {
+	if ix, ok := sm.(IndexedFSM); ok {
+		return ix.ApplyIndexed(index, nil)
+	}
+	return nil
+}
+
+func applyEntry(sm FSM, entry *raftpb.Entry) error {
+	if ix, ok := sm.(IndexedFSM); ok {
+		return ix.ApplyIndexed(entry.GetIndex(), entry.GetData())
+	}
+	return sm.Apply(entry.GetData())
 }
 
 // FSM is the deterministic replicated state machine interface driven by RaftNode.
@@ -277,6 +333,14 @@ type RaftConfig struct {
 	AsyncSend bool
 	// Logger receives structured state-transition and peer-reachability logs. Nil keeps the node quiet.
 	Logger *slog.Logger
+	// Join starts a node that has no Raft state yet without bootstrapping one from Peers: it
+	// waits for the leader to send it the log or a snapshot, membership and directory included.
+	// Use it for a node added to an existing cluster (it must already be a member there). It
+	// needs the node's Raft ID (RaftID or its entry in Peers). Peers then only seed addresses.
+	Join bool
+	// OnDirectoryChange is called, outside the node's locks, with the full directory whenever
+	// applied entries or a restored snapshot change it, and once at start when it is not empty.
+	OnDirectoryChange func([]ClusterNodeRecord)
 }
 
 type discardRaftLogger struct{}
@@ -366,6 +430,9 @@ type RaftNode struct {
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
+
+	dirMu        sync.Mutex
+	dirListeners []func([]ClusterNodeRecord)
 }
 
 // NewRaftNode constructs and bootstraps or reloads an etcd/raft RawNode backed by SQLite WAL.
@@ -427,6 +494,14 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 
 	peersMap, idByName, voters, learners := resolveClusterTopology(cfg)
 	selfRaftID := idByName[cfg.ID]
+	if cfg.Join {
+		if explicitRaftID(cfg) == 0 {
+			_ = sqlStore.Close()
+			return nil, errors.New("joining a cluster needs this node's raft id")
+		}
+		// A joiner learns membership from the leader; its own peers are address seeds only.
+		voters, learners = nil, nil
+	}
 
 	_, isHTTP := cfg.Transport.(*HTTPTransport)
 	n := &RaftNode{
@@ -452,6 +527,9 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 			Learners: learners,
 		},
 		notifyCh: make(chan struct{}),
+	}
+	if cfg.OnDirectoryChange != nil {
+		n.dirListeners = append(n.dirListeners, cfg.OnDirectoryChange)
 	}
 	n.lifeCtx, n.lifeCancel = context.WithCancel(context.Background())
 
@@ -577,13 +655,15 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 			if rid, ok := n.idByName[cfg.ID]; ok {
 				n.raftID = rid
 			}
+			// Addresses in the config apply on restart; Raft IDs and membership stay as stored.
+			n.applyConfigAddrsLocked(cfg.Peers)
 		}
 		if loadedCS != nil {
 			n.confState = loadedCS
 		}
 		if snap != nil && !raft.IsEmptySnap(snap) {
 			if len(snap.Data) > 0 {
-				if err := sm.Restore(snap.Data); err != nil {
+				if err := restoreSnapshot(sm, snap.Metadata.GetIndex(), snap.Data); err != nil {
 					_ = sqlStore.Close()
 					return nil, fmt.Errorf("restore fsm snapshot: %w", err)
 				}
@@ -599,7 +679,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		for _, entry := range replay {
 			switch entry.GetType() {
 			case raftpb.EntryNormal:
-				if err := sm.Apply(entry.GetData()); err != nil {
+				if err := applyEntry(sm, entry); err != nil {
 					_ = sqlStore.Close()
 					return nil, fmt.Errorf("replay committed entry %d: %w", entry.GetIndex(), err)
 				}
@@ -607,6 +687,10 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 				var cc raftpb.ConfChange
 				if proto.Unmarshal(entry.GetData(), &cc) == nil {
 					n.applyConfChangeMetadataLocked(&cc)
+				}
+				if err := markConfChangeApplied(sm, entry.GetIndex()); err != nil {
+					_ = sqlStore.Close()
+					return nil, fmt.Errorf("replay conf change entry %d: %w", entry.GetIndex(), err)
 				}
 			}
 			if entry.GetIndex() > n.lastApplied {
@@ -618,6 +702,13 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 				_ = sqlStore.Close()
 				return nil, fmt.Errorf("persist migrated legacy raft state: %w", err)
 			}
+		}
+	} else if cfg.Join {
+		// No bootstrap state: the leader sends the log or a snapshot. Only the seed addresses
+		// are kept, so a restart before the first contact joins the same way.
+		if err := sqlStore.PersistBatch(nil, nil, nil, n.peersSliceLocked(), nil, 0); err != nil {
+			_ = sqlStore.Close()
+			return nil, fmt.Errorf("persist join seeds: %w", err)
 		}
 	} else {
 		// Initialize storage cleanly at index 1 with initial cluster ConfState.
@@ -637,6 +728,17 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		if err := sqlStore.PersistBatch(initSnap, nil, n.confState, n.peersSliceLocked(), nil, n.lastApplied); err != nil {
 			_ = sqlStore.Close()
 			return nil, fmt.Errorf("persist initial raft storage: %w", err)
+		}
+	}
+
+	// The directory replicated in the state machine wins over stored and configured addresses.
+	if n.clusterFSM != nil {
+		n.clusterFSM.TakeNodesDirty()
+		if n.mergeDirectoryLocked() && loaded {
+			if err := sqlStore.PersistBatch(nil, nil, nil, n.peersSliceLocked(), nil, n.lastApplied); err != nil {
+				_ = sqlStore.Close()
+				return nil, fmt.Errorf("persist directory peers: %w", err)
+			}
 		}
 	}
 
@@ -992,6 +1094,9 @@ func (n *RaftNode) broadcastNotify() {
 // Propose submits a CoordinationCommand on the current Raft leader, replicates it across the
 // voting quorum via etcd/raft, and waits until it is applied to the local FSM.
 func (n *RaftNode) Propose(ctx context.Context, cmd CoordinationCommand) (uint64, error) {
+	if cmd.ProposedAt == 0 {
+		cmd.ProposedAt = nowMillis()
+	}
 	cmdBytes, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err
@@ -1140,13 +1245,24 @@ func (n *RaftNode) PromoteLearner(ctx context.Context, peer PeerConfig) error {
 	return n.AddVoter(ctx, peer)
 }
 
-// RemoveNode removes a node from the Raft cluster ConfState.
+// RemoveNode marks a node removed in the directory and removes it from the Raft cluster
+// ConfState. The directory goes first, while a leader removing itself can still propose.
 func (n *RaftNode) RemoveNode(ctx context.Context, id string) error {
 	n.mu.Lock()
 	rid, ok := n.idByName[id]
 	n.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("unknown peer %q", id)
+	}
+	if n.clusterFSM != nil {
+		raw, err := json.Marshal(deleteNodePayload{RaftID: rid})
+		if err != nil {
+			return err
+		}
+		cmd := CoordinationCommand{Op: OpDeleteNode, NodeID: id, Payload: raw, RequestID: NewRequestID()}
+		if err := n.ProposeChecked(ctx, cmd); err != nil {
+			return fmt.Errorf("remove %s from the directory: %w", id, err)
+		}
 	}
 	ccType := raftpb.ConfChangeRemoveNode
 	_, err := n.proposeAndWait(ctx, func() error {
@@ -1159,9 +1275,26 @@ func (n *RaftNode) RemoveNode(ctx context.Context, id string) error {
 }
 
 func (n *RaftNode) proposeConfChange(ctx context.Context, ccType raftpb.ConfChangeType, peer PeerConfig) error {
-	n.mu.Lock()
-	rid := n.allocateRaftIDLocked(peer)
-	n.mu.Unlock()
+	var rid uint64
+	if n.clusterFSM != nil {
+		// The directory allocates the Raft ID (never reused) and records the addresses first,
+		// so every member can reach the new node as soon as it is added.
+		rec, err := n.RegisterNode(ctx, ClusterNodeRecord{
+			ID:            peer.ID,
+			RaftID:        peer.RaftID,
+			Addr:          peer.Addr,
+			FallbackAddrs: peer.FallbackAddrs,
+			Role:          peer.Role,
+		})
+		if err != nil {
+			return fmt.Errorf("register %s in the directory: %w", peer.ID, err)
+		}
+		rid = rec.RaftID
+	} else {
+		n.mu.Lock()
+		rid = n.allocateRaftIDLocked(peer)
+		n.mu.Unlock()
+	}
 	peer.RaftID = rid
 	raw, err := json.Marshal(peer)
 	if err != nil {
@@ -1177,6 +1310,13 @@ func (n *RaftNode) proposeConfChange(ctx context.Context, ccType raftpb.ConfChan
 	return err
 }
 
+// stateMachineStoppedLocked reports a state machine that stopped at a failed entry. Its tables
+// lag lastApplied, so a snapshot at lastApplied would drop entries it never applied.
+func (n *RaftNode) stateMachineStoppedLocked() bool {
+	st, ok := n.stateMachine.(interface{ Stopped() error })
+	return ok && st.Stopped() != nil
+}
+
 // CompactNow forces an immediate FSM snapshot and SQLite WAL compaction up to lastApplied.
 func (n *RaftNode) CompactNow() error {
 	if n.stateMachine == nil || n.sqlStore == nil {
@@ -1185,8 +1325,9 @@ func (n *RaftNode) CompactNow() error {
 	n.mu.Lock()
 	applied := n.lastApplied
 	cs := n.confState
+	stopped := n.stateMachineStoppedLocked()
 	n.mu.Unlock()
-	if applied <= 1 {
+	if applied <= 1 || stopped {
 		return nil
 	}
 	data, err := n.stateMachine.Snapshot()
@@ -1214,6 +1355,7 @@ type drainStepResult struct {
 	needCompact bool
 	compactIdx  uint64
 	compactCS   *raftpb.ConfState
+	dirChanged  bool
 	done        bool
 }
 
@@ -1232,7 +1374,7 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 			return drainStepResult{}, err
 		}
 		if len(rd.Snapshot.Data) > 0 && n.stateMachine != nil {
-			if err := n.stateMachine.Restore(rd.Snapshot.Data); err != nil {
+			if err := restoreSnapshot(n.stateMachine, rd.Snapshot.Metadata.GetIndex(), rd.Snapshot.Data); err != nil {
 				return drainStepResult{}, err
 			}
 		}
@@ -1268,7 +1410,11 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		switch entry.GetType() {
 		case raftpb.EntryNormal:
 			if n.stateMachine != nil {
-				_ = n.stateMachine.Apply(entry.GetData())
+				if err := applyEntry(n.stateMachine, entry); err != nil {
+					if n.logger != nil {
+						n.logger.Error("apply committed raft entry", "index", entry.GetIndex(), "err", err)
+					}
+				}
 			}
 		case raftpb.EntryConfChange:
 			var cc raftpb.ConfChange
@@ -1277,9 +1423,22 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 				n.applyConfChangeMetadataLocked(&cc)
 				confChanged = true
 			}
+			if n.stateMachine != nil {
+				if err := markConfChangeApplied(n.stateMachine, entry.GetIndex()); err != nil && n.logger != nil {
+					n.logger.Error("apply committed raft conf change", "index", entry.GetIndex(), "err", err)
+				}
+			}
 		}
 		if entry.GetIndex() > n.lastApplied {
 			n.lastApplied = entry.GetIndex()
+		}
+	}
+
+	dirChanged := false
+	if n.clusterFSM != nil && n.clusterFSM.TakeNodesDirty() {
+		dirChanged = true
+		if n.mergeDirectoryLocked() {
+			confChanged = true
 		}
 	}
 
@@ -1318,7 +1477,8 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 	n.logStateLocked()
 
 	needCompact := n.snapshotInterval > 0 && n.stateMachine != nil &&
-		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval
+		n.lastApplied > n.lastSnapshotIdx && (n.lastApplied-n.lastSnapshotIdx) >= n.snapshotInterval &&
+		!n.stateMachineStoppedLocked()
 	compactIdx := n.lastApplied
 	compactCS := n.confState
 
@@ -1336,6 +1496,7 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		needCompact: needCompact,
 		compactIdx:  compactIdx,
 		compactCS:   compactCS,
+		dirChanged:  dirChanged,
 	}, nil
 }
 
@@ -1362,6 +1523,10 @@ func (n *RaftNode) drainMessages(ctx context.Context) error {
 		}
 
 		n.broadcastNotify()
+
+		if res.dirChanged {
+			n.notifyDirectory()
+		}
 
 		if res.notify && res.cb != nil {
 			res.cb(res.nowLeader)
