@@ -7,15 +7,19 @@
 //
 // Usage:
 //
-//	nexus-secrets mount <dir>     — mount a tmpfs on <dir> and write the files
-//	                                read as JSON from stdin
-//	nexus-secrets unmount <dir>   — unmount the tmpfs on <dir>
+//	nexus-secrets mount [--allow-swap] <dir>
+//	    mount a tmpfs on <dir> and write the files read as JSON from stdin
+//	nexus-secrets unmount <dir>
+//	    unmount the tmpfs on <dir>
 //
 // <dir> must be an empty directory owned by the caller, in a directory owned by
 // the caller that no one else may write. The tmpfs is mounted nosuid, nodev,
-// noexec and, where the kernel can, noswap. Its root ends up root:root 0755 and
-// read-only, and each file has the mode, owner and group asked for. The input
-// is {"files":[{"name":..., "content":<base64>, "mode":..., "uid":..., "gid":...}]}.
+// noexec and noswap. A kernel whose tmpfs has no noswap (before 6.4) is
+// refused, unless --allow-swap is given: then the tmpfs is mounted without it,
+// and secret files may be swapped out. The tmpfs root ends up root:root 0755
+// and read-only, and each file has the mode, owner and group asked for. The
+// input is
+// {"files":[{"name":..., "content":<base64>, "mode":..., "uid":..., "gid":...}]}.
 package main
 
 import (
@@ -50,18 +54,37 @@ type inputFile struct {
 	GID     uint32 `json:"gid"`
 }
 
-func main() {
-	if len(os.Args) != 3 {
-		fail(errors.New("usage: nexus-secrets <mount|unmount> <dir>"))
+const usage = "usage: nexus-secrets mount [--allow-swap] <dir> | unmount <dir>"
+
+type command struct {
+	name      string
+	dir       string
+	allowSwap bool
+}
+
+// parseArgs parses the arguments after the program name.
+func parseArgs(args []string) (command, error) {
+	switch {
+	case len(args) == 2 && args[0] == "mount" && args[1] != "--allow-swap":
+		return command{name: "mount", dir: args[1]}, nil
+	case len(args) == 3 && args[0] == "mount" && args[1] == "--allow-swap":
+		return command{name: "mount", dir: args[2], allowSwap: true}, nil
+	case len(args) == 2 && args[0] == "unmount":
+		return command{name: "unmount", dir: args[1]}, nil
 	}
-	var err error
-	switch os.Args[1] {
+	return command{}, errors.New(usage)
+}
+
+func main() {
+	c, err := parseArgs(os.Args[1:])
+	if err != nil {
+		fail(err)
+	}
+	switch c.name {
 	case "mount":
-		err = mountCmd(os.Args[2], os.Stdin)
+		err = mountCmd(c.dir, c.allowSwap, os.Stdin)
 	case "unmount":
-		err = unmountCmd(os.Args[2])
-	default:
-		err = fmt.Errorf("unknown command %q", os.Args[1])
+		err = unmountCmd(c.dir)
 	}
 	if err != nil {
 		fail(err)
@@ -188,7 +211,22 @@ func openDir(dir string) (fd int, st, parent unix.Stat_t, err error) {
 
 func fdPath(fd int) string { return "/proc/self/fd/" + strconv.Itoa(fd) }
 
-func mountCmd(dir string, stdin io.Reader) (err error) {
+// mountNoSwap mounts with opts and noswap. Where the kernel has no noswap, it
+// fails, or with allowSwap warns and mounts with opts alone.
+func mountNoSwap(mount func(opts string) error, opts string, allowSwap bool, warn io.Writer) error {
+	err := mount(opts + ",noswap")
+	// Kernels before 6.4 have no noswap.
+	if !errors.Is(err, unix.EINVAL) {
+		return err
+	}
+	if !allowSwap {
+		return fmt.Errorf("the kernel has no tmpfs noswap (Linux 6.4+), so secret files could be swapped out; refused without --allow-swap: %w", err)
+	}
+	fmt.Fprintln(warn, "nexus-secrets: warning: the kernel has no tmpfs noswap; secret files may be swapped out")
+	return mount(opts)
+}
+
+func mountCmd(dir string, allowSwap bool, stdin io.Reader) (err error) {
 	files, err := readInput(stdin)
 	if err != nil {
 		return err
@@ -214,12 +252,9 @@ func mountCmd(dir string, stdin io.Reader) (err error) {
 	// Mount on the directory just checked, not on whatever the path names now.
 	opts := fmt.Sprintf("size=%d,nr_inodes=%d,mode=0700,uid=%d,gid=%d", tmpfsSize, domain.MaxSecretFiles+8, uid, gid)
 	flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
-	err = unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts+",noswap")
-	if errors.Is(err, unix.EINVAL) {
-		// Kernels before 6.4 have no noswap.
-		fmt.Fprintln(os.Stderr, "nexus-secrets: warning: the kernel has no tmpfs noswap; secret files may be swapped out")
-		err = unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts)
-	}
+	err = mountNoSwap(func(opts string) error {
+		return unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts)
+	}, opts, allowSwap, os.Stderr)
 	_ = unix.Close(fd)
 	if err != nil {
 		return fmt.Errorf("mount tmpfs on %s: %w", dir, err)
