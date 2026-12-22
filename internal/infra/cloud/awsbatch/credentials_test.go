@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/infra/cloud/credentials"
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
 // writeHelper writes a fake credential_process script printing fixed keys
@@ -27,6 +30,17 @@ func writeHelper(t *testing.T, body string) string {
 	return file
 }
 
+// helperConfig validates profile in file with credentials.Check, the single
+// rule set, then builds the aws.Config from the result.
+func helperConfig(t *testing.T, file, profile, region string) (aws.Config, error) {
+	t.Helper()
+	p, err := credentials.Check(file, profile, os.Getuid())
+	if err != nil {
+		return aws.Config{}, err
+	}
+	return HelperConfig(p, region)
+}
+
 func TestHelperConfigIgnoresEnvironmentKeys(t *testing.T) {
 	t.Setenv("AWS_ACCESS_KEY_ID", "AKIDFROMENV")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-from-env")
@@ -35,7 +49,7 @@ func TestHelperConfigIgnoresEnvironmentKeys(t *testing.T) {
 	file := writeHelper(t, "[profile envprofile]\naws_access_key_id = AKIDFROMFILE\naws_secret_access_key = x\n\n"+
 		"[profile smoke]\ncredential_process = HELPER\n")
 
-	cfg, err := HelperConfig(file, "smoke", "us-east-1")
+	cfg, err := helperConfig(t, file, "smoke", "us-east-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,39 +65,37 @@ func TestHelperConfigIgnoresEnvironmentKeys(t *testing.T) {
 	}
 }
 
-func TestHelperProfileChecks(t *testing.T) {
+// TestHelperConfigBuildsFromCheck covers only provider building; the profile
+// rules are credentials.Check's and are tested there.
+func TestHelperConfigBuildsFromCheck(t *testing.T) {
 	cases := map[string]struct {
 		body    string
 		profile string
-		wantErr string
 	}{
-		"helper":            {"[profile p]\ncredential_process = HELPER\n", "p", ""},
-		"default section":   {"[default]\ncredential_process = HELPER\n", "default", ""},
-		"role chain":        {"[profile p]\nrole_arn = arn:aws:iam::000000000000:role/r\nsource_profile = base\n[profile base]\ncredential_process = HELPER\n", "p", ""},
-		"role self source":  {"[profile p]\nrole_arn = arn:aws:iam::000000000000:role/r\nsource_profile = p\ncredential_process = HELPER\n", "p", ""},
-		"static keys":       {"[profile p]\naws_access_key_id = A\naws_secret_access_key = B\n", "p", "aws_access_key_id"},
-		"static in chain":   {"[profile p]\nrole_arn = r\nsource_profile = base\n[profile base]\naws_access_key_id = A\n", "p", "aws_access_key_id"},
-		"credential_source": {"[profile p]\nrole_arn = r\ncredential_source = Ec2InstanceMetadata\n", "p", "credential_source"},
-		"sso":               {"[profile p]\nsso_session = s\nsso_account_id = 0\n", "p", "sso_"},
-		"web identity":      {"[profile p]\nrole_arn = r\nweb_identity_token_file = /t\n", "p", "web_identity_token_file"},
-		"source no role":    {"[profile p]\nsource_profile = base\n[profile base]\ncredential_process = HELPER\n", "p", "no role_arn"},
-		"role no source":    {"[profile p]\nrole_arn = r\ncredential_process = HELPER\n", "p", "no source_profile"},
-		"nothing":           {"[profile p]\nregion = us-east-1\n", "p", "no credential_process"},
-		"missing":           {"[profile q]\ncredential_process = HELPER\n", "p", "not found"},
-		"sso-session block": {"[sso-session p]\nsso_region = x\n", "p", "not found"},
-		"loop":              {"[profile p]\nrole_arn = r\nsource_profile = q\n[profile q]\nrole_arn = r\nsource_profile = p\n", "p", "too long"},
+		"helper":          {"[profile p]\ncredential_process = HELPER\n", "p"},
+		"default section": {"[default]\ncredential_process = HELPER\n", "default"},
+		"role chain":      {"[profile p]\nrole_arn = arn:aws:iam::000000000000:role/r\nsource_profile = base\nduration_seconds = 900\n[profile base]\ncredential_process = HELPER\n", "p"},
 	}
 	for name, c := range cases {
-		file := writeHelper(t, c.body)
-		err := CheckHelperProfile(file, c.profile)
-		switch {
-		case c.wantErr == "" && err != nil:
+		cfg, err := helperConfig(t, writeHelper(t, c.body), c.profile, "us-east-1")
+		if err != nil {
 			t.Errorf("%s: %v", name, err)
-		case c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)):
-			t.Errorf("%s: err = %v, want %q", name, err, c.wantErr)
+			continue
+		}
+		if cfg.Credentials == nil {
+			t.Errorf("%s: no credentials provider", name)
 		}
 	}
-	if _, err := HelperConfig(writeHelper(t, "[profile p]\ncredential_process = HELPER\n"), "p", ""); err == nil {
+	if _, err := helperConfig(t, writeHelper(t, "[profile p]\nsource_profile = p\nrole_arn = r\ncredential_process = HELPER\n"), "p", "us-east-1"); err == nil {
+		t.Error("self-sourced role accepted; credentials.Check must refuse it")
+	}
+	if _, err := helperConfig(t, writeHelper(t, "[profile p]\ncredential_process = HELPER\n"), "p", ""); err == nil {
 		t.Error("empty region accepted")
+	}
+	if _, err := HelperConfig(&credentials.Profile{Name: "p"}, "us-east-1"); err == nil {
+		t.Error("profile without helper accepted")
+	}
+	if _, err := HelperConfig(nil, "us-east-1"); err == nil {
+		t.Error("nil profile accepted")
 	}
 }
