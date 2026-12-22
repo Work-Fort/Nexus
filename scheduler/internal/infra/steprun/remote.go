@@ -317,6 +317,9 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 	if c.StatusPath != "" {
 		_ = os.Remove(c.StatusPath)
 	}
+	if c.LogPath != "" {
+		_ = os.Remove(logStatePath(c.LogPath))
+	}
 	// Staging and submission also end when the runner is closed.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -331,7 +334,7 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 		return nil, reasonErr(ReasonCloudLost, fmt.Errorf("remote runner: task %q not found for step %d", task, c.StepIndex))
 	}
 	h := domain.StepHandle{Unit: CloudUnit(r.Pool, task, c.StepIndex), Status: c.StatusPath}
-	return r.watch(h, task, c.StepIndex, c.LogPath, r.now()), nil
+	return r.watch(h, task, c.StepIndex, c.LogPath, r.now(), false), nil
 }
 
 // findOrSubmit adopts the task named in the plan if it exists, else stages
@@ -493,9 +496,11 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	// TODO(W2): CPUMilli, DiskBytes, Architecture and SecretRefs come from the W2
 	// pool config; the plan does not fill them yet.
 	spec := rootdomain.WorkloadSpec{
-		ID:           plan.TaskName,
-		Runtime:      r.kind(),
-		Image:        c.Image,
+		ID:      plan.TaskName,
+		Runtime: r.kind(),
+		Image:   c.Image,
+		// A provider may keep the image's ENTRYPOINT (AWS Batch cannot override it),
+		// so this command then runs as its arguments; the pool check says so.
 		Command:      []string{"/nexus/bin/nexus-stager", "run"},
 		Env:          []string{"NEXUS_STAGE_MANIFEST_URL=" + manifestURL},
 		Resources:    rootdomain.ResourceLimits{MemoryBytes: plan.MemoryBytes},
@@ -549,7 +554,7 @@ func (r *RemoteRunner) Attach(_ context.Context, h domain.StepHandle) (domain.St
 	if base, ok := strings.CutSuffix(h.Status, ".status.json"); ok {
 		logPath = base + ".log"
 	}
-	return r.watch(h, task, step, logPath, started), domain.StepRunning
+	return r.watch(h, task, step, logPath, started, true), domain.StepRunning
 }
 
 // remoteProc is a cloud step being watched.
@@ -563,6 +568,8 @@ type remoteProc struct {
 	// since is when the step started (Start) or was started by an earlier daemon
 	// (Attach): a task still queued MaxQueue after it is cancelled (7.10 guard 4).
 	since time.Time
+	// logPath is the step's log ("" for none).
+	logPath string
 
 	mu     sync.Mutex
 	exit   int
@@ -586,12 +593,16 @@ var (
 )
 
 // watch starts polling a step. lookingSince is non-zero for an attached step:
-// a task not found is then retried until lookingSince+AdoptWait.
-func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath string, lookingSince time.Time) *remoteProc {
+// a task not found is then retried until lookingSince+AdoptWait. resume picks
+// the step's log up where an earlier daemon left it (Attach).
+func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath string, lookingSince time.Time, resume bool) *remoteProc {
 	ctx, cancel := context.WithCancel(r.baseCtx())
-	p := &remoteProc{r: r, h: h, task: task, step: step, done: make(chan struct{}), cancel: cancel, since: lookingSince}
+	p := &remoteProc{r: r, h: h, task: task, step: step, logPath: logPath, done: make(chan struct{}), cancel: cancel, since: lookingSince}
 	if p.since.IsZero() {
 		p.since = r.now()
+	}
+	if logPath != "" && resume {
+		p.restoreLogState(logPath)
 	}
 	go func() {
 		defer cancel()
@@ -605,6 +616,10 @@ func (p *remoteProc) finish(st Status) {
 	p.setResult(st)
 	if p.h.Status != "" {
 		_ = writeStatusFile(p.h.Status, st)
+	}
+	if p.logPath != "" {
+		// The step has its result: no later daemon resumes its log.
+		_ = os.Remove(logStatePath(p.logPath))
 	}
 	close(p.done)
 }
@@ -710,6 +725,7 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			}
 			if logPath != "" {
 				p.pumpLogs(ctx, logPath)
+				p.copyInitLog(ctx, logPath)
 			}
 			p.finish(st)
 			return
@@ -770,11 +786,121 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	p.logRead += int64(raw.Len())
 	// Only the watch goroutine pumps, so p.logs needs no lock.
 	p.logs.nonce, p.logs.known, p.logs.step = nonce, true, p.step
+	if p.logs.nonce == "" && raw.Len() > 0 {
+		p.logs.sawMarker = true // no markers: any line means the task's main container ran
+	}
 	_, _ = f.Write(p.logs.filter(raw.Bytes()))
 	p.mu.Lock()
+	moved := next != p.logCur
 	p.logCur = next
 	p.mu.Unlock()
+	if moved || raw.Len() > 0 {
+		if fi, err := f.Stat(); err == nil {
+			p.saveLogState(logPath, fi.Size())
+		}
+	}
 }
+
+// remoteLogState is a step's log progress, kept beside its log (logStatePath) so a
+// daemon that attaches to the step after a restart carries on where the last one
+// stopped: same provider cursor, same place in the step's marker frame.
+type remoteLogState struct {
+	Cursor string `json:"cursor"`
+	// Size is the step log's size when the state was saved; anything after it was
+	// written past the cursor and is cut off before reading on.
+	Size      int64  `json:"size"`
+	Read      int64  `json:"read"`
+	InStep    bool   `json:"in_step,omitempty"`
+	Ended     bool   `json:"ended,omitempty"`
+	Trailing  bool   `json:"trailing,omitempty"`
+	SawMarker bool   `json:"saw_marker,omitempty"`
+	Partial   []byte `json:"partial,omitempty"`
+}
+
+// logStatePath is where a step's log progress is kept: beside its log.
+func logStatePath(logPath string) string { return logPath + ".cursor.json" }
+
+func (p *remoteProc) saveLogState(logPath string, size int64) {
+	p.mu.Lock()
+	cur := p.logCur
+	p.mu.Unlock()
+	st := remoteLogState{
+		Cursor: cur, Size: size, Read: p.logRead,
+		InStep: p.logs.inStep, Ended: p.logs.ended, Trailing: p.logs.trailing, SawMarker: p.logs.sawMarker,
+		Partial: p.logs.partial,
+	}
+	b, _ := json.Marshal(st)
+	path := logStatePath(logPath)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+// restoreLogState picks up a step's log where the daemon that watched it before
+// stopped. Without a saved state (it never read a line, or predates the state file)
+// the log is read again from the start of the stream, so the log file is emptied
+// first; with one, whatever was written after the state was saved is cut off and
+// read again.
+func (p *remoteProc) restoreLogState(logPath string) {
+	var st remoteLogState
+	b, err := os.ReadFile(logStatePath(logPath))
+	if err != nil || json.Unmarshal(b, &st) != nil {
+		st = remoteLogState{}
+	}
+	if fi, err := os.Stat(logPath); err == nil && fi.Size() > st.Size {
+		if err := os.Truncate(logPath, st.Size); err != nil {
+			// The extra lines cannot be cut off: keep them and read on from the end of
+			// the stream already seen, rather than writing them twice.
+			p.r.logger().Warn("cloud step log: cannot trim the log for a resume", "task", p.task, "step", p.step, "error", err)
+		}
+	}
+	p.logCur, p.logRead = st.Cursor, st.Read
+	p.logs.inStep, p.logs.ended, p.logs.trailing, p.logs.sawMarker = st.InStep, st.Ended, st.Trailing, st.SawMarker
+	p.logs.partial = st.Partial
+}
+
+// initLogTail bounds the init container log copied into a step log.
+const (
+	initLogTail  = 200
+	initLogBytes = 64 << 10
+)
+
+// copyInitLog appends the init container's log to the step's log when the task's main
+// container never ran (no marker and no line of it was ever read): the init container
+// failed, or the main one never started, and the init log is then the only account of
+// why.
+func (p *remoteProc) copyInitLog(ctx context.Context, logPath string) {
+	if p.logs.sawMarker {
+		return
+	}
+	il, ok := p.r.Runtime.(rootdomain.InitLogReader)
+	if !ok {
+		return
+	}
+	data, err := il.InitLogs(ctx, p.task, initLogTail, initLogBytes)
+	if err != nil {
+		p.warnLogRead("cloud step log: reading the init container log failed", err)
+		return
+	}
+	if len(data) == 0 {
+		return
+	}
+	if data[len(data)-1] != '\n' {
+		data = append(data, '\n')
+	}
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = io.WriteString(f, initLogHeader)
+	_, _ = f.Write(data)
+}
+
+// initLogHeader starts the init container log copied into a step log.
+const initLogHeader = "nexus: the task's main container did not run; init container log:\n"
 
 // drainLogs pumps the step's log until its end marker has been read: the stager
 // uploads the step's status right after printing that marker, and a provider's log
@@ -866,6 +992,9 @@ type stepLogFilter struct {
 	step   int
 	inStep bool
 	ended  bool // the step's end marker has been read
+	// sawMarker is set once any marker of the task has been read (with no nonce, any
+	// line): the task's main container ran the stager.
+	sawMarker bool
 	// trailing is set from the step's end marker until the next start marker:
 	// the stager's own lines there (an upload of this step's status or of the
 	// outputs failing) are kept, so the step's log says why it failed.
@@ -892,6 +1021,7 @@ func (f *stepLogFilter) filter(b []byte) []byte {
 		line := data[:i+1]
 		data = data[i+1:]
 		if m, ok := cloudstage.ParseMarker(string(line), f.nonce); ok {
+			f.sawMarker = true
 			f.inStep = m.Kind == cloudstage.MarkerStart && m.Index == f.step
 			if m.Kind == cloudstage.MarkerStart {
 				f.trailing = false

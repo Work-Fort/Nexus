@@ -20,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/batch"
 	"github.com/aws/aws-sdk-go-v2/service/batch/types"
 	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	lt "github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs/types"
 	"github.com/aws/smithy-go"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -53,6 +54,10 @@ const DefaultTimeoutMargin = 15 * time.Minute
 
 // DefaultPollInterval is how often Handle.Wait polls.
 const DefaultPollInterval = 10 * time.Second
+
+// logStreamPrefix is the awslogs stream prefix of every task container: a
+// container's stream is <prefix>/<container name>/<task id>.
+const logStreamPrefix = "nexus"
 
 // sharedVolume is the volume the init and main containers share.
 const sharedVolume = "nexus-stage"
@@ -99,6 +104,7 @@ var (
 	_ domain.WorkloadRuntime = (*Runtime)(nil)
 	_ domain.LogStreamer     = (*Runtime)(nil)
 	_ domain.StatusDetailer  = (*Runtime)(nil)
+	_ domain.InitLogReader   = (*Runtime)(nil)
 )
 
 // New returns a Runtime for the pool in o.
@@ -353,7 +359,7 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		LogDriver: types.LogDriverAwslogs,
 		Options: map[string]string{
 			"awslogs-group":         r.o.LogGroup,
-			"awslogs-stream-prefix": "nexus",
+			"awslogs-stream-prefix": logStreamPrefix,
 		},
 	}
 	// The definition's own resource figures are placeholders; every
@@ -565,6 +571,31 @@ func (r *Runtime) Logs(ctx context.Context, id string, tail int, maxBytes int64)
 	if stream == "" {
 		return nil, nil
 	}
+	return r.tailStream(ctx, stream, tail, maxBytes)
+}
+
+// InitLogs implements domain.InitLogReader: the last tail lines of the stager
+// init container's log, at most maxBytes. It is nil when the task has no
+// init container or its log stream does not exist (yet).
+func (r *Runtime) InitLogs(ctx context.Context, id string, tail int, maxBytes int64) ([]byte, error) {
+	j, err := r.findByName(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	stream := initStream(j)
+	if stream == "" {
+		return nil, nil
+	}
+	data, err := r.tailStream(ctx, stream, tail, maxBytes)
+	var nf *lt.ResourceNotFoundException
+	if errors.As(err, &nf) {
+		return nil, nil
+	}
+	return data, err
+}
+
+// tailStream reads the last tail lines of a log stream, at most maxBytes.
+func (r *Runtime) tailStream(ctx context.Context, stream string, tail int, maxBytes int64) ([]byte, error) {
 	in := &cloudwatchlogs.GetLogEventsInput{
 		LogGroupName: aws.String(r.o.LogGroup), LogStreamName: aws.String(stream), StartFromHead: aws.Bool(false),
 	}

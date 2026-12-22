@@ -64,6 +64,11 @@ func TestCheckQueue(t *testing.T) {
 		if res.QueueExpiry != "job_state_time_limit_actions" {
 			t.Errorf("%s: queue_expiry %q", c.name, res.QueueExpiry)
 		}
+		// The entrypoint limit is reported whatever the queue's state, and never
+		// fails the check.
+		if len(res.Notes) != 1 || res.Notes[0] != EntrypointNote || !strings.Contains(EntrypointNote, "ENTRYPOINT") {
+			t.Errorf("%s: notes %v", c.name, res.Notes)
+		}
 	}
 }
 

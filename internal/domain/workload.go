@@ -624,6 +624,15 @@ type LogStreamer interface {
 	StreamLogs(ctx context.Context, id string, cursor string, w io.Writer) (next string, err error)
 }
 
+// InitLogReader is an optional interface for runtimes whose workloads can run
+// an init container (WorkloadSpec.Init) with a log of its own.
+type InitLogReader interface {
+	// InitLogs returns the last tail lines of the workload's init container
+	// log, at most maxBytes (0: no limit). It returns nil, nil when the
+	// workload has no init container or its log does not exist.
+	InitLogs(ctx context.Context, id string, tail int, maxBytes int64) ([]byte, error)
+}
+
 // WorkloadStatusDetail is a provider's own view of a workload, for display.
 type WorkloadStatusDetail struct {
 	ProviderID string
