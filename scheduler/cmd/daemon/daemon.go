@@ -710,6 +710,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		cancel()
 	}
 
+	sink, err := outputSink(cfg, cliTLS, log)
+	if err != nil {
+		return fmt.Errorf("output sink: %w", err)
+	}
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -728,7 +732,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		PublicURL: strings.TrimRight(cfg.PublicURL, "/"),
 	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
-		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: outputSink(cfg, cliTLS), Inventory: inv,
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
 		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Lend: lendCtrl, Router: router,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
@@ -1587,18 +1591,28 @@ func initStorage(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) (*storage.N
 }
 
 // outputSink is the uploader of build jobs' declared outputs, by sink type: web-bundle to
-// Combine at builds.combine_bundle_url, reached with the daemon's mTLS client identity when
-// mTLS is on. nil when no sink type is configured.
-func outputSink(cfg *config.Config, cliTLS *tls.Config) domain.OutputUploader {
+// Combine at builds.combine_bundle_url. It presents builds.combine_bundle_tls's client
+// certificate (reloaded from disk when it changes) when that block is set, else the daemon's
+// mTLS client identity when mTLS is on. nil when no sink type is configured.
+func outputSink(cfg *config.Config, cliTLS *tls.Config, log *slog.Logger) (domain.OutputUploader, error) {
 	if cfg.Builds == nil || strings.TrimSpace(cfg.Builds.CombineBundleURL) == "" {
-		return nil
+		return nil, nil
 	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.ResponseHeaderTimeout = 2 * time.Minute // an answer after a whole file was sent
-	if cliTLS != nil {
+	if certFile, keyFile, caFile, ok := cfg.CombineBundleTLSFiles(); ok {
+		tlsCfg, src, err := auth.ReloadingClientTLSConfig(certFile, keyFile, caFile)
+		if err != nil {
+			return nil, fmt.Errorf("builds.combine_bundle_tls: %w", err)
+		}
+		tr.TLSClientConfig = tlsCfg
+		if log != nil {
+			log.Info("web-bundle output sink uses its own client certificate", "subject", src.Subject())
+		}
+	} else if cliTLS != nil {
 		tr.TLSClientConfig = cliTLS.Clone()
 	}
 	return outputsink.Registry{
 		outputsink.WebBundleType: outputsink.WebBundle{Client: &outputsink.Client{BaseURL: cfg.Builds.CombineBundleURL, HTTP: &http.Client{Transport: tr}}},
-	}
+	}, nil
 }

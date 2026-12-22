@@ -620,8 +620,14 @@ scheduler:
   #                    read them while this is on
   #   combine_bundle_url  the Combine API root (https://HOST/api/v1) that build jobs with a
   #                    "web-bundle" output_sink upload their declared outputs to, with the
-  #                    daemon's mTLS client certificate (auth.mtls) when mTLS is on. Empty: a
-  #                    job naming such a sink fails with output_upload_failed
+  #                    daemon's mTLS client certificate (auth.mtls) when mTLS is on, or the
+  #                    certificate of combine_bundle_tls when set. Empty: a job naming such a
+  #                    sink fails with output_upload_failed
+  #   combine_bundle_tls  optional: the web-bundle uploader's own client certificate, apart
+  #                    from the daemon's server identity: cert_file and key_file (together),
+  #                    and ca_file to verify Combine (default: auth.mtls.ca_file when mTLS is
+  #                    on, else the system roots). Reloaded on the next connection after the
+  #                    files change, so renewals need no restart
   #   quiet_lanes      jobs of these lanes ("main", "background") are quiet unless they say
   #                    "quiet": false: no build runs while they run
   #   profiles.NAME

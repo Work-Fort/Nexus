@@ -1245,9 +1245,71 @@ type BuildsConfig struct {
 	ServeArtifacts  bool     `koanf:"serve_artifacts" json:"serve_artifacts,omitempty"`
 	QuietLanes      []string `koanf:"quiet_lanes" json:"quiet_lanes,omitempty"`
 	// CombineBundleURL: the Combine API root (".../api/v1") build jobs with a web-bundle
-	// output sink upload to, with the daemon's mTLS client identity. Empty: none.
-	CombineBundleURL string                         `koanf:"combine_bundle_url" json:"combine_bundle_url,omitempty"`
+	// output sink upload to, with CombineBundleTLS's client certificate when set, else the
+	// daemon's mTLS client identity. Empty: none.
+	CombineBundleURL string `koanf:"combine_bundle_url" json:"combine_bundle_url,omitempty"`
+	// CombineBundleTLS: the uploader's own client certificate. Absent: auth.mtls's.
+	CombineBundleTLS *CombineBundleTLSConfig        `koanf:"combine_bundle_tls" json:"combine_bundle_tls,omitempty"`
 	Profiles         map[string]*BuildProfileConfig `koanf:"profiles" json:"profiles,omitempty"`
+}
+
+// CombineBundleTLSConfig is builds.combine_bundle_tls: the client certificate the web-bundle
+// uploader presents to Combine, apart from the daemon's own server identity. CAFile verifies
+// Combine's server certificate; empty: auth.mtls.ca_file when mTLS is on, else the system roots.
+type CombineBundleTLSConfig struct {
+	CertFile string `koanf:"cert_file" json:"cert_file,omitempty"`
+	KeyFile  string `koanf:"key_file" json:"key_file,omitempty"`
+	CAFile   string `koanf:"ca_file" json:"ca_file,omitempty"`
+}
+
+// CombineBundleTLSFiles returns builds.combine_bundle_tls's certificate, key and CA files
+// (expanded; CA defaulted to auth.mtls.ca_file when mTLS is on, else ""), and ok false when
+// the block is absent.
+func (c *Config) CombineBundleTLSFiles() (certFile, keyFile, caFile string, ok bool) {
+	if c == nil || c.Builds == nil || c.Builds.CombineBundleTLS == nil {
+		return "", "", "", false
+	}
+	t := c.Builds.CombineBundleTLS
+	caFile = strings.TrimSpace(t.CAFile)
+	if caFile == "" && c.Auth != nil && c.Auth.MTLS != nil && c.Auth.MTLS.Enabled {
+		caFile = strings.TrimSpace(c.Auth.MTLS.CAFile)
+	}
+	if caFile != "" {
+		caFile = Expand(caFile)
+	}
+	return Expand(strings.TrimSpace(t.CertFile)), Expand(strings.TrimSpace(t.KeyFile)), caFile, true
+}
+
+func (c *Config) validateCombineBundleTLS() error {
+	if c.Builds == nil || c.Builds.CombineBundleTLS == nil {
+		return nil
+	}
+	t := c.Builds.CombineBundleTLS
+	hasCert, hasKey := strings.TrimSpace(t.CertFile) != "", strings.TrimSpace(t.KeyFile) != ""
+	switch {
+	case !hasCert && !hasKey:
+		return errors.New("config: builds.combine_bundle_tls: cert_file and key_file are required")
+	case !hasCert:
+		return errors.New("config: builds.combine_bundle_tls.cert_file: required with key_file")
+	case !hasKey:
+		return errors.New("config: builds.combine_bundle_tls.key_file: required with cert_file")
+	}
+	certFile, keyFile, caFile, _ := c.CombineBundleTLSFiles()
+	if _, err := os.Stat(certFile); err != nil {
+		return fmt.Errorf("config: builds.combine_bundle_tls.cert_file: %w", err)
+	}
+	if _, err := os.Stat(keyFile); err != nil {
+		return fmt.Errorf("config: builds.combine_bundle_tls.key_file: %w", err)
+	}
+	if _, err := auth.NewClientCertSource(certFile, keyFile); err != nil {
+		return fmt.Errorf("config: builds.combine_bundle_tls: cert_file and key_file: %w", err)
+	}
+	if caFile != "" {
+		if _, err := auth.LoadCAPool(caFile); err != nil {
+			return fmt.Errorf("config: builds.combine_bundle_tls.ca_file: %w", err)
+		}
+	}
+	return nil
 }
 
 // BuildParamConfig is one entry of builds.profiles.<name>.params.
@@ -2113,6 +2175,9 @@ func (c *Config) Validate(path string) error {
 		return err
 	}
 	if err := c.validateBuilds(); err != nil {
+		return err
+	}
+	if err := c.validateCombineBundleTLS(); err != nil {
 		return err
 	}
 	if err := c.validateResources(); err != nil {
