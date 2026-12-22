@@ -44,6 +44,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitfetch"
 	gpuext "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/external"
 	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
@@ -547,10 +548,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		steps = cr
 	}
 	// Cloud steps ("cloud:<pool>" runtimes) go through a Mux in front of the local runner.
-	// Every cloud_pools entry whose provider has a working runtime here gets a remote
-	// runner; a pool without one keeps its jobs pending as cloud_pool_not_brokered, and
-	// every local step goes to the base runner.
-	cloudSteps := &steprun.Mux{Base: steps, Remote: steprun.RemoteRunners(cfg.CloudPools, cloudBackends, cloudClusterID)}
+	// Every cloud_pools entry whose provider adapter builds here (an aws-batch pool whose
+	// account is configured on this node with a valid credential helper) gets a remote
+	// runner; a pool without one keeps its jobs pending as cloud_pool_not_brokered, with
+	// the reason logged once, and every local step goes to the base runner.
+	cloudFactory := cloudbackend.New(cfg, log)
+	cloudSteps := &steprun.Mux{Base: steps, Remote: steprun.RemoteRunners(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID)}
 	defer cloudSteps.Close()
 	steps = cloudSteps
 
@@ -748,7 +751,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		})
 	}
 	if len(cfg.Cloud.Accounts) > 0 {
-		for _, line := range cfg.CloudCheckLines() {
+		for _, line := range cfg.CloudCheckLines(cloudFactory.Brokered) {
 			if strings.HasPrefix(line, "warning: ") {
 				log.Warn(strings.TrimPrefix(line, "warning: "))
 			}
@@ -1543,12 +1546,3 @@ func initStorage(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) (*storage.N
 	}
 	return nfsMgr, specs, recvHandler
 }
-
-// cloudBackends builds the runtime and staging store of a cloud pool's provider. No
-// provider adapter is linked in yet (the AWS Batch adapter is BYOC W5), so every pool
-// stays unbrokered until one is.
-var cloudBackends steprun.CloudBackendFactory
-
-// cloudClusterID names this cluster in cloud task names and staging keys (design 7.3,
-// 7.6). It is set with the first provider adapter.
-var cloudClusterID string
