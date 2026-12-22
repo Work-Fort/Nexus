@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -26,6 +27,29 @@ const (
 	ReasonCloudCredsTTL    = "cloud_credentials_ttl"
 	ReasonClaimExceeded    = "claim_exceeded"
 )
+
+// ReasonError is an error with a machine-readable reason of section 10; the service reads
+// it through domain.ReasonOf.
+type ReasonError struct {
+	Reason string
+	Err    error
+}
+
+func (e *ReasonError) Error() string      { return e.Reason + ": " + e.Err.Error() }
+func (e *ReasonError) Unwrap() error      { return e.Err }
+func (e *ReasonError) StepReason() string { return e.Reason }
+
+func reasonErr(reason string, err error) error { return &ReasonError{Reason: reason, Err: err} }
+
+var _ domain.ReasonedError = (*ReasonError)(nil)
+
+// maxQueue is the pool's max_queue_minutes (default 30m).
+func (r *RemoteRunner) maxQueue() time.Duration {
+	if r.MaxQueue <= 0 {
+		return 30 * time.Minute
+	}
+	return r.MaxQueue
+}
 
 // ExitCloudLost is the exit code of a cloud step whose task could not be found.
 const ExitCloudLost = 255
@@ -119,6 +143,16 @@ type RemoteRunner struct {
 	Now            func() time.Time
 	// Sleep waits between polls; tests replace it to drive a fake clock.
 	Sleep func(ctx context.Context, d time.Duration) error
+	// SpoolDir is the directory for temp archives when a plan names no StageDir
+	// (for example <results>/<job>/stage); empty means os.TempDir() for the
+	// source and the output directory's parent for outputs.
+	SpoolDir string
+
+	baseOnce   sync.Once
+	base       context.Context
+	baseCancel context.CancelFunc
+	// stopGrace bounds the waits in Stop (default 10s).
+	stopGrace time.Duration
 }
 
 var _ domain.StepRunner = (*RemoteRunner)(nil)
@@ -156,6 +190,61 @@ func (r *RemoteRunner) sleep(ctx context.Context, d time.Duration) error {
 	case <-t.C:
 		return nil
 	}
+}
+
+// baseCtx is the context every watch goroutine runs under.
+func (r *RemoteRunner) baseCtx() context.Context {
+	r.baseOnce.Do(func() { r.base, r.baseCancel = context.WithCancel(context.Background()) })
+	return r.base
+}
+
+// Close cancels every watch, without stopping any task or writing a status file,
+// so a later Attach resumes each step.
+func (r *RemoteRunner) Close() {
+	r.baseCtx()
+	r.baseCancel()
+}
+
+func (r *RemoteRunner) grace() time.Duration {
+	if r.stopGrace > 0 {
+		return r.stopGrace
+	}
+	return 10 * time.Second
+}
+
+// spool creates a temp file in dir (empty: os.TempDir()); discard closes and removes it.
+func spool(dir string) (f *os.File, discard func(), err error) {
+	if dir != "" {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, nil, err
+		}
+	}
+	f, err = os.CreateTemp(dir, "nexus-archive-*.tmp")
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}, nil
+}
+
+// sourceSpoolDir picks where the source archive is spooled: the plan's StageDir,
+// else SpoolDir. A directory inside the source is skipped, so that the archive
+// never packs itself.
+func (r *RemoteRunner) sourceSpoolDir(plan *domain.RemotePlan) string {
+	for _, dir := range []string{plan.StageDir, r.SpoolDir} {
+		if dir == "" {
+			continue
+		}
+		if plan.SourceDir != "" {
+			if rel, err := filepath.Rel(plan.SourceDir, dir); err == nil && filepath.IsLocal(rel) {
+				continue
+			}
+		}
+		return dir
+	}
+	return ""
 }
 
 // JobPrefix is the store prefix of the job whose task is named task.
@@ -213,10 +302,10 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 	} else if _, found, err := r.lookup(ctx, task); err != nil {
 		return nil, err
 	} else if !found {
-		return nil, fmt.Errorf("remote runner: task %q not found for step %d: %s", task, c.StepIndex, ReasonCloudLost)
+		return nil, reasonErr(ReasonCloudLost, fmt.Errorf("remote runner: task %q not found for step %d", task, c.StepIndex))
 	}
 	h := domain.StepHandle{Unit: CloudUnit(r.Pool, task, c.StepIndex), Status: c.StatusPath}
-	return r.watch(h, task, c.StepIndex, c.LogPath, time.Time{}), nil
+	return r.watch(h, task, c.StepIndex, c.LogPath, r.now()), nil
 }
 
 // findOrSubmit adopts the task named in the plan if it exists, else stages
@@ -299,13 +388,17 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	prefix := r.JobPrefix(plan.TaskName)
 	stagingErr := func(err error) error {
 		if errors.Is(err, rootdomain.ErrStagingCredentialsTTL) {
-			return fmt.Errorf("%s: %w", ReasonCloudCredsTTL, err)
+			return reasonErr(ReasonCloudCredsTTL, err)
 		}
-		return fmt.Errorf("%s: %w", ReasonCloudStaging, err)
+		return reasonErr(ReasonCloudStaging, err)
 	}
 
-	var src bytes.Buffer
-	sum, err := PackDir(plan.SourceDir, &src, 4096<<20)
+	src, discard, err := spool(r.sourceSpoolDir(plan))
+	if err != nil {
+		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
+	}
+	defer discard()
+	sum, err := PackDir(plan.SourceDir, src, 4096<<20)
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("pack source: %w", err))
 	}
@@ -339,7 +432,14 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	}
 	mb, _ := json.Marshal(m)
 	// Persist the source before the manifest, so a manifest never names a missing source.
-	if err := r.Store.Upload(ctx, prefix+stageSource, bytes.NewReader(src.Bytes()), int64(src.Len())); err != nil {
+	size, err := src.Seek(0, io.SeekCurrent)
+	if err == nil {
+		_, err = src.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
+	}
+	if err := r.Store.Upload(ctx, prefix+stageSource, src, size); err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
 	if err := r.Store.Upload(ctx, prefix+stageManifest, bytes.NewReader(mb), int64(len(mb))); err != nil {
@@ -349,6 +449,8 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
+	// TODO(W2): CPUMilli, DiskBytes, Architecture and SecretRefs come from the W2
+	// pool config; the plan does not fill them yet.
 	spec := rootdomain.WorkloadSpec{
 		ID:           plan.TaskName,
 		Runtime:      r.kind(),
@@ -415,6 +517,9 @@ type remoteProc struct {
 	step   int
 	done   chan struct{}
 	cancel context.CancelFunc
+	// since is when the step started (Start) or was started by an earlier daemon
+	// (Attach): a task still queued MaxQueue after it is cancelled (7.10 guard 4).
+	since time.Time
 
 	mu     sync.Mutex
 	exit   int
@@ -431,20 +536,34 @@ var (
 // watch starts polling a step. lookingSince is non-zero for an attached step:
 // a task not found is then retried until lookingSince+AdoptWait.
 func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath string, lookingSince time.Time) *remoteProc {
-	ctx, cancel := context.WithCancel(context.Background())
-	p := &remoteProc{r: r, h: h, task: task, step: step, done: make(chan struct{}), cancel: cancel}
+	ctx, cancel := context.WithCancel(r.baseCtx())
+	p := &remoteProc{r: r, h: h, task: task, step: step, done: make(chan struct{}), cancel: cancel, since: lookingSince}
+	if p.since.IsZero() {
+		p.since = r.now()
+	}
 	go p.run(ctx, logPath, lookingSince)
 	return p
 }
 
 func (p *remoteProc) finish(st Status) {
 	st.Finished = p.r.now().UTC()
-	p.mu.Lock()
-	p.exit, p.oom, p.reason = st.Exit, st.OOMKill, st.Reason
-	p.mu.Unlock()
+	p.setResult(st)
 	if p.h.Status != "" {
 		_ = writeStatusFile(p.h.Status, st)
 	}
+	close(p.done)
+}
+
+func (p *remoteProc) setResult(st Status) {
+	p.mu.Lock()
+	p.exit, p.oom, p.reason = st.Exit, st.OOMKill, st.Reason
+	p.mu.Unlock()
+}
+
+// abandon ends the watch of a closed runner. The task still runs, so no status
+// file is written.
+func (p *remoteProc) abandon() {
+	p.setResult(Status{Exit: ExitCloudLost, Reason: ReasonCloudLost})
 	close(p.done)
 }
 
@@ -518,10 +637,22 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			}
 			p.finish(st)
 			return
+		case ws.State == rootdomain.WorkloadCreated && r.now().Sub(p.since) >= r.maxQueue():
+			// Still queued past max_queue_minutes: the pool has no capacity. The task is
+			// terminated so it cannot start later on its own (7.10 guard 4).
+			stopCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			_ = r.Runtime.Stop(stopCtx, p.task, 0)
+			cancel()
+			p.finish(Status{Exit: 1, Reason: ReasonCloudCapacity})
+			return
 		default:
 			lookingSince = time.Time{}
 		}
 		if r.sleep(ctx, r.poll()) != nil {
+			if r.baseCtx().Err() != nil {
+				p.abandon()
+				return
+			}
 			p.finish(Status{Exit: ExitCloudLost, Reason: ReasonCloudLost})
 			return
 		}
@@ -581,18 +712,38 @@ func (p *remoteProc) Reason() string {
 }
 
 // Stop terminates the task, queued or running, and waits for the step to end.
+// If the task cannot be terminated, or ctx ends first, the watch is cancelled;
+// Stop never waits longer than the grace period after that.
 func (p *remoteProc) Stop(ctx context.Context) {
-	if p.r != nil {
-		_ = p.r.Runtime.Stop(ctx, p.task, 0)
-	}
 	select {
 	case <-p.done:
-	case <-ctx.Done():
-		if p.cancel != nil {
-			p.cancel()
+		if p.r != nil {
+			// The step ended but the task may still be running.
+			_ = p.stopTask(ctx)
 		}
-		<-p.done
+		return
+	default:
 	}
+	if p.stopTask(ctx) == nil {
+		select {
+		case <-p.done:
+			return
+		case <-ctx.Done():
+		}
+	}
+	p.cancel()
+	t := time.NewTimer(p.r.grace())
+	defer t.Stop()
+	select {
+	case <-p.done:
+	case <-t.C:
+	}
+}
+
+func (p *remoteProc) stopTask(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, p.r.grace())
+	defer cancel()
+	return p.r.Runtime.Stop(ctx, p.task, 0)
 }
 
 // CollectOutputs downloads a job's output archive, at most MaxOutputBytes, and
@@ -602,18 +753,29 @@ func (p *remoteProc) Stop(ctx context.Context) {
 // first waits for the task to end (for at most URLMargin, default 15 minutes).
 func (r *RemoteRunner) CollectOutputs(ctx context.Context, task, dir string) error {
 	r.waitEnded(ctx, task)
-	var buf bytes.Buffer
-	_, err := r.Store.Download(ctx, r.JobPrefix(task)+stageOutputs, &buf, r.maxOutput())
+	spoolDir := r.SpoolDir
+	if spoolDir == "" {
+		spoolDir = filepath.Dir(dir)
+	}
+	out, discard, err := spool(spoolDir)
+	if err != nil {
+		return reasonErr(ReasonCloudStaging, fmt.Errorf("spool outputs: %w", err))
+	}
+	defer discard()
+	_, err = r.Store.Download(ctx, r.JobPrefix(task)+stageOutputs, out, r.maxOutput())
 	if errors.Is(err, rootdomain.ErrStagingNotFound) {
 		return nil // no outputs
 	}
 	if err != nil {
-		return fmt.Errorf("%s: download outputs: %w", ReasonCloudStaging, err)
+		return reasonErr(ReasonCloudStaging, fmt.Errorf("download outputs: %w", err))
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return UnpackArchive(&buf, dir, r.maxOutput())
+	if _, err := out.Seek(0, io.SeekStart); err != nil {
+		return reasonErr(ReasonCloudStaging, fmt.Errorf("spool outputs: %w", err))
+	}
+	return UnpackArchive(out, dir, r.maxOutput())
 }
 
 // Cleanup removes a job's staged objects.

@@ -100,7 +100,9 @@ func PackDir(dir string, w io.Writer, maxBytes int64) (string, error) {
 // once more than maxBytes of file content has been written, counting while it
 // streams.
 func UnpackArchive(r io.Reader, dir string, maxBytes int64) error {
-	zr, err := zstd.NewReader(r)
+	// The archive is untrusted: bound what the decoder may allocate.
+	zr, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(64<<20), zstd.WithDecoderMaxMemory(512<<20))
 	if err != nil {
 		return err
 	}

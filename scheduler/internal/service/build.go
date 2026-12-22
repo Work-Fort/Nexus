@@ -493,6 +493,39 @@ func (r *Runner) podmanDeviceArgs(ctx context.Context, prof *domain.BuildProfile
 }
 
 // oomKilled reports whether a finished step was killed for passing its memory limit.
+// cloudCleanup deletes a cloud job's staged objects, best effort.
+func (r *Runner) cloudCleanup(work context.Context, runtime, jobID string) {
+	cr, ok := r.steps.(cloudStepRunner)
+	if !ok {
+		return
+	}
+	if err := cr.CleanupCloud(work, runtime, jobID); err != nil {
+		r.log.Warn("cloud job's staged objects not deleted", "job", jobID, "error", errText(err))
+	}
+}
+
+// cloudGiveUp ends what a cloud step that failed to start may have left: a task still
+// queued is cancelled (7.10 guard 4) and the staged objects go.
+func (r *Runner) cloudGiveUp(work context.Context, cmd domain.StepCommand) {
+	if cmd.Remote == nil {
+		return
+	}
+	if cq, ok := r.steps.(interface {
+		CancelQueuedCloud(ctx context.Context, runtime, jobID string) (bool, error)
+	}); ok {
+		_, _ = cq.CancelQueuedCloud(work, cmd.Runtime, cmd.JobID)
+	}
+	r.cloudCleanup(work, cmd.Runtime, cmd.JobID)
+}
+
+// stepReason is the machine-readable reason a done step process ended with, "" for none.
+func stepReason(proc domain.StepProcess) string {
+	if rr, ok := proc.(domain.ReasonReporter); ok {
+		return rr.Reason()
+	}
+	return ""
+}
+
 func oomKilled(proc domain.StepProcess) bool {
 	o, ok := proc.(domain.OOMReporter)
 	return ok && o.OOMKilled()
@@ -550,7 +583,22 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	if r.buildProfile(job) == nil {
 		return fail(domain.CodeBuildProfileGone, "the build profile "+job.Spec.Build.Profile+" is no longer in the configuration")
 	}
-	if ram, err := r.builds.ws.IsRAM(); err != nil || !ram {
+	cloudRuntime := r.buildProfile(job).Runtime
+	if !rootdomain.RuntimeKind(cloudRuntime).IsCloud() {
+		cloudRuntime = ""
+	}
+	if cloudRuntime != "" {
+		// A cloud job's staged objects go once it has ended any way but done (a done job's
+		// outputs are collected, then deleted, in collectArtifacts): failed, cancelled or
+		// timed out (design 7.10).
+		defer func() {
+			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() {
+				r.cloudCleanup(work, cloudRuntime, job.ID)
+			}
+		}()
+	}
+	// a cloud job's workspace only holds the source to stage: it needs no RAM disk (7.7)
+	if ram, err := r.builds.ws.IsRAM(); cloudRuntime == "" && (err != nil || !ram) {
 		return fail(domain.CodeWorkspaceNotRAM, "builds.workspace_root is not on a RAM disk (tmpfs)")
 	}
 	// The workspace: the one the record names when it is still there and free (a takeover, a
@@ -626,6 +674,9 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			return r.pauseJob(work, job, i)
 		case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeCancelled:
 			stopped = outcome
+		}
+		if domain.IsCloudCode(rec.Error) {
+			stopped = rec.Error // the cloud task is gone or never ran: the later steps do not run
 		}
 		switch rec.Error {
 		case domain.CodeClaimExceeded, domain.CodeBuildProfileGone:

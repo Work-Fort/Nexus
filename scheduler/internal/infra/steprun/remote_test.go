@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -744,5 +745,120 @@ func TestRemoteCollectOutputs(t *testing.T) {
 	f.r.MaxOutputBytes = int64(buf.Len()) + 1
 	if err := f.r.CollectOutputs(ctx, task, filepath.Join(f.dir, "out3")); !errors.Is(err, ErrArchiveTooLarge) {
 		t.Fatalf("over cap content: %v", err)
+	}
+}
+
+// spoolStore records whether archives are streamed to and from files.
+type spoolStore struct {
+	rootdomain.StagingStore
+	mu    sync.Mutex
+	files map[string]string // object name to the spool file's path
+}
+
+func (s *spoolStore) record(key string, v any) {
+	if f, ok := v.(*os.File); ok {
+		s.mu.Lock()
+		s.files[filepath.Base(key)] = f.Name()
+		s.mu.Unlock()
+	}
+}
+
+func (s *spoolStore) Upload(ctx context.Context, key string, r io.Reader, size int64) error {
+	s.record(key, r)
+	return s.StagingStore.Upload(ctx, key, r, size)
+}
+
+func (s *spoolStore) Download(ctx context.Context, key string, w io.Writer, maxBytes int64) (int64, error) {
+	s.record(key, w)
+	return s.StagingStore.Download(ctx, key, w, maxBytes)
+}
+
+func assertEmptyDir(t *testing.T, dir string) {
+	t.Helper()
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("%s holds %v %v", dir, entries, err)
+	}
+}
+
+func TestRemoteArchivesAreSpooledAndRemoved(t *testing.T) {
+	f := newRemoteFixture(t)
+	ss := &spoolStore{StagingStore: f.store, files: map[string]string{}}
+	f.r.Store = ss
+	f.r.SpoolDir = filepath.Join(f.dir, "spool")
+	c := f.command(t, 0)
+	c.Remote.StageDir = filepath.Join(f.dir, "stage")
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(context.Background())
+	if got := ss.files[stageSource]; filepath.Dir(got) != c.Remote.StageDir {
+		t.Fatalf("source spooled at %q", got)
+	}
+	assertEmptyDir(t, c.Remote.StageDir)
+
+	// A stage directory inside the source is not used.
+	c.Remote.StageDir = filepath.Join(c.Remote.SourceDir, "stage")
+	if got := f.r.sourceSpoolDir(c.Remote); got != f.r.SpoolDir {
+		t.Fatalf("spool dir = %q", got)
+	}
+
+	task := c.Remote.TaskName
+	f.store.Put(f.r.JobPrefix(task)+stageOutputs, zstdTar(t, tar.Header{Name: "a", Typeflag: tar.TypeReg, Size: 3, Mode: 0o600}))
+	if err := f.rt.Finish(task, rootdomain.ExitRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.CollectOutputs(context.Background(), task, filepath.Join(f.dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if got := ss.files[stageOutputs]; filepath.Dir(got) != f.r.SpoolDir {
+		t.Fatalf("outputs spooled at %q", got)
+	}
+	assertEmptyDir(t, f.r.SpoolDir)
+}
+
+func TestRemoteStopReturnsWhenTaskCannotBeStopped(t *testing.T) {
+	f := newRemoteFixture(t)
+	f.r.Runtime = stopFails{f.rt}
+	p, err := f.r.Start(context.Background(), f.command(t, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		p.Stop(context.Background())
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop blocked")
+	}
+	waitDone(t, p)
+	if p.ExitCode() != ExitCloudLost {
+		t.Fatalf("exit = %d", p.ExitCode())
+	}
+}
+
+type stopFails struct{ *cloudfake.Runtime }
+
+func (stopFails) Stop(context.Context, string, time.Duration) error {
+	return errors.New("provider unavailable")
+}
+
+func TestRemoteCloseCancelsWatches(t *testing.T) {
+	f := newRemoteFixture(t)
+	c := f.command(t, 0)
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.r.Close()
+	waitDone(t, p)
+	if _, ok := readStatus(c.StatusPath); ok {
+		t.Fatal("Close wrote a status file")
+	}
+	if tasks := f.rt.Tasks(); len(tasks) != 1 || tasks[0].Stopped {
+		t.Fatalf("tasks = %+v", tasks)
 	}
 }

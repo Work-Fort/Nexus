@@ -1307,6 +1307,14 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		var err error
 		if proc, err = r.steps.Start(work, cmd); err != nil {
 			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+			if cmd.Remote != nil {
+				// a cloud step: the typed reason is the job's error code (design section 10)
+				job.Run.ErrorDetail = "cloud step not started: " + err.Error()
+				if reason := domain.ReasonOf(err); reason != "" {
+					rec.Error = reason
+				}
+				r.cloudGiveUp(work, cmd)
+			}
 			return finish(domain.OutcomeSpawnFailed)
 		}
 		h := proc.Handle()
@@ -1462,6 +1470,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			_ = r.stallCheck(work, job, rec, 0)
 			code := proc.ExitCode()
 			rec.Exit = &code
+			if reason := stepReason(proc); code != 0 && domain.IsCloudCode(reason) {
+				rec.Error = reason
+				job.Run.ErrorDetail = "cloud step ended: " + reason
+				return finish(domain.OutcomeFailed)
+			}
 			if code != 0 && job.Spec.IsBuild() && oomKilled(proc) {
 				rec.Error = domain.CodeClaimExceeded
 				job.Run.ErrorDetail = fmt.Sprintf("a step used more memory than the %d GiB the build claims and was killed", job.Spec.Build.MemoryGiB)
@@ -1884,6 +1897,9 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 				return r.yieldJob(work, job, i)
 			case domain.OutcomeGuard, domain.OutcomeGuardRead, domain.OutcomeTimeout, domain.OutcomeStalled, domain.OutcomeCancelled:
 				stopped = outcome
+			}
+			if domain.IsCloudCode(rec.Error) {
+				stopped = rec.Error // a cloud failure: the task is gone, the later steps do not run
 			}
 			if rec.Error == domain.CodeYieldLimit {
 				stopped = domain.CodeYieldLimit // too many yields: the job ends here, the later steps do not run

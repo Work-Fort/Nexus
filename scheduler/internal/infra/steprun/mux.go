@@ -17,9 +17,33 @@ type Mux struct {
 }
 
 var (
-	_ domain.StepRunner   = (*Mux)(nil)
-	_ domain.StepDetacher = (*Mux)(nil)
+	_ domain.StepRunner       = (*Mux)(nil)
+	_ domain.StepDetacher     = (*Mux)(nil)
+	_ domain.ContainerRemover = (*Mux)(nil)
 )
+
+// RunsStepInContainer forwards Base's answer, so wrapping a container runner in a Mux
+// keeps every local-step decision unchanged.
+func (m *Mux) RunsStepInContainer() bool {
+	c, ok := m.Base.(interface{ RunsStepInContainer() bool })
+	return ok && c.RunsStepInContainer()
+}
+
+// RemoveContainer forwards to Base when it can remove left-over step containers.
+func (m *Mux) RemoveContainer(ctx context.Context, name string) {
+	if c, ok := m.Base.(domain.ContainerRemover); ok {
+		c.RemoveContainer(ctx, name)
+	}
+}
+
+// Close stops the watches of every remote runner (on daemon stop).
+func (m *Mux) Close() {
+	for _, r := range m.Remote {
+		if c, ok := any(r).(interface{ Close() }); ok {
+			c.Close()
+		}
+	}
+}
 
 func (m *Mux) remoteFor(runtime string) (*RemoteRunner, bool, error) {
 	k := rootdomain.RuntimeKind(runtime)
@@ -117,6 +141,15 @@ func (m *Mux) CleanupCloud(ctx context.Context, runtime, jobID string) error {
 		return fmt.Errorf("runtime %q is not a cloud pool", runtime)
 	}
 	return r.Cleanup(ctx, CloudTaskName(r.ClusterID, jobID))
+}
+
+// CancelQueuedCloud terminates jobID's task in a cloud pool if it is still queued.
+func (m *Mux) CancelQueuedCloud(ctx context.Context, runtime, jobID string) (bool, error) {
+	r, _, err := m.remoteFor(runtime)
+	if err != nil || r == nil {
+		return false, err
+	}
+	return r.CancelQueued(ctx, CloudTaskName(r.ClusterID, jobID))
 }
 
 // CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once

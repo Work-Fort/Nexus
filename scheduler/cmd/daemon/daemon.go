@@ -546,6 +546,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		cr.Inventory = inv
 		steps = cr
 	}
+	// Cloud steps ("cloud:<pool>" runtimes) go through a Mux in front of the local runner.
+	// Pools are added by the cloud pool config (BYOC W2); with none, a cloud job waits
+	// pending as cloud_pool_not_brokered and every local step goes to the base runner.
+	cloudSteps := &steprun.Mux{Base: steps, Remote: map[string]*steprun.RemoteRunner{}}
+	defer cloudSteps.Close()
+	steps = cloudSteps
 
 	var (
 		apiKeys auth.APIKeyValidator

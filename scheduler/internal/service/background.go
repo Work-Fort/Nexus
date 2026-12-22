@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"time"
@@ -534,9 +535,24 @@ func (r *Runner) bgUnpause(work context.Context, job *domain.Job) error {
 
 // bgPending starts pending background jobs while slots are free. A job is moved to its
 // installing state before it is handed to its goroutine, so it is not picked twice.
+//
+// Cloud jobs form a lane of their own (design 7.7): local jobs and cloud jobs are taken
+// from the same queue in its order, but each class is admitted on its own, so a cloud job
+// waiting for its pool never holds up a local build, and a local build waiting for memory
+// never holds up a cloud job.
 func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
+	r.bgPendingLocal(ctx, work, b, rv)
+	r.bgPendingCloud(ctx, work, b, rv)
+}
+
+// bgPendingLocal starts the lane's local (not cloud) pending jobs in queue order; the
+// first that may not start waits, and the local jobs behind it with it.
+func (r *Runner) bgPendingLocal(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
 	for ctx.Err() == nil {
 		job, err := r.nextAllowed(work, b.lane, "", rv)
+		if err == nil && r.cloudPoolOf(job) != "" {
+			job, err = r.nextOfClass(work, b.lane, rv, false)
+		}
 		if errors.Is(err, domain.ErrNotFound) {
 			return
 		}
@@ -544,22 +560,68 @@ func (r *Runner) bgPending(ctx, work context.Context, b *backgroundLane, rv *dom
 			r.log.Error("next background job", "error", errText(err))
 			return
 		}
-		if pool := r.cloudPoolOf(job); pool != "" {
-			// A cloud job: the pool's slots, no local memory claim and no local holds.
-			if !r.cloudAdmits(b, job, pool) {
-				return
-			}
-		} else if n := b.count(); n >= r.slotsOf(b) {
+		if n := b.count(); n >= r.slotsOf(b) {
 			r.log.Debug("job waits for a free slot", "lane", b.lane, "job", job.ID, "running", n, "slots", r.slotsOf(b))
 			return
-		} else if !r.admits(work, b, job) {
-			return // it waits (for memory, or for a quiet job), and the jobs behind it with it
+		}
+		if !r.admits(work, b, job) {
+			return // it waits (for memory, or for a quiet job), and the local jobs behind it with it
 		}
 		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
 			return // cancelled between the query and the start
 		}
 		r.bgSpawn(ctx, work, b, job, nil, bgNew)
 	}
+}
+
+// bgPendingCloud starts the lane's pending cloud jobs in queue order, each in its pool's
+// slots: no local memory claim, no build slot and no local holds. A job whose pool is full
+// or not brokered here waits with a visible reason; jobs of other pools go past it.
+func (r *Runner) bgPendingCloud(ctx, work context.Context, b *backgroundLane, rv *domain.Reservation) {
+	jobs, err := r.store.PendingInOrder(work, b.lane, "")
+	if err != nil {
+		if !errors.Is(err, domain.ErrNotFound) {
+			r.log.Error("next cloud job", "error", errText(err))
+		}
+		return
+	}
+	for _, job := range jobs {
+		if ctx.Err() != nil {
+			return
+		}
+		pool := r.cloudPoolOf(job)
+		if pool == "" || !r.classAllowed(work, b.lane, rv, job) || !r.cloudAdmits(b, job, pool) {
+			continue
+		}
+		if err := r.fsm.fire(work, job.ID, domain.TriggerStart); err != nil {
+			continue // cancelled between the query and the start
+		}
+		r.bgSpawn(ctx, work, b, job, nil, bgNew)
+	}
+}
+
+// classAllowed says whether a reservation and the start blocks let a pending job of a lane
+// beside the main one start (what nextStartable checks).
+func (r *Runner) classAllowed(ctx context.Context, lane string, rv *domain.Reservation, j *domain.Job) bool {
+	if rv != nil && j.Owner != rv.Owner && (lane == domain.LaneMain || rv.HoldBackground) {
+		return false
+	}
+	return !r.startBlocked(ctx, j)
+}
+
+// nextOfClass is the first pending job of a lane, in queue order, that is a cloud job
+// (cloud) or a local one (!cloud) and may start.
+func (r *Runner) nextOfClass(ctx context.Context, lane string, rv *domain.Reservation, cloud bool) (*domain.Job, error) {
+	jobs, err := r.store.PendingInOrder(ctx, lane, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, j := range jobs {
+		if (r.cloudPoolOf(j) != "") == cloud && r.classAllowed(ctx, lane, rv, j) {
+			return j, nil
+		}
+	}
+	return nil, fmt.Errorf("next pending job: %w", domain.ErrNotFound)
 }
 
 // bgMode says how a background job's goroutine begins.
