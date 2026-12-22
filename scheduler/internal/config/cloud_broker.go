@@ -31,7 +31,7 @@ func (c *Config) CheckCloudBrokerWorkloads(cloudNode bool) error {
 		if e == nil {
 			continue
 		}
-		if err := rootdomain.CheckHostNetworkAllowed(true, e.Settings().UsesHostNetwork(), "engine", k); err != nil {
+		if err := rootdomain.CheckHostNetworkAllowed(true, e.Settings().UsesHostNetwork() || e.Settings().JoinsOtherNetNS(), "engine", k); err != nil {
 			errs = append(errs, err)
 		}
 	}

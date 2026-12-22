@@ -578,6 +578,51 @@ func extraRunArgsHasHostNetwork(args []string) bool {
 	return false
 }
 
+// JoinsOtherNetNS reports whether the engine joins another network namespace
+// instead of getting its own: a "container:" or "ns:" network mode (in Network or
+// a --network/--net extra run arg, also inside a comma list) or a --pod run arg
+// (the pod's infra container owns the namespace). Such a namespace may be the
+// host's, so a node with a cloud account refuses it like host networking.
+func (e *EngineSettings) JoinsOtherNetNS() bool {
+	if e == nil {
+		return false
+	}
+	joins := func(v string) bool {
+		for _, part := range strings.Split(v, ",") {
+			l := strings.ToLower(strings.TrimSpace(part))
+			if strings.HasPrefix(l, "container:") || strings.HasPrefix(l, "ns:") {
+				return true
+			}
+		}
+		return false
+	}
+	if joins(e.Network) {
+		return true
+	}
+	args := e.ExtraRunArgs
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		switch {
+		case a == "--pod" || strings.HasPrefix(a, "--pod="):
+			return true
+		case a == "--network" || a == "--net":
+			if i+1 < len(args) && joins(args[i+1]) {
+				return true
+			}
+			i++
+		case strings.HasPrefix(a, "--network="):
+			if joins(strings.TrimPrefix(a, "--network=")) {
+				return true
+			}
+		case strings.HasPrefix(a, "--net="):
+			if joins(strings.TrimPrefix(a, "--net=")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // NetworkNames returns the named Podman networks the engine attaches, from Network
 // and from --network/--net extra run args, in order and de-duplicated. Built-in
 // modes (host, none, bridge, private, slirp4netns, pasta, container:, ns:) are not

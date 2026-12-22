@@ -37,3 +37,31 @@ func TestRuntimeRouterRefusesHostNetNSOnCloudBroker(t *testing.T) {
 		t.Fatalf("runtime ran %d times, want 1", rt.runs)
 	}
 }
+
+func TestIsHostNetNSPathByIdentity(t *testing.T) {
+	orig := netNSIdentity
+	t.Cleanup(func() { netNSIdentity = orig })
+	ids := map[string]netNSIdent{
+		"/proc/1/ns/net":       {dev: 4, ino: 100},
+		"/proc/self/ns/net":    {dev: 4, ino: 100},
+		"/run/netns/hostalias": {dev: 4, ino: 100},
+		"/proc/777/ns/net":     {dev: 4, ino: 100},
+		"/run/netns/job-1":     {dev: 4, ino: 200},
+	}
+	netNSIdentity = func(p string) (netNSIdent, error) {
+		if id, ok := ids[p]; ok {
+			return id, nil
+		}
+		return netNSIdent{}, errors.New("no such file")
+	}
+	for _, p := range []string{"/run/netns/hostalias", "/proc/777/ns/net", "/proc/1/task/1/ns/net", "/proc/self/task/42/ns/net"} {
+		if !IsHostNetNSPath(p) {
+			t.Errorf("%q: want host netns", p)
+		}
+	}
+	for _, p := range []string{"/run/netns/job-1", "/run/netns/missing", "/proc/9/task/9/ns/net"} {
+		if IsHostNetNSPath(p) {
+			t.Errorf("%q: not the host netns", p)
+		}
+	}
+}

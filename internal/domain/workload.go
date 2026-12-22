@@ -151,20 +151,51 @@ type NetworkSpec struct {
 
 // IsHostNetNSPath reports whether a netns path names the host (init or daemon)
 // network namespace: empty, /proc/1/ns/net, /proc/self/ns/net,
-// /proc/thread-self/ns/net, or /proc/<pid>/task/<tid>/ns/net of those. Joining it
-// is the same as host networking.
+// /proc/thread-self/ns/net, /proc/<1|self|daemon pid>/task/<tid>/ns/net, or any
+// other path (a bind mount, another process's ns/net link) whose namespace
+// identity equals the init or daemon namespace. Joining it is the same as host
+// networking. A path whose namespace cannot be read is not reported as host.
 func IsHostNetNSPath(path string) bool {
 	p := strings.TrimSpace(path)
 	if p == "" {
 		return true
 	}
-	switch filepath.Clean(p) {
+	c := filepath.Clean(p)
+	switch c {
 	case "/proc/1/ns/net", "/proc/self/ns/net", "/proc/thread-self/ns/net",
-		"/proc/self/task/self/ns/net", "/proc/1/task/1/ns/net",
 		"/proc/" + strconv.Itoa(os.Getpid()) + "/ns/net":
 		return true
 	}
+	if parts := strings.Split(strings.TrimPrefix(c, "/"), "/"); len(parts) == 6 && parts[0] == "proc" && parts[2] == "task" && parts[4] == "ns" && parts[5] == "net" {
+		switch parts[1] {
+		case "1", "self", strconv.Itoa(os.Getpid()):
+			return true
+		}
+	}
+	id, err := netNSIdentity(c)
+	if err != nil {
+		return false
+	}
+	for _, host := range []string{"/proc/1/ns/net", "/proc/self/ns/net"} {
+		if hid, err := netNSIdentity(host); err == nil && hid == id {
+			return true
+		}
+	}
 	return false
+}
+
+// netNSIdent identifies a network namespace by the device and inode of its
+// nsfs file.
+type netNSIdent struct{ dev, ino uint64 }
+
+// netNSIdentity stats a netns path; a variable so tests never depend on the
+// host's namespaces.
+var netNSIdentity = func(path string) (netNSIdent, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return netNSIdent{}, err
+	}
+	return netNSIdent{dev: uint64(st.Dev), ino: st.Ino}, nil //nolint:unconvert // Dev width differs by arch
 }
 
 // UsesHostNetwork reports whether the workload shares the host network namespace:

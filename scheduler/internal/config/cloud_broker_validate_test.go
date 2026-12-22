@@ -82,3 +82,13 @@ func TestValidateSnapshotRefusesHostNetworkEngineOnBroker(t *testing.T) {
 	}
 	wantHostNetRefusal(t, ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": host}}), `engine "llama_server"`)
 }
+
+// An engine joining another namespace (ns:, container:, --pod) may join the
+// host's, so a broker refuses it like host networking.
+func TestValidateRefusesNetNSJoiningEngineOnBroker(t *testing.T) {
+	stubCloudCredentials(t, nil)
+	for _, net := range []string{"network: ns:/proc/1/ns/net", "network: container:other", "extra_run_args: [\"--pod\", \"p1\"]"} {
+		doc := strings.Replace(brokerHostEngineDoc, "network: host", net, 1)
+		wantHostNetRefusal(t, cloudCfg(t, doc).CheckCloudBrokerWorkloads(true), `engine "llama_server"`)
+	}
+}
