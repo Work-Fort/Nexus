@@ -34,9 +34,16 @@ arguments in the `Containerfile` together (the sums are the release's asset dige
 mise run build:redot-export-image     # prints localhost/nexus-redot-export:<content hash>
 ```
 
-The tag is a hash of the recipe, the entry script and the helper's sources, so an
-unchanged recipe is not rebuilt. Push the image to a registry the build machines can pull
-and pin it by digest in the build profile (see `scheduler/examples/redot-web-export.yaml`).
+The tag is a hash of the recipe, the entry script and the helper's sources
+(`scripts/redot-export-hash.sh`), so an unchanged recipe is not rebuilt. Push the image to
+a registry the build machines can pull and pin it by digest in the build profile (see
+`scheduler/examples/redot-web-export.yaml`).
+
+Each Nexus release also publishes the image (linux/amd64) to the project's container
+registry, tagged with the release version and the same content hash. A release that does
+not change the image's inputs reuses the image already published under that hash and
+only adds the release tag. The release run's job summary lists the digest and a
+ready-to-paste `image: "<image>@<digest>"` line for a build profile.
 
 ## Use
 
