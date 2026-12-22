@@ -64,3 +64,6 @@ func (s *VMService) VMLocked(id string) bool {
 	l := s.vmLocks[id]
 	return l != nil && len(l.ch) == 1
 }
+
+// QueueVMReport queues an outbox report of VM id, as a local change does.
+func (s *VMService) QueueVMReport(ctx context.Context, id string) { s.enqueueOutbox(ctx, outboxVMKey+id) }

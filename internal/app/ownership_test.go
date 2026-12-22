@@ -1235,3 +1235,29 @@ func TestOwnership_BootLeavesRunningVMsOnHoldStoreError(t *testing.T) {
 		t.Fatal("running vm stopped because the hold store failed")
 	}
 }
+
+// A fenced copy never speaks for the record: once the owner deletes it, resync and the outbox
+// must not re-create it (and so take ownership back).
+func TestOwnership_FencedCopyNeverRecreatesRecord(t *testing.T) {
+	ctx := context.Background()
+	e, _, fc := newClusterOwnEnv(t)
+	id := e.run(domain.CreateVMParams{Name: "web"})
+	fc.set(func() { r := fc.recs[id]; r.OwnerNode, r.Epoch = "node-b", 2; fc.recs[id] = r })
+	if _, err := e.svc.ReconcileOwnership(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	fc.set(func() { delete(fc.recs, id) })
+	if err := e.svc.ResyncCluster(ctx); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.QueueVMReport(ctx, id) // a change queued while it was still held
+	for i := range 3 {
+		e.svc.FlushClusterOutbox(ctx, e.clock.now().Add(time.Duration(i+1)*time.Hour))
+	}
+	fc.mu.Lock()
+	_, back := fc.recs[id]
+	fc.mu.Unlock()
+	if back {
+		t.Fatal("fenced copy re-created the cluster record")
+	}
+}
