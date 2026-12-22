@@ -765,6 +765,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("quota-helper", config.DefaultQuotaHelper, "Path to nexus-quota helper binary (empty to disable)")
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
 	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
+	cmd.Flags().Bool("secrets-allow-swap", false, "Allow secret files on kernels whose tmpfs has no noswap (before 6.4), where their pages may be swapped out")
 	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs Kata VMs' output (empty to discard it)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
@@ -819,6 +820,14 @@ func parseImportMaxSize(v string) (int64, error) {
 	return int64(n), nil
 }
 
+// secretFSOptions returns the secret files options the config asks for.
+func secretFSOptions() []secretfs.Option {
+	if config.GetBool("secrets-allow-swap") {
+		return []secretfs.Option{secretfs.WithAllowSwap()}
+	}
+	return nil
+}
+
 // newSecretFS returns where VMs' secret files go, nil when the nexus-secrets
 // helper is not available: requests with secret files are refused then.
 func newSecretFS() domain.SecretFS {
@@ -836,7 +845,7 @@ func newSecretFS() domain.SecretFS {
 		log.Warn("secret files disabled", "err", err)
 		return nil
 	}
-	fs, err := secretfs.New(root, resolved)
+	fs, err := secretfs.New(root, resolved, secretFSOptions()...)
 	if err != nil {
 		log.Warn("secret files disabled", "err", err)
 		return nil

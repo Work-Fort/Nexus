@@ -151,6 +151,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"quota-helper":          DefaultQuotaHelper,
 		"btrfs-helper":          DefaultBtrfsHelper,
 		"secrets-helper":        DefaultSecretsHelper,
+		"secrets-allow-swap":    false,
 		"vm-logger":             DefaultVMLogger,
 		"dns-enabled":           true,
 		"coredns-bin":           DefaultCoreDNSBin,

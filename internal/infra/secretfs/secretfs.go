@@ -27,14 +27,24 @@ type Runner func(ctx context.Context, args []string, stdin []byte) (stderr strin
 
 // FS implements domain.SecretFS.
 type FS struct {
-	root string
-	run  Runner
+	root      string
+	run       Runner
+	allowSwap bool
+}
+
+// Option configures an FS.
+type Option func(*FS)
+
+// WithAllowSwap lets the helper mount on a kernel whose tmpfs has no noswap,
+// where secret files may be swapped out.
+func WithAllowSwap() Option {
+	return func(s *FS) { s.allowSwap = true }
 }
 
 var _ domain.SecretFS = (*FS)(nil)
 
 // New returns an FS under root (created 0700) that runs helper.
-func New(root, helper string) (*FS, error) {
+func New(root, helper string, opts ...Option) (*FS, error) {
 	return NewWithRunner(root, func(ctx context.Context, args []string, stdin []byte) (string, error) {
 		cmd := exec.CommandContext(ctx, helper, args...)
 		cmd.Stdin = bytes.NewReader(stdin)
@@ -42,11 +52,11 @@ func New(root, helper string) (*FS, error) {
 		cmd.Stderr = &stderr
 		err := cmd.Run()
 		return strings.TrimSpace(stderr.String()), err
-	})
+	}, opts...)
 }
 
 // NewWithRunner is New with the helper run by run.
-func NewWithRunner(root string, run Runner) (*FS, error) {
+func NewWithRunner(root string, run Runner, opts ...Option) (*FS, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("secret files dir %q must be absolute", root)
 	}
@@ -58,7 +68,11 @@ func NewWithRunner(root string, run Runner) (*FS, error) {
 	if err := os.Chmod(root, 0o700); err != nil {
 		return nil, fmt.Errorf("secret files dir: %w", err)
 	}
-	return &FS{root: root, run: run}, nil
+	s := &FS{root: root, run: run}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s, nil
 }
 
 func (s *FS) dir(vmID string) (string, error) {
@@ -100,7 +114,11 @@ func (s *FS) Setup(ctx context.Context, vmID string, files []domain.SecretFile) 
 		return "", err
 	}
 	defer clear(stdin)
-	stderr, err := s.run(ctx, []string{"mount", dir}, stdin)
+	args := []string{"mount", dir}
+	if s.allowSwap {
+		args = []string{"mount", "--allow-swap", dir}
+	}
+	stderr, err := s.run(ctx, args, stdin)
 	if err != nil {
 		if tErr := s.Teardown(context.WithoutCancel(ctx), vmID); tErr != nil {
 			log.Warn("secret files: clean up after a failed setup", "vm", vmID, "err", tErr)

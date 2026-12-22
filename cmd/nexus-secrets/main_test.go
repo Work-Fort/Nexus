@@ -2,6 +2,9 @@
 package main
 
 import (
+	"bytes"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -98,6 +101,52 @@ func TestCheckMounted(t *testing.T) {
 	} {
 		if err := checkMounted(&st, &parent, unix.TMPFS_MAGIC, 1000); err == nil {
 			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestMountNoSwap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first     error
+		allowSwap bool
+		want      []string
+		wantErr   error
+		warns     bool
+	}{
+		"noswap":                {want: []string{"o,noswap"}},
+		"noswap, allow swap":    {allowSwap: true, want: []string{"o,noswap"}},
+		"unsupported":           {first: unix.EINVAL, want: []string{"o,noswap"}, wantErr: unix.EINVAL},
+		"unsupported, allowed":  {first: unix.EINVAL, allowSwap: true, want: []string{"o,noswap", "o"}, warns: true},
+		"other error, no retry": {first: unix.EPERM, allowSwap: true, want: []string{"o,noswap"}, wantErr: unix.EPERM},
+	} {
+		var got []string
+		var warn bytes.Buffer
+		err := mountNoSwap(func(opts string) error {
+			got = append(got, opts)
+			if len(got) == 1 {
+				return tc.first
+			}
+			return nil
+		}, "o", tc.allowSwap, &warn)
+		if !errors.Is(err, tc.wantErr) || !slices.Equal(got, tc.want) || (warn.Len() > 0) != tc.warns {
+			t.Errorf("%s: err = %v, mounts = %q, warning = %q", name, err, got, warn.String())
+		}
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	for args, want := range map[string]command{
+		"mount /d":              {name: "mount", dir: "/d"},
+		"mount --allow-swap /d": {name: "mount", dir: "/d", allowSwap: true},
+		"unmount /d":            {name: "unmount", dir: "/d"},
+	} {
+		if got, err := parseArgs(strings.Fields(args)); err != nil || got != want {
+			t.Errorf("%q: %+v, %v", args, got, err)
+		}
+	}
+	for _, args := range []string{"", "mount", "mount --allow-swap", "mount /d --allow-swap", "unmount --allow-swap /d", "other /d"} {
+		if _, err := parseArgs(strings.Fields(args)); err == nil {
+			t.Errorf("%q: want an error", args)
 		}
 	}
 }
