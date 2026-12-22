@@ -159,7 +159,25 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				if err != nil {
 					return err
 				}
-				return he.SetMetadataBlock(ctx, addrs)
+				if err := he.SetMetadataBlock(ctx, addrs); err != nil {
+					return err
+				}
+				// host-netns workloads in the workload slices are blocked on the
+				// output hook too; a slice that does not exist holds no workload
+				// (host-network workloads are refused on a broker anyway)
+				var cgroups []string
+				for _, cg := range domain.DefaultWorkloadCgroups {
+					rel, err := domain.NormalizeCgroupPath(cg)
+					if err != nil {
+						return err
+					}
+					if fi, err := os.Stat(filepath.Join("/sys/fs/cgroup", rel)); err == nil && fi.IsDir() {
+						cgroups = append(cgroups, cg)
+					} else {
+						log.Warn("metadata block: workload cgroup not present, output-hook rule skipped", "cgroup", cg)
+					}
+				}
+				return he.SetMetadataBlockCgroups(ctx, cgroups)
 			}
 		}
 		err = sched.RunDaemonWithOptions(ctx, opts)

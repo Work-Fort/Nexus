@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"sort"
 	"sync"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -26,6 +27,10 @@ type HelperEnforcer struct {
 	vpn      []string
 	forwards map[string]domain.RemoteDeviceForward
 	metadata []string
+	cgroups  []string
+
+	statCgroup func(rel string) (uint64, error)
+	selfCgroup func() (string, error)
 }
 
 var _ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
@@ -34,6 +39,8 @@ var _ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
 func NewHelperEnforcer(helperBin string) *HelperEnforcer {
 	e := &HelperEnforcer{helperBin: helperBin, forwards: make(map[string]domain.RemoteDeviceForward)}
 	e.run = e.runHelper
+	e.statCgroup = statCgroupID
+	e.selfCgroup = readSelfCgroup
 	return e
 }
 
@@ -52,6 +59,14 @@ func (e *HelperEnforcer) applyLocked(ctx context.Context) error {
 		Networks:      append([]NetworkPolicy{}, e.networks...),
 		VPNInterfaces: append([]string(nil), e.vpn...),
 		MetadataBlock: append([]string(nil), e.metadata...),
+	}
+	// Resolve on every apply so a recreated cgroup's new ID is used.
+	for _, p := range e.cgroups {
+		m, err := ResolveCgroup(p, e.statCgroup)
+		if err != nil {
+			return fmt.Errorf("metadata block cgroup: %w", err)
+		}
+		spec.MetadataBlockCgroups = append(spec.MetadataBlockCgroups, m)
 	}
 	for _, f := range e.forwards {
 		spec.DeviceForwards = append(spec.DeviceForwards, f)
@@ -86,6 +101,54 @@ func (e *HelperEnforcer) SetMetadataBlock(ctx context.Context, addrs []string) e
 		return err
 	}
 	return nil
+}
+
+// SetMetadataBlockCgroups sets the workload cgroup v2 paths (below the cgroup
+// root, e.g. domain.DefaultWorkloadCgroups) whose sockets are dropped from the
+// metadata addresses in the output hook, and applies the table at once. Every
+// later apply keeps and re-resolves them. A path holding the daemon's own cgroup
+// is refused. An empty list removes the output-hook block.
+func (e *HelperEnforcer) SetMetadataBlockCgroups(ctx context.Context, paths []string) error {
+	if e.helperBin == "" {
+		return fmt.Errorf("metadata block needs the nexus-nft helper: %w", domain.ErrValidation)
+	}
+	norm := make([]string, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, p := range paths {
+		n, err := domain.NormalizeCgroupPath(p)
+		if err != nil {
+			return err
+		}
+		if _, ok := seen[n]; ok {
+			continue
+		}
+		seen[n] = struct{}{}
+		norm = append(norm, n)
+	}
+	sort.Strings(norm)
+	if self, err := e.selfCgroup(); err == nil && self != "" {
+		for _, n := range norm {
+			if domain.CgroupPathUnder(self, n) {
+				return fmt.Errorf("metadata block cgroup %q holds the daemon's own cgroup %q: %w", n, self, domain.ErrValidation)
+			}
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prev := e.cgroups
+	e.cgroups = norm
+	if err := e.applyLocked(ctx); err != nil {
+		e.cgroups = prev
+		return err
+	}
+	return nil
+}
+
+// MetadataBlockCgroups returns the cgroup paths the last successful apply matched.
+func (e *HelperEnforcer) MetadataBlockCgroups() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), e.cgroups...)
 }
 
 // MetadataBlock returns the metadata addresses the last successful apply blocked.

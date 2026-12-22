@@ -35,6 +35,18 @@ type PolicySpec struct {
 	// set on every node with a cloud account and compiled before every other
 	// forward rule, also when no network is managed yet.
 	MetadataBlock []string `json:"metadata_block,omitempty"`
+	// MetadataBlockCgroups are the workload cgroups whose sockets are dropped
+	// from the MetadataBlock addresses in the output hook, which covers
+	// host-netns workloads the forward hook never sees. Never the daemon's own.
+	MetadataBlockCgroups []CgroupMatch `json:"metadata_block_cgroups,omitempty"`
+}
+
+// CgroupMatch is a resolved cgroup v2 match: Path below the cgroup root, Level
+// (its number of path components) and ID (the inode of its directory).
+type CgroupMatch struct {
+	Path  string `json:"path"`
+	Level uint32 `json:"level"`
+	ID    uint64 `json:"id"`
 }
 
 // MetadataBlockCommentPrefix prefixes the comment of every metadata-block rule.
@@ -58,6 +70,39 @@ func metadataBlockRules(addrs []string) ([]CompiledRule, error) {
 			DstCIDR: fmt.Sprintf("%s/%d", a, bits),
 			Verdict: VerdictDrop,
 		})
+	}
+	return out, nil
+}
+
+// metadataCgroupRules compiles the output drop rules: one per cgroup and address.
+func metadataCgroupRules(addrs []string, cgroups []CgroupMatch) ([]CompiledRule, error) {
+	if len(cgroups) == 0 {
+		return nil, nil
+	}
+	fwd, err := metadataBlockRules(addrs)
+	if err != nil {
+		return nil, err
+	}
+	ms := append([]CgroupMatch(nil), cgroups...)
+	for i, m := range ms {
+		p, err := domain.NormalizeCgroupPath(m.Path)
+		if err != nil {
+			return nil, err
+		}
+		if m.ID == 0 || m.Level != uint32(strings.Count(p, "/")+1) {
+			return nil, fmt.Errorf("invalid cgroup match %+v: %w", m, domain.ErrValidation)
+		}
+		ms[i].Path = p
+	}
+	sort.Slice(ms, func(i, j int) bool { return ms[i].Path < ms[j].Path })
+	var out []CompiledRule
+	for _, m := range ms {
+		for _, r := range fwd {
+			r.Chain = "output"
+			r.Comment += "@" + m.Path
+			r.CgroupLevel, r.CgroupID = m.Level, m.ID
+			out = append(out, r)
+		}
 	}
 	return out, nil
 }
@@ -89,7 +134,7 @@ type NetworkPolicy struct {
 
 // CompiledRule represents a single ordered rule within an inet nexus chain.
 type CompiledRule struct {
-	Chain       string  `json:"chain"` // "input", "forward", or "postrouting"
+	Chain       string  `json:"chain"` // "input", "forward", "output", or "postrouting"
 	Comment     string  `json:"comment,omitempty"`
 	Established bool    `json:"established,omitempty"`
 	InIface     string  `json:"in_iface,omitempty"`
@@ -101,12 +146,16 @@ type CompiledRule struct {
 	Port        int     `json:"port,omitempty"`
 	PortEnd     int     `json:"port_end,omitempty"`
 	Verdict     Verdict `json:"verdict"`
+	// CgroupID, when set, matches the sending socket's cgroup v2 at CgroupLevel.
+	CgroupLevel uint32 `json:"cgroup_level,omitempty"`
+	CgroupID    uint64 `json:"cgroup_id,omitempty"`
 }
 
 // RulePlan is the deterministic, validated set of nftables rules for `inet nexus`.
 type RulePlan struct {
 	InputRules       []CompiledRule `json:"input_rules,omitempty"`
 	ForwardRules     []CompiledRule `json:"forward_rules"`
+	OutputRules      []CompiledRule `json:"output_rules,omitempty"`
 	PostroutingRules []CompiledRule `json:"postrouting_rules"`
 }
 
@@ -183,6 +232,9 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 		return nil, err
 	}
 	plan.ForwardRules = append(plan.ForwardRules, metaRules...)
+	if plan.OutputRules, err = metadataCgroupRules(spec.MetadataBlock, spec.MetadataBlockCgroups); err != nil {
+		return nil, err
+	}
 	deviceRules, err := deviceForwardRules(spec.DeviceForwards)
 	if err != nil {
 		return nil, err

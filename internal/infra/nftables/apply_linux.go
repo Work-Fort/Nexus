@@ -10,6 +10,7 @@ import (
 	"net/netip"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
@@ -97,9 +98,9 @@ func isPermErr(err error) bool {
 }
 
 // planMessageCount is the number of netlink messages a non-empty plan queues:
-// add/delete/add table, up to three chains, and one message per rule.
+// add/delete/add table, up to four chains, and one message per rule.
 func planMessageCount(plan *RulePlan) int {
-	return 3 + 3 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.PostroutingRules)
+	return 3 + 4 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.OutputRules) + len(plan.PostroutingRules)
 }
 
 // ApplyNetlink atomically replaces the `inet nexus` table and applies plan via netlink.
@@ -112,17 +113,20 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		return fmt.Errorf("nil rule plan")
 	}
 
-	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0
+	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.OutputRules) == 0 && len(plan.PostroutingRules) == 0
 
 	// Compile everything before touching the kernel: a compile error must
 	// leave the live table untouched.
-	var inExprs, fwdExprs, natExprs [][]expr.Any
+	var inExprs, fwdExprs, outExprs, natExprs [][]expr.Any
 	if !empty {
 		var err error
 		if inExprs, err = compileAll("input", plan.InputRules); err != nil {
 			return err
 		}
 		if fwdExprs, err = compileAll("forward", plan.ForwardRules); err != nil {
+			return err
+		}
+		if outExprs, err = compileAll("output", plan.OutputRules); err != nil {
 			return err
 		}
 		if natExprs, err = compileAll("postrouting", plan.PostroutingRules); err != nil {
@@ -174,6 +178,20 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		Priority: nftables.ChainPriorityFilter,
 		Policy:   &acceptPolicy,
 	})
+
+	// Host-netns workloads never cross the forward hook; their metadata block
+	// matches the sending socket's cgroup in the output hook.
+	if len(outExprs) > 0 {
+		outChain := conn.AddChain(&nftables.Chain{
+			Name:     "output",
+			Table:    tbl,
+			Type:     nftables.ChainTypeFilter,
+			Hooknum:  nftables.ChainHookOutput,
+			Priority: nftables.ChainPriorityFilter,
+			Policy:   &acceptPolicy,
+		})
+		addRules(conn, tbl, outChain, outExprs)
+	}
 
 	natChain := conn.AddChain(&nftables.Chain{
 		Name:     "postrouting",
@@ -309,6 +327,17 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 			}
 			out = append(out, ipExprs...)
 		}
+	}
+
+	if cr.CgroupID != 0 {
+		if cr.CgroupLevel == 0 {
+			return nil, fmt.Errorf("cgroup match needs a level")
+		}
+		id := binaryutil.NativeEndian.PutUint64(cr.CgroupID)
+		out = append(out,
+			&expr.Socket{Key: expr.SocketKeyCgroupv2, Level: cr.CgroupLevel, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: id},
+		)
 	}
 
 	if cr.Protocol != "" {
