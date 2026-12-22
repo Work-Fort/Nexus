@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run one tiny job against a real AWS Batch pool (opt-in; skipped without credentials)"
+# Never part of ci. Reads only the named shared config file and profile, whose
+# credentials must come from a credential_process helper (directly or as the
+# source of a role_arn); AWS_* environment keys are ignored, never used.
+#
+# Required environment (skipped when NEXUS_CLOUD_SMOKE_QUEUE is unset):
+#   NEXUS_CLOUD_SMOKE_CONFIG_FILE  shared config file holding the profile
+#   NEXUS_CLOUD_SMOKE_PROFILE      profile name (credential_process or role_arn chain)
+#   NEXUS_CLOUD_SMOKE_REGION       region
+#   NEXUS_CLOUD_SMOKE_QUEUE        job queue name or ARN
+#   NEXUS_CLOUD_SMOKE_EXEC_ROLE    execution role ARN
+#   NEXUS_CLOUD_SMOKE_LOG_GROUP    log group name
+#   NEXUS_CLOUD_SMOKE_BUCKET       staging bucket
+#   NEXUS_CLOUD_SMOKE_IMAGE        tiny image pinned by digest that has /bin/sh
+# Optional: NEXUS_CLOUD_SMOKE_PREFIX (default nexus-smoke/), NEXUS_CLOUD_SMOKE_PLATFORM
+# (fargate|ec2, default fargate), NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES (default 30).
+# The first argument, if given, names the pool in the output.
+set -euo pipefail
+
+pool="${1:-smoke}"
+if [[ -z "${NEXUS_CLOUD_SMOKE_QUEUE:-}" ]]; then
+  echo "cloud:smoke skipped: NEXUS_CLOUD_SMOKE_QUEUE is not set (no credentials configured)"
+  exit 0
+fi
+export NEXUS_CLOUD_SMOKE_POOL="$pool"
+exec go test -tags cloudsmoke -count=1 -timeout 30m -run '^TestCloudSmoke$' -v ./internal/infra/cloud/awsbatch/
