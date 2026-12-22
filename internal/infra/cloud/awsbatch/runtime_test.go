@@ -435,7 +435,7 @@ func TestDuplicatesOldestKeptOthersTerminated(t *testing.T) {
 func TestStatusNotFound(t *testing.T) {
 	r, fb, _ := newRT(t, PlatformFargate)
 	fb.hide = true
-	if _, err := r.Status(context.Background(), "nx-c1-x"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := r.Status(context.Background(), "nx-c1-x"); !errors.Is(err, domain.ErrWorkloadNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
