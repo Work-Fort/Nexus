@@ -172,6 +172,7 @@ type VMService struct {
 	holds      domain.OwnershipStore
 	outbox     domain.OutboxStore
 	outboxKick chan struct{}
+	creating   sync.Map // IDs of the VMs a create is running for
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -567,6 +568,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	vmID := nxid.New()
 	// The name is unique in the cluster: reserve it first, so a second create
 	// with the same name fails before it allocates anything.
+	defer s.markCreating(vmID)()
 	releaseName, err := s.reserveVMName(ctx, vmID, params.Name)
 	if err != nil {
 		return nil, err
@@ -767,7 +769,22 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	// Held before anything can start it. A crash before this line leaves the VM
 	// unheld; the boot claim takes it.
 	if err := s.holdNewVM(ctx, vm.ID); err != nil {
-		log.Warn("write ownership hold of new vm", "id", vm.ID, "err", err)
+		ctx := context.WithoutCancel(ctx)
+		// A record that can't be removed keeps its name; the boot claim takes it.
+		if dErr := s.store.Delete(ctx, vm.ID); dErr != nil {
+			created = true
+			log.Warn("remove unheld vm record", "id", vm.ID, "err", dErr)
+		} else if dErr := s.holds.DeleteHold(ctx, vm.ID); dErr != nil {
+			log.Warn("delete ownership hold failed", "id", vm.ID, "err", dErr)
+		}
+		if !created {
+			s.releaseRemoteDevices(ctx, vm.ID)
+			s.runtime.Delete(ctx, vm.ID)     //nolint:errcheck // best-effort rollback
+			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+			s.network.Teardown(ctx, vm.ID)   //nolint:errcheck // best-effort rollback
+		}
+		return nil, fmt.Errorf("write ownership hold: %w", err)
 	}
 	created = true
 

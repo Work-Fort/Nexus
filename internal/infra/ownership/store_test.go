@@ -134,3 +134,54 @@ func TestOutbox(t *testing.T) {
 		t.Fatalf("after delete = %+v", list)
 	}
 }
+
+func TestEnsureOutboxKeepsPendingEntry(t *testing.T) {
+	ctx := context.Background()
+	st, err := ownership.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.EnsureOutbox(ctx, "vm:a", t0); err != nil {
+		t.Fatal(err)
+	}
+	list, _ := st.ListOutbox(ctx)
+	if len(list) != 1 || list[0].Attempts != 0 || !list[0].NextAt.Equal(t0) {
+		t.Fatalf("added = %+v", list)
+	}
+	if err := st.DeferOutbox(ctx, "vm:a", list[0].Seq, 3, t0.Add(8*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.ListOutbox(ctx)
+	if err := st.EnsureOutbox(ctx, "vm:a", t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.ListOutbox(ctx)
+	if len(after) != 1 || after[0] != before[0] {
+		t.Fatalf("pending entry changed: %+v -> %+v", before, after)
+	}
+}
+
+func TestFencedHoldSurvivesReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "own.db")
+	st, err := ownership.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := domain.OwnershipHold{VMID: "vm-1", State: domain.OwnershipFenced, Epoch: 2, UpdatedAt: t0}
+	if err := st.PutHold(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err = ownership.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if got, ok, err := st.GetHold(ctx, "vm-1"); err != nil || !ok || got != h {
+		t.Fatalf("hold = %+v %v %v", got, ok, err)
+	}
+}
