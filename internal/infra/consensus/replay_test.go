@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+package consensus
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// openSolo opens a single-voter node persisted at path and makes it leader.
+func openSolo(t *testing.T, path string, elect bool) *RaftNode {
+	t.Helper()
+	net := NewInMemNetwork()
+	n, err := NewRaftNode(RaftConfig{
+		ID: "solo", Role: RoleVoter, Peers: []PeerConfig{{ID: "solo", Role: RoleVoter}},
+		DBPath: path, UseClusterFSM: true, Transport: net.TransportFor("solo"),
+	})
+	if err != nil {
+		t.Fatalf("NewRaftNode: %v", err)
+	}
+	net.Register(n)
+	if elect {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if won, err := n.StartElection(ctx); err != nil || !won {
+			t.Fatalf("election = (%v, %v)", won, err)
+		}
+	}
+	return n
+}
+
+func proposeChecked(t *testing.T, n *RaftNode, cmd CoordinationCommand) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return n.ProposeChecked(ctx, cmd)
+}
+
+func wantCheck(t *testing.T, err error, check string) {
+	t.Helper()
+	var ce *ConflictError
+	if !errors.As(err, &ce) || ce.Check != check {
+		t.Fatalf("err = %v, want %s", err, check)
+	}
+}
+
+// A refused condition in the log must not stop a restart: it is a recorded result, not an
+// apply error.
+func TestRaft_RestartWithRefusedEntriesInLog(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "solo.db")
+	n := openSolo(t, path, true)
+
+	if err := proposeChecked(t, n, ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"})); err != nil {
+		t.Fatal(err)
+	}
+	wantCheck(t, proposeChecked(t, n, ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-b", Name: "alpha", Node: "solo"})), CheckNameExists)
+	wantCheck(t, proposeChecked(t, n, ownCmd(t, OpCommitMove, OwnershipPayload{MoveID: "nope"})), CheckNotFound)
+	var stale CoordinationCommand
+	if err := json.Unmarshal(setPolicyCmd(t, "p", i64(7)), &stale); err != nil {
+		t.Fatal(err)
+	}
+	if err := proposeChecked(t, n, stale); !errors.Is(err, ErrPolicyRevisionConflict) {
+		t.Fatalf("stale policy = %v", err)
+	}
+	applied := n.ClusterFSM().AppliedIndex()
+	if applied == 0 {
+		t.Fatal("applied index not recorded")
+	}
+	_ = n.Close()
+
+	r := openSolo(t, path, false)
+	defer func() { _ = r.Close() }()
+	fsm := r.ClusterFSM()
+	if got := fsm.AppliedIndex(); got != applied {
+		t.Fatalf("applied index after restart = %d, want %d", got, applied)
+	}
+	if id, ok, err := fsm.VMName("alpha"); err != nil || !ok || id != "vm-a" {
+		t.Fatalf("alpha = (%q, %v, %v)", id, ok, err)
+	}
+	if _, ok, _ := fsm.VM("vm-b"); ok {
+		t.Fatal("refused reservation created a record")
+	}
+	if _, ok, _ := fsm.ActivePolicy(); ok {
+		t.Fatal("refused policy was stored")
+	}
+}
+
+// Without a snapshot, a restart replays the whole log over tables that already hold it. Entries
+// already applied must be skipped, or reserve/delete/reserve and a decided move replay wrongly.
+func TestRaft_RestartReplaysOverPopulatedTablesWithoutSnapshot(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "solo.db")
+	n := openSolo(t, path, true)
+
+	steps := []struct {
+		cmd   CoordinationCommand
+		check string
+	}{
+		{ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"}), ""},
+		{CoordinationCommand{Op: OpDeleteVM, Key: "vm-a", NodeID: "solo"}, ""},
+		{ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-c", Name: "alpha", Node: "solo"}), ""},
+		{ownCmd(t, OpBeginMove, OwnershipPayload{MoveID: "m1", VMID: "vm-c", From: "solo", To: "other", Epoch: 1}), ""},
+		{ownCmd(t, OpCommitMove, OwnershipPayload{MoveID: "m1"}), ""},
+		{ownCmd(t, OpAbortMove, OwnershipPayload{MoveID: "m1"}), CheckMoveDecided},
+		{ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-c", Name: "alpha", Node: "solo"}), CheckNotOwner},
+		{ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"}), CheckNameExists},
+	}
+	for i, s := range steps {
+		err := proposeChecked(t, n, s.cmd)
+		if s.check == "" && err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if s.check != "" {
+			wantCheck(t, err, s.check)
+		}
+	}
+	before, err := n.ClusterFSM().SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n.lastSnapshotIdx > 1 {
+		t.Fatalf("test needs a log without a snapshot, got snapshot at %d", n.lastSnapshotIdx)
+	}
+	_ = n.Close()
+
+	r := openSolo(t, path, false)
+	defer func() { _ = r.Close() }()
+	after, err := r.ClusterFSM().SnapshotState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertOwnershipState(t, after)
+	if !sameOwnership(before, after) {
+		t.Fatalf("state changed across restart:\nbefore %+v\nafter  %+v", before, after)
+	}
+}
+
+func assertOwnershipState(t *testing.T, s ClusterStateSnapshot) {
+	t.Helper()
+	if len(s.VMs) != 1 || s.VMs[0].ID != "vm-c" || s.VMs[0].OwnerNode != "other" || s.VMs[0].Epoch != 2 || s.VMs[0].MoveID != "" {
+		t.Fatalf("vms = %+v", s.VMs)
+	}
+	if len(s.VMNames) != 1 || s.VMNames[0] != (ClusterVMNameRecord{Name: "alpha", VMID: "vm-c"}) {
+		t.Fatalf("names = %+v", s.VMNames)
+	}
+	if len(s.Moves) != 1 || s.Moves[0].Decided != MoveCommitted {
+		t.Fatalf("moves = %+v", s.Moves)
+	}
+}
+
+func sameOwnership(a, b ClusterStateSnapshot) bool {
+	strip := func(s ClusterStateSnapshot) string {
+		for i := range s.VMs {
+			s.VMs[i].UpdatedAt = 0
+		}
+		for i := range s.Moves {
+			s.Moves[i].UpdatedAt = 0
+		}
+		raw, _ := json.Marshal([]any{s.VMs, s.VMNames, s.Moves})
+		return string(raw)
+	}
+	return strip(a) == strip(b)
+}
+
+// The FSM keeps its applied index with the tables: a new ClusterFSM on the same database skips
+// what is already there, and the index travels with snapshots.
+func TestClusterFSM_ApplyIndexedSkipsAppliedEntriesAndRestoresIndex(t *testing.T) {
+	t.Parallel()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "fsm.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer func() { _ = db.Close() }()
+
+	log := [][]byte{}
+	for _, c := range []CoordinationCommand{
+		ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"}),
+		{Op: OpDeleteVM, Key: "vm-a", NodeID: "solo"},
+		ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-c", Name: "alpha", Node: "solo"}),
+		ownCmd(t, OpBeginMove, OwnershipPayload{MoveID: "m1", VMID: "vm-c", From: "solo", To: "other", Epoch: 1}),
+		ownCmd(t, OpCommitMove, OwnershipPayload{MoveID: "m1"}),
+		ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"}),
+	} {
+		raw, _ := json.Marshal(c)
+		log = append(log, raw)
+	}
+	replay := func(f *ClusterFSM) {
+		t.Helper()
+		for i, e := range log {
+			if err := f.ApplyIndexed(uint64(i+2), e); err != nil {
+				t.Fatalf("apply %d: %v", i+2, err)
+			}
+		}
+	}
+
+	f1, err := NewClusterFSM(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay(f1)
+	if f1.AppliedIndex() != uint64(len(log)+1) {
+		t.Fatalf("applied = %d", f1.AppliedIndex())
+	}
+	replay(f1) // same process, same entries: all skipped
+	s1, _ := f1.SnapshotState()
+	assertOwnershipState(t, s1)
+
+	f2, err := NewClusterFSM(db) // a restart over the same tables
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f2.AppliedIndex() != f1.AppliedIndex() {
+		t.Fatalf("persisted applied = %d, want %d", f2.AppliedIndex(), f1.AppliedIndex())
+	}
+	replay(f2)
+	s2, _ := f2.SnapshotState()
+	if !sameOwnership(s1, s2) {
+		t.Fatalf("replay changed state:\n%+v\n%+v", s1, s2)
+	}
+
+	// Tables from a release without the index: the replay re-applies everything and must
+	// still neither fail nor change the outcome.
+	if _, err := db.Exec(`DELETE FROM cluster_fsm_local`); err != nil {
+		t.Fatal(err)
+	}
+	f3, err := NewClusterFSM(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay(f3)
+	s3, _ := f3.SnapshotState()
+	if !sameOwnership(s1, s3) {
+		t.Fatalf("unindexed replay changed state:\n%+v\n%+v", s1, s3)
+	}
+
+	// Snapshots carry the index; a restore takes it.
+	snap, err := f3.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f4, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f4.Close() }()
+	if err := f4.Restore(snap); err != nil {
+		t.Fatal(err)
+	}
+	if f4.AppliedIndex() != uint64(len(log)+1) {
+		t.Fatalf("restored applied = %d", f4.AppliedIndex())
+	}
+	replay(f4)
+	s4, _ := f4.SnapshotState()
+	if !sameOwnership(s1, s4) {
+		t.Fatalf("replay after restore changed state")
+	}
+}
+
+// A refused condition leaves no partial writes behind and still counts as applied.
+func TestClusterFSM_RefusalRollsBackAndAdvancesIndex(t *testing.T) {
+	t.Parallel()
+	f, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	raw, _ := json.Marshal(ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-a", Name: "alpha", Node: "solo"}))
+	if err := f.ApplyIndexed(2, raw); err != nil {
+		t.Fatal(err)
+	}
+	c := ownCmd(t, OpReserveVM, OwnershipPayload{VMID: "vm-b", Name: "alpha", Node: "solo"})
+	c.RequestID = "r1"
+	raw, _ = json.Marshal(c)
+	if err := f.ApplyIndexed(3, raw); err != nil {
+		t.Fatalf("refusal returned as apply error: %v", err)
+	}
+	res, ok := f.Result("r1")
+	if !ok {
+		t.Fatal("no result")
+	}
+	wantCheck(t, res, CheckNameExists)
+	if f.AppliedIndex() != 3 {
+		t.Fatalf("applied = %d", f.AppliedIndex())
+	}
+	if err := f.ApplyIndexed(4, []byte("{not json")); err == nil {
+		t.Fatal("decode failure must be an apply error")
+	}
+}
