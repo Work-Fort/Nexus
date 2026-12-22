@@ -2557,6 +2557,21 @@ func (c *Config) BothRolesInfo() []string {
 	return []string{"this daemon is both a head and a peripheral: a peer's lease that arrives after a two-machine job of its own asked for its worker waits for that job, and requests within 3 s of each other are ordered by machine.name (the first name waits), so the two machines never hold each other's lanes (README, \"Both roles on both machines\"); machine.name must differ between the two machines"}
 }
 
+// AuthWarnings lists what is allowed but probably not meant in the auth block: an OIDC
+// subject_claim that users can choose at many identity providers. Such subjects are
+// qualified as "oidc:<value>" so they never match an agent or peer, but a user could still
+// take another person's name.
+func (c *Config) AuthWarnings() []string {
+	if c.Auth == nil || c.Auth.OIDC == nil || !c.Auth.OIDC.Enabled {
+		return nil
+	}
+	claim := strings.TrimSpace(c.Auth.OIDC.SubjectClaim)
+	if !slices.Contains(auth.UserChosenSubjectClaims, claim) {
+		return nil
+	}
+	return []string{fmt.Sprintf("auth.oidc.subject_claim %q is a claim users can often choose or change: a user may take another person's name; prefer \"sub\" (the provider's own ID). Policy rules name these users as \"%s<%s>\"", claim, auth.OIDCIdentityPrefix, claim)}
+}
+
 // PeerWarnings lists what is allowed but probably not meant in peers.list.
 func (c *Config) PeerWarnings() []string {
 	return c.selectorWarnings()

@@ -63,7 +63,8 @@ func checkJobScope(rule NexusPolicyRule) error {
 type JobAccess struct {
 	all      bool
 	subject  string
-	person   bool // the caller authenticated by OIDC: a person, not an agent or service
+	person   bool   // the caller authenticated by OIDC: a person, not an agent or service
+	name     string // a person's subject as the token names it, without "oidc:"
 	profiles map[string]bool
 }
 
@@ -80,6 +81,9 @@ func (a JobAccess) TypedSubject() string {
 		return ""
 	}
 	if a.person {
+		if a.name != "" {
+			return "user:" + a.name
+		}
 		return "user:" + a.subject
 	}
 	return "agent:" + a.subject
@@ -114,7 +118,7 @@ func (e *PolicyEngine) JobAccess(p Principal) JobAccess {
 		return JobAccess{all: true}
 	}
 	identities := e.expandIdentities(p)
-	a := JobAccess{subject: p.Subject, person: p.AuthMethod == "oidc", profiles: map[string]bool{}}
+	a := JobAccess{subject: p.Subject, person: p.IsOIDC(), name: p.OIDCSubject(), profiles: map[string]bool{}}
 	for _, rule := range e.nexusRules {
 		if !matchSrc(rule.Principals, identities) {
 			continue

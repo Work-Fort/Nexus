@@ -83,22 +83,47 @@ func (v *OIDCVerifier) VerifyRequest(ctx context.Context, r *http.Request) (Prin
 		return Principal{}, fmt.Errorf("decode token claims: %w", err)
 	}
 
-	subject := idToken.Subject
-	if v.cfg.SubjectClaim != "" && v.cfg.SubjectClaim != "sub" {
-		if s, ok := claims[v.cfg.SubjectClaim].(string); ok && s != "" {
-			subject = s
+	// A subject from a claim users can choose is qualified right away, so it can
+	// never equal an agent's or peer's name anywhere Nexus compares identities
+	// (policy, runs_as, owners). The provider's own "sub" stays bare.
+	subject, subjectClaim := idToken.Subject, "sub"
+	if !SubjectClaimIsAssigned(v.cfg.SubjectClaim) {
+		if s, ok := claims[v.cfg.SubjectClaim].(string); ok && strings.TrimSpace(s) != "" {
+			subject, subjectClaim = OIDCIdentityPrefix+strings.TrimSpace(s), v.cfg.SubjectClaim
 		}
 	}
-	email, _ := claims["email"].(string)
-	groups := extractStringSlice(claims[v.cfg.GroupsClaim])
+	// The email is an identity only when the provider vouches for it.
+	email := ""
+	if e, ok := claims["email"].(string); ok && claimTrue(claims["email_verified"]) {
+		email = strings.TrimSpace(e)
+	}
+	var groups []string
+	for _, g := range extractStringSlice(claims[v.cfg.GroupsClaim]) {
+		if !reservedTokenGroup(g) {
+			groups = append(groups, g)
+		}
+	}
 
 	return Principal{
-		Subject:    subject,
-		Email:      email,
-		Groups:     groups,
-		AuthMethod: "oidc",
-		Claims:     claims,
+		Subject:      subject,
+		Email:        email,
+		Groups:       groups,
+		AuthMethod:   "oidc",
+		Claims:       claims,
+		SubjectClaim: subjectClaim,
 	}, nil
+}
+
+// claimTrue reports whether a boolean claim is true. Some providers send it as
+// the string "true".
+func claimTrue(raw any) bool {
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(v), "true")
+	}
+	return false
 }
 
 func extractStringSlice(raw any) []string {
