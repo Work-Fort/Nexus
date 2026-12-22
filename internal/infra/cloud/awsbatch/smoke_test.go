@@ -7,8 +7,11 @@ package awsbatch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/credentials"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/s3stage"
@@ -145,6 +149,105 @@ func TestCloudSmoke(t *testing.T) {
 		t.Fatalf("log line not seen; got %q", logs.String())
 	}
 	t.Logf("pool %s: job %s succeeded", pool, name)
+
+	if stager := os.Getenv("NEXUS_CLOUD_SMOKE_STAGER_IMAGE"); stager != "" {
+		smokeInit(ctx, t, rt, store, pool, image, stager)
+	}
+}
+
+// smokeInitLine is what the init job's source file holds and its main
+// container prints.
+const smokeInitLine = "nexus-smoke-init-ok"
+
+// smokeInit runs one job with the stager as its init container, the task
+// layout real cloud jobs use: the init container fetches a manifest and a
+// packed source through pre-signed URLs and unpacks it into the shared
+// volume; the main container (the plain smoke image, not the stager) checks
+// that the source and the stager binary are there.
+func smokeInit(ctx context.Context, t *testing.T, rt *Runtime, store *s3stage.Store, pool, image, stager string) {
+	t.Helper()
+	name := rt.o.NamePrefix + "init"
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "hello.txt"), []byte(smokeInitLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var src bytes.Buffer
+	if _, err := cloudstage.PackTarZst(&src, []cloudstage.PackFile{{Name: "hello.txt", Path: filepath.Join(srcDir, "hello.txt")}}); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(src.Bytes())
+	if err := store.Upload(ctx, "init/src.tar.zst", bytes.NewReader(src.Bytes()), int64(src.Len())); err != nil {
+		t.Fatalf("upload source: %v", err)
+	}
+	srcURL, err := store.SignGet(ctx, "init/src.tar.zst", 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := func(key string) cloudstage.Upload {
+		u, err := store.SignUpload(ctx, "init/"+key, 30*time.Minute, 1<<20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cloudstage.Upload{Method: u.Method, URL: u.URL, Fields: u.Fields}
+	}
+	m := cloudstage.Manifest{
+		Version: cloudstage.ManifestVersion, Job: "smoke-init", TaskName: name,
+		Nonce: hex.EncodeToString(sum[:16]), StartDeadline: time.Now().Add(20 * time.Minute).UTC(),
+		Source: cloudstage.Source{URL: srcURL, SHA256: hex.EncodeToString(sum[:])},
+		// The init container reads but does not run the steps.
+		Steps:     []cloudstage.Step{{Name: "noop", Argv: []string{"true"}, TimeoutS: 60, StatusUpload: upload("steps/0.json")}},
+		Artifacts: cloudstage.Artifacts{Upload: upload("out.tar.zst"), IndexUpload: upload("out.json")},
+	}
+	mb, err := cloudstage.EncodeManifest(&m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Upload(ctx, "init/manifest.json", bytes.NewReader(mb), int64(len(mb))); err != nil {
+		t.Fatalf("upload manifest: %v", err)
+	}
+	manifestURL, err := store.SignGet(ctx, "init/manifest.json", 30*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := cloudstage.DefaultRoot
+	h, err := rt.Run(ctx, domain.WorkloadSpec{
+		ID: name, Runtime: domain.CloudRuntimeKind(pool), Image: image,
+		Command:   []string{"/bin/sh", "-c", fmt.Sprintf("test -x %[1]s/bin/nexus-stager && cat %[1]s/work/hello.txt", root)},
+		Resources: domain.ResourceLimits{MemoryBytes: 512 << 20}, CPUMilli: 250, Timeout: 5 * time.Minute,
+		Init: &domain.WorkloadInit{
+			Image: stager, Command: []string{"init"},
+			Env:        []string{cloudstage.ManifestEnv + "=" + manifestURL},
+			SharedPath: root,
+		},
+	})
+	if err != nil {
+		t.Fatalf("run init job: %v", err)
+	}
+	defer func() { _ = rt.Stop(context.Background(), name, 0) }()
+	rec, err := h.Wait(ctx)
+	initLog, lerr := rt.InitLogs(ctx, name, 50, 16<<10)
+	t.Logf("init container log (err %v):\n%s", lerr, initLog)
+	if err != nil {
+		t.Fatalf("wait init job: %v", err)
+	}
+	if rec.ExitCode != 0 {
+		t.Fatalf("init job failed: %+v", rec)
+	}
+	var logs bytes.Buffer
+	deadline := time.Now().Add(2 * time.Minute)
+	for !strings.Contains(logs.String(), smokeInitLine) && time.Now().Before(deadline) {
+		logs.Reset()
+		if _, err := rt.StreamLogs(ctx, name, "", &logs); err != nil {
+			t.Logf("logs: %v", err)
+		}
+		if !strings.Contains(logs.String(), smokeInitLine) {
+			time.Sleep(10 * time.Second)
+		}
+	}
+	if !strings.Contains(logs.String(), smokeInitLine) {
+		t.Fatalf("staged source not seen by the main container; got %q", logs.String())
+	}
+	t.Logf("pool %s: init job %s succeeded", pool, name)
 }
 
 func getenv(k, def string) string {

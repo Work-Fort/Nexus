@@ -565,6 +565,30 @@ A task has two containers sharing one volume at `/nexus`:
    globs, packs the matches and the artifacts directory, uploads them, and
    exits with the failing step's exit code or 0.
 
+**Image entrypoints.** The main container's command replaces the
+image's `CMD` and keeps its `ENTRYPOINT`. AWS Batch jobs on ECS (Fargate
+and EC2) cannot override an entrypoint: neither the job definition's
+container properties nor a submission's overrides have one (only EKS
+jobs do). An image with an `ENTRYPOINT` therefore runs
+`/nexus/bin/nexus-stager run` as arguments to it. Profile images must
+have no `ENTRYPOINT`, or one that executes its arguments (a script
+ending in `exec "$@"`, as most official images' entrypoint scripts do).
+The pool check reports this limit as a note.
+
+**Failures before the first step.** When the task ends without
+reporting a step, the provider's error and reason become the step's
+error detail and reason. When the main container never ran (no marker
+or line of it was read: the init container failed, or the main one never
+started), the init container's log (`nexus/init/<task id>` in the pool's
+log group) is appended to the step's log.
+
+**Step logs across restarts.** The runner keeps each step's log
+progress (the provider cursor, its place in the marker frame and the
+log's size) in `<step>.log.cursor.json` beside the log, and removes it
+when the step ends. A daemon that attaches to the step after a restart
+carries on from there; without that file it reads the stream again from
+the start into an emptied log.
+
 Why one task for the whole job and not one per step: steps of a profile
 share a workspace. Separate tasks would have to upload and download the
 workspace between steps.

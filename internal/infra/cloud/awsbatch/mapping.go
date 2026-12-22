@@ -128,6 +128,32 @@ func initExit(j types.JobDetail) *int32 {
 	return nil
 }
 
+// initStream is the stager init container's log stream, "" when the task has
+// no init container. The provider reports it once the container has started;
+// before that it is derived from the task ID, as the awslogs driver names it
+// (<prefix>/<container>/<task id>), so a task that failed while starting its
+// init container still has its log found.
+func initStream(j types.JobDetail) string {
+	if j.EcsProperties == nil {
+		return ""
+	}
+	for _, tp := range j.EcsProperties.TaskProperties {
+		for _, c := range tp.Containers {
+			if deref(c.Name) != initContainer {
+				continue
+			}
+			if s := deref(c.LogStreamName); s != "" {
+				return s
+			}
+			if arn := deref(tp.TaskArn); arn != "" {
+				return logStreamPrefix + "/" + initContainer + "/" + arn[strings.LastIndexByte(arn, '/')+1:]
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
 // ExitFor builds the ExitRecord for a terminal job. It returns nil for a job
 // that has not ended.
 func ExitFor(j types.JobDetail) *domain.ExitRecord {

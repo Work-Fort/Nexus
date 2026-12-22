@@ -29,14 +29,27 @@ type QueueCheck struct {
 	// "job_state_time_limit_actions" for this adapter (design 7.9).
 	QueueExpiry string   `json:"queue_expiry"`
 	Problems    []string `json:"problems,omitempty"`
+	// Notes are limits of the adapter the operator should know about; they
+	// do not fail the check.
+	Notes []string `json:"notes,omitempty"`
 }
+
+// EntrypointNote is the pool check's note on image entrypoints. AWS Batch
+// jobs on ECS (Fargate and EC2) take a container command but no entrypoint:
+// neither the job definition's container properties nor the submission's
+// overrides can set one (only EKS jobs can). The main container's command
+// /nexus/bin/nexus-stager run therefore replaces the image's CMD and keeps
+// its ENTRYPOINT.
+const EntrypointNote = "profile images must have no ENTRYPOINT, or one that executes its arguments " +
+	"(for example a script ending in exec \"$@\"): AWS Batch cannot override an image's entrypoint, " +
+	"so the step command /nexus/bin/nexus-stager run is passed to it as arguments"
 
 // CheckQueue reads the pool's job queue (DescribeJobQueues) and fails it
 // unless the queue is enabled and carries, for every required reason, a
 // CANCEL action on RUNNABLE whose maxTimeSeconds is at most
 // maxQueueMinutes × 60. A pool that fails admits no jobs.
 func (r *Runtime) CheckQueue(ctx context.Context, maxQueueMinutes int) (QueueCheck, error) {
-	res := QueueCheck{QueueExpiry: "job_state_time_limit_actions"}
+	res := QueueCheck{QueueExpiry: "job_state_time_limit_actions", Notes: []string{EntrypointNote}}
 	if maxQueueMinutes < MinQueueMinutes || maxQueueMinutes > MaxQueueMinutes {
 		res.Problems = append(res.Problems, fmt.Sprintf("max_queue_minutes %d is outside %d to %d", maxQueueMinutes, MinQueueMinutes, MaxQueueMinutes))
 		return res, nil

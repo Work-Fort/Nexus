@@ -166,13 +166,19 @@ func (f *fakeBatch) set(id string, mut func(*types.JobDetail)) {
 
 // fakeLogs pages a fixed list of events two at a time.
 type fakeLogs struct {
-	events []string
-	fail   bool
+	events  []string
+	fail    bool
+	streams []string        // every stream read, in order
+	missing map[string]bool // streams that do not exist
 }
 
 func (f *fakeLogs) GetLogEvents(_ context.Context, in *cloudwatchlogs.GetLogEventsInput, _ ...func(*cloudwatchlogs.Options)) (*cloudwatchlogs.GetLogEventsOutput, error) {
 	if f.fail {
 		return nil, errors.New("throttled")
+	}
+	f.streams = append(f.streams, aws.ToString(in.LogStreamName))
+	if f.missing[aws.ToString(in.LogStreamName)] {
+		return nil, &lt.ResourceNotFoundException{Message: aws.String("The specified log stream does not exist.")}
 	}
 	if !aws.ToBool(in.StartFromHead) {
 		n := len(f.events)
@@ -868,5 +874,51 @@ func TestStreamLogsBoundsEmptyPages(t *testing.T) {
 	cur, err := r.StreamLogs(ctx, "nx-c1-a", "x", io.Discard)
 	if err != nil || cur != "x" || fl.n != maxEmptyLogPages {
 		t.Fatalf("cursor %q, %v, %d pages", cur, err, fl.n)
+	}
+}
+
+// InitLogs reads the init container's own stream: the one the provider
+// reports, else the one the awslogs driver names from the task ID; a task
+// without an init container, or whose init stream does not exist, has none.
+func TestInitLogs(t *testing.T) {
+	r, fb, fl := newRT(t, PlatformFargate)
+	ctx := context.Background()
+	_, _ = r.Run(ctx, spec("nx-c1-a"))
+	fl.events = []string{"i1", "i2", "i3"}
+	setInit := func(stream string) {
+		fb.set("job-1", func(j *types.JobDetail) {
+			j.Status = types.JobStatusFailed
+			j.EcsProperties = &types.EcsPropertiesDetail{TaskProperties: []types.EcsTaskDetails{{
+				TaskArn: aws.String("arn:aws:ecs:region:000000000000:task/cluster/0123abcd"),
+				Containers: []types.TaskContainerDetails{
+					{Name: aws.String(initContainer), ExitCode: aws.Int32(2), LogStreamName: aws.String(stream)},
+					{Name: aws.String(mainContainer)},
+				},
+			}}}
+		})
+	}
+	setInit("nexus/init/reported")
+	got, err := r.InitLogs(ctx, "nx-c1-a", 2, 0)
+	if err != nil || string(got) != "i2\ni3\n" {
+		t.Fatalf("reported stream: %q %v", got, err)
+	}
+	if last := fl.streams[len(fl.streams)-1]; last != "nexus/init/reported" {
+		t.Fatalf("read stream %q", last)
+	}
+	setInit("")
+	if got, err = r.InitLogs(ctx, "nx-c1-a", 0, 3); err != nil || string(got) != "i3\n" {
+		t.Fatalf("derived stream: %q %v", got, err)
+	}
+	if last := fl.streams[len(fl.streams)-1]; last != "nexus/init/0123abcd" {
+		t.Fatalf("derived stream %q", last)
+	}
+	fl.missing = map[string]bool{"nexus/init/0123abcd": true}
+	if got, err = r.InitLogs(ctx, "nx-c1-a", 0, 0); err != nil || got != nil {
+		t.Fatalf("missing stream: %q %v", got, err)
+	}
+	fb.set("job-1", func(j *types.JobDetail) { j.EcsProperties = nil })
+	n := len(fl.streams)
+	if got, err = r.InitLogs(ctx, "nx-c1-a", 0, 0); err != nil || got != nil || len(fl.streams) != n {
+		t.Fatalf("no init container: %q %v", got, err)
 	}
 }

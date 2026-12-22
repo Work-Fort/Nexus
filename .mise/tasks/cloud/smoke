@@ -18,6 +18,12 @@
 # (fargate|ec2, default fargate), NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES (default 30),
 # NEXUS_CLOUD_SMOKE_ASSIGN_PUBLIC_IP (true|false, default false; the pool's assign_public_ip,
 # needed on Fargate in public subnets without a NAT gateway or VPC endpoints).
+# NEXUS_CLOUD_SMOKE_STAGER_IMAGE (unset: skipped) names a stager image pinned by digest
+# (the pool's stager_image); a second job then runs it as the init container, the layout
+# real cloud jobs use: it fetches a manifest and a packed source through pre-signed URLs
+# from the staging bucket and unpacks them into the shared /nexus volume, and the main
+# container (NEXUS_CLOUD_SMOKE_IMAGE) checks the source and the stager binary are there.
+# The init container's log is printed either way.
 # The first argument, if given, names the pool in the output.
 set -euo pipefail
 

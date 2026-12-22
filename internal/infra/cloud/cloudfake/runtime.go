@@ -48,6 +48,7 @@ type Task struct {
 	Exit        *domain.ExitRecord
 	Stopped     bool
 	Logs        []string
+	InitLogs    []string // the init container's log (WorkloadSpec.Init)
 }
 
 type task struct {
@@ -79,6 +80,7 @@ var (
 	_ domain.WorkloadRuntime = (*Runtime)(nil)
 	_ domain.LogStreamer     = (*Runtime)(nil)
 	_ domain.StatusDetailer  = (*Runtime)(nil)
+	_ domain.InitLogReader   = (*Runtime)(nil)
 )
 
 // RuntimeOption configures a fake Runtime.
@@ -270,6 +272,19 @@ func (r *Runtime) AppendLog(name string, lines ...string) error {
 	return nil
 }
 
+// AppendInitLog appends lines to the init container log of the oldest
+// visible task named name.
+func (r *Runtime) AppendInitLog(name string, lines ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t, err := r.byName(name)
+	if err != nil {
+		return err
+	}
+	t.InitLogs = append(t.InitLogs, lines...)
+	return nil
+}
+
 // Finish ends the oldest visible task named name with rec. A zero FinishedAt
 // is set from the clock; the state is SUCCEEDED for exit code 0 with no
 // reason, otherwise FAILED.
@@ -357,7 +372,28 @@ func (r *Runtime) Logs(_ context.Context, id string, tail int, maxBytes int64) (
 	if err != nil {
 		return nil, err
 	}
-	lines := t.Logs
+	return tailLines(t.Logs, tail, maxBytes), nil
+}
+
+// InitLogs implements domain.InitLogReader like Logs, for the init
+// container's log. A task without an init container has none (nil).
+func (r *Runtime) InitLogs(_ context.Context, id string, tail int, maxBytes int64) ([]byte, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.injected(OpLogs); err != nil {
+		return nil, err
+	}
+	t, err := r.byName(id)
+	if err != nil {
+		return nil, err
+	}
+	if t.Spec.Init == nil || len(t.InitLogs) == 0 {
+		return nil, nil
+	}
+	return tailLines(t.InitLogs, tail, maxBytes), nil
+}
+
+func tailLines(lines []string, tail int, maxBytes int64) []byte {
 	if tail > 0 && len(lines) > tail {
 		lines = lines[len(lines)-tail:]
 	}
@@ -370,7 +406,7 @@ func (r *Runtime) Logs(_ context.Context, id string, tail int, maxBytes int64) (
 	if maxBytes > 0 && int64(len(out)) > maxBytes {
 		out = out[int64(len(out))-maxBytes:]
 	}
-	return out, nil
+	return out
 }
 
 // StreamLogs implements domain.LogStreamer. The cursor is the number of lines
@@ -514,6 +550,7 @@ func (r *Runtime) Tasks() []Task {
 		}
 		snap := t.Task
 		snap.Logs = append([]string(nil), t.Logs...)
+		snap.InitLogs = append([]string(nil), t.InitLogs...)
 		snap.Spec.Labels = copyLabels(t.Spec.Labels)
 		if t.Exit != nil {
 			rec := *t.Exit

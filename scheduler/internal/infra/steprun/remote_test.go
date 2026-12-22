@@ -500,7 +500,7 @@ func TestRemoteLogPumpWithoutManifestKeepsEverything(t *testing.T) {
 		t.Fatal(err)
 	}
 	logPath := filepath.Join(f.dir, "s.log")
-	p := f.r.watch(domain.StepHandle{Unit: CloudUnit(testPool, task, 0)}, task, 0, logPath, time.Time{})
+	p := f.r.watch(domain.StepHandle{Unit: CloudUnit(testPool, task, 0)}, task, 0, logPath, time.Time{}, false)
 	waitDone(t, p)
 	if b, _ := os.ReadFile(logPath); string(b) != "a\nb\n" {
 		t.Fatalf("log = %q", b)
