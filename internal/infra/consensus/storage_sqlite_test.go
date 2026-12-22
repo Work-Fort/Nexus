@@ -4,6 +4,7 @@ package consensus
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -309,10 +310,43 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 		t.Fatalf("v2 LeaderAddr = (%q, %q, %v), want (v1, %q, false)", lid, laddr, isLead, nodes["v1"].srv.URL)
 	}
 
-	// Propose across HTTP async cluster and confirm commit returns cleanly.
-	if _, err := nodes["v1"].node.Propose(ctx, CoordinationCommand{Op: OpSetCordon, NodeID: "v2", Cordoned: true}); err != nil {
-		t.Fatalf("v1 Propose over HTTP: %v", err)
+	// Leadership can move between v1 and v2 under load (CheckQuorum, slow HTTP delivery), so each
+	// leader-only call below runs on whichever voter leads now and retries on ErrNotLeader until
+	// the test deadline. Every retried call is idempotent: register/add/promote rewrite the same
+	// record and Raft ID, and removal marks an already-removed node removed again.
+	onLeader := func(what string, fn func(*RaftNode) error) *RaftNode {
+		t.Helper()
+		var lastErr error
+		for ctx.Err() == nil {
+			var leader *RaftNode
+			for _, id := range []string{"v1", "v2"} {
+				if _, _, isLead := nodes[id].node.LeaderAddr(); isLead {
+					leader = nodes[id].node
+					break
+				}
+			}
+			if leader == nil {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			lastErr = fn(leader)
+			if lastErr == nil {
+				return leader
+			}
+			if !errors.Is(lastErr, ErrNotLeader) {
+				t.Fatalf("%s: %v", what, lastErr)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("%s: no stable leader before the deadline (last error: %v)", what, lastErr)
+		return nil
 	}
+
+	// Propose across HTTP async cluster and confirm commit returns cleanly.
+	onLeader("Propose over HTTP", func(n *RaftNode) error {
+		_, err := n.Propose(ctx, CoordinationCommand{Op: OpSetCordon, NodeID: "v2", Cordoned: true})
+		return err
+	})
 	// Quorum of 2 ({v1, w1}) can commit before v2 receives the follow-up commit heartbeat.
 	deadline := time.Now().Add(2 * time.Second)
 	for !nodes["v2"].node.ClusterFSM().IsCordoned("v2") && time.Now().Before(deadline) {
@@ -324,21 +358,17 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 
 	// Dynamically add learner l1, promote it to voter, verify peers, then remove it.
 	l1Peer := PeerConfig{ID: "l1", RaftID: 4, Addr: nodes["l1"].srv.URL, Role: RoleNonVoter}
-	if err := nodes["v1"].node.AddLearner(ctx, l1Peer); err != nil {
-		t.Fatalf("AddLearner(l1): %v", err)
-	}
-	if err := nodes["v1"].node.PromoteLearner(ctx, PeerConfig{ID: "l1", RaftID: 4, Addr: nodes["l1"].srv.URL, Role: RoleVoter}); err != nil {
-		t.Fatalf("PromoteLearner(l1): %v", err)
-	}
-	peers := nodes["v1"].node.Peers()
+	onLeader("AddLearner(l1)", func(n *RaftNode) error { return n.AddLearner(ctx, l1Peer) })
+	leader := onLeader("PromoteLearner(l1)", func(n *RaftNode) error {
+		return n.PromoteLearner(ctx, PeerConfig{ID: "l1", RaftID: 4, Addr: nodes["l1"].srv.URL, Role: RoleVoter})
+	})
+	peers := leader.Peers()
 	if len(peers) != 4 {
 		t.Fatalf("expected 4 peers after AddLearner+PromoteLearner, got %d: %+v", len(peers), peers)
 	}
-	if err := nodes["v1"].node.RemoveNode(ctx, "l1"); err != nil {
-		t.Fatalf("RemoveNode(l1): %v", err)
-	}
-	if len(nodes["v1"].node.Peers()) != 3 {
-		t.Fatalf("expected 3 peers after RemoveNode(l1), got %+v", nodes["v1"].node.Peers())
+	leader = onLeader("RemoveNode(l1)", func(n *RaftNode) error { return n.RemoveNode(ctx, "l1") })
+	if len(leader.Peers()) != 3 {
+		t.Fatalf("expected 3 peers after RemoveNode(l1), got %+v", leader.Peers())
 	}
 
 	netPayload, _ := json.Marshal(ClusterNetworkRecord{
@@ -352,14 +382,15 @@ func TestRaft_DynamicMembershipAndHTTPAsyncCluster(t *testing.T) {
 		VPNExpose:     true,
 		FirewallRules: json.RawMessage(`[{"id":"r1","direction":"ingress","action":"allow","protocol":"tcp","port":443,"priority":10}]`),
 	})
-	if _, err := nodes["v1"].node.Propose(ctx, CoordinationCommand{
-		Op:      OpUpsertNetwork,
-		Key:     "net-cluster-1",
-		NodeID:  "v1",
-		Payload: netPayload,
-	}); err != nil {
-		t.Fatalf("Propose OpUpsertNetwork: %v", err)
-	}
+	onLeader("Propose OpUpsertNetwork", func(n *RaftNode) error {
+		_, err := n.Propose(ctx, CoordinationCommand{
+			Op:      OpUpsertNetwork,
+			Key:     "net-cluster-1",
+			NodeID:  "v1",
+			Payload: netPayload,
+		})
+		return err
+	})
 	deadlineNet := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadlineNet) {
 		if rec, ok, err := nodes["v2"].node.ClusterFSM().GetNetwork("net-cluster-1"); err == nil && ok && rec.Name == "vpc-prod" {
