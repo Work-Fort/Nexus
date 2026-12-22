@@ -138,6 +138,11 @@ func Scan(root string, lim Limits) ([]*combinev1.WebBundleFile, error) {
 		if len(files) >= lim.MaxFiles {
 			return fmt.Errorf("more than %d files in the bundle", lim.MaxFiles)
 		}
+		if info, err := d.Info(); err != nil {
+			return err
+		} else if info.Size() > lim.MaxFileBytes {
+			return fmt.Errorf("%s: %d bytes, over the %d byte file limit", rel, info.Size(), lim.MaxFileBytes)
+		}
 		sum, size, err := hashFile(p)
 		if err != nil {
 			return err
@@ -209,10 +214,16 @@ func readSource(projectDir string) (LaunchSource, error) {
 	case err != nil:
 		return src, err
 	}
+	if !utf8.Valid(b) {
+		return src, errors.New("nexus-launch.json: not valid UTF-8")
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&src); err != nil {
 		return src, fmt.Errorf("nexus-launch.json: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return src, errors.New("nexus-launch.json: trailing data after the JSON object")
 	}
 	return src, nil
 }
@@ -234,8 +245,13 @@ func CopyCover(o LaunchOptions, root string) error {
 	if err := ValidatePath(cover); err != nil {
 		return fmt.Errorf("launch: cover: %w", err)
 	}
-	dst := filepath.Join(root, filepath.FromSlash(cover))
-	if _, err := os.Lstat(dst); err == nil {
+	// Writes go through an os.Root, so a symlink already in the bundle can't lead outside it.
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if _, err := r.Lstat(filepath.FromSlash(cover)); err == nil {
 		return nil
 	}
 	from := filepath.Join(o.ProjectDir, filepath.FromSlash(cover))
@@ -251,20 +267,35 @@ func CopyCover(o LaunchOptions, root string) error {
 			return fmt.Errorf("launch: cover %q: symlinks are not allowed", cover)
 		}
 	}
-	if fi, _ := os.Lstat(from); !fi.Mode().IsRegular() {
+	fi, _ := os.Lstat(from)
+	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("launch: cover %q: not a regular file", cover)
+	}
+	if fi.Size() > DefaultLimits.MaxFileBytes {
+		return fmt.Errorf("launch: cover %q: %d bytes, over the %d byte file limit", cover, fi.Size(), DefaultLimits.MaxFileBytes)
 	}
 	if err := checkCover(from); err != nil {
 		return fmt.Errorf("launch: cover %q: %w", cover, err)
 	}
-	b, err := os.ReadFile(from)
+	in, err := os.Open(from)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	defer in.Close()
+	if dir := path.Dir(cover); dir != "." {
+		if err := r.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
+			return fmt.Errorf("launch: cover %q: %w", cover, err)
+		}
+	}
+	out, err := r.OpenFile(filepath.FromSlash(cover), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("launch: cover %q: %w", cover, err)
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
 		return err
 	}
-	return os.WriteFile(dst, b, 0o644)
+	return out.Close()
 }
 
 // BuildLaunch assembles and checks the launch metadata against the file index.
@@ -290,6 +321,9 @@ func BuildLaunch(o LaunchOptions, files []*combinev1.WebBundleFile, root string)
 	for i, c := range l.Controls {
 		if strings.TrimSpace(c.Input) == "" || strings.TrimSpace(c.Action) == "" {
 			return nil, fmt.Errorf("launch: control %d needs input and action", i+1)
+		}
+		if strings.ContainsFunc(c.Input, isControl) || strings.ContainsFunc(c.Action, isControl) {
+			return nil, fmt.Errorf("launch: control %d contains a control character", i+1)
 		}
 	}
 	if l.Cover != "" {

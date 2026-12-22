@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -132,6 +133,12 @@ func TestBuildLaunch(t *testing.T) {
 	if _, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root); err == nil {
 		t.Error("unknown field: want error")
 	}
+	for _, bad := range []string{`{"title":"a"} trailing`, "{\"title\":\"\xff\"}", `{"controls":[{"input":"a\u0001","action":"b"}]}`} {
+		write(t, proj, "nexus-launch.json", bad)
+		if _, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root); err == nil {
+			t.Errorf("nexus-launch.json %q: want error", bad)
+		}
+	}
 	write(t, proj, "nexus-launch.json", `{"controls":[{"input":"Space"}]}`)
 	if _, err := BuildLaunch(LaunchOptions{ProjectDir: proj}, files, root); err == nil {
 		t.Error("control without action: want error")
@@ -170,10 +177,14 @@ func TestStaticSite(t *testing.T) {
 	}
 }
 
-// TestDigestSample checks Digest against Proto's published sample and digest.
+// TestDigestSample checks Digest against Proto's published sample and digest, read
+// from the Proto module (samples/combine/v1/begin_web_bundle_upload_request.json).
 func TestDigestSample(t *testing.T) {
-	// testdata copy of Proto v0.30.0 samples/combine/v1/begin_web_bundle_upload_request.json
-	b, err := os.ReadFile("testdata/begin_web_bundle_upload_request.json")
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Work-Fort/Proto").Output()
+	if err != nil {
+		t.Skipf("cannot locate the Proto module: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(out)), "samples", "combine", "v1", "begin_web_bundle_upload_request.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,5 +233,16 @@ func TestCopyCover(t *testing.T) {
 	}
 	if err := CopyCover(LaunchOptions{ProjectDir: proj}, t.TempDir()); err != nil {
 		t.Errorf("no cover: %v", err)
+	}
+	// A symlinked directory already in the bundle can't carry the copy outside it.
+	outside, bundle := t.TempDir(), t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(bundle, "art")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyCover(LaunchOptions{ProjectDir: proj, Cover: "art/cover.webp"}, bundle); err == nil {
+		t.Error("cover through a symlink in the bundle: want error")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "cover.webp")); err == nil {
+		t.Error("cover was written outside the bundle")
 	}
 }

@@ -166,6 +166,31 @@ func TestEntryScriptRefuses(t *testing.T) {
 		{"out contains project", "ok", "contains the project", []string{"--project", project, "--out", filepath.Dir(project)}},
 		{"crlf presets ok but bad preset", "ok", `export preset "Nope" not found`, []string{"--project", project, "--preset", "Nope"}},
 	}
+	// A symlinked <project>/nexus-out (pointing at a temp dir) is refused before
+	// anything is emptied.
+	victim := t.TempDir()
+	if err := os.WriteFile(filepath.Join(victim, "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linked := t.TempDir()
+	for _, f := range []string{"project.godot", "export_presets.cfg"} {
+		b, _ := os.ReadFile(filepath.Join(project, f))
+		if err := os.WriteFile(filepath.Join(linked, f), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(victim, filepath.Join(linked, "nexus-out")); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("symlinked nexus-out", func(t *testing.T) {
+		o, err := runScript(t, bin, "ok", "--project", linked, "--out", filepath.Join(linked, "nexus-out", "web"))
+		if err == nil || !strings.Contains(o, "is a symlink") {
+			t.Fatalf("err = %v, output %q", err, o)
+		}
+		if _, err := os.Stat(filepath.Join(victim, "keep")); err != nil {
+			t.Fatalf("refused run deleted files: %v", err)
+		}
+	})
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			args := append([]string{"--out", filepath.Join(t.TempDir(), "web")}, c.args...)

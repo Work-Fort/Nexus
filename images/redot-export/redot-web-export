@@ -48,10 +48,20 @@ fi
 tr -d '\r' <"$project/export_presets.cfg" | grep -qxF "name=\"$preset\"" || die "export preset \"$preset\" not found in $project/export_presets.cfg"
 
 [ ! -L "$out" ] || die "--out $out is a symlink"
+# The project's own output directory may never be a symlink, wherever --out points.
+[ ! -L "$project/nexus-out" ] || die "$project/nexus-out is a symlink"
+case "$out" in /*) lexical=$out ;; *) lexical=$PWD/$out ;; esac
+lexical=$(printf '%s\n' "$lexical" | sed 's|//*|/|g; s|/$||')
+[ -n "$lexical" ] || die "--out / would empty the root directory"
 mkdir -p "$out"
 out=$(cd "$out" && pwd -P)
+[ "$out" != / ] || die "--out resolves to /: refusing to empty it"
 case "$project/" in
   "$out"/*) die "--out $out contains the project: refusing to empty it" ;;
+esac
+# Named inside the project but resolving elsewhere: a symlink inside the project redirects it.
+case "$lexical/" in
+  "$project"/*) case "$out/" in "$project"/*) ;; *) die "--out $lexical leaves the project through a symlink" ;; esac ;;
 esac
 # Inside the project, the output may only live under <project>/nexus-out, which the
 # script owns: it is emptied first and kept out of the export by a .gdignore.
