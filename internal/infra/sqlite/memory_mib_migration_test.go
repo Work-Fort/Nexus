@@ -28,8 +28,8 @@ func TestMemoryMiBMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.UpTo(ctx, 27); err != nil {
-		t.Fatalf("up to 27: %v", err)
+	if _, err := p.UpTo(ctx, 29); err != nil {
+		t.Fatalf("up to 29: %v", err)
 	}
 	for _, q := range []string{
 		`INSERT INTO vms (id, name, image, runtime, state, memory_gib) VALUES ('vm-1', 'one', 'img', 'rt', 'stopped', 2)`,
@@ -39,8 +39,8 @@ func TestMemoryMiBMigration(t *testing.T) {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	if _, err := p.UpTo(ctx, 28); err != nil {
-		t.Fatalf("up to 28: %v", err)
+	if _, err := p.UpTo(ctx, 30); err != nil {
+		t.Fatalf("up to 30: %v", err)
 	}
 	mib := func(id string) int {
 		t.Helper()
@@ -59,8 +59,8 @@ func TestMemoryMiBMigration(t *testing.T) {
 	if _, err := db.Exec(`UPDATE vms SET memory_mib = 768 WHERE id = 'vm-2'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.DownTo(ctx, 27); err != nil {
-		t.Fatalf("down to 27: %v", err)
+	if _, err := p.DownTo(ctx, 29); err != nil {
+		t.Fatalf("down to 29: %v", err)
 	}
 	var gib int
 	if err := db.QueryRow(`SELECT memory_gib FROM vms WHERE id = 'vm-2'`).Scan(&gib); err != nil || gib != 1 {
