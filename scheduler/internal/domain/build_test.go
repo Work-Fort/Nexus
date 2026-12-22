@@ -277,7 +277,7 @@ func TestBuildProfileCheckStepLaunch(t *testing.T) {
 	}
 	p := &domain.BuildProfile{Repos: map[string]string{"demo": "https://git.example.org/demo.git"}, Image: "localhost/builder:1", Runtime: "firecracker",
 		Steps: []domain.BuildStep{{Name: "compile", Argv: []string{"make"}}}}
-	if err := p.Check(); err == nil || !strings.Contains(err.Error(), `runtime: must be one of podman, containerd, kata (got "firecracker")`) {
+	if err := p.Check(); err == nil || !strings.Contains(err.Error(), `runtime: must be one of podman, containerd, kata or cloud:<pool> (got "firecracker")`) {
 		t.Errorf("unknown runtime: %v", err)
 	}
 }

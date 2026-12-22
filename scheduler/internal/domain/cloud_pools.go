@@ -5,19 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"regexp"
 	"sort"
 	"strings"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // CloudRuntimePrefix prefixes a build profile runtime that names a cloud pool ("cloud:<pool>").
-const CloudRuntimePrefix = "cloud:"
-
-var cloudNameRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
+// It is the runtime port's prefix.
+const CloudRuntimePrefix = rootdomain.CloudRuntimePrefix
 
 // ValidCloudName reports whether name is a valid cloud account or pool name: 1 to 32
-// characters of [a-z0-9-].
-func ValidCloudName(name string) bool { return cloudNameRE.MatchString(name) }
+// characters of [a-z0-9-] (the runtime port's pool name rule).
+func ValidCloudName(name string) bool { return rootdomain.ValidateCloudPoolName(name) == nil }
 
 // CloudPoolOfRuntime returns the pool a build profile runtime names, and whether it is a
 // cloud runtime at all.
