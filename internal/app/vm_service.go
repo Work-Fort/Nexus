@@ -3712,6 +3712,39 @@ func (s *VMService) hostSharesForVM(vm *domain.VM) ([]domain.HostShare, error) {
 	return shares, nil
 }
 
+// ShareMounts returns how each of vm's host shares is mounted: its entry,
+// container path and whether it is writable, in vm's order. Entries are
+// resolved against the daemon's configuration by name only, without touching
+// the host, so listing VMs stays cheap; entries whose share is no longer
+// configured, or no longer permits the entry, are left out. The host path is
+// never part of the result.
+func (s *VMService) ShareMounts(vm *domain.VM) []domain.ShareMount {
+	if s == nil || vm == nil || len(vm.Shares) == 0 {
+		return nil
+	}
+	byName := s.hostShareAllowlist()
+	seen := make(map[string]bool, len(vm.Shares))
+	var out []domain.ShareMount
+	for _, raw := range vm.Shares {
+		entry := strings.TrimSpace(raw)
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		name, _, _ := strings.Cut(entry, "/")
+		parent, ok := byName[name]
+		if !ok {
+			continue
+		}
+		sh, err := parent.Select(entry)
+		if err != nil {
+			continue
+		}
+		out = append(out, domain.ShareMount{Entry: entry, ContainerPath: sh.ContainerPath, Writable: sh.Writable})
+	}
+	return out
+}
+
 // copyLabels returns a copy of labels, nil for none.
 func copyLabels(labels map[string]string) map[string]string {
 	if len(labels) == 0 {

@@ -85,7 +85,7 @@ func streamImport(svc *app.VMService) func(huma.Context, func(huma.Context)) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(importVMBody{VM: vmToResponse(result.VM), Warnings: result.Warnings})
+		_ = json.NewEncoder(w).Encode(importVMBody{VM: vmToResponse(svc, result.VM), Warnings: result.Warnings})
 	}
 }
 

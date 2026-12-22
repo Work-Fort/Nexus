@@ -94,6 +94,10 @@ type VM struct {
 	Shell           string            `json:"shell,omitempty"`
 	Env             map[string]string `json:"env,omitempty"`
 	Shares          []string          `json:"shares,omitempty"`
+	// ShareMounts says how each attached host share is mounted: its entry
+	// from Shares, its path in the container and whether the VM can write to
+	// it. Daemons before this field leave it empty.
+	ShareMounts []ShareMount `json:"share_mounts,omitempty"`
 	// Secrets are the secret files of the VM's current or next run, without
 	// their content.
 	Secrets []SecretInfo `json:"secrets,omitempty"`
@@ -610,6 +614,15 @@ func (c *Client) UpdateImage(ctx context.Context, ref, image string) (*VM, error
 		return nil, err
 	}
 	return decodeJSON[VM](resp)
+}
+
+// ShareMount describes one host share attached to a VM: the entry it was
+// attached as, its path in the container and whether the VM can write to it.
+// The host path is never returned.
+type ShareMount struct {
+	Entry         string `json:"entry"`
+	ContainerPath string `json:"container_path"`
+	Writable      bool   `json:"writable"`
 }
 
 // UpdateShares replaces the host shares of a stopped VM, each "<share>" or

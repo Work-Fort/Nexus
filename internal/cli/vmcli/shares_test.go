@@ -2,10 +2,17 @@
 package vmcli
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+	"text/tabwriter"
+
+	"github.com/Work-Fort/Nexus/client"
 )
 
 func TestSharesCommand(t *testing.T) {
@@ -35,9 +42,49 @@ func TestSharesCommand(t *testing.T) {
 		sent = ""
 		cmd := newVMCmd(&Runtime{Addr: srv.URL})
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		cmd.SetOut(io.Discard)
 		cmd.SetArgs(append([]string{"shares"}, tc.args...))
 		if err := cmd.Execute(); (err != nil) != (tc.want == "") || sent != tc.want {
 			t.Errorf("%v: sent %q, %v; want %q", tc.args, sent, err, tc.want)
 		}
+	}
+}
+
+func TestSharesShowMode(t *testing.T) {
+	const body = `{"id":"vm-1","name":"web","shares":["models","cache","old"],` +
+		`"share_mounts":[{"entry":"models","container_path":"/models","writable":false},` +
+		`{"entry":"cache","container_path":"/cache","writable":true}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+
+	var out bytes.Buffer
+	cmd := newVMCmd(&Runtime{Addr: srv.URL})
+	cmd.SetOut(&out)
+	cmd.SetArgs([]string{"shares", "web"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		lines = append(lines, strings.Join(strings.Fields(l), " "))
+	}
+	want := []string{"models ro /models", "cache rw /cache", "old ?"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("output = %q, want %q", lines, want)
+	}
+
+	var vm client.VM
+	if err := json.Unmarshal([]byte(body), &vm); err != nil {
+		t.Fatal(err)
+	}
+	var detail bytes.Buffer
+	w := tabwriter.NewWriter(&detail, 0, 4, 2, ' ', 0)
+	printVMDetail(w, &vm)
+	_ = w.Flush()
+	if want := "Shares: models (ro at /models), cache (rw at /cache), old (?)"; !strings.Contains(strings.Join(strings.Fields(detail.String()), " "), want) {
+		t.Errorf("vm get output lacks %q:\n%s", want, detail.String())
 	}
 }

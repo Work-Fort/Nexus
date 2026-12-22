@@ -140,7 +140,7 @@ creates it. If it is missing, the API answers 400 with `"code": "share_subpath_n
 Change the shares of a stopped VM; the next start uses them, and the root filesystem stays:
 
 ```sh
-nexus vm shares worker                                                  # list
+nexus vm shares worker                                                  # list, with rw or ro
 nexus vm shares worker --add accounts/team-b --remove accounts/team-a   # keep the rest
 nexus vm shares worker --set models --set accounts/team-b               # exactly these
 nexus vm shares worker --set ""                                         # none
@@ -148,12 +148,42 @@ nexus vm shares worker --set ""                                         # none
 
 `auto_attach` shares always stay. In the API: `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or `PUT` with `shares`.
 
+`nexus vm shares` and `nexus vm get` print `rw` or `ro` and the path in the VM beside each entry (`?` when this node no
+longer configures the share). The API's VM output has `shares` (the entries) and `share_mounts`:
+`[{"entry": "models", "container_path": "/models", "writable": false}]`, never the host path.
+
 Access:
 
 - A share is read-only unless the operator configured it with `read_only: false`; then the VM can write to the host
   directory.
-- `vm:launch` on a VM lets a caller attach every configured share, writable ones included.
-- Anyone with `vm:exec` on a VM can read and write what its shares expose.
+- `vm:launch` on a VM lets a caller attach every share that isn't restricted, writable ones included.
+- **`exec` equals access:** anyone with `vm:exec` on a VM can read, and for a writable share write, what its shares
+  expose. `host-share:attach` limits who attaches a share, not who uses a VM that has it.
+
+### Restricted shares
+
+`restricted: true` on a share (not with `auto_attach`) lets only callers that the policy grants `host-share:attach` for
+it attach it, plus `*`, `node:admin`, the local host and cluster peers. `share_scope` limits a grant to some entries:
+
+```jsonc
+{ "principals": ["group:team-a"], "capabilities": ["vm:launch", "host-share:attach"],
+  "share_scope": { "shares": ["accounts/team-a", "team-a-cache"] } }
+```
+
+- `<share>` covers the share and everything below it; `<share>/<a>` covers `<a>` and below, by path segment
+  (`accounts/team-a` doesn't cover `accounts/team-ab`). Without `share_scope` the grant covers every restricted share.
+- Only a super admin (`policy:admin`) can change rules that grant `host-share:attach`.
+- Without a policy with `nexus` rules a restricted share is open to everyone (the daemon logs a warning).
+- Create, `PUT`/`PATCH` shares and import check the entries they **add**; a refusal is 403 with
+  `"code": "share_not_permitted"`, never naming the host path. Removing a share needs no grant. A migration is checked
+  on the destination against the VM's owner.
+- **Start check:** every start re-checks restricted entries against the VM's owner (subject and policy groups only;
+  owner-less VMs are exempt). The daemon setting `host-share-start-check` is `warn` (default: log and start) or
+  `enforce` (refuse with `share_not_permitted`; the VM stays stopped until the share is detached or the grant restored).
+  A running VM keeps its mounts.
+
+Roll out in this order: grant every consumer `host-share:attach` (with a `share_scope`) first, then mark the share
+`restricted`, then run with `host-share-start-check: warn` and clear the warnings, then switch to `enforce`.
 
 ## Networks
 
