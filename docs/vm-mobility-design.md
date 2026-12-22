@@ -567,6 +567,23 @@ confirms it holds the VM, and it never restarts its copy after sending the
 A lost confirmation leaves the VM down on the source until the operator
 resolves it. Clusters do not use this path.
 
+### 7.8 Upgrading a cluster to ownership records
+
+The release that adds the node directory and ownership records adds new Raft
+commands (`register_node`, `reserve_vm`, `begin_move`, `commit_move`,
+`abort_move`, `force_owner`). An older binary does not know them:
+
+- **Upgrade every node, witness included, together.** While versions are
+  mixed, VM creation fails: the name reservation needs every node, and
+  the leader in particular, to know `reserve_vm`.
+- **Do not roll back below this release** once any new command is committed.
+  An older binary can't replay the log or apply a snapshot that holds one, so
+  it would not start. Back up `raft.db` before upgrading if a rollback might
+  be needed, and restore that backup (losing changes made since) to go back.
+- Existing `raft.db` files boot as they are. On the first start each node
+  claims its own VMs as held at epoch 1 and reports them; a single-node or
+  Raft-less install behaves as before.
+
 ## 8. Transfer
 
 ### 8.1 Sessions
