@@ -3,17 +3,21 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/protosample"
 )
 
 // Pause and Resume make stopRuntime (and the runtimes built on it) a
@@ -238,7 +242,7 @@ func TestHoldEvents(t *testing.T) {
 	if _, err := e.svc.PauseVM(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{ID: "h2"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 2}); err != nil {
@@ -268,6 +272,51 @@ func TestHoldEvents(t *testing.T) {
 	}
 	if last.GetMetadata().AsMap()["hold_generation"] != float64(2) {
 		t.Fatalf("release generation = %v", last.GetMetadata().AsMap())
+	}
+
+	// The typed hold and release outcome (Proto nexus.v1.VmEvent).
+	if h := held.GetHold(); !h.GetHeld() || h.GetGeneration() != 1 || h.GetHoldId() != "h1" || h.GetReason() != "harmful" || h.GetPrincipal() == "" || held.GetReleaseOutcome() != "" {
+		t.Fatalf("vm.held hold = %v", h)
+	}
+	if h := got[1].ev.GetHold(); !h.GetHeld() || h.GetGeneration() != 1 || !got[1].ev.GetMetadata().AsMap()["paused"].(bool) {
+		t.Fatalf("vm.paused hold = %v", h)
+	}
+	if r := got[3].ev; r.GetReleaseOutcome() != app.ReleaseOutcomeResumed || r.GetHold().GetHeld() || r.GetHold().GetGeneration() != 1 || r.GetHold().GetHoldId() != "h1" {
+		t.Fatalf("first release = %v", r)
+	}
+	if last.GetReleaseOutcome() != app.ReleaseOutcomeStopped || last.GetHold().GetHeld() || last.GetHold().GetGeneration() != 2 || last.GetHold().GetPrincipal() == "" {
+		t.Fatalf("second release = %v", last)
+	}
+
+	// Their wire shapes match Proto's samples.
+	for _, c := range []struct {
+		sample string
+		ev     *nexusv1.VmEvent
+		keys   []string
+	}{
+		{"nexus/v1/vm_event_held.json", held, []string{"hold"}},
+		{"nexus/v1/vm_event_released_stopped.json", last, []string{"hold", "release_outcome"}},
+	} {
+		b, err := wire.Marshal(c.ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var gotJSON map[string]any
+		if err := json.Unmarshal(b, &gotJSON); err != nil {
+			t.Fatal(err)
+		}
+		want := protosample.Load(t, c.sample)
+		for _, k := range c.keys {
+			protosample.SameShape(t, c.sample, map[string]any{k: want[k]}, gotJSON)
+		}
+	}
+}
+
+func TestHoldGeneration32(t *testing.T) {
+	for in, want := range map[int64]uint32{-1: 0, 0: 0, 7: 7, math.MaxUint32: math.MaxUint32, math.MaxUint32 + 1: math.MaxUint32, math.MaxInt64: math.MaxUint32} {
+		if got := app.HoldGeneration32(in); got != want {
+			t.Errorf("HoldGeneration32(%d) = %d, want %d", in, got, want)
+		}
 	}
 }
 

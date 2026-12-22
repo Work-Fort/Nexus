@@ -154,6 +154,15 @@ type VMPathInput struct {
 	ID string `path:"id" doc:"VM ID or name"`
 }
 
+// vmHoldBody is a VM's hold in responses, shaped as Proto's nexus.v1.VmHold.
+type vmHoldBody struct {
+	Held       bool   `json:"held,omitempty" doc:"The VM is held: nothing starts or resumes it until the hold is released"`
+	Generation uint32 `json:"generation,omitempty" doc:"Nexus's per-VM hold generation: incremented by each new hold; a release must name it"`
+	HoldID     string `json:"hold_id,omitempty" doc:"The caller's opaque id of the hold"`
+	Reason     string `json:"reason,omitempty" doc:"Why the VM is held"`
+	Principal  string `json:"principal,omitempty" doc:"The principal that set the hold"`
+}
+
 // HoldBody is a hold's optional caller-supplied identity.
 type HoldBody struct {
 	HoldID string `json:"hold_id,omitempty" maxLength:"256" doc:"Opaque caller id of the hold (for example the caller's own generation)"`
@@ -472,6 +481,8 @@ type vmResponse struct {
 	HoldID           string              `json:"hold_id,omitempty" doc:"The caller's opaque id of the current hold"`
 	HoldReason       string              `json:"hold_reason,omitempty" doc:"Why the VM is held"`
 	HeldBy           string              `json:"held_by,omitempty" doc:"The principal that set the current hold"`
+	Hold             *vmHoldBody         `json:"hold,omitempty" doc:"The VM's hold (Proto VmHold), when it has ever been held: held false with a generation means the last hold was released"`
+	Paused           bool                `json:"paused" doc:"The VM is frozen (state paused); its memory and processes are kept"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
 	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
@@ -632,6 +643,16 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	}
 	if vm.Paused && vm.State == domain.VMStateRunning {
 		r.State = string(domain.VMStatePaused)
+		r.Paused = true
+	}
+	if vm.Held || vm.HoldGeneration > 0 {
+		r.Hold = &vmHoldBody{
+			Held:       vm.Held,
+			Generation: app.HoldGeneration32(vm.HoldGeneration),
+			HoldID:     vm.HoldID,
+			Reason:     vm.HoldReason,
+			Principal:  vm.HeldBy,
+		}
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
 	r.RestartStrategy = string(vm.RestartStrategy)

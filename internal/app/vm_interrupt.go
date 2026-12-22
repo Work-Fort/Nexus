@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
@@ -180,6 +181,18 @@ func (s *VMService) SetWebhookEmitter(emit WebhookEmitter) {
 	s.webhookMu.Unlock()
 }
 
+// HoldGeneration32 is a hold generation as the uint32 JSON number of the
+// typed VmHold: Nexus stores an int64, so it is clamped to [0, MaxUint32].
+func HoldGeneration32(g int64) uint32 {
+	switch {
+	case g <= 0:
+		return 0
+	case g > math.MaxUint32:
+		return math.MaxUint32
+	}
+	return uint32(g)
+}
+
 // principalName is who is calling, for logs and events.
 func principalName(ctx context.Context) string {
 	if p, ok := auth.PrincipalFromContext(ctx); ok && p.Subject != "" {
@@ -189,7 +202,8 @@ func principalName(ctx context.Context) string {
 }
 
 // emitHoldEvent sends a VM hold or pause event to the webhook subscriptions
-// and the VM event stream. outcome, for releases, goes into its metadata.
+// and the VM event stream. The event carries the typed hold and, for releases,
+// the outcome (release_outcome); metadata keeps a copy for older readers.
 func (s *VMService) emitHoldEvent(ctx context.Context, typ string, vm *domain.VM, principal, outcome string) {
 	at := s.clock.now().UTC()
 	state := string(vm.State)
@@ -235,6 +249,14 @@ func (s *VMService) emitHoldEvent(ctx context.Context, typ string, vm *domain.VM
 		Tags:      ev.Tags,
 		Labels:    ev.Labels,
 		Metadata:  md,
+		Hold: &nexusv1.VmHold{
+			Held:       vm.Held,
+			Generation: HoldGeneration32(vm.HoldGeneration),
+			HoldId:     vm.HoldID,
+			Reason:     vm.HoldReason,
+			Principal:  principal,
+		},
+		ReleaseOutcome: outcome,
 	}
 	// Queued on a context of its own: the caller's may end with its request.
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)

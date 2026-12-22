@@ -21,6 +21,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/internal/protosample"
 )
 
 // --- mock VMStore ---
@@ -1284,6 +1285,12 @@ func TestHoldReleaseGeneration(t *testing.T) {
 	if vm["state"] != "paused" || vm["held"] != true || vm["hold_generation"] != float64(1) || vm["hold_id"] != "g1" || vm["hold_reason"] != "harmful" || vm["held_by"] == "" {
 		t.Fatalf("interrupted vm = %v", vm)
 	}
+	// The typed hold and paused (Proto nexus.v1.VmRef) sit beside the flat fields.
+	if h, _ := vm["hold"].(map[string]any); vm["paused"] != true || h["held"] != true || h["generation"] != float64(1) || h["hold_id"] != "g1" || h["reason"] != "harmful" || h["principal"] != vm["held_by"] {
+		t.Fatalf("interrupted vm hold = %v paused = %v", vm["hold"], vm["paused"])
+	}
+	sample := protosample.Load(t, "nexus/v1/vm_ref_held.json")
+	protosample.SameShape(t, "vm_ref_held", map[string]any{"hold": sample["hold"], "paused": sample["paused"], "state": sample["state"]}, vm)
 
 	for _, q := range []string{"", "?generation=2"} {
 		rec = doRequest(h, "DELETE", "/v1/vms/"+id+"/hold"+q, nil)
@@ -1304,6 +1311,9 @@ func TestHoldReleaseGeneration(t *testing.T) {
 	decodeJSON(t, rec, &vm)
 	if vm["state"] != "running" || vm["held"] != false || vm["hold_generation"] != float64(1) {
 		t.Fatalf("released vm = %v", vm)
+	}
+	if h, _ := vm["hold"].(map[string]any); vm["paused"] != false || h == nil || h["held"] != nil || h["generation"] != float64(1) || h["hold_id"] != nil {
+		t.Fatalf("released vm hold = %v paused = %v", vm["hold"], vm["paused"])
 	}
 
 	// A forced release ends any generation; releasing a paused VM stops it.
