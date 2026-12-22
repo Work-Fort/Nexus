@@ -206,6 +206,10 @@ type StepCommand struct {
 	Name       string
 	StatusPath string
 	MaxSeconds int
+	// JobID and Step name the job and step for a launcher that labels what it starts
+	// (see LabelJob and LabelStep). Empty: not labelled.
+	JobID string
+	Step  string
 	// Properties are systemd unit properties (NAME=VALUE) for a launcher that runs the step
 	// as a unit: a build's memory limit and scheduling weights. Another launcher ignores
 	// them. With MemoryMax among them the launcher also records whether the step was killed
@@ -227,6 +231,15 @@ type StepCommand struct {
 	// its unit ends, so no container outlives its step.
 	ContainerName string
 }
+
+// Labels a container-backed StepRunner puts on each step's workload.
+const (
+	// LabelStep names the step (its record name) beside LabelJob.
+	LabelStep = "nexus.step"
+	// LabelStepDeadline is when the step's own ceiling (StepCommand.MaxSeconds) ends it,
+	// in RFC 3339, so a launcher that attaches to the step again keeps enforcing it.
+	LabelStepDeadline = "nexus.step.deadline"
+)
 
 // ContainerRemover is a StepRunner that can remove a step's named Podman container left by an
 // earlier runner (best effort; a container that is not there is no error).

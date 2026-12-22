@@ -458,6 +458,10 @@ const (
 	ExitReasonCloudStaging         = "cloud_staging"
 )
 
+// ExitReasonTimeLimit in ExitRecord.Reason: the launcher ended the workload at the time
+// limit it was given.
+const ExitReasonTimeLimit = "time_limit"
+
 // WriteExitRecord atomically persists an ExitRecord as JSON at path.
 func WriteExitRecord(path string, rec ExitRecord) error {
 	dir := filepath.Dir(path)
