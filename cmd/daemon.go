@@ -108,7 +108,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 	defer cancel()
 
 	if schedOn && vmOn {
-		vmRT, err := setupVMRuntime()
+		vmRT, err := setupVMRuntime(sched.IsCloudBroker())
 		if err != nil {
 			return fmt.Errorf("vm service: %w (vm-enabled: false runs the scheduler without it)", err)
 		}
@@ -153,6 +153,12 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			ContainerdRuntime: vmRT.runtime,
 		}
+		if he := vmRT.firewall; he != nil {
+			// already installed by setupVMRuntime on a broker; the scheduler applies it
+			// again (idempotent) and refuses to start without it
+			opts.MetadataBlock = func(ctx context.Context) error { return installMetadataBlock(ctx, he, os.Getuid()) }
+			opts.MetadataBlockEnsure = he.EnsureMetadataBlock
+		}
 		err = sched.RunDaemonWithOptions(ctx, opts)
 		shutdownCtx, sCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		vmRT.shutdown(shutdownCtx)
@@ -196,6 +202,7 @@ type vmRuntimeHandle struct {
 	health        *app.HealthService
 	hostMem       domain.HostMemoryProbe
 	runtime       *ctrd.Runtime
+	firewall      *nftables.HelperEnforcer // nil: no nexus-nft helper
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 }
@@ -249,7 +256,9 @@ func (h *vmRuntimeHandle) startHealth(checks []app.HealthCheck) *app.HealthServi
 	return health
 }
 
-func setupVMRuntime() (*vmRuntimeHandle, error) {
+// setupVMRuntime starts the VM service. cloudBroker (the scheduler config gives
+// this node a cloud account) installs the metadata block before anything runs.
+func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	h := &vmRuntimeHandle{}
 	ok := false
 	defer func() {
@@ -499,21 +508,25 @@ func setupVMRuntime() (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 
 	var fw domain.FirewallEnforcer = nftables.NoopEnforcer{}
-	if nftHelper := config.GetString("nft-helper"); nftHelper != "" {
-		if resolved, err := exec.LookPath(nftHelper); err != nil {
-			log.Warn("nft helper not found, VPC firewall enforcement disabled", "helper", nftHelper)
-		} else {
-			he := nftables.NewHelperEnforcer(resolved)
-			fw = he
-			if !detachVMs {
-				h.cleanups = append(h.cleanups, func() {
-					tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer tCancel()
-					if err := he.Teardown(tCtx); err != nil {
-						log.Warn("nft teardown failed", "err", err)
-					}
-				})
-			}
+	// On a node with a cloud account the metadata block goes in here, on the
+	// helper's first apply: before SyncDNS, RestoreVMs (whose network reconcile
+	// rewrites the table, keeping the block) and the crash monitor.
+	he, err := prepareFirewall(context.Background(), config.GetString("nft-helper"), cloudBroker, os.Getuid(),
+		exec.LookPath, func(bin string) *nftables.HelperEnforcer { return nftables.NewHelperEnforcer(bin) })
+	if err != nil {
+		return nil, err
+	}
+	if he != nil {
+		fw = he
+		h.firewall = he
+		if !detachVMs {
+			h.cleanups = append(h.cleanups, func() {
+				tCtx, tCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer tCancel()
+				if err := he.Teardown(tCtx); err != nil {
+					log.Warn("nft teardown failed", "err", err)
+				}
+			})
 		}
 	}
 	svcOpts = append(svcOpts, app.WithFirewall(fw))
@@ -629,7 +642,7 @@ func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager,
 func runVMService(ctx context.Context, ready chan<- struct{}) error {
 	addr := config.GetString("listen")
 	log.Info("nexus starting", "addr", addr)
-	vmRT, err := setupVMRuntime()
+	vmRT, err := setupVMRuntime(false)
 	if err != nil {
 		return err
 	}

@@ -63,6 +63,9 @@ type JobClaim struct {
 	KeptWorkspace bool         `json:"kept_workspace,omitempty"`
 	Retries       int          `json:"retries,omitempty"`
 	Tolerations   []Toleration `json:"tolerations,omitempty"`
+	// HostNetwork: the job needs the host network; a machine carrying TaintCloudBroker
+	// never takes it.
+	HostNetwork bool `json:"host_network,omitempty"`
 }
 
 // ModelsRoom is the room for one more main-lane job: the usable memory less what the builds

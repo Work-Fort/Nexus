@@ -2206,6 +2206,9 @@ func (c *Config) Validate(path string) error {
 			}
 		}
 	}
+	if err := c.CheckCloudBrokerWorkloads(c.IsCloudBroker()); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	return nil
 }
 

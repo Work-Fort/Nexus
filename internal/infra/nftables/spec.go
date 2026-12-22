@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -30,6 +31,157 @@ type PolicySpec struct {
 	// DeviceForwards are the per-lease openings of remote device listeners:
 	// each lets one VM reach one host address and TCP port, and nobody else.
 	DeviceForwards []domain.RemoteDeviceForward `json:"device_forwards,omitempty"`
+	// MetadataBlock lists instance metadata addresses (IPv4 or IPv6) dropped in the
+	// forward hook from any interface, so no workload network reaches them. It is
+	// set on every node with a cloud account and compiled before every other
+	// forward rule, also when no network is managed yet.
+	MetadataBlock []string `json:"metadata_block,omitempty"`
+	// MetadataBlockCgroups are the workload cgroups whose sockets are dropped
+	// from the MetadataBlock addresses in the output hook, which covers
+	// host-netns workloads the forward hook never sees. Never the daemon's own.
+	MetadataBlockCgroups []CgroupMatch `json:"metadata_block_cgroups,omitempty"`
+}
+
+// CgroupMatch is a resolved cgroup v2 match: Path below the cgroup root, Level
+// (its number of path components) and ID (the inode of its directory).
+type CgroupMatch struct {
+	Path  string `json:"path"`
+	Level uint32 `json:"level"`
+	ID    uint64 `json:"id"`
+}
+
+// MetadataBlockCommentPrefix prefixes the comment of every metadata-block rule.
+const MetadataBlockCommentPrefix = "metadata-block:"
+
+// metadataBlockRules compiles the forward drop rules for the metadata addresses.
+func metadataBlockRules(addrs []string) ([]CompiledRule, error) {
+	norm, err := domain.NormalizeMetadataAddresses(addrs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CompiledRule, 0, len(norm))
+	for _, a := range norm {
+		bits := 32
+		if netip.MustParseAddr(a).Is6() {
+			bits = 128
+		}
+		out = append(out, CompiledRule{
+			Chain:   "forward",
+			Comment: MetadataBlockCommentPrefix + a,
+			DstCIDR: fmt.Sprintf("%s/%d", a, bits),
+			Verdict: VerdictDrop,
+		})
+	}
+	return out, nil
+}
+
+// metadataCgroupRules compiles the output drop rules: one per cgroup and address.
+func metadataCgroupRules(addrs []string, cgroups []CgroupMatch) ([]CompiledRule, error) {
+	if len(cgroups) == 0 {
+		return nil, nil
+	}
+	fwd, err := metadataBlockRules(addrs)
+	if err != nil {
+		return nil, err
+	}
+	ms := append([]CgroupMatch(nil), cgroups...)
+	for i, m := range ms {
+		p, err := domain.NormalizeCgroupPath(m.Path)
+		if err != nil {
+			return nil, err
+		}
+		if m.ID == 0 || m.Level != uint32(strings.Count(p, "/")+1) {
+			return nil, fmt.Errorf("invalid cgroup match %+v: %w", m, domain.ErrValidation)
+		}
+		ms[i].Path = p
+	}
+	sort.Slice(ms, func(i, j int) bool { return ms[i].Path < ms[j].Path })
+	var out []CompiledRule
+	for _, m := range ms {
+		for _, r := range fwd {
+			r.Chain = "output"
+			r.Comment += fmt.Sprintf("@%s#%d", m.Path, m.ID)
+			r.CgroupLevel, r.CgroupID = m.Level, m.ID
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// MetadataAddressesFromComments returns the metadata addresses named by forward
+// metadata-block rule comments (output-hook comments carry "@<cgroup>" and are
+// skipped), sorted and unique.
+func MetadataAddressesFromComments(comments []string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, c := range comments {
+		a, ok := strings.CutPrefix(c, MetadataBlockCommentPrefix)
+		if !ok || a == "" || strings.Contains(a, "@") {
+			continue
+		}
+		if _, dup := seen[a]; dup {
+			continue
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LiveCgroupRule is one live output-hook metadata-block rule: the address it
+// drops and the cgroup (path and ID) it matches, read from its comment.
+type LiveCgroupRule struct {
+	Address string `json:"address"`
+	Path    string `json:"path"`
+	ID      uint64 `json:"id"`
+}
+
+// LiveMetadataStatus is the live metadata block: the addresses the forward
+// chain drops and the output-hook rules per workload cgroup.
+type LiveMetadataStatus struct {
+	Forward []string         `json:"forward"`
+	Output  []LiveCgroupRule `json:"output"`
+}
+
+// LiveCgroupRulesFromComments parses output-hook metadata-block rule comments
+// ("metadata-block:<addr>@<cgroup>#<id>"); other comments are skipped.
+func LiveCgroupRulesFromComments(comments []string) []LiveCgroupRule {
+	var out []LiveCgroupRule
+	for _, c := range comments {
+		rest, ok := strings.CutPrefix(c, MetadataBlockCommentPrefix)
+		if !ok {
+			continue
+		}
+		addr, cg, ok := strings.Cut(rest, "@")
+		if !ok || addr == "" {
+			continue
+		}
+		i := strings.LastIndexByte(cg, '#')
+		if i <= 0 {
+			continue
+		}
+		id, err := strconv.ParseUint(cg[i+1:], 10, 64)
+		if err != nil || id == 0 {
+			continue
+		}
+		out = append(out, LiveCgroupRule{Address: addr, Path: cg[:i], ID: id})
+	}
+	return out
+}
+
+// MetadataBlockAddresses returns the addresses the plan's metadata-block rules drop.
+func (p *RulePlan) MetadataBlockAddresses() []string {
+	if p == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range p.ForwardRules {
+		if a, ok := strings.CutPrefix(r.Comment, MetadataBlockCommentPrefix); ok && r.Verdict == VerdictDrop {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // NetworkPolicy describes one managed VirtualNetwork's desired firewall state.
@@ -45,7 +197,7 @@ type NetworkPolicy struct {
 
 // CompiledRule represents a single ordered rule within an inet nexus chain.
 type CompiledRule struct {
-	Chain       string  `json:"chain"` // "input", "forward", or "postrouting"
+	Chain       string  `json:"chain"` // "input", "forward", "output", or "postrouting"
 	Comment     string  `json:"comment,omitempty"`
 	Established bool    `json:"established,omitempty"`
 	InIface     string  `json:"in_iface,omitempty"`
@@ -57,12 +209,16 @@ type CompiledRule struct {
 	Port        int     `json:"port,omitempty"`
 	PortEnd     int     `json:"port_end,omitempty"`
 	Verdict     Verdict `json:"verdict"`
+	// CgroupID, when set, matches the sending socket's cgroup v2 at CgroupLevel.
+	CgroupLevel uint32 `json:"cgroup_level,omitempty"`
+	CgroupID    uint64 `json:"cgroup_id,omitempty"`
 }
 
 // RulePlan is the deterministic, validated set of nftables rules for `inet nexus`.
 type RulePlan struct {
 	InputRules       []CompiledRule `json:"input_rules,omitempty"`
 	ForwardRules     []CompiledRule `json:"forward_rules"`
+	OutputRules      []CompiledRule `json:"output_rules,omitempty"`
 	PostroutingRules []CompiledRule `json:"postrouting_rules"`
 }
 
@@ -134,6 +290,14 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 	sort.Strings(vpnIfaces)
 
 	plan := &RulePlan{}
+	metaRules, err := metadataBlockRules(spec.MetadataBlock)
+	if err != nil {
+		return nil, err
+	}
+	plan.ForwardRules = append(plan.ForwardRules, metaRules...)
+	if plan.OutputRules, err = metadataCgroupRules(spec.MetadataBlock, spec.MetadataBlockCgroups); err != nil {
+		return nil, err
+	}
 	deviceRules, err := deviceForwardRules(spec.DeviceForwards)
 	if err != nil {
 		return nil, err

@@ -32,6 +32,46 @@ var TaintEphemeral = Taint{
 	Effect: EffectNoSchedule,
 }
 
+// TaintCloudBroker marks a node with a cloud account (a cloud broker). Unlike other
+// taints it is not matched against tolerations: ordinary jobs ignore it, and work that
+// needs the host network (host-network jobs, RDMA gang ranks) is never placed on such a
+// node, whatever it tolerates, since it could reach the instance metadata service.
+var TaintCloudBroker = Taint{
+	Key:    "cloud-broker",
+	Value:  "true",
+	Effect: EffectNoSchedule,
+}
+
+// WithCloudBrokerTaint returns taints plus TaintCloudBroker when broker is true (once);
+// otherwise taints unchanged.
+func WithCloudBrokerTaint(taints []Taint, broker bool) []Taint {
+	out := append([]Taint(nil), taints...)
+	if !broker || HasCloudBrokerTaint(out) {
+		return out
+	}
+	return append(out, TaintCloudBroker)
+}
+
+// HasCloudBrokerTaint reports whether taints carry the TaintCloudBroker key.
+func HasCloudBrokerTaint(taints []Taint) bool {
+	for _, t := range taints {
+		if t.Key == TaintCloudBroker.Key {
+			return true
+		}
+	}
+	return false
+}
+
+// CloudBrokerAdmits reports whether work is admitted on node with respect to
+// TaintCloudBroker: host-network work (hostNetwork true) is refused on a tainted node
+// regardless of tolerations; everything else is admitted.
+func CloudBrokerAdmits(node NodeScheduleState, hostNetwork bool) (bool, string) {
+	if hostNetwork && HasCloudBrokerTaint(node.Taints) {
+		return false, "host-network work refused on a cloud broker (" + TaintCloudBroker.Key + ")"
+	}
+	return true, ""
+}
+
 // TolerationOperator specifies how a Toleration matches a Taint.
 type TolerationOperator string
 
@@ -169,6 +209,10 @@ func EvaluateTaints(node NodeScheduleState, tolerations []Toleration) (admitted 
 	}
 
 	for _, taint := range EffectiveTaints(node) {
+		// TaintCloudBroker only repels host-network work (CloudBrokerAdmits).
+		if taint.Key == TaintCloudBroker.Key {
+			continue
+		}
 		if toleratedByAny(taint, tolerations) {
 			continue
 		}

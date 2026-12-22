@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -12,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // A model-server engine other than the baseline's: a job-scoped server that runs while the
@@ -578,6 +581,102 @@ func extraRunArgsHasHostNetwork(args []string) bool {
 	return false
 }
 
+// JoinsOtherNetNS reports whether the engine joins another network namespace
+// instead of getting its own: a "container:" or "ns:" network mode (in Network or
+// a --network/--net extra run arg, also inside a comma list) or a --pod or
+// --pod-id-file run arg
+// (the pod's infra container owns the namespace). Such a namespace may be the
+// host's, so a node with a cloud account refuses it like host networking.
+func (e *EngineSettings) JoinsOtherNetNS() bool {
+	if e == nil {
+		return false
+	}
+	joins := func(v string) bool {
+		for _, part := range strings.Split(v, ",") {
+			l := strings.ToLower(strings.TrimSpace(part))
+			if strings.HasPrefix(l, "container:") || strings.HasPrefix(l, "ns:") {
+				return true
+			}
+		}
+		return false
+	}
+	if joins(e.Network) {
+		return true
+	}
+	args := e.ExtraRunArgs
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		switch {
+		case a == "--pod" || strings.HasPrefix(a, "--pod=") || a == "--pod-id-file" || strings.HasPrefix(a, "--pod-id-file="):
+			return true
+		case a == "--network" || a == "--net":
+			if i+1 < len(args) && joins(args[i+1]) {
+				return true
+			}
+			i++
+		case strings.HasPrefix(a, "--network="):
+			if joins(strings.TrimPrefix(a, "--network=")) {
+				return true
+			}
+		case strings.HasPrefix(a, "--net="):
+			if joins(strings.TrimPrefix(a, "--net=")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NetworkNames returns the named Podman networks the engine attaches, from Network
+// and from --network/--net extra run args, in order and de-duplicated. Built-in
+// modes (host, none, bridge, private, slirp4netns, pasta, container:, ns:) are not
+// named networks and are skipped; per-network options after ':' are dropped.
+func (e *EngineSettings) NetworkNames() []string {
+	if e == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		for _, part := range strings.Split(v, ",") {
+			name := strings.TrimSpace(part)
+			lower := strings.ToLower(name)
+			if strings.HasPrefix(lower, "container:") || strings.HasPrefix(lower, "ns:") {
+				continue
+			}
+			if i := strings.IndexByte(name, ':'); i >= 0 {
+				name = name[:i]
+				lower = lower[:i]
+			}
+			switch lower {
+			case "", "host", "none", "bridge", "private", "slirp4netns", "pasta":
+				continue
+			}
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	add(e.Network)
+	args := e.ExtraRunArgs
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--network" || a == "--net":
+			if i+1 < len(args) {
+				i++
+				add(args[i])
+			}
+		case strings.HasPrefix(a, "--network="):
+			add(strings.TrimPrefix(a, "--network="))
+		case strings.HasPrefix(a, "--net="):
+			add(strings.TrimPrefix(a, "--net="))
+		}
+	}
+	return out
+}
+
 // UsesTCPHealth reports whether engine readiness is probed with a TCP dial instead of HTTP GET.
 func (e *EngineSettings) UsesTCPHealth() bool {
 	if e == nil {
@@ -817,4 +916,75 @@ func parseRPCFlag(raw json.RawMessage, set *EngineSettings) (FlagEdit, string) {
 		seen[ep] = true
 	}
 	return FlagEdit{Value: v}, ""
+}
+
+// NetworkModes returns every network value the engine names, from Network and
+// from --network/--net extra run args (also inside comma lists), lowercased and
+// with per-mode options after ':' dropped (for example "pasta:-T,8080" gives
+// "pasta"; "container:x" gives "container"), in order and de-duplicated.
+func (e *EngineSettings) NetworkModes() []string {
+	if e == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		// options after the first ':' may hold commas (pasta:-T,8080)
+		if i := strings.IndexByte(v, ':'); i >= 0 {
+			v = v[:i]
+		}
+		for _, part := range strings.Split(v, ",") {
+			m := strings.ToLower(strings.TrimSpace(part))
+			if m != "" && !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	add(e.Network)
+	args := e.ExtraRunArgs
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		switch {
+		case a == "--network" || a == "--net":
+			if i+1 < len(args) {
+				i++
+				add(args[i])
+			}
+		case strings.HasPrefix(a, "--network="):
+			add(strings.TrimPrefix(a, "--network="))
+		case strings.HasPrefix(a, "--net="):
+			add(strings.TrimPrefix(a, "--net="))
+		}
+	}
+	return out
+}
+
+// ErrEngineNetworkOnCloudNode marks an engine network refused on a node with a
+// cloud account.
+var ErrEngineNetworkOnCloudNode = errors.New("engine network not allowed on a node with a cloud account")
+
+// CheckCloudBrokerNetwork refuses, on a node with a cloud account, an engine
+// whose network is not a per-container user-mode stack (pasta or slirp4netns)
+// or none. Bridge, private and named Podman networks send through the shared
+// rootless netns, whose pasta/slirp4netns process may run outside the matched
+// workload cgroup, so the output-hook metadata block may not see that traffic.
+// An engine with no network set is refused too: the default depends on the
+// host's containers.conf. It fails closed.
+func (e *EngineSettings) CheckCloudBrokerNetwork(name string) error {
+	if e == nil {
+		return nil
+	}
+	modes := e.NetworkModes()
+	if len(modes) == 0 {
+		return fmt.Errorf("engine %q: set network to pasta, slirp4netns or none explicitly (the default network depends on the host): %w: %w", name, ErrEngineNetworkOnCloudNode, rootdomain.ErrValidation)
+	}
+	for _, m := range modes {
+		switch m {
+		case "pasta", "slirp4netns", "none":
+		default:
+			return fmt.Errorf("engine %q: network %q is not pasta, slirp4netns or none: %w: %w", name, m, ErrEngineNetworkOnCloudNode, rootdomain.ErrValidation)
+		}
+	}
+	return nil
 }

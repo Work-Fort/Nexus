@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -146,6 +147,67 @@ type NetworkSpec struct {
 	NetNSPath      string
 	Publish        []string
 	ResolvConfPath string
+}
+
+// IsHostNetNSPath reports whether a netns path names the host (init or daemon)
+// network namespace: empty, /proc/1/ns/net, /proc/self/ns/net,
+// /proc/thread-self/ns/net, /proc/<1|self|daemon pid>/task/<tid>/ns/net, or any
+// other path (a bind mount, another process's ns/net link) whose namespace
+// identity equals the init or daemon namespace. Joining it is the same as host
+// networking. A path whose namespace cannot be read is not reported as host.
+func IsHostNetNSPath(path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return true
+	}
+	c := filepath.Clean(p)
+	switch c {
+	case "/proc/1/ns/net", "/proc/self/ns/net", "/proc/thread-self/ns/net",
+		"/proc/" + strconv.Itoa(os.Getpid()) + "/ns/net":
+		return true
+	}
+	if parts := strings.Split(strings.TrimPrefix(c, "/"), "/"); len(parts) == 6 && parts[0] == "proc" && parts[2] == "task" && parts[4] == "ns" && parts[5] == "net" {
+		switch parts[1] {
+		case "1", "self", strconv.Itoa(os.Getpid()):
+			return true
+		}
+	}
+	id, err := netNSIdentity(c)
+	if err != nil {
+		return false
+	}
+	for _, host := range []string{"/proc/1/ns/net", "/proc/self/ns/net"} {
+		if hid, err := netNSIdentity(host); err == nil && hid == id {
+			return true
+		}
+	}
+	return false
+}
+
+// netNSIdent identifies a network namespace by the device and inode of its
+// nsfs file.
+type netNSIdent struct{ dev, ino uint64 }
+
+// netNSIdentity stats a netns path; a variable so tests never depend on the
+// host's namespaces.
+var netNSIdentity = func(path string) (netNSIdent, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return netNSIdent{}, err
+	}
+	return netNSIdent{dev: uint64(st.Dev), ino: st.Ino}, nil //nolint:unconvert // Dev width differs by arch
+}
+
+// UsesHostNetwork reports whether the workload shares the host network namespace:
+// network mode host, or netns mode joining the host namespace (IsHostNetNSPath).
+func (n NetworkSpec) UsesHostNetwork() bool {
+	switch n.Mode {
+	case NetworkHost:
+		return true
+	case NetworkNetNS:
+		return IsHostNetNSPath(n.NetNSPath)
+	}
+	return false
 }
 
 // WorkloadSpec describes a single run-to-completion or long-running containerized workload.
@@ -722,7 +784,17 @@ type InventoryProvider interface {
 type RuntimeRouter struct {
 	runtimes map[RuntimeKind]WorkloadRuntime
 	inv      InventoryProvider
+	// cloudBroker is set on a node with a cloud account: host-network workloads
+	// are refused there (ErrHostNetworkOnCloudNode).
+	cloudBroker bool
 }
+
+// SetCloudBroker marks this node as having a cloud account, so Run refuses
+// host-network workloads, which could reach the instance metadata service.
+func (r *RuntimeRouter) SetCloudBroker(on bool) { r.cloudBroker = on }
+
+// CloudBroker reports whether SetCloudBroker(true) was called.
+func (r *RuntimeRouter) CloudBroker() bool { return r != nil && r.cloudBroker }
 
 // NewRuntimeRouter constructs a RuntimeRouter from an optional InventoryProvider and runtimes.
 func NewRuntimeRouter(inv InventoryProvider, runtimes ...WorkloadRuntime) *RuntimeRouter {
@@ -752,6 +824,9 @@ func (r *RuntimeRouter) Run(ctx context.Context, spec WorkloadSpec) (WorkloadHan
 		spec.Runtime = RuntimeContainerd
 	}
 	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
+	if err := CheckHostNetworkAllowed(r.cloudBroker, spec.Network.UsesHostNetwork(), "workload", spec.ID); err != nil {
 		return nil, err
 	}
 	rt, err := r.adapter(spec.Runtime)

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/internal/infra/caches"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
@@ -95,6 +97,125 @@ type Options struct {
 	// its workfort.nexus.v1 payload) for the webhook subscriptions, the same outbox the job
 	// events use; the VM service sends its vm.* events through it.
 	OnWebhooksReady func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error)
+	// CloudBroker marks this node as having a cloud account (also set by any
+	// cloud.accounts entry in the config): host-network
+	// workloads are refused (configured engines at start, every workload at
+	// launch) and MetadataBlock must install the metadata block before any
+	// workload starts.
+	CloudBroker bool
+	// MetadataBlock installs the instance metadata block on every workload
+	// network (the VM service's nftables helper). Required when CloudBroker is
+	// set: the daemon refuses to start without it, or when it fails.
+	MetadataBlock func(ctx context.Context) error
+	// MetadataBlockEnsure checks the live firewall table for the metadata block
+	// and re-applies it when missing (an nft flush); it reports whether it
+	// re-applied. On a broker the daemon calls it every MetadataBlockCheckInterval.
+	MetadataBlockEnsure func(ctx context.Context) (bool, error)
+}
+
+// MetadataBlockCheckInterval is how often a cloud broker checks the live table
+// for the metadata block.
+var MetadataBlockCheckInterval = 30 * time.Second
+
+// watchMetadataBlock re-applies the metadata block whenever the live table lost
+// it, until ctx ends.
+func watchMetadataBlock(ctx context.Context, ensure func(ctx context.Context) (bool, error), every time.Duration, log *slog.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		reapplied, err := ensure(cctx)
+		cancel()
+		switch {
+		case err != nil:
+			log.Error("metadata block missing from the live firewall table and re-apply failed", "err", err)
+		case reapplied:
+			log.Warn("metadata block was missing from the live firewall table; re-applied")
+		}
+	}
+}
+
+// applyCloudBroker enforces the cloud-broker guards before any workload starts:
+// configured host-network workloads are refused, the metadata block is
+// installed, and router refuses host-network workloads from then on.
+func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, router *rootdomain.RuntimeRouter) error {
+	if !opts.CloudBroker && !cfg.IsCloudBroker() {
+		return nil
+	}
+	// every later config check and PUT (ValidateSnapshot) refuses engines on
+	// macvlan/ipvlan Podman networks too
+	if _, pod := brokerBypassListers(); pod != nil {
+		config.EngineNetworkDrivers = pod.BypassNetworkDrivers
+	}
+	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
+		return err
+	}
+	if err := checkBrokerNetworks(ctx, cfg); err != nil {
+		return err
+	}
+	if opts.MetadataBlock == nil {
+		return fmt.Errorf("node has a cloud account but no metadata block is available: the VM service (vm-enabled: true) with the nexus-nft helper (nft-helper) is required on a cloud broker: %w", rootdomain.ErrValidation)
+	}
+	if err := opts.MetadataBlock(ctx); err != nil {
+		return fmt.Errorf("install metadata block: %w", err)
+	}
+	router.SetCloudBroker(true)
+	return nil
+}
+
+// brokerBypassListers lists the macvlan/ipvlan networks on this host; a
+// variable so tests never read real links or run podman.
+var brokerBypassListers = func() (host rootdomain.BypassNetworkLister, podman *brokernet.PodmanLister) {
+	return brokernet.NewNetlinkLister(), brokernet.NewPodmanLister()
+}
+
+// checkBrokerNetworks refuses to start as a cloud broker while a macvlan or
+// ipvlan network exists (its traffic bypasses the forward-chain metadata
+// block) or a configured engine names one.
+func checkBrokerNetworks(ctx context.Context, cfg *config.Config) error {
+	host, pod := brokerBypassListers()
+	var listers []rootdomain.BypassNetworkLister
+	if host != nil {
+		listers = append(listers, host)
+	}
+	if pod != nil {
+		listers = append(listers, pod)
+	}
+	if err := rootdomain.CheckNoBypassNetworks(ctx, listers...); err != nil {
+		return err
+	}
+	if pod == nil {
+		return nil
+	}
+	drivers, err := pod.BypassNetworkDrivers(ctx)
+	if err != nil {
+		return fmt.Errorf("list podman networks: %w", err)
+	}
+	var errs []error
+	for _, name := range sortedEngineNames(cfg) {
+		for _, n := range cfg.Engines[name].Settings().NetworkNames() {
+			if d, ok := drivers[n]; ok {
+				errs = append(errs, rootdomain.CheckNetworkDriverAllowed(true, d, "engine", name))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func sortedEngineNames(cfg *config.Config) []string {
+	out := make([]string, 0, len(cfg.Engines))
+	for k, e := range cfg.Engines {
+		if e != nil {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func logger(level string) *slog.Logger {
@@ -414,6 +535,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		imgMgr = images.NewPodman("")
 	}
 	router := rootdomain.NewRuntimeRouter(inv, runtimes...)
+	if err := applyCloudBroker(ctx, opts, cfg, router); err != nil {
+		return err
+	}
+	if (opts.CloudBroker || cfg.IsCloudBroker()) && opts.MetadataBlockEnsure != nil {
+		go watchMetadataBlock(ctx, opts.MetadataBlockEnsure, MetadataBlockCheckInterval, log)
+	}
 	if launch == "container" {
 		cr := steprun.NewContainerRunner(ctrdAdapter, cfg.Runner.DefaultImage)
 		cr.Inventory = inv
@@ -502,18 +629,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	goCache, checkouts, ociClient := initCaches(cfg)
 	nfsMgr, nfsSpecs, recvHandler := initStorage(cfg, rdmaMon)
 
-	var initialTaints []domain.Taint
 	var ephemeral bool
 	if cfg.Cluster != nil {
 		ephemeral = cfg.Cluster.Ephemeral
-		for _, tc := range cfg.Cluster.Taints {
-			initialTaints = append(initialTaints, domain.Taint{
-				Key:    tc.Key,
-				Value:  tc.Value,
-				Effect: domain.TaintEffect(tc.Effect),
-			})
-		}
 	}
+	initialTaints := cfg.NodeTaints()
 
 	var sharedPeerClient *peerclient.Client
 	if len(cfg.Peers.List) > 0 {

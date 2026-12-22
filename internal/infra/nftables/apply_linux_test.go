@@ -4,12 +4,15 @@
 package nftables
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
+	"github.com/google/nftables/expr"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 
@@ -233,4 +236,101 @@ func TestApplyNetlinkEmptyPlanNoTableIsNoop(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestCompileExprsMetadataBlockIPv6(t *testing.T) {
+	exprs, err := compileExprs(CompiledRule{Chain: "forward", Comment: "metadata-block:fd00:ec2::254", DstCIDR: "fd00:ec2::254/128", Verdict: VerdictDrop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmp, ok := exprs[1].(*expr.Cmp)
+	if !ok || len(cmp.Data) != 1 || cmp.Data[0] != unix.NFPROTO_IPV6 {
+		t.Fatalf("want nfproto ipv6 match, got %#v", exprs[1])
+	}
+	pl, ok := exprs[2].(*expr.Payload)
+	if !ok || pl.Offset != 24 || pl.Len != 16 {
+		t.Fatalf("want 16-byte ipv6 dst load at offset 24, got %#v", exprs[2])
+	}
+	addr, ok := exprs[4].(*expr.Cmp)
+	if !ok || len(addr.Data) != 16 || addr.Data[0] != 0xfd || addr.Data[15] != 0x54 {
+		t.Fatalf("want fd00:ec2::254 compare, got %#v", exprs[4])
+	}
+}
+
+func TestCompileExprsRejectsMixedFamilies(t *testing.T) {
+	if _, err := compileExprs(CompiledRule{SrcCIDR: "10.0.0.0/8", DstCIDR: "fd00::/8", Verdict: VerdictDrop}); err == nil {
+		t.Fatal("want error mixing families")
+	}
+}
+
+func TestApplyNetlinkMetadataOnlyPlanSendsBatch(t *testing.T) {
+	plan, err := BuildPlan(PolicySpec{MetadataBlock: domain.DefaultMetadataAddresses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recorder{}
+	if err := applyNetlink(plan, rec.dial()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.batches) == 0 {
+		t.Fatal("metadata-only plan sent nothing; the block must be installed with no networks")
+	}
+}
+
+func TestCompileExprsCgroupMatch(t *testing.T) {
+	for _, dst := range []string{"169.254.169.254/32", "fd00:ec2::254/128"} {
+		exprs, err := compileExprs(CompiledRule{Chain: "output", DstCIDR: dst, CgroupLevel: 2, CgroupID: 0x1122334455, Verdict: VerdictDrop})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sock *expr.Socket
+		var idCmp *expr.Cmp
+		for i, e := range exprs {
+			if s, ok := e.(*expr.Socket); ok {
+				sock = s
+				idCmp, _ = exprs[i+1].(*expr.Cmp)
+			}
+		}
+		if sock == nil || sock.Key != expr.SocketKeyCgroupv2 || sock.Level != 2 {
+			t.Fatalf("%s: want cgroupv2 socket match at level 2, got %#v", dst, sock)
+		}
+		if idCmp == nil || idCmp.Op != expr.CmpOpEq || !bytes.Equal(idCmp.Data, binaryutil.NativeEndian.PutUint64(0x1122334455)) {
+			t.Fatalf("%s: want native-endian 8-byte id compare, got %#v", dst, idCmp)
+		}
+		if v, ok := exprs[len(exprs)-1].(*expr.Verdict); !ok || v.Kind != expr.VerdictDrop {
+			t.Fatalf("%s: want drop verdict", dst)
+		}
+	}
+	if _, err := compileExprs(CompiledRule{CgroupID: 5, Verdict: VerdictDrop}); err == nil {
+		t.Fatal("want error for cgroup id without level")
+	}
+}
+
+func TestApplyNetlinkAddsOutputChainForCgroups(t *testing.T) {
+	plan, err := BuildPlan(PolicySpec{
+		MetadataBlock:        domain.DefaultMetadataAddresses,
+		MetadataBlockCgroups: []CgroupMatch{{Path: "nexus.slice", Level: 1, ID: 11}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec recorder
+	if err := applyNetlink(plan, rec.dial()); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.batches) != 1 {
+		t.Fatalf("batches = %d", len(rec.batches))
+	}
+	// forward, output, postrouting chains; 2 forward + 2 output rules.
+	assertAtomicSwap(t, batchKinds(t, rec.batches[0]), 3, len(plan.ForwardRules)+len(plan.OutputRules))
+
+	plan, err = BuildPlan(PolicySpec{MetadataBlock: domain.DefaultMetadataAddresses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = recorder{}
+	if err := applyNetlink(plan, rec.dial()); err != nil {
+		t.Fatal(err)
+	}
+	assertAtomicSwap(t, batchKinds(t, rec.batches[0]), 2, len(plan.ForwardRules))
 }
