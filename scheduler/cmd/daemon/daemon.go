@@ -107,6 +107,37 @@ type Options struct {
 	// network (the VM service's nftables helper). Required when CloudBroker is
 	// set: the daemon refuses to start without it, or when it fails.
 	MetadataBlock func(ctx context.Context) error
+	// MetadataBlockEnsure checks the live firewall table for the metadata block
+	// and re-applies it when missing (an nft flush); it reports whether it
+	// re-applied. On a broker the daemon calls it every MetadataBlockCheckInterval.
+	MetadataBlockEnsure func(ctx context.Context) (bool, error)
+}
+
+// MetadataBlockCheckInterval is how often a cloud broker checks the live table
+// for the metadata block.
+var MetadataBlockCheckInterval = 30 * time.Second
+
+// watchMetadataBlock re-applies the metadata block whenever the live table lost
+// it, until ctx ends.
+func watchMetadataBlock(ctx context.Context, ensure func(ctx context.Context) (bool, error), every time.Duration, log *slog.Logger) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		reapplied, err := ensure(cctx)
+		cancel()
+		switch {
+		case err != nil:
+			log.Error("metadata block missing from the live firewall table and re-apply failed", "err", err)
+		case reapplied:
+			log.Warn("metadata block was missing from the live firewall table; re-applied")
+		}
+	}
 }
 
 // applyCloudBroker enforces the cloud-broker guards before any workload starts:
@@ -116,6 +147,11 @@ func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, rou
 	if !opts.CloudBroker && !cfg.IsCloudBroker() {
 		return nil
 	}
+	// every later config check and PUT (ValidateSnapshot) refuses engines on
+	// macvlan/ipvlan Podman networks too
+	if _, pod := brokerBypassListers(); pod != nil {
+		config.EngineNetworkDrivers = pod.BypassNetworkDrivers
+	}
 	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
 		return err
 	}
@@ -123,7 +159,7 @@ func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, rou
 		return err
 	}
 	if opts.MetadataBlock == nil {
-		return fmt.Errorf("node has a cloud account but no metadata block is available (configure the nexus-nft helper): %w", rootdomain.ErrValidation)
+		return fmt.Errorf("node has a cloud account but no metadata block is available: the VM service (vm-enabled: true) with the nexus-nft helper (nft-helper) is required on a cloud broker: %w", rootdomain.ErrValidation)
 	}
 	if err := opts.MetadataBlock(ctx); err != nil {
 		return fmt.Errorf("install metadata block: %w", err)
@@ -501,6 +537,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	router := rootdomain.NewRuntimeRouter(inv, runtimes...)
 	if err := applyCloudBroker(ctx, opts, cfg, router); err != nil {
 		return err
+	}
+	if (opts.CloudBroker || cfg.IsCloudBroker()) && opts.MetadataBlockEnsure != nil {
+		go watchMetadataBlock(ctx, opts.MetadataBlockEnsure, MetadataBlockCheckInterval, log)
 	}
 	if launch == "container" {
 		cr := steprun.NewContainerRunner(ctrdAdapter, cfg.Runner.DefaultImage)

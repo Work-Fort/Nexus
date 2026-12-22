@@ -107,6 +107,27 @@ func metadataCgroupRules(addrs []string, cgroups []CgroupMatch) ([]CompiledRule,
 	return out, nil
 }
 
+// MetadataAddressesFromComments returns the metadata addresses named by forward
+// metadata-block rule comments (output-hook comments carry "@<cgroup>" and are
+// skipped), sorted and unique.
+func MetadataAddressesFromComments(comments []string) []string {
+	seen := map[string]struct{}{}
+	var out []string
+	for _, c := range comments {
+		a, ok := strings.CutPrefix(c, MetadataBlockCommentPrefix)
+		if !ok || a == "" || strings.Contains(a, "@") {
+			continue
+		}
+		if _, dup := seen[a]; dup {
+			continue
+		}
+		seen[a] = struct{}{}
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // MetadataBlockAddresses returns the addresses the plan's metadata-block rules drop.
 func (p *RulePlan) MetadataBlockAddresses() []string {
 	if p == nil {

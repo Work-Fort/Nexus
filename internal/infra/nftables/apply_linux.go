@@ -12,6 +12,7 @@ import (
 	"github.com/google/nftables"
 	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
+	"github.com/google/nftables/userdata"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -117,7 +118,7 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 
 	// Compile everything before touching the kernel: a compile error must
 	// leave the live table untouched.
-	var inExprs, fwdExprs, outExprs, natExprs [][]expr.Any
+	var inExprs, fwdExprs, outExprs, natExprs []compiledExprs
 	if !empty {
 		var err error
 		if inExprs, err = compileAll("input", plan.InputRules); err != nil {
@@ -211,26 +212,67 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 	return nil
 }
 
-func compileAll(chain string, rules []CompiledRule) ([][]expr.Any, error) {
-	out := make([][]expr.Any, 0, len(rules))
+// compiledExprs is one rule's expressions and its comment.
+type compiledExprs struct {
+	exprs   []expr.Any
+	comment string
+}
+
+func compileAll(chain string, rules []CompiledRule) ([]compiledExprs, error) {
+	out := make([]compiledExprs, 0, len(rules))
 	for _, cr := range rules {
 		exprs, err := compileExprs(cr)
 		if err != nil {
 			return nil, fmt.Errorf("compile %s rule %q: %w", chain, cr.Comment, err)
 		}
-		out = append(out, exprs)
+		out = append(out, compiledExprs{exprs: exprs, comment: cr.Comment})
 	}
 	return out, nil
 }
 
-func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, rules [][]expr.Any) {
-	for _, exprs := range rules {
-		conn.AddRule(&nftables.Rule{
+// addRules adds the rules; the comment goes into the rule's user data (as nft
+// writes it), so the live table can be read back (metadata-block status).
+func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, rules []compiledExprs) {
+	for _, r := range rules {
+		rule := &nftables.Rule{
 			Table: tbl,
 			Chain: chain,
-			Exprs: exprs,
-		})
+			Exprs: r.exprs,
+		}
+		if r.comment != "" {
+			rule.UserData = userdata.AppendString(nil, userdata.TypeComment, r.comment)
+		}
+		conn.AddRule(rule)
 	}
+}
+
+// LiveMetadataBlockNetlink returns the metadata addresses the live `inet nexus`
+// forward chain drops (rules whose comment carries MetadataBlockCommentPrefix).
+// No table or chain means no block.
+func LiveMetadataBlockNetlink() ([]string, error) {
+	conn, err := nftables.New()
+	if err != nil {
+		return nil, fmt.Errorf("open nftables netlink: %w", err)
+	}
+	tbl, err := conn.ListTableOfFamily(nexusTableName, nftables.TableFamilyINet)
+	if err != nil || tbl == nil {
+		return nil, nil
+	}
+	chain, err := conn.ListChain(tbl, "forward")
+	if err != nil || chain == nil {
+		return nil, nil
+	}
+	rules, err := conn.GetRules(tbl, chain)
+	if err != nil {
+		return nil, fmt.Errorf("list forward rules: %w", err)
+	}
+	var comments []string
+	for _, r := range rules {
+		if c, ok := userdata.GetString(r.UserData, userdata.TypeComment); ok {
+			comments = append(comments, c)
+		}
+	}
+	return MetadataAddressesFromComments(comments), nil
 }
 
 // TeardownNetlink idempotently removes the `inet nexus` table.

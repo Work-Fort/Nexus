@@ -44,6 +44,15 @@ type CLI struct {
 	machines                *apiclient.Machines
 	target                  apiclient.Machine
 	fleet                   []apiclient.Machine
+	// liveMetadataBlock reads the metadata addresses the live firewall table
+	// drops (through the VM service's nexus-nft helper); nil when none is set.
+	liveMetadataBlock func(ctx context.Context) ([]string, error)
+}
+
+// SetLiveMetadataBlock sets the reader config check uses on a cloud broker to
+// report whether the live firewall table holds the metadata block.
+func (c *CLI) SetLiveMetadataBlock(read func(ctx context.Context) ([]string, error)) {
+	c.liveMetadataBlock = read
 }
 
 // Mount adds the scheduler's commands to root (the nexus command) and its --config flag,
@@ -151,15 +160,22 @@ func Mount(root *cobra.Command, version string) *CLI {
 			cloudLines := cfg.CloudCheckLines()
 			if cfg.IsCloudBroker() {
 				mctx, mcancel := context.WithTimeout(cmd.Context(), 2*time.Second)
-				cloudLines = append(cloudLines, config.MetadataCheckLines(cfg.CloudMetadataCheck(mctx))...)
+				results := append(cfg.CloudMetadataCheck(mctx), config.MetadataBlockLiveCheck(mctx, c.liveMetadataBlock))
+				cloudLines = append(cloudLines, config.MetadataCheckLines(results)...)
 				mcancel()
 			}
+			var cloudErrs []string
 			for _, line := range cloudLines {
-				if w, ok := strings.CutPrefix(line, "warning: "); ok {
+				if e, ok := strings.CutPrefix(line, "error: "); ok {
+					cloudErrs = append(cloudErrs, e)
+				} else if w, ok := strings.CutPrefix(line, "warning: "); ok {
 					warnings = append(warnings, w)
 				} else {
 					info = append(info, line)
 				}
+			}
+			if len(cloudErrs) > 0 {
+				return fmt.Errorf("config: cloud check failed: %s", strings.Join(cloudErrs, "; "))
 			}
 			if cfg.NoModelServer() {
 				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
@@ -350,6 +366,10 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 	c.cfg = cfg
 	return cfg.Enabled, nil
 }
+
+// IsCloudBroker reports whether the configuration LoadDaemon loaded gives this node a
+// cloud account: the metadata block must then be installed before any workload starts.
+func (c *CLI) IsCloudBroker() bool { return c.cfg.IsCloudBroker() }
 
 // CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
 // must hold before anything starts.

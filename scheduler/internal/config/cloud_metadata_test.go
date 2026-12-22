@@ -4,6 +4,7 @@ package config
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -60,9 +61,12 @@ func TestCloudMetadataCheck(t *testing.T) {
 			t.Fatalf("%s: %+v", tc.name, got)
 		}
 		lines := MetadataCheckLines(got)
-		warn := strings.HasPrefix(lines[0], "warning: ")
-		if warn != (tc.want == rootdomain.MetadataCheckFailed || tc.want == rootdomain.MetadataCheckWarning) {
+		flagged := strings.HasPrefix(lines[0], "warning: ") || strings.HasPrefix(lines[0], "error: ")
+		if flagged != (tc.want == rootdomain.MetadataCheckFailed || tc.want == rootdomain.MetadataCheckWarning) {
 			t.Fatalf("%s: line %q", tc.name, lines[0])
+		}
+		if tc.want == rootdomain.MetadataCheckFailed && got[0].Required && !strings.HasPrefix(lines[0], "error: ") {
+			t.Fatalf("%s: failed required item is not an error: %q", tc.name, lines[0])
 		}
 	}
 }
@@ -92,5 +96,26 @@ func TestHTTPMetadataProbe(t *testing.T) {
 	cancel()
 	if a, _ := p.Answers(ctx); a {
 		t.Fatal("cancelled context answered")
+	}
+}
+
+func TestMetadataBlockLiveCheck(t *testing.T) {
+	ctx := context.Background()
+	if r := MetadataBlockLiveCheck(ctx, nil); r.Status != rootdomain.MetadataCheckFailed || !r.Required {
+		t.Fatalf("no helper: %+v", r)
+	}
+	if r := MetadataBlockLiveCheck(ctx, func(context.Context) ([]string, error) { return nil, errors.New("boom") }); r.Status != rootdomain.MetadataCheckFailed {
+		t.Fatalf("read error: %+v", r)
+	}
+	if r := MetadataBlockLiveCheck(ctx, func(context.Context) ([]string, error) { return []string{"169.254.169.254"}, nil }); r.Status != rootdomain.MetadataCheckFailed {
+		t.Fatalf("partial block: %+v", r)
+	}
+	all := append([]string(nil), rootdomain.DefaultMetadataAddresses...)
+	r := MetadataBlockLiveCheck(ctx, func(context.Context) ([]string, error) { return all, nil })
+	if r.Status != rootdomain.MetadataCheckOK {
+		t.Fatalf("full block: %+v", r)
+	}
+	if lines := MetadataCheckLines([]rootdomain.MetadataCheckResult{MetadataBlockLiveCheck(ctx, nil)}); !strings.HasPrefix(lines[0], "error: ") {
+		t.Fatalf("missing block is not an error: %q", lines[0])
 	}
 }

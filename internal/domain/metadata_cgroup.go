@@ -14,6 +14,47 @@ import (
 // hook. The daemon's own cgroup is never one of them.
 var DefaultWorkloadCgroups = []string{"nexus.slice"}
 
+// EngineSlice is the systemd slice engines start in under the user manager
+// (systemd-run --user --slice). Rootless Podman's network helper (pasta or
+// slirp4netns) sends from that unit's cgroup in the host netns, so the slice is
+// one of the metadata-blocked workload cgroups.
+const EngineSlice = "nexus.slice"
+
+// UserEngineCgroup is the cgroup v2 path (below the root) of EngineSlice in the
+// user manager of uid.
+func UserEngineCgroup(uid int) string {
+	return fmt.Sprintf("user.slice/user-%d.slice/user@%d.service/%s", uid, uid, EngineSlice)
+}
+
+// WorkloadCgroups are the metadata-blocked workload cgroups on a node whose
+// daemon runs as uid: DefaultWorkloadCgroups and the engines' user slice.
+func WorkloadCgroups(uid int) []string {
+	out := append([]string(nil), DefaultWorkloadCgroups...)
+	return append(out, UserEngineCgroup(uid))
+}
+
+// SelectWorkloadCgroups returns the candidates that exist (exists reports it
+// for a path normalized below the cgroup root). On a node with a cloud account
+// it refuses an empty result: the output-hook block would match nothing.
+func SelectWorkloadCgroups(candidates []string, exists func(rel string) bool) ([]string, []string, error) {
+	var found, missing []string
+	for _, c := range candidates {
+		rel, err := NormalizeCgroupPath(c)
+		if err != nil {
+			return nil, nil, err
+		}
+		if exists(rel) {
+			found = append(found, rel)
+		} else {
+			missing = append(missing, rel)
+		}
+	}
+	if len(found) == 0 {
+		return nil, missing, fmt.Errorf("no metadata-blocked workload cgroup exists (wanted %s): %w", strings.Join(missing, ", "), ErrValidation)
+	}
+	return found, missing, nil
+}
+
 // ErrWorkloadOutsideMatchedCgroup is returned when a workload on a node with a
 // cloud account would run outside every metadata-blocked workload cgroup.
 var ErrWorkloadOutsideMatchedCgroup = errors.New("workload cgroup is outside the metadata-blocked workload cgroups on a node with a cloud account")

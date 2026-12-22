@@ -5,8 +5,11 @@ package daemon
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
@@ -96,4 +99,27 @@ func TestApplyCloudBrokerRefusesBypassNetworks(t *testing.T) {
 	if !errors.Is(err, rootdomain.ErrBypassNetworkOnCloudNode) {
 		t.Fatalf("macvlan link on broker: %v", err)
 	}
+}
+
+func TestWatchMetadataBlockReapplies(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := make(chan struct{}, 4)
+	done := make(chan struct{})
+	go func() {
+		watchMetadataBlock(ctx, func(context.Context) (bool, error) {
+			select {
+			case calls <- struct{}{}:
+			default:
+			}
+			return true, nil
+		}, time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		close(done)
+	}()
+	select {
+	case <-calls:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ensure never called")
+	}
+	cancel()
+	<-done
 }

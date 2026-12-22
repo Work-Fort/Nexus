@@ -60,11 +60,32 @@ func (c *Config) CloudMetadataCheck(ctx context.Context) []rootdomain.MetadataCh
 
 // MetadataCheckLines renders metadata check results as config check lines;
 // failed and warning items carry the "warning: " prefix.
+// MetadataBlockLiveCheck reports the live metadata block as a required item:
+// live lists the addresses the kernel table drops (nil reader: no helper).
+func MetadataBlockLiveCheck(ctx context.Context, live func(ctx context.Context) ([]string, error)) rootdomain.MetadataCheckResult {
+	wanted, err := rootdomain.MetadataBlockAddresses()
+	if err != nil {
+		return rootdomain.MetadataCheckResult{Name: rootdomain.MetadataBlockCheckName, Required: true, Status: rootdomain.MetadataCheckFailed, Detail: err.Error()}
+	}
+	if live == nil {
+		return rootdomain.MetadataCheckResult{Name: rootdomain.MetadataBlockCheckName, Required: true, Status: rootdomain.MetadataCheckFailed, Detail: "the nexus-nft helper (nft-helper) is not configured, so the block cannot be installed or read"}
+	}
+	got, err := live(ctx)
+	if err != nil {
+		return rootdomain.MetadataCheckResult{Name: rootdomain.MetadataBlockCheckName, Required: true, Status: rootdomain.MetadataCheckFailed, Detail: "cannot read the live firewall table: " + err.Error()}
+	}
+	return rootdomain.CheckMetadataBlockInstalled(wanted, got)
+}
+
 func MetadataCheckLines(results []rootdomain.MetadataCheckResult) []string {
 	out := make([]string, 0, len(results))
 	for _, r := range results {
 		line := fmt.Sprintf("%s: %s (%s)", r.Name, r.Status, r.Detail)
-		if r.Status == rootdomain.MetadataCheckFailed || r.Status == rootdomain.MetadataCheckWarning {
+		switch {
+		case r.Status == rootdomain.MetadataCheckFailed && r.Required:
+			// a failed required item fails the check
+			line = "error: " + line
+		case r.Status == rootdomain.MetadataCheckFailed || r.Status == rootdomain.MetadataCheckWarning:
 			line = "warning: " + line
 		}
 		out = append(out, line)

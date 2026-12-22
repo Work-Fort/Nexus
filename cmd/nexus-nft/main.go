@@ -22,7 +22,7 @@ func main() {
 	runtime.LockOSThread()
 
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "nexus-nft: subcommand required (apply|teardown|validate)\n")
+		fmt.Fprintf(os.Stderr, "nexus-nft: subcommand required (apply|teardown|validate|metadata-status)\n")
 		os.Exit(1)
 	}
 
@@ -51,6 +51,24 @@ func main() {
 		}
 		if err := nftables.ApplyNetlink(plan); err != nil {
 			fmt.Fprintf(os.Stderr, "nexus-nft: apply: %v\n", err)
+			os.Exit(1)
+		}
+	case "metadata-status":
+		// prints the metadata addresses the live table drops, as a JSON list
+		if err := caps.RaiseAmbient(unix.CAP_NET_ADMIN); err != nil {
+			fmt.Fprintf(os.Stderr, "nexus-nft: raise CAP_NET_ADMIN: %v\n", err)
+			os.Exit(1)
+		}
+		addrs, err := nftables.LiveMetadataBlockNetlink()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "nexus-nft: metadata-status: %v\n", err)
+			os.Exit(1)
+		}
+		if addrs == nil {
+			addrs = []string{}
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(addrs); err != nil {
+			fmt.Fprintf(os.Stderr, "nexus-nft: encode: %v\n", err)
 			os.Exit(1)
 		}
 	case "teardown":

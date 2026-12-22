@@ -49,3 +49,18 @@ func TestCheckWorkloadCgroupAllowed(t *testing.T) {
 		t.Fatalf("custom matched cgroup refused: %v", err)
 	}
 }
+
+func TestWorkloadCgroupsIncludeEngineSlice(t *testing.T) {
+	got := WorkloadCgroups(1000)
+	want := "user.slice/user-1000.slice/user@1000.service/nexus.slice"
+	if len(got) != 2 || got[1] != want {
+		t.Fatalf("got %v", got)
+	}
+	found, missing, err := SelectWorkloadCgroups(got, func(rel string) bool { return rel == want })
+	if err != nil || len(found) != 1 || found[0] != want || len(missing) != 1 {
+		t.Fatalf("found=%v missing=%v err=%v", found, missing, err)
+	}
+	if _, _, err := SelectWorkloadCgroups(got, func(string) bool { return false }); !errors.Is(err, ErrValidation) {
+		t.Fatalf("none exist: %v", err)
+	}
+}

@@ -29,19 +29,61 @@ type HelperEnforcer struct {
 	metadata []string
 	cgroups  []string
 
+	status     func(ctx context.Context) ([]byte, error)
 	statCgroup func(rel string) (uint64, error)
 	selfCgroup func() (string, error)
 }
 
 var _ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
 
+// EnforcerOption adjusts a HelperEnforcer; tests use them to replace the
+// helper call and the cgroup lookups.
+type EnforcerOption func(*HelperEnforcer)
+
+// WithApply replaces the nexus-nft helper call with run, which receives the
+// JSON PolicySpec of every apply.
+func WithApply(run func(ctx context.Context, payload []byte) error) EnforcerOption {
+	return func(e *HelperEnforcer) { e.run = run }
+}
+
+// WithStatus replaces the helper's metadata-status call (a JSON list of the
+// metadata addresses the live table drops).
+func WithStatus(status func(ctx context.Context) ([]byte, error)) EnforcerOption {
+	return func(e *HelperEnforcer) { e.status = status }
+}
+
+// WithCgroupLookups replaces the cgroup ID lookup and the daemon's own cgroup.
+func WithCgroupLookups(stat func(rel string) (uint64, error), self func() (string, error)) EnforcerOption {
+	return func(e *HelperEnforcer) {
+		if stat != nil {
+			e.statCgroup = stat
+		}
+		if self != nil {
+			e.selfCgroup = self
+		}
+	}
+}
+
 // NewHelperEnforcer returns a FirewallEnforcer backed by helperBin.
-func NewHelperEnforcer(helperBin string) *HelperEnforcer {
+func NewHelperEnforcer(helperBin string, opts ...EnforcerOption) *HelperEnforcer {
 	e := &HelperEnforcer{helperBin: helperBin, forwards: make(map[string]domain.RemoteDeviceForward)}
 	e.run = e.runHelper
+	e.status = e.runStatus
 	e.statCgroup = statCgroupID
 	e.selfCgroup = readSelfCgroup
+	for _, o := range opts {
+		o(e)
+	}
 	return e
+}
+
+// Reapply applies the remembered table again (networks, forwards and the
+// metadata block), re-resolving cgroup IDs: the health monitor calls it when the
+// live table lost the metadata block (an nft flush, a recreated slice).
+func (e *HelperEnforcer) Reapply(ctx context.Context) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.applyLocked(ctx)
 }
 
 func (e *HelperEnforcer) runHelper(ctx context.Context, payload []byte) error {
@@ -51,6 +93,54 @@ func (e *HelperEnforcer) runHelper(ctx context.Context, payload []byte) error {
 		return fmt.Errorf("nexus-nft apply: %w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+func (e *HelperEnforcer) runStatus(ctx context.Context) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, e.helperBin, "metadata-status")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("nexus-nft metadata-status: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return out, nil
+}
+
+// LiveMetadataBlock returns the metadata addresses the live kernel table drops
+// (read through the helper), so an nft flush or a foreign table swap shows.
+func (e *HelperEnforcer) LiveMetadataBlock(ctx context.Context) ([]string, error) {
+	if e.helperBin == "" {
+		return nil, fmt.Errorf("live metadata block needs the nexus-nft helper: %w", domain.ErrValidation)
+	}
+	out, err := e.status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var addrs []string
+	if err := json.Unmarshal(out, &addrs); err != nil {
+		return nil, fmt.Errorf("parse nexus-nft metadata-status: %w", err)
+	}
+	return addrs, nil
+}
+
+// EnsureMetadataBlock re-applies the table when the live table lacks any of the
+// remembered metadata addresses. It reports whether it re-applied; with no
+// block set it does nothing.
+func (e *HelperEnforcer) EnsureMetadataBlock(ctx context.Context) (bool, error) {
+	e.mu.Lock()
+	wanted := append([]string(nil), e.metadata...)
+	e.mu.Unlock()
+	if len(wanted) == 0 {
+		return false, nil
+	}
+	live, err := e.LiveMetadataBlock(ctx)
+	if err == nil && domain.CheckMetadataBlockInstalled(wanted, live).Status == domain.MetadataCheckOK {
+		return false, nil
+	}
+	if rerr := e.Reapply(ctx); rerr != nil {
+		return true, rerr
+	}
+	return true, nil
 }
 
 // applyLocked applies the remembered networks and forwards; e.mu is held.
