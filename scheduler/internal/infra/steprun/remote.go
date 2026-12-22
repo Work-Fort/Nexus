@@ -672,9 +672,7 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			lookingSince = time.Time{}
 			// One more read: the stager may have uploaded just before it exited.
 			if st, ok := p.stepObject(ctx); ok {
-				if logPath != "" {
-					p.pumpLogs(ctx, logPath)
-				}
+				p.drainLogs(ctx, logPath)
 				p.finish(st)
 				return
 			}
@@ -759,8 +757,10 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 
 // drainLogs pumps the step's log until its end marker has been read: the stager
 // uploads the step's status right after printing that marker, and a provider's log
-// service may show the lines later. It stops early when the task has ended (after
-// one last pump), when the log has no markers to wait for, or after LogGrace.
+// service may show the lines later, often after the task has already ended (a quick
+// step's task exits seconds before its lines are searchable). So the task ending is
+// no reason to stop; it stops when the log has no markers to wait for, or after
+// LogGrace.
 func (p *remoteProc) drainLogs(ctx context.Context, logPath string) {
 	if logPath == "" {
 		return
@@ -770,10 +770,6 @@ func (p *remoteProc) drainLogs(ctx context.Context, logPath string) {
 	for {
 		p.pumpLogs(ctx, logPath)
 		if p.logs.ended || (p.logs.known && p.logs.nonce == "") || !r.now().Before(until) {
-			return
-		}
-		if ws, found, err := r.lookup(ctx, p.task); err == nil && (!found || ws.State == rootdomain.WorkloadExited) {
-			p.pumpLogs(ctx, logPath)
 			return
 		}
 		if r.sleep(ctx, r.poll()) != nil {
