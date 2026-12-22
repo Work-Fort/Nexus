@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,14 @@ func TestCloudSmoke(t *testing.T) {
 			t.Fatalf("NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES: %v", err)
 		}
 	}
+	publicIP := false
+	if v := os.Getenv("NEXUS_CLOUD_SMOKE_ASSIGN_PUBLIC_IP"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			t.Fatalf("NEXUS_CLOUD_SMOKE_ASSIGN_PUBLIC_IP: %v", err)
+		}
+		publicIP = b
+	}
 	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
 		if os.Getenv(k) != "" {
 			t.Logf("warning: %s is set; it is ignored, credentials come only from the profile's credential helper", k)
@@ -64,6 +73,7 @@ func TestCloudSmoke(t *testing.T) {
 	rt, err := NewFromConfig(cfg, Options{
 		Pool: pool, ClusterID: cluster, NamePrefix: "nexus-" + cluster + "-", JobQueue: queue,
 		Platform: platform, ExecutionRoleARN: execRole, LogGroup: logGroup, PollInterval: 10 * time.Second,
+		AssignPublicIP: publicIP,
 	})
 	if err != nil {
 		t.Fatal(err)
