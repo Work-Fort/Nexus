@@ -11,7 +11,6 @@ import (
 	"io"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -190,7 +189,7 @@ func validJobName(name string) error {
 // SubmitInput builds the SubmitJob request for spec, registering its job
 // definition if needed. Exported for tests and for the smoke task.
 func (r *Runtime) SubmitInput(ctx context.Context, spec domain.WorkloadSpec) (*batch.SubmitJobInput, error) {
-	res, err := RoundResources(r.o.Platform, spec)
+	split, err := SplitResources(r.o.Platform, spec, spec.Init != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -198,24 +197,18 @@ func (r *Runtime) SubmitInput(ctx context.Context, spec domain.WorkloadSpec) (*b
 	if err != nil {
 		return nil, err
 	}
-	reqs := []types.ResourceRequirement{
-		{Type: types.ResourceTypeVcpu, Value: aws.String(res.VCPUString())},
-		{Type: types.ResourceTypeMemory, Value: aws.String(strconv.FormatInt(res.MemoryMiB, 10))},
-	}
-	if res.GPUs > 0 {
-		reqs = append(reqs, types.ResourceRequirement{Type: types.ResourceTypeGpu, Value: aws.String(strconv.Itoa(res.GPUs))})
-	}
 	containers := []types.TaskContainerOverrides{{
 		Name:                 aws.String(mainContainer),
 		Command:              spec.Command,
 		Environment:          kv(spec.Env),
-		ResourceRequirements: reqs,
+		ResourceRequirements: split.Main.requirements(),
 	}}
 	if spec.Init != nil {
 		containers = append([]types.TaskContainerOverrides{{
-			Name:        aws.String(initContainer),
-			Command:     spec.Init.Command,
-			Environment: kv(spec.Init.Env),
+			Name:                 aws.String(initContainer),
+			Command:              spec.Init.Command,
+			Environment:          kv(spec.Init.Env),
+			ResourceRequirements: split.Init.requirements(),
 		}}, containers...)
 	}
 	return &batch.SubmitJobInput{
@@ -364,11 +357,14 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		},
 	}
 	// The definition's own resource figures are placeholders; every
-	// submission overrides them with the rounded request.
-	baseReqs := []types.ResourceRequirement{
-		{Type: types.ResourceTypeVcpu, Value: aws.String("0.25")},
-		{Type: types.ResourceTypeMemory, Value: aws.String("512")},
+	// submission overrides them with the rounded request. They are still
+	// validated, so with an init container they sum to the smallest size
+	// that fits both (0.5 vCPU, 1024 MiB on Fargate).
+	placeholder := Resources{CPUMilli: 250, MemoryMiB: 512}
+	if spec.Init != nil {
+		placeholder.MemoryMiB = 1024 - initShare.MemoryMiB
 	}
+	baseReqs := placeholder.requirements()
 	main := types.TaskContainerProperties{
 		Name:                 aws.String(mainContainer),
 		Image:                aws.String(spec.Image),
@@ -398,14 +394,12 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		main.MountPoints = mount
 		main.DependsOn = []types.TaskContainerDependency{{ContainerName: aws.String(initContainer), Condition: aws.String("SUCCESS")}}
 		init := types.TaskContainerProperties{
-			Name:             aws.String(initContainer),
-			Image:            aws.String(spec.Init.Image),
-			Essential:        aws.Bool(false),
-			LogConfiguration: logCfg,
-			MountPoints:      mount,
-			ResourceRequirements: []types.ResourceRequirement{
-				{Type: types.ResourceTypeMemory, Value: aws.String("128")},
-			},
+			Name:                 aws.String(initContainer),
+			Image:                aws.String(spec.Init.Image),
+			Essential:            aws.Bool(false),
+			LogConfiguration:     logCfg,
+			MountPoints:          mount,
+			ResourceRequirements: initShare.requirements(),
 		}
 		task.Containers = []types.TaskContainerProperties{init, main}
 		task.Volumes = []types.Volume{{Name: aws.String(sharedVolume)}}

@@ -253,13 +253,99 @@ func TestSubmitRequestShape(t *testing.T) {
 	if aws.ToString(cs[0].Environment[0].Name) != "NEXUS_MANIFEST_URL" {
 		t.Fatal("manifest url not passed to init")
 	}
-	reqs := map[types.ResourceType]string{}
-	for _, q := range cs[1].ResourceRequirements {
-		reqs[q.Type] = aws.ToString(q.Value)
+	// 1.5 vCPU, 3 GiB plus the init share (0.25 vCPU, 128 MiB) rounds up to
+	// a 2 vCPU, 4096 MiB task; the main container gets all but the init share.
+	if got := reqMap(cs[0].ResourceRequirements); got[types.ResourceTypeVcpu] != "0.25" || got[types.ResourceTypeMemory] != "128" {
+		t.Fatalf("init reqs: %v", got)
 	}
-	// 1.5 vCPU, 3 GiB on Fargate rounds up to 2 vCPU, 4096 MiB.
-	if reqs[types.ResourceTypeVcpu] != "2" || reqs[types.ResourceTypeMemory] != "4096" {
-		t.Fatalf("reqs: %v", reqs)
+	if got := reqMap(cs[1].ResourceRequirements); got[types.ResourceTypeVcpu] != "1.75" || got[types.ResourceTypeMemory] != "3968" {
+		t.Fatalf("main reqs: %v", got)
+	}
+}
+
+func reqMap(rs []types.ResourceRequirement) map[types.ResourceType]string {
+	m := map[types.ResourceType]string{}
+	for _, q := range rs {
+		m[q.Type] = aws.ToString(q.Value)
+	}
+	return m
+}
+
+// taskSize sums the containers' requirements, failing when a container lacks
+// a VCPU or MEMORY requirement (the provider refuses such a definition).
+func taskSize(t *testing.T, what string, reqs [][]types.ResourceRequirement) Resources {
+	t.Helper()
+	var sum Resources
+	for i, rs := range reqs {
+		m := reqMap(rs)
+		v, err := strconv.ParseFloat(m[types.ResourceTypeVcpu], 64)
+		if err != nil || v <= 0 {
+			t.Fatalf("%s: container %d has no vcpu requirement: %v", what, i, m)
+		}
+		mem, err := strconv.ParseInt(m[types.ResourceTypeMemory], 10, 64)
+		if err != nil || mem <= 0 {
+			t.Fatalf("%s: container %d has no memory requirement: %v", what, i, m)
+		}
+		sum.CPUMilli += int64(v*1000 + 0.5)
+		sum.MemoryMiB += mem
+	}
+	return sum
+}
+
+func fargateSize(r Resources) bool {
+	for _, c := range fargateCombos {
+		if c.cpuMilli != r.CPUMilli {
+			continue
+		}
+		for _, m := range c.memMiB {
+			if m == r.MemoryMiB {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Every container in the definition and in each submission carries VCPU and
+// MEMORY, and on Fargate the containers sum to a supported size that covers
+// the request.
+func TestEveryContainerSizedAndTaskIsFargateSize(t *testing.T) {
+	for _, withInit := range []bool{true, false} {
+		for _, c := range []struct{ cpu, mem int64 }{{0, 512}, {250, 512}, {250, 2048}, {1500, 3 << 10}, {4000, 30 << 10}, {8000, 16 << 10}} {
+			r, fb, _ := newRT(t, PlatformFargate)
+			s := spec("nx-c1-a")
+			s.CPUMilli, s.Resources.MemoryBytes = c.cpu, c.mem*mib
+			if !withInit {
+				s.Init = nil
+			}
+			what := fmt.Sprintf("init=%v %dm/%dMiB", withInit, c.cpu, c.mem)
+			var defReqs [][]types.ResourceRequirement
+			for _, ct := range r.DefinitionInput(s).EcsProperties.TaskProperties[0].Containers {
+				defReqs = append(defReqs, ct.ResourceRequirements)
+			}
+			if got := taskSize(t, what+" definition", defReqs); !fargateSize(got) {
+				t.Fatalf("%s: definition sums to %+v, not a fargate size", what, got)
+			}
+			if _, err := r.Run(context.Background(), s); err != nil {
+				t.Fatalf("%s: %v", what, err)
+			}
+			cs := fb.submits[0].EcsPropertiesOverride.TaskProperties[0].Containers
+			var subReqs [][]types.ResourceRequirement
+			for _, ct := range cs {
+				subReqs = append(subReqs, ct.ResourceRequirements)
+			}
+			if got := taskSize(t, what+" submit", subReqs); !fargateSize(got) {
+				t.Fatalf("%s: submission sums to %+v, not a fargate size", what, got)
+			}
+			main := taskSize(t, what+" main", [][]types.ResourceRequirement{cs[len(cs)-1].ResourceRequirements})
+			wantCPU := c.cpu
+			if wantCPU <= 0 {
+				wantCPU = 1000
+			}
+			if main.CPUMilli < wantCPU || main.MemoryMiB < c.mem {
+				t.Fatalf("%s: main container %+v is below the request", what, main)
+			}
+		}
 	}
 }
 
