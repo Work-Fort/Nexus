@@ -161,10 +161,106 @@ jobs:
             nexus-${{ matrix.target }}.sha256
           retention-days: 7
 
+  stager-image:
+    name: Publish nexus-stager image
+    runs-on: ubuntu-latest
+    needs: tag
+    if: needs.tag.outputs.should_release == 'true'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.tag.outputs.new_tag }}
+      # installs Go as mise.toml pins it
+      - uses: jdx/mise-action@v4
+
+      - name: Build the stager binaries
+        env:
+          NEXUS_VERSION: ${{ needs.tag.outputs.new_tag }}
+        run: mise run build:stager
+
+      - name: Image name
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nexus-stager" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # FROM scratch with only a COPY, so no emulation is needed for arm64.
+      # Provenance and SBOM manifests are off so the index lists only the
+      # two platform images.
+      - name: Build and push (linux/amd64, linux/arm64)
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: build
+          file: cmd/nexus-stager/Containerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ needs.tag.outputs.new_tag }}
+            ${{ steps.name.outputs.image }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.tag.outputs.new_tag }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.description=nexus-stager, the init container of a Nexus cloud task
+
+      - name: Check anonymous pull
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+        run: |
+          repo="${IMAGE#ghcr.io/}"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)" || token=""
+          if [ -n "$token" ] && curl -fsS -o /dev/null \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json" \
+              "https://ghcr.io/v2/${repo}/manifests/${TAG}"; then
+            echo "anonymous pull works"
+          else
+            echo "::warning::${IMAGE} is not publicly pullable; set the package's visibility to public once in its package settings"
+          fi
+
+      - name: Job summary
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}
+          TAG: ${{ needs.tag.outputs.new_tag }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "## nexus-stager image"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Tags | \`${IMAGE}:${TAG}\`, \`${IMAGE}:latest\` |"
+            echo "| Platforms | linux/amd64, linux/arm64 |"
+            echo "| Manifest digest | \`${DIGEST}\` |"
+            echo
+            echo "Pin it in a cloud pool:"
+            echo
+            echo '```yaml'
+            echo "stager_image: \"${IMAGE}@${DIGEST}\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [tag, build]
+    needs: [tag, build, stager-image]
     if: needs.tag.outputs.should_release == 'true'
     steps:
       - uses: actions/checkout@v6
@@ -188,6 +284,8 @@ jobs:
           TAG: ${{ needs.tag.outputs.new_tag }}
           CHANGELOG: ${{ needs.tag.outputs.changelog }}
           REPO: ${{ github.repository }}
+          STAGER_IMAGE: ${{ needs.stager-image.outputs.image }}
+          STAGER_DIGEST: ${{ needs.stager-image.outputs.digest }}
         run: |
           VERSION=$(echo "$TAG" | sed 's/^v//')
           cat > release-notes.md << EOF
@@ -230,6 +328,15 @@ jobs:
           ### Arch Linux (AUR)
           \`\`\`bash
           yay -S nexus-virt
+          \`\`\`
+
+          ### Cloud stager image
+
+          The \`nexus-stager\` image (linux/amd64, linux/arm64) for cloud pools is
+          \`${STAGER_IMAGE}:${TAG}\`. Pin it by digest in a pool's \`stager_image\`:
+
+          \`\`\`yaml
+          stager_image: "${STAGER_IMAGE}@${STAGER_DIGEST}"
           \`\`\`
 
           ## Verification
