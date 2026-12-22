@@ -569,9 +569,13 @@ Kata alike, so nothing in the VM can add, change or replace a file.
 - Secret files need the `nexus-secrets` helper (`cap_sys_admin,cap_chown`, see
   above). Without it, requests with `secret_files` are refused with 400.
 - Secret files need a kernel whose tmpfs supports `noswap` (Linux 6.4+). On
-  older kernels they are refused unless the operator sets
+  older kernels a start with secret files fails unless the operator sets
   `secrets-allow-swap: true` (flag `--secrets-allow-swap`), accepting that secret
   pages may be swapped out.
+- The daemon keeps the files under `$XDG_RUNTIME_DIR/nexus/secrets`. Without
+  `XDG_RUNTIME_DIR` (run it as a systemd user service), secret files are
+  disabled and requests with them are refused with 400.
+- Drive and host share mount paths at or under `/run/nexus/secrets` are refused.
 - Nexus only delivers the files and keeps them out of its API. Who may read a
   file inside the VM is up to its `mode`, `uid` and `gid`, and to the users the
   VM's processes run as.
