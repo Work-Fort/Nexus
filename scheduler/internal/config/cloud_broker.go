@@ -3,8 +3,11 @@
 package config
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"time"
 	"strings"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -53,6 +56,49 @@ func (c *Config) CheckCloudBrokerWorkloads(cloudNode bool) error {
 	}
 	if c.RDMA != nil && c.RDMA.Enabled {
 		errs = append(errs, rootdomain.CheckHostNetworkAllowed(true, true, "rdma gang", "rdma.enabled"))
+	}
+	if lister := EngineNetworkDrivers; lister != nil && len(keys) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), engineNetworkDriversTimeout)
+		drivers, err := lister(ctx)
+		cancel()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list podman network drivers: %w", err))
+		} else {
+			errs = append(errs, c.CheckEngineNetworkDrivers(drivers))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// EngineNetworkDrivers, when set, maps each macvlan or ipvlan Podman network
+// name on this host to its driver. CheckCloudBrokerWorkloads (config check,
+// start, and every PUT through ValidateSnapshot) then refuses engines attaching
+// one. The daemon sets it; nil (the default, and in tests) skips the lookup.
+var EngineNetworkDrivers func(ctx context.Context) (map[string]string, error)
+
+const engineNetworkDriversTimeout = 10 * time.Second
+
+// CheckEngineNetworkDrivers refuses every configured engine that attaches a
+// network whose driver (from drivers, network name to driver) is macvlan or
+// ipvlan: its traffic bypasses the forward-chain metadata block.
+func (c *Config) CheckEngineNetworkDrivers(drivers map[string]string) error {
+	if c == nil || len(drivers) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(c.Engines))
+	for k, e := range c.Engines {
+		if e != nil {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var errs []error
+	for _, k := range keys {
+		for _, n := range c.Engines[k].Settings().NetworkNames() {
+			if d, ok := drivers[n]; ok {
+				errs = append(errs, rootdomain.CheckNetworkDriverAllowed(true, d, "engine", k))
+			}
+		}
 	}
 	return errors.Join(errs...)
 }

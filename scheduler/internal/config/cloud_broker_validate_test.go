@@ -3,6 +3,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -90,5 +91,38 @@ func TestValidateRefusesNetNSJoiningEngineOnBroker(t *testing.T) {
 	for _, net := range []string{"network: ns:/proc/1/ns/net", "network: container:other", "extra_run_args: [\"--pod\", \"p1\"]"} {
 		doc := strings.Replace(brokerHostEngineDoc, "network: host", net, 1)
 		wantHostNetRefusal(t, cloudCfg(t, doc).CheckCloudBrokerWorkloads(true), `engine "llama_server"`)
+	}
+}
+
+// PUT (ValidateSnapshot) refuses an engine attaching a macvlan or ipvlan Podman
+// network on a broker, through the injectable driver lister.
+func TestValidateSnapshotRefusesBypassNetworkEngineOnBroker(t *testing.T) {
+	stubCloudCredentials(t, nil)
+	orig := EngineNetworkDrivers
+	t.Cleanup(func() { EngineNetworkDrivers = orig })
+	EngineNetworkDrivers = func(context.Context) (map[string]string, error) {
+		return map[string]string{"lan": "macvlan"}, nil
+	}
+	c := cloudCfg(t, cloudAccountDoc)
+	tools := map[string]json.RawMessage{"some_tool": json.RawMessage(`{"argv":["python3"]}`)}
+	eng := func(net string) json.RawMessage {
+		return json.RawMessage(`{"models_root_host":"/m","image_name":"img","network":"` + net + `","publish":["127.0.0.1:8080:8080"],"allowed_flags":["--model"],"model_flags":["--model"]}`)
+	}
+	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("llm")}}); err != nil {
+		t.Fatalf("bridge network engine on broker: %v", err)
+	}
+	err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("lan")}})
+	if !errors.Is(err, rootdomain.ErrBypassNetworkOnCloudNode) {
+		t.Fatalf("want macvlan refusal, got %v", err)
+	}
+	wantCloudErr(t, err, `engine "llama_server"`)
+
+	// a node without a cloud account never asks for the drivers
+	EngineNetworkDrivers = func(context.Context) (map[string]string, error) {
+		t.Fatal("lister called on a node without a cloud account")
+		return nil, nil
+	}
+	if err := (&Config{}).CheckCloudBrokerWorkloads(false); err != nil {
+		t.Fatal(err)
 	}
 }
