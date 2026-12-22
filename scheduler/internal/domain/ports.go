@@ -208,8 +208,9 @@ type StepCommand struct {
 	Name       string
 	StatusPath string
 	MaxSeconds int
-	// JobID and Step name the job and step for a launcher that labels what it starts
-	// (see LabelJob and LabelStep). Empty: not labelled.
+	// JobID names the step's job. A launcher that labels what it starts puts it in LabelJob
+	// (with Step in LabelStep; empty: not labelled), and the cloud runner derives the job's
+	// cloud task name from it (see RemotePlan). Step is the step's record name.
 	JobID string
 	Step  string
 	// Properties are systemd unit properties (NAME=VALUE) for a launcher that runs the step
@@ -232,10 +233,9 @@ type StepCommand struct {
 	// removes it (podman rm -f) when the step is stopped, and a systemd launcher also after
 	// its unit ends, so no container outlives its step.
 	ContainerName string
-	// JobID and StepIndex identify the step within its job. Remote, set only for a
+	// StepIndex identifies the step within its job (JobID). Remote, set only for a
 	// cloud runtime ("cloud:<pool>"), carries the whole job's plan: one cloud task
 	// runs every step of a job (see RemotePlan).
-	JobID     string
 	StepIndex int
 	Remote    *RemotePlan
 }
