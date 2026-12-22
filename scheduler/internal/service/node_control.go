@@ -92,15 +92,18 @@ type NodeControl struct {
 	cordoned     bool
 	autoCordoned bool
 	taints       []domain.Taint
-	awayStatus   *interactive.AwayStatus
-	agedAfter    time.Duration
-	raft         *consensus.RaftNode
-	gossip       *consensus.ObservationalStore
-	vip          *consensus.VIPManager
-	away         *interactive.AwayController
-	router       *rootdomain.RuntimeRouter
-	rdmaMon      rootdomain.RDMAMonitor
-	rdmaGang     *RDMAGangCoordinator
+	// cloudBroker: the initial taints carry the cloud-broker taint (the node
+	// has a cloud account); SetNodeTaints always keeps it.
+	cloudBroker bool
+	awayStatus  *interactive.AwayStatus
+	agedAfter   time.Duration
+	raft        *consensus.RaftNode
+	gossip      *consensus.ObservationalStore
+	vip         *consensus.VIPManager
+	away        *interactive.AwayController
+	router      *rootdomain.RuntimeRouter
+	rdmaMon     rootdomain.RDMAMonitor
+	rdmaGang    *RDMAGangCoordinator
 	// linkHealthInterval: see Deps.LinkHealthInterval.
 	linkHealthInterval time.Duration
 	checkouts          *SharedCheckoutManager
@@ -153,6 +156,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		nodeName:           name,
 		ephemeral:          d.Ephemeral,
 		taints:             append([]domain.Taint(nil), d.InitialTaints...),
+		cloudBroker:        domain.HasCloudBrokerTaint(d.InitialTaints),
 		agedAfter:          aged,
 		raft:               d.Raft,
 		gossip:             gossip,
@@ -325,13 +329,15 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 }
 
 // SetNodeTaints validates and updates node taints, replicating through Raft when leader and
-// recording an observational update in gossip.
+// recording an observational update in gossip. On a node with a cloud account the
+// cloud-broker taint is always kept: a new list without it gets it re-added.
 func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) error {
 	if err := validateTaints(taints); err != nil {
 		return err
 	}
 	nc := s.nodeCtrl
 	nc.mu.Lock()
+	taints = domain.WithCloudBrokerTaint(taints, nc.cloudBroker)
 	nc.taints = append([]domain.Taint(nil), taints...)
 	nodeName := nc.nodeName
 	raftNode := nc.raft
