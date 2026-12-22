@@ -304,7 +304,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	}
 
 	// Create containerd container (pulls image, gets fresh snapshot layer).
-	createOpts := []domain.CreateOpt{}
+	// The clone gets its own ID, never the source's; Start rebuilds the env
+	// with the clone's stored env on top.
+	createOpts := []domain.CreateOpt{domain.WithEnv([]string{domain.VMIDEnvKey + "=" + newID})}
 	if netInfo.NetNSPath != "" {
 		createOpts = append(createOpts, domain.WithNetNS(netInfo.NetNSPath))
 	}

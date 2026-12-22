@@ -248,23 +248,23 @@ func WithRemoteDevices(m domain.RemoteDeviceManager) func(*VMService) {
 }
 
 // containerEnv is the env a VM's container gets: the VM's own, plus the
-// endpoints of the remote devices it leases now. The lease env is never
-// stored, so it disappears with the lease.
+// endpoints of the remote devices it leases now, plus NEXUS_VM_ID set to the
+// VM's own ID. Neither the lease env nor NEXUS_VM_ID is stored, so the lease
+// env disappears with the lease and the stored env shown to callers never
+// carries Nexus's own value. NEXUS_VM_ID is applied last, so it wins.
 func (s *VMService) containerEnv(vm *domain.VM) map[string]string {
-	if s.remoteDevices == nil {
-		return vm.Env
+	var extra map[string]string
+	if s.remoteDevices != nil {
+		extra = s.remoteDevices.EnvForVM(vm.ID)
 	}
-	extra := s.remoteDevices.EnvForVM(vm.ID)
-	if len(extra) == 0 {
-		return vm.Env
-	}
-	env := make(map[string]string, len(vm.Env)+len(extra))
+	env := make(map[string]string, len(vm.Env)+len(extra)+1)
 	for k, v := range vm.Env {
 		env[k] = v
 	}
 	for k, v := range extra {
 		env[k] = v
 	}
+	env[domain.VMIDEnvKey] = vm.ID
 	return env
 }
 
@@ -486,6 +486,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		return nil, fmt.Errorf("root_size minimum is 64M: %w", domain.ErrValidation)
 	}
 	if err := validateResources(params.Cores, params.MemoryMiB); err != nil {
+		return nil, err
+	}
+	if err := domain.CheckUserEnvKeys(params.Env); err != nil {
 		return nil, err
 	}
 	if params.IdleTimeoutSec < 0 {
@@ -1465,6 +1468,9 @@ func validateEnvKeys(set map[string]string, unset []string) error {
 		if err := check(k); err != nil {
 			return err
 		}
+	}
+	if err := domain.CheckUserEnvKeys(set); err != nil {
+		return err
 	}
 	for _, k := range unset {
 		if err := check(k); err != nil {

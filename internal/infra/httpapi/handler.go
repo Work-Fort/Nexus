@@ -790,6 +790,8 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrShareSubpathNotFound): // also an ErrValidation
 		return newCodedError(http.StatusBadRequest, codeShareSubpathNotFound, err.Error())
+	case errors.Is(err, domain.ErrReservedEnvKey): // also an ErrValidation
+		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
