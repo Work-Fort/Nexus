@@ -885,6 +885,10 @@ func (s *Service) collectEvictionPeers(ctx context.Context) []rootdomain.Evictio
 		}
 	}
 	slices.Sort(names)
+	if raftNode != nil {
+		removed := raftNode.RemovedNodes()
+		names = slices.DeleteFunc(names, func(name string) bool { return removed[name] })
+	}
 	peers := make([]rootdomain.EvictionPeer, 0, len(names))
 	for _, name := range names {
 		if name == "" || name == nodeName {

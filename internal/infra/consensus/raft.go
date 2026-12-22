@@ -1211,13 +1211,24 @@ func (n *RaftNode) PromoteLearner(ctx context.Context, peer PeerConfig) error {
 	return n.AddVoter(ctx, peer)
 }
 
-// RemoveNode removes a node from the Raft cluster ConfState.
+// RemoveNode marks a node removed in the directory and removes it from the Raft cluster
+// ConfState. The directory goes first, while a leader removing itself can still propose.
 func (n *RaftNode) RemoveNode(ctx context.Context, id string) error {
 	n.mu.Lock()
 	rid, ok := n.idByName[id]
 	n.mu.Unlock()
 	if !ok {
 		return fmt.Errorf("unknown peer %q", id)
+	}
+	if n.clusterFSM != nil {
+		raw, err := json.Marshal(deleteNodePayload{RaftID: rid})
+		if err != nil {
+			return err
+		}
+		cmd := CoordinationCommand{Op: OpDeleteNode, NodeID: id, Payload: raw, RequestID: NewRequestID()}
+		if err := n.ProposeChecked(ctx, cmd); err != nil {
+			return fmt.Errorf("remove %s from the directory: %w", id, err)
+		}
 	}
 	ccType := raftpb.ConfChangeRemoveNode
 	_, err := n.proposeAndWait(ctx, func() error {

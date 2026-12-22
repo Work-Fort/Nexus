@@ -396,6 +396,20 @@ func TestDirectory_DrivesPeerTableLiveAndAddsMembersWithFreshIDs(t *testing.T) {
 	if err := n1.RemoveNode(ctx, "n4"); err != nil {
 		t.Fatalf("RemoveNode n4: %v", err)
 	}
+	if rec := mustNode(t, n3.ClusterFSM(), "n4"); !rec.Removed {
+		t.Fatalf("n3's record of n4 = %+v, want removed", rec)
+	}
+	if _, ok := peerAddr(t, n3, "n4"); ok {
+		t.Fatal("n3 still has n4 as a peer")
+	}
+	for _, rec := range n3.Directory() {
+		if rec.ID == "n4" {
+			t.Fatal("n3 still lists n4 in the directory")
+		}
+	}
+	if !n3.RemovedNodes()["n4"] {
+		t.Fatal("n3 does not report n4 removed")
+	}
 	if err := n1.AddLearner(ctx, PeerConfig{ID: "n5", Addr: "http://192.0.2.5:8377"}); err != nil {
 		t.Fatalf("AddLearner n5: %v", err)
 	}
@@ -540,5 +554,100 @@ func TestForwardToLeader_DecodesConflict(t *testing.T) {
 	}
 	if got.RequestID != "r1" {
 		t.Fatalf("request id not forwarded: %+v", got)
+	}
+}
+
+func TestDirectory_RemovedIDsStayRetired(t *testing.T) {
+	t.Parallel()
+	fsm := newTestFSM(t)
+	for _, id := range []string{"a", "b"} {
+		if err := applyCmd(t, fsm, registerCmd(t, ClusterNodeRecord{ID: id, Addr: "http://192.0.2.1:8377", Zone: "z"}, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	del := CoordinationCommand{Op: OpDeleteNode, NodeID: "b"}
+	if err := applyCmd(t, fsm, del); err != nil {
+		t.Fatal(err)
+	}
+	b := mustNode(t, fsm, "b")
+	if !b.Removed || b.RaftID != 2 || b.Addr != "" || b.Zone != "" {
+		t.Fatalf("removed b = %+v", b)
+	}
+	if live, _ := fsm.Nodes(); len(live) != 1 || live[0].ID != "a" {
+		t.Fatalf("live nodes = %+v", live)
+	}
+
+	// The old ID is refused for the same name and for another, however the request is made.
+	payload, _ := json.Marshal(ClusterNodeRecord{ID: "b", RaftID: 2})
+	member, _ := json.Marshal(RegisterNodePayload{Node: ClusterNodeRecord{ID: "b", RaftID: 2}, Member: true})
+	for name, cmd := range map[string]CoordinationCommand{
+		"register same":  registerCmd(t, ClusterNodeRecord{ID: "b", RaftID: 2}, 0),
+		"register other": registerCmd(t, ClusterNodeRecord{ID: "c", RaftID: 2}, 0),
+		"stale member":   {Op: OpRegisterNode, NodeID: "b", Payload: member},
+		"upsert":         {Op: OpUpsertNode, NodeID: "b", Payload: payload},
+	} {
+		var ce *ConflictError
+		if err := applyCmd(t, fsm, cmd); !errors.As(err, &ce) || ce.Check != CheckRaftIDInUse {
+			t.Fatalf("%s: err = %v, want %s", name, err, CheckRaftIDInUse)
+		}
+	}
+
+	if err := applyCmd(t, fsm, registerCmd(t, ClusterNodeRecord{ID: "b"}, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if b = mustNode(t, fsm, "b"); b.Removed || b.RaftID != 3 || b.Role != RoleVoter {
+		t.Fatalf("re-added b = %+v, want live with raft id 3", b)
+	}
+	// The ID b had stays retired although no record holds it any more.
+	var ce *ConflictError
+	if err := applyCmd(t, fsm, registerCmd(t, ClusterNodeRecord{ID: "c", RaftID: 2}, 0)); !errors.As(err, &ce) || ce.Check != CheckRaftIDInUse {
+		t.Fatalf("retired id err = %v", err)
+	}
+	// A live record may name its own ID.
+	if err := applyCmd(t, fsm, registerCmd(t, ClusterNodeRecord{ID: "a", RaftID: 1}, 0)); err != nil {
+		t.Fatalf("own id: %v", err)
+	}
+
+	// Upsert brings a removed node back with a fresh ID too.
+	if err := applyCmd(t, fsm, del); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ = json.Marshal(ClusterNodeRecord{ID: "b"})
+	if err := applyCmd(t, fsm, CoordinationCommand{Op: OpUpsertNode, NodeID: "b", Payload: payload}); err != nil {
+		t.Fatal(err)
+	}
+	if b = mustNode(t, fsm, "b"); b.Removed || b.RaftID != 4 {
+		t.Fatalf("upserted b = %+v, want live with raft id 4", b)
+	}
+
+	// Removal and the counter survive snapshots.
+	if err := applyCmd(t, fsm, del); err != nil {
+		t.Fatal(err)
+	}
+	data, err := fsm.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := newTestFSM(t)
+	if err := dst.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if b = mustNode(t, dst, "b"); !b.Removed || b.RaftID != 4 {
+		t.Fatalf("restored b = %+v", b)
+	}
+	if c, _ := dst.RaftIDCounter(); c != 4 {
+		t.Fatalf("restored counter = %d, want 4", c)
+	}
+	if state, _ := dst.SnapshotState(); len(state.Nodes) != 1 {
+		t.Fatalf("listed nodes = %+v, want only a", state.Nodes)
+	}
+
+	// Removing a member that has no record yet retires its ID.
+	raw, _ := json.Marshal(deleteNodePayload{RaftID: 9})
+	if err := applyCmd(t, dst, CoordinationCommand{Op: OpDeleteNode, NodeID: "old", Payload: raw}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := dst.RaftIDCounter(); c != 9 {
+		t.Fatalf("counter = %d, want 9", c)
 	}
 }

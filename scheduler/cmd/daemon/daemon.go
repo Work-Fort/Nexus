@@ -1150,14 +1150,16 @@ func (a checkoutFetcherAdapter) FetchCommit(ctx context.Context, repoURL, commit
 }
 
 // applyDirectoryToPools points every pool at the addresses the directory records for each node
-// other than self. Nodes without an address keep their configured endpoints.
+// other than self, and drops removed nodes from them. Other nodes without an address keep their
+// configured endpoints.
 func applyDirectoryToPools(self string, nodes []consensus.ClusterNodeRecord, pools ...*transport.EndpointPool) {
 	for _, rec := range nodes {
-		if rec.ID == "" || rec.ID == self || rec.Addr == "" {
+		if rec.ID == "" || rec.ID == self || (rec.Addr == "" && !rec.Removed) {
 			continue
 		}
 		for _, p := range pools {
 			if p != nil {
+				// A removed record has no address, which removes the peer.
 				p.SetPeer(rec.ID, rec.Addr, rec.FallbackAddrs...)
 			}
 		}
