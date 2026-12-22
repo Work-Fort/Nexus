@@ -187,9 +187,11 @@ type cloudStepRunner interface {
 	// cloud runtime kind, and false when this node does not broker that pool.
 	CloudTaskName(runtime, jobID string) (string, bool)
 	// CollectCloudOutputs downloads a job's outputs (byte-capped) and unpacks them into dir.
-	CollectCloudOutputs(ctx context.Context, runtime, jobID, dir string) error
-	// CleanupCloud removes a job's staged objects.
-	CleanupCloud(ctx context.Context, runtime, jobID string) error
+	CollectCloudOutputs(ctx context.Context, runtime, task, dir string) error
+	// CleanupCloud removes a task's staged objects.
+	CleanupCloud(ctx context.Context, runtime, task string) error
+	// StopCloudTask terminates a task.
+	StopCloudTask(ctx context.Context, runtime, task string) error
 	// CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once
 	// (0: no cap), and false when this node does not broker the pool.
 	CloudMaxConcurrent(runtime string) (int, bool)
@@ -242,10 +244,10 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 	if !ok {
 		return fmt.Errorf("runtime %q: no cloud pool is brokered by this node", prof.Runtime)
 	}
-	task, ok := cr.CloudTaskName(prof.Runtime, job.ID)
-	if !ok {
+	if _, ok := cr.CloudTaskName(prof.Runtime, job.ID); !ok {
 		return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
 	}
+	task := r.cloudTask(cr, prof.Runtime, job)
 	vals := domain.BuildValues(job.Spec.Build, cloudWorkspace, job.Run.Build.Commit, cloudArtifacts)
 	env := map[string]string{}
 	for k, v := range prof.Env {
@@ -493,13 +495,22 @@ func (r *Runner) podmanDeviceArgs(ctx context.Context, prof *domain.BuildProfile
 }
 
 // oomKilled reports whether a finished step was killed for passing its memory limit.
+// cloudTask is the task name of a cloud job: the stored one, else the deterministic one.
+func (r *Runner) cloudTask(cr cloudStepRunner, runtime string, job *domain.Job) string {
+	if job.Run.Build != nil && job.Run.Build.CloudTask != "" {
+		return job.Run.Build.CloudTask
+	}
+	task, _ := cr.CloudTaskName(runtime, job.ID)
+	return task
+}
+
 // cloudCleanup deletes a cloud job's staged objects, best effort.
-func (r *Runner) cloudCleanup(work context.Context, runtime, jobID string) {
+func (r *Runner) cloudCleanup(work context.Context, runtime, task, jobID string) {
 	cr, ok := r.steps.(cloudStepRunner)
 	if !ok {
 		return
 	}
-	if err := cr.CleanupCloud(work, runtime, jobID); err != nil {
+	if err := cr.CleanupCloud(work, runtime, task); err != nil {
 		r.log.Warn("cloud job's staged objects not deleted", "job", jobID, "error", errText(err))
 	}
 }
@@ -511,11 +522,11 @@ func (r *Runner) cloudGiveUp(work context.Context, cmd domain.StepCommand) {
 		return
 	}
 	if cq, ok := r.steps.(interface {
-		CancelQueuedCloud(ctx context.Context, runtime, jobID string) (bool, error)
+		CancelQueuedCloud(ctx context.Context, runtime, task string) (bool, error)
 	}); ok {
-		_, _ = cq.CancelQueuedCloud(work, cmd.Runtime, cmd.JobID)
+		_, _ = cq.CancelQueuedCloud(work, cmd.Runtime, cmd.Remote.TaskName)
 	}
-	r.cloudCleanup(work, cmd.Runtime, cmd.JobID)
+	r.cloudCleanup(work, cmd.Runtime, cmd.Remote.TaskName, cmd.JobID)
 }
 
 // stepReason is the machine-readable reason a done step process ended with, "" for none.
@@ -595,7 +606,9 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		// timed out (design 7.10).
 		defer func() {
 			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() {
-				r.cloudCleanup(work, cloudRuntime, job.ID)
+				if cr, ok := r.steps.(cloudStepRunner); ok {
+					r.cloudCleanup(work, cloudRuntime, r.cloudTask(cr, cloudRuntime, job), job.ID)
+				}
 			}
 		}()
 	}
@@ -802,11 +815,11 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 		}
 		stage := filepath.Join(r.jobDir(job.ID), "stage")
 		defer func() { _ = os.RemoveAll(stage) }()
-		if err := cc.CollectCloudOutputs(work, prof.Runtime, job.ID, stage); err != nil {
+		if err := cc.CollectCloudOutputs(work, prof.Runtime, r.cloudTask(cc, prof.Runtime, job), stage); err != nil {
 			_ = os.WriteFile(filepath.Join(r.jobDir(job.ID), "artifacts.log"), []byte(err.Error()+"\n"), 0o600)
 			return fmt.Errorf("see artifacts.log in the job's results")
 		}
-		defer func() { _ = cc.CleanupCloud(work, prof.Runtime, job.ID) }()
+		defer func() { _ = cc.CleanupCloud(work, prof.Runtime, r.cloudTask(cc, prof.Runtime, job)) }()
 		ws = stage
 	}
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, dest)

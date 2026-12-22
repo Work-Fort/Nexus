@@ -201,3 +201,55 @@ func TestCloudJobRefusesPause(t *testing.T) {
 		t.Fatalf("pause: %v", err)
 	}
 }
+
+// A stop that ends the job terminates its cloud task. The next start submits a new task
+// under a resume name instead of adopting the ended one, and the job completes.
+func TestCloudBuildResumeAfterStopResubmits(t *testing.T) {
+	be, rt, st, rr := cloudBuildEnv(t)
+	task := steprun.CloudTaskName(rr.ClusterID, "c9")
+	be.submit(be.buildDoc("c9", be.commits[1]))
+	stop := be.startDaemon()
+	be.await("the step is running", func() bool {
+		j := be.job("c9")
+		return len(rt.Submissions()) == 1 && len(j.Run.Steps) > 1 && j.Run.Steps[1].Outcome == domain.OutcomeRunning
+	}, stop)
+	be.svc.StopDaemon(true)
+	stop()
+	eq(t, "step", be.job("c9").Run.Steps[1].Outcome, domain.OutcomeInterrupted)
+
+	be.build()
+	next := task + "-r1"
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); len(rt.Submissions()) < 2 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		_ = rt.Start(next)
+		for _, i := range []string{"0", "1"} {
+			b := []byte(`{"exit":0}`)
+			_ = st.Upload(context.Background(), rr.JobPrefix(next)+"steps/"+i+".json", bytes.NewReader(b), int64(len(b)))
+		}
+		_ = rt.Finish(next, rootdomain.ExitRecord{})
+	}()
+	be.run(func() bool {
+		j := be.job("c9")
+		return j.State == domain.JobDone || j.State == domain.JobFailed
+	}, nil)
+	j := be.job("c9")
+	subs := rt.Submissions()
+	if len(subs) != 2 || subs[1].ID != next {
+		t.Fatalf("submissions = %+v, want a second one named %q", subs, next)
+	}
+	eq(t, "stored task", j.Run.Build.CloudTask, next)
+	eq(t, "unit", j.Run.Steps[1].Unit, domain.CloudStepUnit("test", next, 0))
+	// the profile's artifact was never uploaded here, so only the steps are checked
+	eq(t, "steps", outcomes(j), "ok ok ok")
+}
+
+// A submission the provider refuses ends the job with cloud_credentials.
+func TestCloudBuildRefusedCredentials(t *testing.T) {
+	be, rt, _, _ := cloudBuildEnv(t)
+	rt.FailNext(cloudfake.OpRun, rootdomain.ErrForbidden)
+	be.submit(be.buildDoc("c10", be.commits[1]))
+	be.run(be.is("c10", domain.JobFailed), nil)
+	eq(t, "error", be.job("c10").Error, domain.CodeCloudCredentials)
+}

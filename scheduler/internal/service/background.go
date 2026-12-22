@@ -409,6 +409,11 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 		case domain.StepFinished:
 			r.log.Info("a background step ended while no daemon watched; reading its result", "job", job.ID, "step", rec.Name)
 		default:
+			if domain.IsCloudStepUnit(rec.Unit) {
+				// never submitted again from a takeover: the step ends as lost
+				r.log.Warn("a cloud step cannot be taken over", "job", job.ID, "step", rec.Name)
+				return &attachment{job: job.ID, step: i, proc: lostCloudStep(rec), finished: true}
+			}
 			r.log.Info("a background step is gone without a result; it will be run again", "job", job.ID, "step", rec.Name)
 			return nil
 		}
@@ -844,3 +849,22 @@ func (r *Runner) holdsJob(id string) bool {
 	}
 	return r.snapshot().CurrentJob == id
 }
+
+// lostStep is a finished cloud step that no runner here can take over.
+type lostStep struct {
+	h    domain.StepHandle
+	done chan struct{}
+}
+
+func lostCloudStep(rec *domain.StepResult) domain.StepProcess {
+	p := &lostStep{h: domain.StepHandle{Unit: rec.Unit, Status: rec.StatusFile}, done: make(chan struct{})}
+	close(p.done)
+	return p
+}
+
+func (p *lostStep) PID() int                  { return 0 }
+func (p *lostStep) Handle() domain.StepHandle { return p.h }
+func (p *lostStep) Done() <-chan struct{}     { return p.done }
+func (p *lostStep) ExitCode() int             { return 1 }
+func (p *lostStep) Stop(context.Context)      {}
+func (p *lostStep) Reason() string            { return domain.CodeCloudLost }

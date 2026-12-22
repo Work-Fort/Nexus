@@ -563,8 +563,8 @@ func TestMuxRoutes(t *testing.T) {
 
 	unknown := c
 	unknown.Runtime = string(rootdomain.CloudRuntimeKind("nope"))
-	if _, err := m.Start(ctx, unknown); err == nil {
-		t.Fatal("unknown pool accepted")
+	if _, err := m.Start(ctx, unknown); domain.ReasonOf(err) != domain.CodeCloudPoolNotBrokered {
+		t.Fatalf("unknown pool: %v", err)
 	}
 
 	// Attach: cloud units go to the pool's runner, others to base.
@@ -860,5 +860,20 @@ func TestRemoteCloseCancelsWatches(t *testing.T) {
 	}
 	if tasks := f.rt.Tasks(); len(tasks) != 1 || tasks[0].Stopped {
 		t.Fatalf("tasks = %+v", tasks)
+	}
+}
+
+func TestRemoteStartResubmitsAtALaterStep(t *testing.T) {
+	f := newRemoteFixture(t)
+	c := f.command(t, 1)
+	c.Remote.TaskName += "-r1"
+	c.Remote.Resubmit = true
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(context.Background())
+	if subs := f.rt.Submissions(); len(subs) != 1 || subs[0].ID != c.Remote.TaskName {
+		t.Fatalf("submissions = %+v", subs)
 	}
 }

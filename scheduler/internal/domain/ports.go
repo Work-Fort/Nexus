@@ -244,6 +244,9 @@ type StepCommand struct {
 // runs every step of a job in a cloud pool.
 type RemotePlan struct {
 	TaskName string // deterministic; the idempotency key (CloudTaskName)
+	// Resubmit: this step resumes an interrupted one under a new TaskName, so it
+	// submits the task whatever its StepIndex.
+	Resubmit bool
 	Steps    []RemoteStep
 	Env      map[string]string
 	// Artifact globs and limits, applied by the task and again by the node.
