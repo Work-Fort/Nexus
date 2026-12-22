@@ -5,7 +5,6 @@
 package awsbatch
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -14,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -45,22 +42,15 @@ func TestCloudSmoke(t *testing.T) {
 			t.Fatalf("NEXUS_CLOUD_SMOKE_MAX_QUEUE_MINUTES: %v", err)
 		}
 	}
-	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"} {
+	for _, k := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"} {
 		if os.Getenv(k) != "" {
-			t.Fatalf("%s is set: static keys are refused; use a credential_process helper", k)
+			t.Logf("warning: %s is set; it is ignored, credentials come only from the profile's credential helper", k)
 		}
 	}
-	requireHelper(t, file, profile)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 	defer cancel()
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithSharedConfigFiles([]string{file}),
-		config.WithSharedCredentialsFiles([]string{}),
-		config.WithSharedConfigProfile(profile),
-		config.WithRegion(region),
-		config.WithEC2IMDSClientEnableState(imds.ClientDisabled), // never the metadata service
-	)
+	cfg, err := HelperConfig(file, profile, region)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,49 +137,4 @@ func getenv(k, def string) string {
 		return v
 	}
 	return def
-}
-
-// requireHelper refuses a profile that holds static keys or has no
-// credential_process (a role_arn profile must chain to one).
-func requireHelper(t *testing.T, file, profile string) {
-	t.Helper()
-	f, err := os.Open(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	sections := map[string]map[string]string{}
-	cur := ""
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		switch {
-		case line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";"):
-		case strings.HasPrefix(line, "["):
-			cur = strings.TrimSpace(strings.TrimPrefix(strings.Trim(line, "[]"), "profile "))
-			sections[cur] = map[string]string{}
-		case cur != "":
-			k, v, _ := strings.Cut(line, "=")
-			sections[cur][strings.TrimSpace(k)] = strings.TrimSpace(v)
-		}
-	}
-	for p, seen := profile, 0; seen < 8; seen++ {
-		s, ok := sections[p]
-		if !ok {
-			t.Fatalf("profile %q not found in the config file", p)
-		}
-		for _, k := range []string{"aws_access_key_id", "aws_secret_access_key", "aws_session_token"} {
-			if _, bad := s[k]; bad {
-				t.Fatalf("profile %q carries %s: static keys are refused", p, k)
-			}
-		}
-		if s["credential_process"] != "" {
-			return
-		}
-		if s["source_profile"] == "" {
-			t.Fatalf("profile %q has no credential_process", p)
-		}
-		p = s["source_profile"]
-	}
-	t.Fatal("source_profile chain too long")
 }
