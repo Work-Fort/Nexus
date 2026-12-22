@@ -82,7 +82,7 @@ func TestVMLabels(t *testing.T) {
 }
 
 func TestCheckNotSecretsPath(t *testing.T) {
-	for _, p := range []string{"/run/nexus/secrets", "/run/nexus/secrets/", "/run/nexus/secrets/x", "/run/nexus/./secrets/a/b", "/run/nexus/secrets/../secrets"} {
+	for _, p := range []string{"/run/nexus/secrets", "/run/nexus/secrets/", "/run/nexus/secrets/x", "/run/nexus/./secrets/a/b", "/run/nexus/secrets/../secrets", "/var/run/nexus/secrets/x"} {
 		if err := CheckNotSecretsPath("mount_path", p); !errors.Is(err, ErrValidation) {
 			t.Errorf("%q: err = %v, want validation error", p, err)
 		}

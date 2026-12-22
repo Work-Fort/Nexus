@@ -526,4 +526,27 @@ func TestSecretFiles_WipedOnEarlyFailure(t *testing.T) {
 	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
 		t.Fatalf("start: content not wiped: %q", content.Bytes())
 	}
+
+	content = domain.SecretContent(secretCanary)
+	big := domain.SecretContent(make([]byte, domain.MaxSecretFileBytes+1))
+	err = e.svc.StartVMWithOptions(ctx, "no-such-vm", app.StartVMOptions{
+		ReplaceSecrets: true,
+		SecretFiles:    []domain.SecretFile{{Name: "token", Content: content}, {Name: "big", Content: big}},
+	})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("start with an oversized file: %v", err)
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("start validation: content not wiped: %q", content.Bytes())
+	}
+
+	content = domain.SecretContent(secretCanary)
+	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{
+		SecretFiles: []domain.SecretFile{{Name: "token", Content: content}},
+	}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("create without a name: %v", err)
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("create validation: content not wiped: %q", content.Bytes())
+	}
 }

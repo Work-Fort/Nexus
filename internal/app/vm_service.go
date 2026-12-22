@@ -446,6 +446,14 @@ const minRootSize = 64 * 1_000_000 // 64M
 // CreateVM validates parameters, creates a container via the runtime, and
 // persists the VM record.
 func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) (*domain.VM, error) {
+	// Until the VM holds them, a failed create wipes the secret files (the
+	// normalized files share their content).
+	secretsHeld := false
+	defer func() {
+		if !secretsHeld {
+			domain.WipeSecretFiles(params.SecretFiles)
+		}
+	}()
 	for _, tag := range params.Tags {
 		if err := nxid.ValidateName(tag); err != nil {
 			return nil, fmt.Errorf("invalid tag %q: %v: %w", tag, err, domain.ErrValidation)
@@ -525,13 +533,6 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err != nil {
 		return nil, err
 	}
-	// Until the VM holds them, a failed create wipes the decoded files.
-	secretsHeld := false
-	defer func() {
-		if !secretsHeld {
-			domain.WipeSecretFiles(secretFiles)
-		}
-	}()
 
 	params.Init = domain.WantsInit(params.Init, params.TemplateName)
 
@@ -804,9 +805,11 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 	defer func() { domain.WipeSecretFiles(opts.SecretFiles) }()
 	var err error
 	if opts.SecretFilesOnRestart != "" || opts.ReplaceSecrets {
-		if opts.SecretFiles, opts.SecretFilesOnRestart, err = s.normalizeSecrets(opts.SecretFiles, opts.SecretFilesOnRestart); err != nil {
+		files, onRestart, err := s.normalizeSecrets(opts.SecretFiles, opts.SecretFilesOnRestart)
+		if err != nil {
 			return err
 		}
+		opts.SecretFiles, opts.SecretFilesOnRestart = files, onRestart
 	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {

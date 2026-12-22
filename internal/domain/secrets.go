@@ -17,6 +17,7 @@ const SecretsMountPath = "/run/nexus/secrets"
 // CheckNotSecretsPath refuses a mount path inside a VM that is
 // SecretsMountPath or under it: a start mounts the secret files there (or
 // drops what is mounted there), so such a mount would be dropped or replaced.
+// /var/run/nexus/secrets is refused too.
 func CheckNotSecretsPath(field, path string) error {
 	p := strings.TrimSpace(path)
 	if p == "" {
@@ -25,6 +26,10 @@ func CheckNotSecretsPath(field, path string) error {
 	cleaned := filepath.Clean(p)
 	if !strings.HasPrefix(cleaned, "/") {
 		cleaned = filepath.Clean("/" + cleaned)
+	}
+	// /var/run is a symlink to /run in most images.
+	if rest, ok := strings.CutPrefix(cleaned, "/var/run/"); ok {
+		cleaned = "/run/" + rest
 	}
 	if cleaned == SecretsMountPath || strings.HasPrefix(cleaned, SecretsMountPath+"/") {
 		return fmt.Errorf("%s %q is reserved for secret files (%s): %w", field, path, SecretsMountPath, ErrValidation)
