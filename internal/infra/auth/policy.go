@@ -43,6 +43,10 @@ type NexusPolicyLimits struct {
 	MaxPersistentVMs       int  `json:"max_persistent_vms,omitempty"`
 	MaxPersistentCores     int  `json:"max_persistent_cores,omitempty"`
 	MaxPersistentMemoryGiB int  `json:"max_persistent_memory_gib,omitempty"`
+
+	// AllowRoot lets the principal create VMs with allow_root: true, whose
+	// container may run as uid 0. OR'd across matching rules.
+	AllowRoot bool `json:"allow_root,omitempty"`
 }
 
 // NexusPolicyRule defines capability and resource-quota rules in the "nexus" section of a
@@ -273,10 +277,10 @@ func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, st
 
 // EffectiveLimits returns the merged NexusPolicyLimits across all matching "nexus" rules for p.
 // When multiple rules match p, 0 on a numeric limit wins as unlimited; otherwise the maximum limit
-// applies, and GPU is OR'd across matching rules.
+// applies, and GPU and AllowRoot are OR'd across matching rules.
 func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 	if e == nil || len(e.nexusRules) == 0 {
-		return NexusPolicyLimits{GPU: true}, false
+		return NexusPolicyLimits{GPU: true, AllowRoot: true}, false
 	}
 	identities := e.expandIdentities(p)
 	var (
@@ -310,6 +314,9 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		}
 		if rule.Limits.GPU {
 			merged.GPU = true
+		}
+		if rule.Limits.AllowRoot {
+			merged.AllowRoot = true
 		}
 		if rule.Limits.StoppedTTLSec > merged.StoppedTTLSec {
 			merged.StoppedTTLSec = rule.Limits.StoppedTTLSec

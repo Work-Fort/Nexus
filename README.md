@@ -437,6 +437,80 @@ nexus vm create web --label team=build --label example.org/item=42
   container, a clone, an export and import, and a migration keep them.
 - Unlike tags, labels play no part in policies or authorization.
 
+### Container user and root
+
+A VM's container runs as the image's `USER`. A VM can name its own numeric user
+and supplementary groups instead:
+
+```bash
+nexus vm create web --image example/app --user 1000:1000 --additional-gid 44 --additional-gid 105
+```
+
+```json
+{"name": "web", "image": "example/app", "user": "1000:1000", "additional_gids": [44, 105]}
+```
+
+- `user` must be a numeric `UID:GID`, both parts given (`1000` alone or a name
+  answers `400`). It replaces the image's `USER`, so it also works for images
+  with a named `USER`.
+- `additional_gids` are numeric (for device groups, for example), at most 64;
+  duplicates are dropped. They are set as given, without looking at the
+  image's `/etc/group`.
+- `exec`, streamed exec and the console run as the same user and groups.
+
+**Root is opt-in.** A VM whose container would run as uid 0 (no `USER` in the
+image, `USER 0`, `USER 0:0`, or `user: "0:<gid>"`) needs `allow_root: true`
+and a reason in `allow_root_reason`. What happens without them depends on the
+daemon's `vm-root-check` setting (see [Enforcing the root check](#enforcing-the-root-check)):
+under `enforce` the VM is refused with `403`, leaving nothing behind; under
+`warn` (the default) it runs and a warning is logged.
+
+```bash
+nexus vm create box --init --allow-root --allow-root-reason "runs systemd"
+```
+
+```json
+{"name": "box", "init": true, "allow_root": true, "allow_root_reason": "runs systemd"}
+```
+
+- `allow_root` without a reason, or a reason without `allow_root`, answers
+  `400` in both modes. VMs with `init` run systemd as root, so they need the
+  opt-in too.
+- Under a policy, the caller also needs `"allow_root": true` in its `limits`
+  (OR'd across matching rules, off by default); without it the request answers
+  `403` under `enforce`. Without a policy only the per-VM opt-in is needed.
+- Each container created as root by opt-in is written to the log as an
+  `audit` warning with the VM, its owner, the image, the user and the reason.
+- The check runs on create, image update (before the old container is
+  removed), clone and import. The user, groups and opt-in are kept on the VM,
+  shown on get, and kept through image updates, recreating the container,
+  clones, export and import, and migration. Recreating an existing VM's
+  container (drive, device or share changes) doesn't check root again, so VMs
+  created before the check keep working; changing their image, cloning or
+  importing them needs the opt-in (under `enforce`).
+
+#### Enforcing the root check
+
+`vm-root-check` in `config.yaml` (flag `--vm-root-check`, environment
+`NEXUS_VM_ROOT_CHECK`) is `warn` (default) or `enforce`:
+
+```yaml
+vm-root-check: enforce
+```
+
+- `enforce` refuses, with `403`, a VM that runs as root without the opt-in,
+  and an `allow_root` request whose policy limits don't grant it.
+- `warn` refuses neither. Where `enforce` would refuse, the daemon logs one
+  warning per check, `VM container runs as root without opt-in; refused under
+  vm-root-check: enforce`, with the VM's ID, name, owner, image, `user`
+  (`uid:gid`) and `check` (`no allow_root opt-in` or `allow_root not granted
+  by policy limits`).
+
+Field checks (`user`, the reason, `additional_gids`) answer `400` in both
+modes, and the opt-in `audit` warning is logged in both. To switch a node
+over, run it in `warn`, opt in or set a non-root `USER` on the VMs the
+warnings name, then set `enforce` and restart the daemon.
+
 ### Changing cores and memory
 
 The CPU cores and memory of an existing VM can be changed while it is stopped:
@@ -1211,4 +1285,4 @@ If an image uses a named USER directive, container creation will fail with an
 error indicating the non-numeric user. To fix this, either:
 
 1. Rebuild the image with a numeric USER (e.g., `USER 1000:1000`)
-2. Override the user at creation time (not yet implemented)
+2. Set a numeric `user` (`UID:GID`) on the VM (see [Container user and root](#container-user-and-root))

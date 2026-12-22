@@ -46,6 +46,7 @@ type daemonConfig struct {
 	dnsLoopback         string // loopback IP for host DNS
 	networkSubnet       string // CIDR subnet for VM bridge
 	bridgeName          string // bridge interface name
+	rootCheck           string // vm-root-check (empty = the daemon's default)
 }
 
 type DaemonOption func(*daemonConfig)
@@ -108,6 +109,11 @@ func WithNetworkSubnet(subnet string) DaemonOption {
 
 func WithDNSLoopback(ip string) DaemonOption {
 	return func(c *daemonConfig) { c.dnsLoopback = ip }
+}
+
+// WithRootCheck sets the daemon's vm-root-check (warn or enforce).
+func WithRootCheck(mode string) DaemonOption {
+	return func(c *daemonConfig) { c.rootCheck = mode }
 }
 
 func WithBridgeName(name string) DaemonOption {
@@ -188,6 +194,9 @@ func StartDaemon(binary, binDir, addr string, opts ...DaemonOption) (*Daemon, er
 	}
 	if cfg.bridgeName != "" {
 		args = append(args, "--bridge-name", cfg.bridgeName)
+	}
+	if cfg.rootCheck != "" {
+		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
 
 	// Write stderr to a temp file so we can check for data races after
@@ -307,6 +316,9 @@ func StartDaemonWithNamespace(binary, binDir, addr, namespace, xdgDir string, op
 	}
 	if cfg.bridgeName != "" {
 		args = append(args, "--bridge-name", cfg.bridgeName)
+	}
+	if cfg.rootCheck != "" {
+		args = append(args, "--vm-root-check", cfg.rootCheck)
 	}
 
 	// Write stderr to a temp file so we can check for data races after
@@ -1586,7 +1598,33 @@ func (c *Client) get(path string) (*http.Response, error) {
 }
 
 func (c *Client) post(path, body string) (*http.Response, error) {
+	if path == "/v1/vms" {
+		body = RootOptIn(body)
+	}
 	return c.http.Post(c.base+path, "application/json", strings.NewReader(body))
+}
+
+// RootOptIn adds allow_root and a reason to a VM create body that names
+// neither a user nor allow_root: the test images run as root, which Nexus
+// refuses without the opt-in. RawRequest bodies are sent as they are.
+func RootOptIn(body string) string {
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) != nil {
+		return body
+	}
+	if _, ok := m["allow_root"]; ok {
+		return body
+	}
+	if _, ok := m["user"]; ok {
+		return body
+	}
+	m["allow_root"] = true
+	m["allow_root_reason"] = "e2e test image runs as root"
+	b, err := json.Marshal(m)
+	if err != nil {
+		return body
+	}
+	return string(b)
 }
 
 func (c *Client) put(path, body string) (*http.Response, error) {

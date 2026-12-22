@@ -800,3 +800,62 @@ func TestStoreVMLabels(t *testing.T) {
 	}
 	check("image updated")
 }
+
+func TestStoreVMContainerUser(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	vm := &domain.VM{
+		ID: "vm-user", Name: "user", Tags: []string{"usr"}, State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		User: "1000:1000", AdditionalGIDs: []uint32{44, 105}, AllowRoot: true, AllowRootReason: "runs systemd",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	plain := &domain.VM{
+		ID: "vm-plain-user", Name: "plain-user", State: domain.VMStateCreated, Image: "alpine:latest", Runtime: "runc",
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff, CreatedAt: time.Now().UTC(),
+	}
+	for _, v := range []*domain.VM{vm, plain} {
+		if err := s.Create(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same := func(got *domain.VM, want *domain.VM) bool {
+		return got.User == want.User && slices.Equal(got.AdditionalGIDs, want.AdditionalGIDs) &&
+			got.AllowRoot == want.AllowRoot && got.AllowRootReason == want.AllowRootReason
+	}
+	check := func(step string) {
+		t.Helper()
+		got, err := s.Get(ctx, vm.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byRef, err := s.Resolve(ctx, vm.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tagged, err := s.List(ctx, domain.VMFilter{Tags: []string{"usr"}})
+		if err != nil || len(tagged) != 1 {
+			t.Fatalf("%s: list by tag: %v", step, err)
+		}
+		for _, v := range []*domain.VM{got, byRef, tagged[0]} {
+			if !same(v, vm) {
+				t.Fatalf("%s: user %q gids %v root %v %q", step, v.User, v.AdditionalGIDs, v.AllowRoot, v.AllowRootReason)
+			}
+		}
+		all, err := s.List(ctx, domain.VMFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range all {
+			if v.ID == plain.ID && !same(v, &domain.VM{}) {
+				t.Fatalf("%s: plain VM user %q gids %v root %v", step, v.User, v.AdditionalGIDs, v.AllowRoot)
+			} else if v.ID == vm.ID && !same(v, vm) {
+				t.Fatalf("%s: listed user %q gids %v", step, v.User, v.AdditionalGIDs)
+			}
+		}
+	}
+	check("created")
+	if err := s.UpdateImage(ctx, vm.ID, "alpine:edge", ""); err != nil {
+		t.Fatal(err)
+	}
+	check("image updated")
+}

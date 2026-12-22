@@ -147,6 +147,10 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
 		mcp.WithString("labels", mcp.Description("Free key=value labels as JSON object (e.g. {\"team\": \"build\"}); carried on the VM's events")),
+		mcp.WithString("user", mcp.Description("Numeric UID:GID the container runs as, e.g. 1000:1000, instead of the image's USER")),
+		mcp.WithString("additional_gids", mcp.Description("Supplementary numeric group IDs as a JSON array (e.g. [44, 105])")),
+		mcp.WithBoolean("allow_root", mcp.Description("Allow the container to run as uid 0; without it a root image is refused. Needs allow_root_reason")),
+		mcp.WithString("allow_root_reason", mcp.Description("Why the VM must run as root; required with allow_root (audited)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
 		if errRes != nil {
@@ -167,6 +171,14 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			Init:             mcp.ParseBoolean(req, "init", false),
 			NestedContainers: mcp.ParseBoolean(req, "nested_containers", false),
 			TemplateName:     mcp.ParseString(req, "template", ""),
+			User:             mcp.ParseString(req, "user", ""),
+			AllowRoot:        mcp.ParseBoolean(req, "allow_root", false),
+			AllowRootReason:  mcp.ParseString(req, "allow_root_reason", ""),
+		}
+		if gidsStr := mcp.ParseString(req, "additional_gids", ""); gidsStr != "" {
+			if err := json.Unmarshal([]byte(gidsStr), &params.AdditionalGIDs); err != nil {
+				return errResult(fmt.Errorf("additional_gids must be a JSON array of numbers: %w", err))
+			}
 		}
 
 		check, err := parseHealthCheck(mcp.ParseString(req, "health_check", ""))

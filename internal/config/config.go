@@ -173,6 +173,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"spool-dir":             "",
 		"network-auto-migrate":  true,
 		"vm-detach-on-shutdown": true,
+		"vm-root-check":         "warn",
 		"metrics.listen-port":   DefaultMetricsPort,
 		"metrics.collectors": []string{
 			"cpu", "meminfo", "diskstats", "filesystem", "loadavg", "netdev",

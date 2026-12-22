@@ -235,6 +235,7 @@ func (r *Runtime) Create(ctx context.Context, id, image, runtimeHandler string, 
 		return err
 	}
 	img, createCfg, runtimeHandler := plan.img, plan.cfg, plan.runtimeHandler
+	auditRoot(id, image, createCfg, plan.spec)
 
 	containerOpts := []client.NewContainerOpts{
 		client.WithImage(img),

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -281,7 +282,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		}
 	}
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
-		domain.CreateVMParams{Cores: vm.Cores, MemoryMiB: vm.MemoryMiB, RootSize: vm.RootSize}, driveBytes)
+		domain.CreateVMParams{Cores: vm.Cores, MemoryMiB: vm.MemoryMiB, RootSize: vm.RootSize, AllowRoot: vm.AllowRoot}, driveBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -319,6 +320,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if vm.Cores > 0 {
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
+	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), &domain.VM{Name: newName, Owner: owner}, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
 	if err := s.runtime.Create(ctx, newID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.network.Teardown(context.WithoutCancel(ctx), newID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("create container: %w", err)
@@ -378,6 +380,10 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		Owner:            owner,
 		Name:             newName,
 		Labels:           copyLabels(vm.Labels),
+		User:             vm.User,
+		AdditionalGIDs:   slices.Clone(vm.AdditionalGIDs),
+		AllowRoot:        vm.AllowRoot,
+		AllowRootReason:  vm.AllowRootReason,
 		Image:            vm.Image,
 		Runtime:          vm.Runtime,
 		State:            domain.VMStateCreated,

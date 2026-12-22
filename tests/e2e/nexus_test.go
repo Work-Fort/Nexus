@@ -1495,8 +1495,10 @@ func TestMCPVMLifecycle(t *testing.T) {
 
 	// 1. vm_create via MCP (use nginx:alpine so the container stays alive for exec).
 	createResult, err := c.MCPCall("vm_create", map[string]any{
-		"name":  "mcp-test",
-		"image": "docker.io/library/nginx:alpine",
+		"name":              "mcp-test",
+		"image":             "docker.io/library/nginx:alpine",
+		"allow_root":        true,
+		"allow_root_reason": "nginx image starts as root",
 	})
 	if err != nil {
 		t.Fatalf("MCP vm_create: %v", err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -479,10 +480,20 @@ func newMockRuntime() *mockRuntime {
 	return &mockRuntime{containers: make(map[string]bool)}
 }
 
-func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, _ ...domain.CreateOpt) error {
+func (m *mockRuntime) Create(_ context.Context, id, image, runtime string, opts ...domain.CreateOpt) error {
+	var cfg domain.CreateConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	// rootImage runs as root: refused like the containerd runtime does.
+	if image == rootImage && cfg.User == "" && cfg.RootPolicy != nil && !cfg.RootPolicy.Allow && cfg.RootPolicy.Enforce {
+		return fmt.Errorf("image %s runs as root: %w", image, domain.ErrForbidden)
+	}
 	m.containers[id] = false
 	return nil
 }
+
+const rootImage = "example/root"
 
 func (m *mockRuntime) Start(_ context.Context, id string, _ ...domain.CreateOpt) error {
 	m.containers[id] = true
@@ -566,10 +577,10 @@ func (m *mockRuntime) TaskRunning(_ context.Context, id string) (bool, error) {
 
 // --- test helpers ---
 
-func setupHandler() http.Handler {
+func setupHandler(opts ...func(*app.VMService)) http.Handler {
 	store := newMockStore()
 	rt := newMockRuntime()
-	svc := app.NewVMService(store, rt, &cni.NoopNetwork{})
+	svc := app.NewVMService(store, rt, &cni.NoopNetwork{}, opts...)
 	health := app.NewHealthService()
 	health.Start(context.Background())
 	return httpapi.NewHandler(svc, health)

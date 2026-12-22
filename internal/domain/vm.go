@@ -202,7 +202,15 @@ type VM struct {
 	// Labels are free key=value pairs set at create (see ValidateLabels).
 	// Nexus gives them no meaning; they are never used for authorization.
 	// AllLabels adds the labels Nexus sets itself.
-	Labels          map[string]string
+	Labels map[string]string
+	// User is the container process's numeric "UID:GID", empty = the image's
+	// USER. AdditionalGIDs are supplementary numeric groups.
+	User           string
+	AdditionalGIDs []uint32
+	// AllowRoot opts the VM in to a container that runs as uid 0, with
+	// AllowRootReason saying why (audited).
+	AllowRoot       bool
+	AllowRootReason string
 	State           VMState
 	Image           string
 	Runtime         string
@@ -322,6 +330,10 @@ type CreateVMParams struct {
 	Name             string
 	Tags             []string
 	Labels           map[string]string // free key=value labels, see ValidateLabels
+	User             string            // numeric "UID:GID", empty = the image's USER
+	AdditionalGIDs   []uint32          // supplementary numeric GIDs
+	AllowRoot        bool              // allow a container that runs as uid 0
+	AllowRootReason  string            // why; required with AllowRoot
 	Image            string
 	Runtime          string
 	NetworkID        string

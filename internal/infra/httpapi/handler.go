@@ -34,6 +34,10 @@ type CreateVMInput struct {
 		Name             string              `json:"name" doc:"VM name"`
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
+		User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as, e.g. 1000:1000, instead of the image's USER; both parts required, no names"`
+		AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs for the container process (e.g. for device access); at most 64, duplicates dropped"`
+		AllowRoot        bool                `json:"allow_root,omitempty" doc:"Allow the container to run as uid 0 (no USER in the image, USER 0, or user 0:<gid>). Without it such a VM is refused with 403. Needs allow_root_reason, and allow_root in the caller's policy limits when a policy applies"`
+		AllowRootReason  string              `json:"allow_root_reason,omitempty" doc:"Why the VM must run as root; required with allow_root, refused without it. Kept on the VM and written to the audit log"`
 		Image            string              `json:"image,omitempty" doc:"OCI image"`
 		Runtime          string              `json:"runtime,omitempty" doc:"Container runtime handler"`
 		NetworkID        string              `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
@@ -500,6 +504,10 @@ type vmResponse struct {
 	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
 	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
 	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
+	User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as; absent = the image's USER"`
+	AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs of the container process"`
+	AllowRoot        bool                `json:"allow_root,omitempty" doc:"The VM was allowed to run as uid 0"`
+	AllowRootReason  string              `json:"allow_root_reason,omitempty" doc:"Why the VM was allowed to run as root"`
 	TemplateID       string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride   string              `json:"script_override,omitempty" doc:"Per-VM script override"`
 	CreatedAt        string              `json:"created_at" doc:"Creation timestamp"`
@@ -680,6 +688,10 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		r.Secrets = []domain.SecretInfo{}
 	}
 	r.Labels = vm.AllLabels()
+	r.User = vm.User
+	r.AdditionalGIDs = vm.AdditionalGIDs
+	r.AllowRoot = vm.AllowRoot
+	r.AllowRootReason = vm.AllowRootReason
 	r.Shares = vm.Shares
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
@@ -1025,6 +1037,10 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Name:             input.Body.Name,
 			Tags:             input.Body.Tags,
 			Labels:           input.Body.Labels,
+			User:             input.Body.User,
+			AdditionalGIDs:   input.Body.AdditionalGIDs,
+			AllowRoot:        input.Body.AllowRoot,
+			AllowRootReason:  input.Body.AllowRootReason,
 			Image:            input.Body.Image,
 			Runtime:          input.Body.Runtime,
 			NetworkID:        input.Body.NetworkID,

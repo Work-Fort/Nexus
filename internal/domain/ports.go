@@ -189,6 +189,55 @@ type CreateConfig struct {
 	// OnLogCapture is called once a task with a LogPath has started, with why
 	// its output is not being captured, or "" if it is.
 	OnLogCapture func(notCaptured string)
+	// User is the process's numeric "UID:GID", overriding the image's USER;
+	// empty = the image's USER (none = root).
+	User string
+	// AdditionalGIDs are the process's supplementary numeric groups.
+	AdditionalGIDs []uint32
+	// RootPolicy, when set, checks a container whose process would run as
+	// uid 0: with Enforce it is refused unless RootPolicy.Allow, without it
+	// it runs and is logged. Allowed ones are audited. nil = no check
+	// (workloads that are not VMs).
+	RootPolicy *RootPolicy
+}
+
+// RootPolicy is the check a VM's container gets for running as uid 0.
+type RootPolicy struct {
+	Allow  bool
+	Reason string // why root is allowed, for the audit log
+	// Enforce refuses a uid 0 container without Allow; otherwise it runs and
+	// a warning is logged.
+	Enforce bool
+	// PolicyDenied records that allow_root was asked for but the caller's
+	// policy limits do not grant it. Only reachable in warn mode (enforce
+	// refuses the request earlier); the container logs a warning.
+	PolicyDenied bool
+	// VMName and Owner name the VM in the audit log.
+	VMName string
+	Owner  string
+}
+
+// WithUser runs the container process as user, a numeric "UID:GID",
+// instead of the image's USER. Empty keeps the image's USER.
+func WithUser(user string) CreateOpt {
+	return func(c *CreateConfig) {
+		c.User = user
+	}
+}
+
+// WithAdditionalGIDs gives the container process supplementary groups.
+func WithAdditionalGIDs(gids []uint32) CreateOpt {
+	return func(c *CreateConfig) {
+		c.AdditionalGIDs = append([]uint32(nil), gids...)
+	}
+}
+
+// WithRootPolicy turns on the root check for a VM's container: one that runs
+// as uid 0 is refused (ErrForbidden) unless p.Allow.
+func WithRootPolicy(p RootPolicy) CreateOpt {
+	return func(c *CreateConfig) {
+		c.RootPolicy = &p
+	}
 }
 
 // WithHostname sets the container hostname in the OCI spec.

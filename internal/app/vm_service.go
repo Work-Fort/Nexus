@@ -54,6 +54,30 @@ type VMServiceConfig struct {
 	// ImportMaxBytes caps the body of an archive import over the API;
 	// 0 = DefaultImportMaxBytes, negative = no limit.
 	ImportMaxBytes int64
+	// RootCheck is how VM containers that run as root without an opt-in are
+	// treated (the vm-root-check setting); empty = domain.RootCheckWarn.
+	RootCheck domain.RootCheckMode
+}
+
+// rootCheck is the daemon's vm-root-check mode.
+func (s *VMService) rootCheck() domain.RootCheckMode {
+	if s.config.RootCheck == domain.RootCheckEnforce {
+		return domain.RootCheckEnforce
+	}
+	return domain.RootCheckWarn
+}
+
+// rootPolicyDenied says whether a VM that asks for allow_root lacks it in the
+// caller's policy limits. Only true in warn mode: enforce refuses it in
+// reserveVM.
+func rootPolicyDenied(pe *auth.PolicyEngine, allowRoot bool, limits auth.NexusPolicyLimits) bool {
+	return pe != nil && allowRoot && !limits.AllowRoot
+}
+
+// containerUserOpts returns the create options that run vm's container as u,
+// with the daemon's root check.
+func (s *VMService) containerUserOpts(u domain.ContainerUser, vm *domain.VM, policyDenied bool) []domain.CreateOpt {
+	return domain.ContainerUserOpts(u, vm, s.rootCheck(), policyDenied)
 }
 
 // DefaultImportMaxBytes caps an imported archive when ImportMaxBytes is unset.
@@ -296,6 +320,14 @@ func WithConfig(cfg VMServiceConfig) func(*VMService) {
 	}
 }
 
+// WithRootCheck sets how VM containers that run as root without an opt-in are
+// treated, keeping the rest of the config.
+func WithRootCheck(mode domain.RootCheckMode) func(*VMService) {
+	return func(s *VMService) {
+		s.config.RootCheck = mode
+	}
+}
+
 // WithStorage enables drive management with the given store and storage backend.
 func WithStorage(driveStore domain.DriveStore, storage domain.Storage) func(*VMService) {
 	return func(s *VMService) {
@@ -518,6 +550,14 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateLabels(params.Labels); err != nil {
 		return nil, err
 	}
+	cu, err := domain.ContainerUser{
+		User: params.User, AdditionalGIDs: params.AdditionalGIDs,
+		AllowRoot: params.AllowRoot, AllowRootReason: params.AllowRootReason,
+	}.Normalize()
+	if err != nil {
+		return nil, err
+	}
+	params.User, params.AdditionalGIDs, params.AllowRootReason = cu.User, cu.AdditionalGIDs, cu.AllowRootReason
 	if params.IdleTimeoutSec < 0 {
 		return nil, fmt.Errorf("idle_timeout_sec must be non-negative: %w", domain.ErrValidation)
 	}
@@ -647,6 +687,10 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Name:             params.Name,
 		Tags:             params.Tags,
 		Labels:           copyLabels(params.Labels),
+		User:             params.User,
+		AdditionalGIDs:   params.AdditionalGIDs,
+		AllowRoot:        params.AllowRoot,
+		AllowRootReason:  params.AllowRootReason,
 		State:            domain.VMStateCreated,
 		Image:            params.Image,
 		Runtime:          params.Runtime,
@@ -786,6 +830,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
+
+	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), vm, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.releaseRemoteDevices(ctx, vm.ID)
@@ -1758,6 +1804,8 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		}
 	}
 
+	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), vm, false)...)
+
 	// Everything that can fail on the new image happens before the old container
 	// is deleted, so that a failure leaves the VM as it was.
 	if err := s.runtime.CheckCreate(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
@@ -2636,6 +2684,11 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 		}
 		createOpts = append(createOpts, domain.WithEnv(envSlice))
 	}
+
+	// The VM was admitted when it was created (or its image updated), so
+	// recreating its container keeps its user but does not check root again:
+	// VMs made before the root check keep working.
+	createOpts = append(createOpts, domain.WithUser(vm.User), domain.WithAdditionalGIDs(vm.AdditionalGIDs))
 
 	// Not Delete and Create: that would discard the VM's rootfs.
 	if err := s.runtime.Recreate(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
