@@ -867,7 +867,12 @@ overridden per submission.
 - **Limits.** The adapter rounds a Fargate request up to the provider's
   nearest supported CPU and memory combination and records the rounded
   figures for accounting. It hard-codes no maximum; the pool's `limits`
-  are the bound.
+  are the bound. Every container in the task carries its own VCPU and
+  MEMORY requirement, and on Fargate the provider sizes the task from
+  their sum, which must itself be a supported combination. So the init
+  container's fixed share (0.25 vCPU, 128 MiB) is added to the request
+  before rounding, and the main container gets the rest, never less than
+  the request. On EC2 the init share is added on top.
 - **Fargate refuses** `gpus > 0`. A GPU pool is an EC2-backed queue with
   `device_classes: [gpu]`.
 - **SDK.** `aws-sdk-go-v2` (Apache-2.0): `config`, `credentials`,
