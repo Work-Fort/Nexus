@@ -103,6 +103,31 @@ func (s *VMService) holdNewVM(ctx context.Context, id string) error {
 	return s.holds.PutHold(ctx, domain.OwnershipHold{VMID: id, State: domain.OwnershipHeld, Epoch: 1, UpdatedAt: s.clock.now()})
 }
 
+// holdNewVMOrUndo writes the held hold of a VM that was just imported or cloned here. When the
+// hold can't be written the VM must not stay (nothing could start it, and the boot claim would
+// take it later without the cluster knowing), so it and its own drives are deleted and the
+// error is returned.
+func (s *VMService) holdNewVMOrUndo(ctx context.Context, id string) error {
+	err := s.holdNewVM(ctx, id)
+	if err == nil {
+		return nil
+	}
+	err = fmt.Errorf("write ownership hold: %w", err)
+	ctx = context.WithoutCancel(ctx)
+	done := s.markStopping(id)
+	defer done()
+	unlock, lErr := s.lockVM(ctx, id)
+	if lErr != nil {
+		log.Warn("remove unheld vm: lock", "id", id, "err", lErr)
+		return err
+	}
+	defer unlock()
+	if dErr := s.deleteVMAndDrivesLocked(ctx, id); dErr != nil {
+		log.Warn("remove unheld vm", "id", id, "err", dErr)
+	}
+	return err
+}
+
 // ClaimLocalVMs gives every local VM without a hold the held hold at epoch 1; a VM with any
 // hold, fenced included, is left as it is. It runs before any
 // VM starts at boot, so VMs from before ownership keep working; the cluster records are claimed
@@ -275,6 +300,11 @@ func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer
 		if err != nil {
 			return err
 		}
+		if held, err := s.heldHere(ctx, id); err != nil {
+			return err
+		} else if !held {
+			return nil // a fenced or moving copy never speaks for the record
+		}
 		cp := *vm
 		if nid != "" {
 			cp.NodeID = nid // the VM is here, whatever node ID its row was written with
@@ -301,7 +331,20 @@ func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer
 	return nil // unknown keys are dropped
 }
 
-// ResyncCluster queues a report of every local VM and drive, and of every drive record the
+// heldHere reports whether this node holds the VM. Without a hold store (no cluster) every
+// local VM is this node's.
+func (s *VMService) heldHere(ctx context.Context, id string) (bool, error) {
+	if s.holds == nil {
+		return true, nil
+	}
+	h, ok, err := s.holds.GetHold(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read ownership hold: %w", err)
+	}
+	return ok && h.State == domain.OwnershipHeld, nil
+}
+
+// ResyncCluster queues a report of every VM held here and of every local drive, and of every drive record the
 // cluster has for this node, so lost or stale records are repaired.
 func (s *VMService) ResyncCluster(ctx context.Context) error {
 	if s.outbox == nil {
@@ -312,6 +355,9 @@ func (s *VMService) ResyncCluster(ctx context.Context) error {
 		return err
 	}
 	for _, vm := range vms {
+		if held, err := s.heldHere(ctx, vm.ID); err != nil || !held {
+			continue
+		}
 		s.ensureOutbox(ctx, outboxVMKey+vm.ID)
 	}
 	if s.driveStore != nil {

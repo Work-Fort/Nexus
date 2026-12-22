@@ -192,7 +192,14 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		}
 		// Every start checks the hold under the VM's lock, the boot start too.
 		func() {
-			if unlock, err := s.lockVM(ctx, vm.ID); err == nil {
+			unlock, err := s.lockVM(ctx, vm.ID)
+			if err != nil {
+				// Without the lock the hold check means nothing: don't start it.
+				if policy != domain.RestartPolicyNone {
+					log.Warn("restore: lock vm, not starting it", "id", vm.ID, "name", vm.Name, "err", err)
+				}
+				policy = domain.RestartPolicyNone
+			} else {
 				defer unlock()
 			}
 			if policy != domain.RestartPolicyNone {

@@ -116,6 +116,10 @@ type CoordinationCommand struct {
 	// silently overwrite each other. The body hash is used rather than updated_at because
 	// updated_at is each node's own apply time.
 	Precondition string `json:"precondition,omitempty"`
+	// ProposedAt is the proposer's clock (Unix milliseconds) when the command was proposed.
+	// Records it writes take their updated_at from it, so every node holds the same value.
+	// Entries from older releases carry none and use the applying node's clock.
+	ProposedAt int64 `json:"proposed_at,omitempty"`
 }
 
 // IndexedFSM is a state machine that knows which entries it already holds: its state outlives
@@ -1090,6 +1094,9 @@ func (n *RaftNode) broadcastNotify() {
 // Propose submits a CoordinationCommand on the current Raft leader, replicates it across the
 // voting quorum via etcd/raft, and waits until it is applied to the local FSM.
 func (n *RaftNode) Propose(ctx context.Context, cmd CoordinationCommand) (uint64, error) {
+	if cmd.ProposedAt == 0 {
+		cmd.ProposedAt = nowMillis()
+	}
 	cmdBytes, err := json.Marshal(cmd)
 	if err != nil {
 		return 0, err

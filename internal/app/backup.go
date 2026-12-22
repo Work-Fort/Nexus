@@ -615,8 +615,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		return nil, err
 	}
 	// The imported VM is this node's, held before anything can start it.
-	if err := s.holdNewVM(ctx, vm.ID); err != nil {
-		log.Warn("write ownership hold of imported vm", "id", vm.ID, "err", err)
+	if err := s.holdNewVMOrUndo(ctx, vm.ID); err != nil {
+		return nil, err
 	}
 
 	// Handle devices.

@@ -494,3 +494,32 @@ func TestValidateSyncCommand(t *testing.T) {
 		}
 	}
 }
+
+// Records take updated_at from the proposer's timestamp, so every node's tables match.
+func TestClusterFSM_UpdatedAtComesFromTheEntry(t *testing.T) {
+	t.Parallel()
+	var snaps [2]ClusterStateSnapshot
+	for i := range snaps {
+		f, err := NewClusterFSM(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(CoordinationCommand{Op: OpUpsertVM, Key: "vm-a", NodeID: "n1",
+			Payload: json.RawMessage(`{"id":"vm-a","name":"alpha"}`), ProposedAt: 1700000000123})
+		if err := f.ApplyIndexed(2, raw); err != nil {
+			t.Fatal(err)
+		}
+		if snaps[i], err = f.SnapshotState(); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if len(snaps[i].VMs) != 1 || snaps[i].VMs[0].UpdatedAt != 1700000000123 {
+			t.Fatalf("vm records = %+v, want updated_at from the entry", snaps[i].VMs)
+		}
+	}
+	a, _ := json.Marshal(snaps[0])
+	b, _ := json.Marshal(snaps[1])
+	if string(a) != string(b) {
+		t.Fatalf("snapshots differ:\n%s\n%s", a, b)
+	}
+}

@@ -303,6 +303,15 @@ func (f *ClusterFSM) Close() error {
 
 func nowMillis() int64 { return time.Now().UTC().UnixMilli() }
 
+// entryMillis is the updated_at a command's writes carry: the proposer's timestamp, so every
+// node and every snapshot holds the same value.
+func entryMillis(cmd CoordinationCommand) int64 {
+	if cmd.ProposedAt > 0 {
+		return cmd.ProposedAt
+	}
+	return nowMillis()
+}
+
 func rawOrDefault(raw json.RawMessage, def string) string {
 	if len(raw) == 0 {
 		return def
@@ -464,7 +473,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) (notify func(), err error) {
 }
 
 func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
-	ts := nowMillis()
+	ts := entryMillis(cmd)
 	switch cmd.Op {
 	case OpEnqueueJob:
 		st := cmd.Status
@@ -709,7 +718,7 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 			}
 		}
 		if revokedAt == "" {
-			revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			revokedAt = time.UnixMilli(entryMillis(cmd)).UTC().Format(time.RFC3339Nano)
 		}
 		_, err := f.x().Exec("UPDATE cluster_api_keys SET revoked_at = ? WHERE id = ?", revokedAt, cmd.Key)
 		return err

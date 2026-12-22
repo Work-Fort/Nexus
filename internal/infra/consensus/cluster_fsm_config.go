@@ -65,7 +65,7 @@ func (f *ClusterFSM) applySetConfigLocked(cmd CoordinationCommand) (bool, error)
 		`INSERT INTO cluster_config(section, body_json, updated_at)
 		 VALUES (?, ?, ?)
 		 ON CONFLICT(section) DO UPDATE SET body_json=excluded.body_json, updated_at=excluded.updated_at`,
-		cmd.Key, rawOrDefault(cmd.Payload, "{}"), nowMillis(),
+		cmd.Key, rawOrDefault(cmd.Payload, "{}"), entryMillis(cmd),
 	)
 	return err == nil, err
 }
