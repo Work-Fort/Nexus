@@ -85,7 +85,12 @@ func (r *Runtime) StartTask(ctx context.Context, id string, stdout, stderr io.Wr
 	// OOM events of this container, from before its task starts, so none is
 	// missed; they end when the task's exit has been looked into.
 	w := &exitWatcher{inspect: r.inspectExit, settle: oomSettle, oom: map[string]struct{}{}}
-	subCtx, cancelSub := context.WithCancel(nsCtx)
+	// The task outlives the call that starts it: its exit wait and OOM watch
+	// must not end when the caller's context does, or containerd reports the
+	// exit as UnknownExitStatus (255) with "context canceled" and the real
+	// exit code is lost.
+	lifeCtx := context.WithoutCancel(nsCtx)
+	subCtx, cancelSub := context.WithCancel(lifeCtx)
 	subscribed := make(chan struct{})
 	go func() {
 		defer close(subscribed)
@@ -96,7 +101,7 @@ func (r *Runtime) StartTask(ctx context.Context, id string, stdout, stderr io.Wr
 		cancelSub()
 		return nil, fmt.Errorf("create task %s: %w", id, err)
 	}
-	ch, err := task.Wait(nsCtx)
+	ch, err := task.Wait(lifeCtx)
 	if err != nil {
 		cancelSub()
 		_, _ = task.Delete(nsCtx, client.WithProcessKill)
