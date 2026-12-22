@@ -1717,6 +1717,31 @@ anyone who can reach the daemon can read them while it is on. The switch is apar
   status` adds a Builds line and a Memory line. `nexus build` writes and queues a build
   job; MCP `build_submit` does the same.
 
+### Output sinks
+
+A build job may name an `output_sink` (see `nexus-jobs.md`): after its last step succeeds, the
+daemon uploads the declared outputs there before the job ends `done`. The `web-bundle` sink
+uploads to the Combine API root at `builds.combine_bundle_url`:
+
+```yaml
+builds:
+  combine_bundle_url: https://combine.example.org/api/v1
+  combine_bundle_tls:                    # optional: the uploader's own client certificate
+    cert_file: /etc/nexus/bundle-uploader.crt
+    key_file: /etc/nexus/bundle-uploader.key
+    ca_file: /etc/nexus/combine-ca.crt   # optional
+```
+
+Without `combine_bundle_tls` the uploader presents the daemon's own mTLS certificate
+(`auth.mtls`) when mTLS is on. With it, the uploader presents that certificate instead, so the
+upload identity is apart from the daemon's server identity and can be granted only the upload
+right. `ca_file` verifies Combine's server certificate; it defaults to `auth.mtls.ca_file` when
+mTLS is on, else the system roots. `nexus config check` refuses a block whose certificate and
+key are not given together, are missing, or do not load as a pair, or whose `ca_file` holds no
+certificate. The pair is read again on the next connection after either file changes, so a
+renewed certificate needs no restart; a pair that fails to load keeps the last good one in use.
+The daemon logs the certificate's subject once at start.
+
 ### On the page
 
 With builds, the queue page has a Builds figure (running of the slots, pending, and why the
