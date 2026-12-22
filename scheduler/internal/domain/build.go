@@ -71,6 +71,13 @@ type ReasonReporter interface {
 	Reason() string
 }
 
+// DetailReporter is a StepProcess that can say, once it is done, a free-text cause it
+// ended with, for the job's error detail ("" for none). A cloud step reports what the
+// stager or the provider said.
+type DetailReporter interface {
+	Detail() string
+}
+
 // ReasonedError is an error that carries a machine-readable reason (a cloud error code).
 type ReasonedError interface {
 	error

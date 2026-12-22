@@ -23,6 +23,7 @@ import (
 	_ "golang.org/x/crypto/x509roots/fallback"
 
 	"github.com/Work-Fort/Nexus/internal/cloudstage"
+	"github.com/Work-Fort/Nexus/internal/cloudstage/stager"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -42,7 +43,7 @@ func run(args []string) int {
 		root = cloudstage.DefaultRoot
 	}
 	self, _ := os.Executable()
-	s := &Stager{
+	s := &stager.Stager{
 		Root:    root,
 		Client:  &http.Client{Timeout: 30 * time.Minute},
 		Now:     time.Now,

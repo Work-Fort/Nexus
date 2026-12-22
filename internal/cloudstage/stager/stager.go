@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-package main
+// Package stager is nexus-stager's work inside a cloud task (design 7.4): the init
+// container fetches the manifest and source, the main container runs the steps and
+// uploads their status and outputs. cmd/nexus-stager is a thin wrapper around it.
+package stager
 
 import (
 	"bytes"

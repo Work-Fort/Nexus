@@ -16,6 +16,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/cloudfake"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -65,6 +66,7 @@ func newRemoteFixture(t *testing.T) *remoteFixture {
 		StagerImage: "stager:1",
 		Poll:        time.Millisecond,
 		AdoptWait:   time.Minute,
+		LogGrace:    20 * time.Millisecond,
 		Now:         clk.Now,
 		Sleep: func(ctx context.Context, d time.Duration) error {
 			if err := ctx.Err(); err != nil {
@@ -179,13 +181,18 @@ func TestRemoteStartStagesAndSubmitsOnce(t *testing.T) {
 			t.Fatalf("%s not staged; keys %v", k, f.store.Keys())
 		}
 	}
+	// The manifest is the stager's own type: its strict decoder (unknown fields refused,
+	// nonce required) accepts it.
 	mb, _ := f.store.Get(prefix + stageManifest)
-	var m Manifest
-	if err := json.Unmarshal(mb, &m); err != nil {
-		t.Fatal(err)
+	m, err := cloudstage.DecodeManifest(bytes.NewReader(mb))
+	if err != nil {
+		t.Fatalf("stager refuses the manifest: %v\n%s", err, mb)
 	}
-	if m.Version != 1 || m.Job != "job-1" || m.TaskName != c.Remote.TaskName || len(m.Steps) != 2 || m.Source.SHA256 == "" {
+	if m.Version != 1 || m.Job != "job-1" || m.TaskName != c.Remote.TaskName || len(m.Steps) != 2 || m.Source.SHA256 == "" || m.Nonce == "" {
 		t.Fatalf("manifest = %+v", m)
+	}
+	if m.Steps[0].TimeoutS != 3600 || m.Steps[0].StatusUpload.Method == "" {
+		t.Fatalf("step 0 = %+v", m.Steps[0])
 	}
 	// The staged source unpacks to the checkout.
 	src, _ := f.store.Get(prefix + stageSource)
@@ -271,17 +278,17 @@ func TestRemoteStepFinishesOnStepObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	notDoneYet(t, p)
-	body := []byte(`{"exit":3}`)
+	body := []byte(`{"index":0,"exit_code":3,"error":"exit status 3"}`)
 	key := f.r.JobPrefix(c.Remote.TaskName) + "steps/0.json"
 	if err := f.store.Upload(context.Background(), key, bytes.NewReader(body), int64(len(body))); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, p)
-	if p.ExitCode() != 3 {
-		t.Fatalf("exit = %d", p.ExitCode())
+	if p.ExitCode() != 3 || p.(*remoteProc).Detail() != "exit status 3" {
+		t.Fatalf("exit = %d detail = %q", p.ExitCode(), p.(*remoteProc).Detail())
 	}
 	st, ok := readStatus(c.StatusPath)
-	if !ok || st.Exit != 3 {
+	if !ok || st.Exit != 3 || st.Error != "exit status 3" {
 		t.Fatalf("status file = %+v %v", st, ok)
 	}
 
@@ -294,7 +301,7 @@ func TestRemoteStepFinishesOnStepObject(t *testing.T) {
 	if n := len(f.rt.Submissions()); n != 1 {
 		t.Fatalf("submissions = %d", n)
 	}
-	body = []byte(`{"exit":0}`)
+	body = []byte(`{"index":1,"exit_code":0}`)
 	key = f.r.JobPrefix(c.Remote.TaskName) + "steps/1.json"
 	if err := f.store.Upload(context.Background(), key, bytes.NewReader(body), int64(len(body))); err != nil {
 		t.Fatal(err)
@@ -414,6 +421,23 @@ func TestRemoteAttachNeverSubmits(t *testing.T) {
 	})
 }
 
+// stagedNonce is the marker nonce of the manifest staged for task.
+func (f *remoteFixture) stagedNonce(t *testing.T, task string) string {
+	t.Helper()
+	mb, ok := f.store.Get(f.r.JobPrefix(task) + stageManifest)
+	if !ok {
+		t.Fatal("no manifest staged")
+	}
+	m, err := cloudstage.DecodeManifest(bytes.NewReader(mb))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.Nonce
+}
+
+// The task's one log stream is split by the stager's markers: each step's log holds only
+// its own lines, without the markers; lines outside every step and forged markers with
+// another nonce are not taken for markers.
 func TestRemoteLogPump(t *testing.T) {
 	f := newRemoteFixture(t)
 	c := f.command(t, 0)
@@ -421,26 +445,112 @@ func TestRemoteLogPump(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.rt.AppendLog(c.Remote.TaskName, "hello", "world"); err != nil {
+	task := c.Remote.TaskName
+	nonce := f.stagedNonce(t, task)
+	forged := cloudstage.MarkerLine(strings.Repeat("0", 32), cloudstage.MarkerEnd, 0, 0)
+	if err := f.rt.AppendLog(task, "nexus-stager: before",
+		cloudstage.MarkerLine(nonce, cloudstage.MarkerStart, 0, 0), "hello", forged, "world"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "log lines", func() bool {
 		b, _ := os.ReadFile(c.LogPath)
-		return string(b) == "hello\nworld\n"
+		return string(b) == "hello\n"+forged+"\nworld\n"
 	})
-	if err := f.rt.AppendLog(c.Remote.TaskName, "bye"); err != nil {
+	if err := f.rt.AppendLog(task, "bye", cloudstage.MarkerLine(nonce, cloudstage.MarkerEnd, 0, 1),
+		cloudstage.MarkerLine(nonce, cloudstage.MarkerStart, 1, 0), "step one"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.rt.Finish(c.Remote.TaskName, rootdomain.ExitRecord{ExitCode: 1}); err != nil {
+	if err := f.rt.Finish(task, rootdomain.ExitRecord{ExitCode: 1}); err != nil {
 		t.Fatal(err)
 	}
 	waitDone(t, p)
 	b, _ := os.ReadFile(c.LogPath)
-	if string(b) != "hello\nworld\nbye\n" {
+	if string(b) != "hello\n"+forged+"\nworld\nbye\n" {
 		t.Fatalf("log = %q", b)
 	}
-	if cur := p.(*remoteProc).LogCursor(); cur != "3" {
+	if cur := p.(*remoteProc).LogCursor(); cur != "9" {
 		t.Fatalf("cursor = %q", cur)
+	}
+
+	// Step 1, watched by a daemon that did not stage the task (an Attach after a
+	// restart), reads the nonce back from the staged manifest.
+	r2 := &RemoteRunner{Pool: f.r.Pool, Runtime: f.r.Runtime, Store: f.r.Store, Prefix: f.r.Prefix, ClusterID: f.r.ClusterID,
+		Poll: f.r.Poll, AdoptWait: f.r.AdoptWait, Now: f.r.Now, Sleep: f.r.Sleep}
+	// Attach keeps the log beside the status file: <name>.log for <name>.status.json.
+	status1 := filepath.Join(f.dir, "status", "step1.status.json")
+	p1, state := r2.Attach(context.Background(), domain.StepHandle{Unit: CloudUnit(testPool, task, 1), Status: status1})
+	if state != domain.StepRunning {
+		t.Fatalf("attach state = %v", state)
+	}
+	waitDone(t, p1)
+	if b, _ := os.ReadFile(filepath.Join(f.dir, "status", "step1.log")); string(b) != "step one\n" {
+		t.Fatalf("step 1 log = %q", b)
+	}
+}
+
+// A task whose manifest is gone has no nonce: its whole log stream is kept.
+func TestRemoteLogPumpWithoutManifestKeepsEverything(t *testing.T) {
+	f := newRemoteFixture(t)
+	task := CloudTaskName("cluster1", "job-1")
+	f.rt.InjectTask(rootdomain.WorkloadSpec{ID: task, Runtime: f.r.kind()})
+	if err := f.rt.AppendLog(task, "a", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.Finish(task, rootdomain.ExitRecord{ExitCode: 2, Error: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(f.dir, "s.log")
+	p := f.r.watch(domain.StepHandle{Unit: CloudUnit(testPool, task, 0)}, task, 0, logPath, time.Time{})
+	waitDone(t, p)
+	if b, _ := os.ReadFile(logPath); string(b) != "a\nb\n" {
+		t.Fatalf("log = %q", b)
+	}
+}
+
+func TestDecodeStepStatus(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in   cloudstage.StepStatus
+		want Status
+	}{
+		"ok":      {cloudstage.StepStatus{ExitCode: 0}, Status{}},
+		"failed":  {cloudstage.StepStatus{ExitCode: 2, Error: "exit status 2"}, Status{Exit: 2, Error: "exit status 2"}},
+		"timeout": {cloudstage.StepStatus{ExitCode: 124, TimedOut: true, Error: "step timed out after 1m0s"}, Status{Exit: 124, Timeout: true, Reason: rootdomain.ExitReasonTimeLimit, Error: "step timed out after 1m0s"}},
+		"oom":     {cloudstage.StepStatus{ExitCode: 137, OOMHint: true, Error: "signal: killed"}, Status{Exit: 137, OOMKill: true, Reason: ReasonClaimExceeded, Error: "signal: killed"}},
+	} {
+		b, _ := json.Marshal(tc.in)
+		got, ok := decodeStepStatus(b)
+		if !ok || got != tc.want {
+			t.Errorf("%s: got %+v %v, want %+v", name, got, ok, tc.want)
+		}
+	}
+	if _, ok := decodeStepStatus([]byte("not json")); ok {
+		t.Error("garbage decoded")
+	}
+}
+
+// A task that ends without a step object carries the provider's error into the step.
+func TestRemoteTaskExitErrorReachesStep(t *testing.T) {
+	f := newRemoteFixture(t)
+	c := f.command(t, 0)
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.rt.Finish(c.Remote.TaskName, rootdomain.ExitRecord{ExitCode: 1, Error: "Task failed to start: stager init exited 70"}); err != nil {
+		t.Fatal(err)
+	}
+	waitDone(t, p)
+	rp := p.(*remoteProc)
+	if p.ExitCode() != 1 || rp.Detail() != "Task failed to start: stager init exited 70" {
+		t.Fatalf("exit = %d detail = %q", p.ExitCode(), rp.Detail())
+	}
+	if st, ok := readStatus(c.StatusPath); !ok || st.Error != rp.Detail() {
+		t.Fatalf("status file = %+v", st)
+	}
+	// An attach to the finished step keeps the detail.
+	p2, state := f.r.Attach(context.Background(), p.Handle())
+	if state != domain.StepFinished || p2.(*remoteProc).Detail() != rp.Detail() {
+		t.Fatalf("attach = %v %q", state, p2.(*remoteProc).Detail())
 	}
 }
 

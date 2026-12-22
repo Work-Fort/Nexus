@@ -1547,9 +1547,13 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			_ = r.stallCheck(work, job, rec, 0)
 			code := proc.ExitCode()
 			rec.Exit = &code
+			detail := stepDetail(proc)
 			if reason := stepReason(proc); code != 0 && domain.IsCloudCode(reason) {
 				rec.Error = reason
 				job.Run.ErrorDetail = "cloud step ended: " + reason
+				if detail != "" {
+					job.Run.ErrorDetail += ": " + detail
+				}
 				return finish(domain.OutcomeFailed)
 			}
 			if code != 0 && job.Spec.IsBuild() && oomKilled(proc) {
@@ -1585,6 +1589,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				rec.YieldReason, rec.YieldExit = domain.YieldToolExit, code
 				rec.YieldResource = r.policy().YieldResource(step.Tool, code)
 				return finish(domain.OutcomeYielded)
+			}
+			if detail != "" {
+				job.Run.ErrorDetail = fmt.Sprintf("step %s exited %d: %s", rec.Name, code, detail)
 			}
 			return finish(domain.OutcomeFailed)
 		case <-ctx.Done():

@@ -16,6 +16,12 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// Top-level directories of out.tar.zst (see the package doc).
+const (
+	OutWorkspace = "workspace" // files the artifact globs matched, by workspace-relative path
+	OutArtifacts = "artifacts" // every regular file of the task's artifacts directory
+)
+
 // PackFile is one file to pack: Name is its path in the archive, Path its
 // path on disk.
 type PackFile struct {
@@ -114,7 +120,7 @@ func SelectOutputs(workDir, artifactsDir string, globs []string, maxFile, maxTot
 			if err != nil {
 				continue
 			}
-			name := path.Join("workspace", filepath.ToSlash(rel))
+			name := path.Join(OutWorkspace, filepath.ToSlash(rel))
 			// filepath.Glob follows symlinked directories; refuse matches
 			// whose parent resolves outside the workspace.
 			if d, err := filepath.EvalSymlinks(filepath.Dir(m)); err != nil ||
@@ -143,7 +149,7 @@ func SelectOutputs(workDir, artifactsDir string, globs []string, maxFile, maxTot
 			if err != nil {
 				return err
 			}
-			add(path.Join("artifacts", filepath.ToSlash(rel)), p)
+			add(path.Join(OutArtifacts, filepath.ToSlash(rel)), p)
 			return nil
 		})
 		if walkErr != nil {

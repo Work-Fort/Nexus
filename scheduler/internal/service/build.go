@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -587,6 +588,14 @@ func stepReason(proc domain.StepProcess) string {
 	return ""
 }
 
+// stepDetail is the free-text cause a done step process ended with, "" for none.
+func stepDetail(proc domain.StepProcess) string {
+	if dr, ok := proc.(domain.DetailReporter); ok {
+		return dr.Detail()
+	}
+	return ""
+}
+
 func oomKilled(proc domain.StepProcess) bool {
 	o, ok := proc.(domain.OOMReporter)
 	return ok && o.OOMKilled()
@@ -898,7 +907,14 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 			return fmt.Errorf("see artifacts.log in the job's results")
 		}
 		defer func() { _ = cc.CleanupCloud(work, prof.Runtime, r.cloudTask(cc, prof.Runtime, job)) }()
-		ws = out
+		// The archive holds workspace/<rel> and artifacts/<rel>: the task's artifacts
+		// directory lands in dest as a local step's does, the globs match workspace/.
+		placed, err := cloudstage.PlaceOutputs(out, dest)
+		if err != nil {
+			_ = os.WriteFile(filepath.Join(r.jobDir(job.ID), "artifacts.log"), []byte(err.Error()+"\n"), 0o600)
+			return fmt.Errorf("see artifacts.log in the job's results")
+		}
+		ws = placed
 	}
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, dest)
 	globs := make([]string, 0, len(prof.Artifacts))
