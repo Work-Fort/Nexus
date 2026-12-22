@@ -77,9 +77,13 @@ func TestValidateSnapshotRefusesHostNetworkEngineOnBroker(t *testing.T) {
 	}
 	tools := map[string]json.RawMessage{"some_tool": json.RawMessage(`{"argv":["python3"]}`)}
 	host := json.RawMessage(`{"models_root_host":"/m","image_name":"img","network":"host","allowed_flags":["--model"],"model_flags":["--model"]}`)
+	pasta := json.RawMessage(`{"models_root_host":"/m","image_name":"img","network":"pasta","publish":["127.0.0.1:8080:8080"],"allowed_flags":["--model"],"model_flags":["--model"]}`)
+	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": pasta}}); err != nil {
+		t.Fatalf("pasta engine on broker: %v", err)
+	}
 	bridge := json.RawMessage(`{"models_root_host":"/m","image_name":"img","publish":["127.0.0.1:8080:8080"],"allowed_flags":["--model"],"model_flags":["--model"]}`)
-	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": bridge}}); err != nil {
-		t.Fatalf("bridge engine on broker: %v", err)
+	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": bridge}}); !errors.Is(err, domain.ErrEngineNetworkOnCloudNode) {
+		t.Fatalf("default-network engine on broker: want refusal, got %v", err)
 	}
 	wantHostNetRefusal(t, ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": host}}), `engine "llama_server"`)
 }
@@ -108,8 +112,11 @@ func TestValidateSnapshotRefusesBypassNetworkEngineOnBroker(t *testing.T) {
 	eng := func(net string) json.RawMessage {
 		return json.RawMessage(`{"models_root_host":"/m","image_name":"img","network":"` + net + `","publish":["127.0.0.1:8080:8080"],"allowed_flags":["--model"],"model_flags":["--model"]}`)
 	}
-	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("llm")}}); err != nil {
-		t.Fatalf("bridge network engine on broker: %v", err)
+	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("llm")}}); !errors.Is(err, domain.ErrEngineNetworkOnCloudNode) {
+		t.Fatalf("named network engine on broker: want refusal, got %v", err)
+	}
+	if err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("pasta")}}); err != nil {
+		t.Fatalf("pasta engine on broker: %v", err)
 	}
 	err := ValidateSnapshot(c, domain.DBConfigSnapshot{Tools: tools, Engines: map[string]json.RawMessage{"llama_server": eng("lan")}})
 	if !errors.Is(err, rootdomain.ErrBypassNetworkOnCloudNode) {

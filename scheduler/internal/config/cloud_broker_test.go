@@ -8,11 +8,14 @@ import (
 	"testing"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func TestCheckCloudBrokerWorkloads(t *testing.T) {
 	c := &Config{Engines: map[string]*EngineConfig{
-		"bridge":   {ImageName: "img"},
+		"pasta":    {ImageName: "img", Network: "pasta"},
+		"bridge":   {ImageName: "img", Network: "bridge"},
+		"default":  {ImageName: "img"},
 		"hostnet":  {ImageName: "img", Network: "host"},
 		"hostargs": {ImageName: "img", ExtraRunArgs: []string{"--network", "host"}},
 	}}
@@ -28,7 +31,15 @@ func TestCheckCloudBrokerWorkloads(t *testing.T) {
 			t.Errorf("error does not name %s: %v", name, err)
 		}
 	}
-	if strings.Contains(err.Error(), `"bridge"`) {
-		t.Errorf("bridge engine refused: %v", err)
+	if !errors.Is(err, domain.ErrEngineNetworkOnCloudNode) {
+		t.Fatalf("want engine network refusal, got %v", err)
+	}
+	for _, name := range []string{"bridge", "default"} {
+		if !strings.Contains(err.Error(), `"`+name+`"`) {
+			t.Errorf("error does not name %s: %v", name, err)
+		}
+	}
+	if strings.Contains(err.Error(), `"pasta"`) {
+		t.Errorf("pasta engine refused: %v", err)
 	}
 }

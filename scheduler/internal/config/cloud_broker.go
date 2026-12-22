@@ -17,7 +17,8 @@ import (
 // configured workload that would share the host network, which can reach the
 // instance metadata service and which no firewall rule can separate from the
 // daemon: host-network engines (network: host, or --network host in extra run
-// args), build profiles with network: host, and RDMA (rdma.enabled: gang ranks
+// args), engines on any network other than pasta, slirp4netns or none (bridge
+// and named networks send through the shared rootless netns), build profiles with network: host, and RDMA (rdma.enabled: gang ranks
 // always run on the host network). It returns nil when cloudNode is false.
 func (c *Config) CheckCloudBrokerWorkloads(cloudNode bool) error {
 	if !cloudNode || c == nil {
@@ -35,6 +36,10 @@ func (c *Config) CheckCloudBrokerWorkloads(cloudNode bool) error {
 			continue
 		}
 		if err := rootdomain.CheckHostNetworkAllowed(true, e.Settings().UsesHostNetwork() || e.Settings().JoinsOtherNetNS(), "engine", k); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := e.Settings().CheckCloudBrokerNetwork(k); err != nil {
 			errs = append(errs, err)
 		}
 	}
