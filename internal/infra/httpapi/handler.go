@@ -789,6 +789,7 @@ func templateToResponse(t *domain.Template) templateResponse {
 const (
 	codeInsufficientCapacity = "insufficient_capacity"
 	codeShareSubpathNotFound = "share_subpath_not_found"
+	codeShareNotPermitted    = "share_not_permitted"
 	// checkHoldGeneration: a release named no hold generation, or not the
 	// VM's current one.
 	checkHoldGeneration = "hold_generation"
@@ -866,6 +867,8 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusUnprocessableEntity, err.Error())
 	case errors.Is(err, domain.ErrValidation):
 		return huma.NewError(http.StatusBadRequest, err.Error())
+	case errors.Is(err, domain.ErrShareNotPermitted): // also an ErrForbidden
+		return newCodedError(http.StatusForbidden, codeShareNotPermitted, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		return huma.NewError(http.StatusForbidden, err.Error())
 	case errors.Is(err, domain.ErrInsufficientCapacity):

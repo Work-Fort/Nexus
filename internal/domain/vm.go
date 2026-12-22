@@ -427,6 +427,10 @@ var (
 	// does not exist. It is an ErrValidation and has the same text.
 	ErrShareSubpathNotFound = fmt.Errorf("%w", ErrValidation)
 
+	// ErrShareNotPermitted means the caller may not attach a restricted host
+	// share. It is an ErrForbidden and has the same text.
+	ErrShareNotPermitted = fmt.Errorf("%w", ErrForbidden)
+
 	// ErrExecFailed means a command could not be run in a VM, as opposed to
 	// one that ran and exited non-zero. The wrapped error says why.
 	ErrExecFailed = errors.New("exec failed")
