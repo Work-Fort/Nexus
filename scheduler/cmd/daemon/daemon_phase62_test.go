@@ -4,9 +4,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,93 @@ func freeTCPAddr(t *testing.T) string {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	return addr
+}
+
+// testWaitContext derives a context from parent that ends shortly before the
+// test binary's -timeout, so a slow wait fails with a clear message instead of
+// a panic. Without a test deadline it is bounded only by parent.
+func testWaitContext(t *testing.T, parent context.Context) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if dl, ok := t.Deadline(); ok {
+		return context.WithDeadline(parent, dl.Add(-2*time.Second))
+	}
+	return context.WithCancel(parent)
+}
+
+// waitForJSON polls url until it answers 200 with a body that decodes into
+// out. It stops when ctx ends or when the daemon exits early (daemonErr).
+// A value received from daemonErr is pushed back so the caller can still read it.
+func waitForJSON(ctx context.Context, client *http.Client, url string, daemonErr chan error, out any) error {
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	var lastErr error
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		switch {
+		case err != nil:
+			lastErr = err
+		case resp.StatusCode != http.StatusOK:
+			lastErr = fmt.Errorf("status %d", resp.StatusCode)
+			_ = resp.Body.Close()
+		default:
+			err = json.NewDecoder(resp.Body).Decode(out)
+			_ = resp.Body.Close()
+			if err == nil {
+				return nil
+			}
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w (last error: %v)", ctx.Err(), lastErr)
+		case derr := <-daemonErr:
+			daemonErr <- derr
+			return fmt.Errorf("daemon exited before ready: %v", derr)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestWaitForJSONStopsOnCancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var out struct{}
+	// Nothing listens on this address; with a cancelled context the wait must
+	// return at once rather than poll.
+	err := waitForJSON(ctx, &http.Client{}, "http://"+freeTCPAddr(t)+"/", make(chan error, 1), &out)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestWaitForJSONStopsWhenDaemonExits(t *testing.T) {
+	daemonErr := make(chan error, 1)
+	daemonErr <- errors.New("boom")
+	var out struct{}
+	err := waitForJSON(context.Background(), &http.Client{}, "http://"+freeTCPAddr(t)+"/", daemonErr, &out)
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("err = %v, want daemon exit error", err)
+	}
+	if got := <-daemonErr; got == nil || got.Error() != "boom" {
+		t.Fatalf("daemon error not handed back: %v", got)
+	}
+}
+
+func TestWaitForJSONDecodesReadyResponse(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"node-a"}`))
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var out struct{ Name string }
+	if err := waitForJSON(ctx, srv.Client(), srv.URL, make(chan error, 1), &out); err != nil || out.Name != "node-a" {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
 }
 
 func TestDaemonPhase62Wiring(t *testing.T) {
@@ -133,23 +222,13 @@ func TestDaemonPhase62Wiring(t *testing.T) {
 		} `json:"consensus"`
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		resp, err := client.Get("http://" + addr + "/v1/node/status")
-		if err == nil && resp.StatusCode == http.StatusOK {
-			err = json.NewDecoder(resp.Body).Decode(&status)
-			_ = resp.Body.Close()
-			if err == nil {
-				break
-			}
-		} else if resp != nil {
-			_ = resp.Body.Close()
-		}
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatalf("timed out waiting for /v1/node/status: %v", err)
-		}
-		time.Sleep(25 * time.Millisecond)
+	// Wait for readiness under the test's own deadline, not a fixed budget: under
+	// full-suite load startup can take well over a few seconds.
+	waitCtx, waitCancel := testWaitContext(t, ctx)
+	defer waitCancel()
+	if err := waitForJSON(waitCtx, client, "http://"+addr+"/v1/node/status", errCh, &status); err != nil {
+		cancel()
+		t.Fatalf("waiting for /v1/node/status: %v", err)
 	}
 
 	if status.Name != "node-a" || !status.Consensus.Enabled || len(status.Schedule.Taints) != 1 || status.Schedule.Taints[0].Key != "rack" {
