@@ -58,8 +58,6 @@ func (c *Config) CloudMetadataCheck(ctx context.Context) []rootdomain.MetadataCh
 	return []rootdomain.MetadataCheckResult{r}
 }
 
-// MetadataCheckLines renders metadata check results as config check lines;
-// failed and warning items carry the "warning: " prefix.
 // MetadataBlockLiveCheck reports the live metadata block as a required item:
 // live lists the addresses the kernel table drops (nil reader: no helper).
 func MetadataBlockLiveCheck(ctx context.Context, live func(ctx context.Context) ([]string, error)) rootdomain.MetadataCheckResult {
@@ -77,6 +75,9 @@ func MetadataBlockLiveCheck(ctx context.Context, live func(ctx context.Context) 
 	return rootdomain.CheckMetadataBlockInstalled(wanted, got)
 }
 
+// MetadataCheckLines renders metadata check results as config check lines: a
+// failed required item carries the "error: " prefix, other failed and warning
+// items the "warning: " prefix.
 func MetadataCheckLines(results []rootdomain.MetadataCheckResult) []string {
 	out := make([]string, 0, len(results))
 	for _, r := range results {

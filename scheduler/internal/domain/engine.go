@@ -583,7 +583,8 @@ func extraRunArgsHasHostNetwork(args []string) bool {
 
 // JoinsOtherNetNS reports whether the engine joins another network namespace
 // instead of getting its own: a "container:" or "ns:" network mode (in Network or
-// a --network/--net extra run arg, also inside a comma list) or a --pod run arg
+// a --network/--net extra run arg, also inside a comma list) or a --pod or
+// --pod-id-file run arg
 // (the pod's infra container owns the namespace). Such a namespace may be the
 // host's, so a node with a cloud account refuses it like host networking.
 func (e *EngineSettings) JoinsOtherNetNS() bool {
@@ -606,7 +607,7 @@ func (e *EngineSettings) JoinsOtherNetNS() bool {
 	for i := 0; i < len(args); i++ {
 		a := strings.TrimSpace(args[i])
 		switch {
-		case a == "--pod" || strings.HasPrefix(a, "--pod="):
+		case a == "--pod" || strings.HasPrefix(a, "--pod=") || a == "--pod-id-file" || strings.HasPrefix(a, "--pod-id-file="):
 			return true
 		case a == "--network" || a == "--net":
 			if i+1 < len(args) && joins(args[i+1]) {
