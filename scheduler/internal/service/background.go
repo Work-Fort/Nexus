@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -383,11 +384,21 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 		}
 		if final >= 0 {
 			r.log.Info("background job finished on recovery", "job", job.ID, "state", final.String(), "error", code)
-			if pool := r.cloudPoolOf(job); pool != "" && final != domain.JobDone {
-				r.cloudEnd(work, string(rootdomain.CloudRuntimeKind(pool)), job) // its task must not run on
-			}
 			if err := r.finish(work, job, final, code, false); err != nil {
 				r.log.Error("finish background job", "job", job.ID, "error", errText(err))
+			}
+			if pool := r.cloudPoolOf(job); pool != "" && final != domain.JobDone {
+				// Its task must not run on, but ending it waits on the provider (up to
+				// cloudEndTimeout): that runs beside the lane, which goes on recovering. It
+				// outlives a stop (work, not ctx): the job is already final, so nothing would
+				// retry it; the lane's wait covers it.
+				runtime := string(rootdomain.CloudRuntimeKind(pool))
+				b.wg.Add(1)
+				go func(job *domain.Job) {
+					defer b.wg.Done()
+					r.cloudEnd(work, runtime, job)
+					_ = os.RemoveAll(r.cloudStageDir(job))
+				}(job)
 			}
 			continue
 		}
