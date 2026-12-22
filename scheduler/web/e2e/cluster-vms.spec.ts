@@ -499,7 +499,7 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
   ];
   for (const theme of ["light", "dark"] as const) {
     for (const vp of sizes) {
-      const srv = await startMockServer({ away: false, cordoned: false });
+      const srv = await startMockServer({ lending: false, cordoned: false });
       try {
         const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const page = await ctx.newPage();
@@ -560,6 +560,46 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
       } finally {
         await srv.close();
       }
+    }
+  }
+});
+
+test("memory lending: Cluster & VMs in both states (reserved and lending) at 1440 and 390, light and dark", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  for (const lending of [false, true]) {
+    const srv = await startMockServer({ lending, cordoned: false });
+    const stateName = lending ? "lending" : "reserved";
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        for (const vp of [
+          { name: "1440", width: 1440, height: 900 },
+          { name: "390", width: 390, height: 844 },
+        ]) {
+          const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+          const page = await ctx.newPage();
+          await page.addInitScript((chosenTheme) => {
+            try {
+              localStorage.setItem("nexus-theme", chosenTheme);
+            } catch {
+              /* ignore */
+            }
+            document.documentElement?.setAttribute("data-theme", chosenTheme);
+          }, theme);
+          await page.goto(`${srv.url}/ui/#/cluster`);
+          const toggle = page.locator('[data-action="toggle-lend"]');
+          await expect(toggle).toContainText(lending ? "Reclaim memory" : "Lend memory");
+          await expect(page.locator('[data-field="badge-lending"]')).toHaveCount(lending ? 1 : 0);
+          // the toggle's label stays on one line
+          const box = await toggle.boundingBox();
+          expect(box?.height ?? 999).toBeLessThanOrEqual(48);
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shotsDir, `lend-${stateName}-${vp.name}-${theme}.png`), fullPage: true });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+          await ctx.close();
+        }
+      }
+    } finally {
+      await srv.close();
     }
   }
 });
