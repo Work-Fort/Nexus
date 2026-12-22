@@ -14,7 +14,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -255,6 +257,34 @@ func syncFS(path string) error {
 		return fmt.Errorf("sync filesystem of %s: %w", path, err)
 	}
 	return nil
+}
+
+// QuarantinePrefix starts the names QuarantineVolume moves volumes to.
+const QuarantinePrefix = ".quarantine-"
+
+// QuarantineVolume moves the volume aside, out of use but intact, to
+// "<drives dir>/.quarantine-<name>-<UTC timestamp>", syncs the filesystem and
+// returns the new path. Recovery uses it instead of deleting a volume whose
+// data it can't prove is held elsewhere.
+func (s *BtrfsStorage) QuarantineVolume(_ context.Context, name string) (string, error) {
+	return quarantineIn(s.basePath, name)
+}
+
+// quarantineIn renames dir/name to a fresh quarantine name in dir and syncs
+// the filesystem.
+func quarantineIn(dir, name string) (string, error) {
+	if name == "" || filepath.Base(name) != name || strings.HasPrefix(name, ".") {
+		return "", fmt.Errorf("quarantine volume %q: bad name", name)
+	}
+	src := filepath.Join(dir, name)
+	dst := filepath.Join(dir, QuarantinePrefix+name+"-"+time.Now().UTC().Format("20060102T150405.000000000Z"))
+	if err := os.Rename(src, dst); err != nil {
+		return "", fmt.Errorf("quarantine volume %s: %w", name, err)
+	}
+	if err := syncFS(dir); err != nil {
+		return dst, fmt.Errorf("quarantine volume %s: %w", name, err)
+	}
+	return dst, nil
 }
 
 // RemoveStaleStaging removes receive staging directories (".receive-*") an

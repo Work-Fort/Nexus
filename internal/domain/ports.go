@@ -511,6 +511,8 @@ type DriveStore interface {
 	GetDrivesByVM(ctx context.Context, vmID string) ([]*Drive, error)
 	DeleteDrive(ctx context.Context, id string) error
 	// UpdateDriveTier records the drive's storage tier and when it changed.
+	// It returns only once the change is durable (survives a power cut):
+	// tiering deletes a drive's other copy on the strength of this record.
 	UpdateDriveTier(ctx context.Context, id string, tier DriveTier, updatedAt time.Time) error
 	// UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
 	UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error

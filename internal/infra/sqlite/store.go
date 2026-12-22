@@ -4,6 +4,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -730,12 +731,30 @@ func (s *Store) DeleteDrive(ctx context.Context, id string) error {
 	return s.q.DeleteDrive(ctx, id)
 }
 
-// UpdateDriveTier records the drive's storage tier and when it changed.
+// UpdateDriveTier records the drive's storage tier and when it changed, and
+// returns only once the change is durable: the store otherwise runs WAL with
+// synchronous=NORMAL, where a commit may be lost on a power cut until the
+// next checkpoint, and tiering deletes data on the strength of this record.
+// The update runs with synchronous=FULL, which syncs the WAL at commit.
 func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.DriveTier, updatedAt time.Time) error {
 	if tier == "" {
 		tier = domain.DriveTierHot
 	}
-	return s.updateDrive(ctx, id, `UPDATE drives SET tier = ?, tier_updated_at = ? WHERE id = ?`,
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("update drive %s: %w", id, err)
+	}
+	defer conn.Close() //nolint:errcheck // returns the connection to the pool
+	if _, err := conn.ExecContext(ctx, "PRAGMA synchronous = FULL"); err != nil {
+		return fmt.Errorf("update drive %s: durable write: %w", id, err)
+	}
+	defer func() {
+		// Back to the store's normal setting for everything else.
+		if _, err := conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA synchronous = NORMAL"); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // drop the connection rather than leak FULL
+		}
+	}()
+	return updateDriveOn(ctx, conn, id, `UPDATE drives SET tier = ?, tier_updated_at = ? WHERE id = ?`,
 		string(tier), updatedAt.UTC().Format(timeFormat), id)
 }
 
@@ -747,7 +766,11 @@ func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) e
 // updateDrive runs an update of one drive row, returning domain.ErrNotFound
 // if there is no such drive.
 func (s *Store) updateDrive(ctx context.Context, id, query string, args ...any) error {
-	res, err := s.db.ExecContext(ctx, query, args...)
+	return updateDriveOn(ctx, s.db, id, query, args...)
+}
+
+func updateDriveOn(ctx context.Context, db DBTX, id, query string, args ...any) error {
+	res, err := db.ExecContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("update drive %s: %w", id, err)
 	}

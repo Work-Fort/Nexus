@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -152,6 +153,29 @@ func (s *tierStorage) VolumeUsage(_ context.Context, name string) (uint64, error
 		return u, nil
 	}
 	return uint64(len(s.vols[name])), nil
+}
+
+// QuarantineVolume moves the volume to ".quarantine-<name>", like the btrfs
+// backend's rename aside.
+func (s *tierStorage) QuarantineVolume(_ context.Context, name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.vols[name]
+	if !ok {
+		return "", fmt.Errorf("quarantine %s: no such volume", name)
+	}
+	q := ".quarantine-" + name
+	s.vols[q] = data
+	delete(s.vols, name)
+	s.log("quarantine %s", name)
+	return "/tier/" + q, nil
+}
+
+func (s *tierStorage) quarantined(name string) ([]byte, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.vols[".quarantine-"+name]
+	return data, ok
 }
 
 func (s *tierStorage) SnapshotVolume(context.Context, string, string) error { return nil }
@@ -323,11 +347,10 @@ func TestStartVMStagesColdDriveBack(t *testing.T) {
 	if e.st.quota["data"] != d.SizeBytes || !e.st.called("quota data=") {
 		t.Fatalf("quota not re-applied after staging: %v", e.st.calls)
 	}
-	// The stream stays as a second copy until the next offload.
-	if !e.coldExists(t, d.ID) {
-		t.Fatal("cold stream removed right after staging")
+	// The hot record is durable, so the stream is gone.
+	if e.coldExists(t, d.ID) {
+		t.Fatal("cold stream kept after a durable stage-back")
 	}
-	// The next offload replaces it.
 	if n := e.svc.TierIdleDrives(ctx, later().Add(2*testCooldown)); n != 0 {
 		t.Fatalf("offloaded the drive of a running VM (%d)", n)
 	}
@@ -461,12 +484,20 @@ func TestRecoverMigratingToHot(t *testing.T) {
 	}
 	// Crash after the receive, before the drive was marked hot.
 	e.st.vols["data"] = []byte("partly staged")
+	e.st.calls = nil
 	_ = e.ds.UpdateDriveTier(ctx, d.ID, domain.DriveTierMigratingToHot, time.Now())
 	if n := e.svc.RecoverDriveTiers(ctx); n != 1 {
 		t.Fatalf("recovered %d, want 1", n)
 	}
 	if e.tier(t, d.ID) != domain.DriveTierCold || e.st.has("data") || !e.coldExists(t, d.ID) {
 		t.Fatal("want cold with its stream and no hot volume")
+	}
+	// The staged volume is moved aside, never deleted.
+	if got, ok := e.st.quarantined("data"); !ok || string(got) != "partly staged" {
+		t.Fatalf("staged volume not quarantined intact: %q %v", got, ok)
+	}
+	if e.st.called("delete") {
+		t.Fatalf("recovery deleted a hot volume: %v", e.st.calls)
 	}
 	// It stages normally afterwards.
 	vm := e.vmWithDrive(t, "vm1", d)
@@ -802,11 +833,18 @@ func TestRecoverColdDriveWithLeftoverVolume(t *testing.T) {
 		d := e.drive(t, "data")
 		e.forceCold(t, d)
 		e.st.vols["data"] = []byte("leftover")
+		e.st.calls = nil
 		if n := e.svc.RecoverDriveTiers(ctx); n != 1 {
 			t.Fatalf("recovered %d, want 1", n)
 		}
 		if e.tier(t, d.ID) != domain.DriveTierCold || e.st.has("data") || !e.coldExists(t, d.ID) {
 			t.Fatal("want cold with its stream and no hot volume")
+		}
+		if got, ok := e.st.quarantined("data"); !ok || string(got) != "leftover" {
+			t.Fatalf("leftover volume not quarantined intact: %q %v", got, ok)
+		}
+		if e.st.called("delete") {
+			t.Fatalf("recovery deleted a hot volume: %v", e.st.calls)
 		}
 		vm := e.vmWithDrive(t, "vm1", d)
 		if err := e.svc.StartVM(ctx, vm.ID); err != nil {
@@ -872,5 +910,156 @@ func TestPrepareRemovesColdTempFiles(t *testing.T) {
 	e.svc.PrepareDriveTiering(context.Background())
 	if _, err := os.Stat(tmp); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temp file left: %v", err)
+	}
+}
+
+// orderedDriveStore records, at each tier change, whether the drive still
+// had its cold stream, and can fail tier changes to one tier.
+type orderedDriveStore struct {
+	*mockDriveStore
+	cold     domain.ColdDriveStore
+	mu       sync.Mutex
+	events   []string
+	failTier domain.DriveTier
+}
+
+func (o *orderedDriveStore) UpdateDriveTier(ctx context.Context, id string, tier domain.DriveTier, at time.Time) error {
+	ok, _ := o.cold.Exists(ctx, id)
+	o.mu.Lock()
+	o.events = append(o.events, fmt.Sprintf("%s stream=%v", tier, ok))
+	fail := o.failTier == tier
+	o.mu.Unlock()
+	if fail {
+		return errors.New("tier write failed")
+	}
+	return o.mockDriveStore.UpdateDriveTier(ctx, id, tier, at)
+}
+
+// A stage-back removes the cold stream only after the hot record is
+// committed (UpdateDriveTier returns once it is durable); if that commit
+// fails, the stream stays.
+func TestStageDeletesStreamOnlyAfterDurableHotCommit(t *testing.T) {
+	ctx := context.Background()
+	_, cold := newColdDir(t, true)
+	store, st := newMockStore(), newTierStorage()
+	ds := &orderedDriveStore{mockDriveStore: newMockDriveStore(), cold: cold}
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+		app.WithStorage(ds, st),
+		app.WithColdDrives(app.ColdDriveConfig{Enabled: true, IdleCooldown: testCooldown}, cold))
+	d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "data", Size: "1Mi", MountPath: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := svc.TierIdleDrives(ctx, later()); n != 1 {
+		t.Fatalf("offloaded %d, want 1", n)
+	}
+
+	ds.failTier = domain.DriveTierHot
+	if _, err := svc.StageDriveHot(ctx, d.ID); err == nil {
+		t.Fatal("stage succeeded although the hot record failed")
+	}
+	if ok, _ := cold.Exists(ctx, d.ID); !ok {
+		t.Fatal("stream removed although the hot record never committed")
+	}
+	if got, _ := ds.GetDrive(ctx, d.ID); got.EffectiveTier() != domain.DriveTierCold || st.has("data") {
+		t.Fatal("failed hot record did not leave the drive cold with no volume")
+	}
+
+	ds.failTier = ""
+	ds.events = nil
+	if _, err := svc.StageDriveHot(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"migrating_to_hot stream=true", "hot stream=true"}; !slices.Equal(ds.events, want) {
+		t.Fatalf("tier changes = %v, want %v", ds.events, want)
+	}
+	if ok, _ := cold.Exists(ctx, d.ID); ok {
+		t.Fatal("stream kept after the durable hot commit")
+	}
+}
+
+// An offload records the drive cold (durably) before it removes the hot
+// volume; if that record fails, the volume and hot tier stay.
+func TestOffloadRecordsColdBeforeRemovingVolume(t *testing.T) {
+	ctx := context.Background()
+	_, cold := newColdDir(t, true)
+	store, st := newMockStore(), newTierStorage()
+	ds := &orderedDriveStore{mockDriveStore: newMockDriveStore(), cold: cold}
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+		app.WithStorage(ds, st),
+		app.WithColdDrives(app.ColdDriveConfig{Enabled: true, IdleCooldown: testCooldown}, cold))
+	d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "data", Size: "1Mi", MountPath: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds.failTier = domain.DriveTierCold
+	if n := svc.TierIdleDrives(ctx, later()); n != 0 {
+		t.Fatalf("offloaded %d with a failing cold record", n)
+	}
+	if got, _ := ds.GetDrive(ctx, d.ID); got.EffectiveTier() != domain.DriveTierHot || !st.has("data") || st.called("delete") {
+		t.Fatal("hot volume removed although the cold record failed")
+	}
+	if ok, _ := cold.Exists(ctx, d.ID); ok {
+		t.Fatal("stream kept after a failed offload")
+	}
+
+	ds.failTier = ""
+	st.calls = nil
+	ds.events = nil
+	if n := svc.TierIdleDrives(ctx, later()); n != 1 {
+		t.Fatalf("offloaded %d, want 1", n)
+	}
+	if want := []string{"migrating_to_cold stream=false", "cold stream=true"}; !slices.Equal(ds.events, want) {
+		t.Fatalf("tier changes = %v, want %v", ds.events, want)
+	}
+	if st.has("data") {
+		t.Fatal("hot volume left after offload")
+	}
+}
+
+// A drive deleted while offloads are off (stage-back-only mode), or with
+// tiering off but the cold directory configured, loses any stream it had.
+func TestDeleteDriveRemovesStreamWithOffloadOff(t *testing.T) {
+	ctx := context.Background()
+	for name, cfg := range map[string]app.ColdDriveConfig{
+		"stage-back-only": {Enabled: true, NoOffload: true, IdleCooldown: testCooldown},
+		"tiering off":     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, cold := newColdDir(t, true)
+			store, ds, st := newMockStore(), newMockDriveStore(), newTierStorage()
+			svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+				app.WithStorage(ds, st), app.WithColdDrives(cfg, cold))
+			hot, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "hot", Size: "1Mi", MountPath: "/h"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A stream left behind by a stage whose removal failed.
+			if _, _, err := cold.PutStream(ctx, hot.ID, strings.NewReader("old")); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.DeleteDrive(ctx, hot.ID); err != nil {
+				t.Fatal(err)
+			}
+			if ok, _ := cold.Exists(ctx, hot.ID); ok {
+				t.Fatal("stream of a deleted hot drive left behind")
+			}
+
+			cd, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "cold", Size: "1Mi", MountPath: "/c"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := cold.PutStream(ctx, cd.ID, strings.NewReader("data")); err != nil {
+				t.Fatal(err)
+			}
+			_ = st.DeleteVolume(ctx, "cold")
+			_ = ds.UpdateDriveTier(ctx, cd.ID, domain.DriveTierCold, time.Now())
+			if err := svc.DeleteDrive(ctx, cd.ID); err != nil {
+				t.Fatal(err)
+			}
+			if ok, _ := cold.Exists(ctx, cd.ID); ok {
+				t.Fatal("stream of a deleted cold drive left behind")
+			}
+		})
 	}
 }

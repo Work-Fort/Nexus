@@ -533,7 +533,9 @@ func (s *Store) DeleteDrive(ctx context.Context, id string) error {
 	return err
 }
 
-// UpdateDriveTier records the drive's storage tier and when it changed.
+// UpdateDriveTier records the drive's storage tier and when it changed. A
+// committed PostgreSQL transaction is durable (synchronous_commit on, the
+// default), as the port requires.
 func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.DriveTier, updatedAt time.Time) error {
 	if tier == "" {
 		tier = domain.DriveTierHot

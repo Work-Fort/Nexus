@@ -72,27 +72,38 @@ type driveTiering struct {
 	locksMu sync.Mutex
 	locks   map[string]*vmLock // per-drive transition locks
 
-	usedMu   sync.Mutex
-	lastUsed map[string]time.Time // last time each drive was used since start
+	usedMu    sync.Mutex
+	lastUsed  map[string]time.Time // last time each drive was used since start
+	oversized map[string]bool      // drives whose oversize refusal was logged
 }
 
-// WithColdDrives enables drive tiering with cold as the cold store. It does
-// nothing unless cfg.Enabled and cold is set; tiering also needs a storage
-// backend (WithStorage).
+// WithColdDrives enables drive tiering with cold as the cold store; tiering
+// also needs a storage backend (WithStorage). With cold set but cfg.Enabled
+// false, tiering stays off but deleting a drive still removes any stream it
+// has in cold, so a configured cold directory never keeps data of deleted
+// drives.
 func WithColdDrives(cfg ColdDriveConfig, cold domain.ColdDriveStore) func(*VMService) {
 	return func(s *VMService) {
-		if !cfg.Enabled || cold == nil {
+		if cold == nil {
+			return
+		}
+		s.coldCleanup = cold
+		if !cfg.Enabled {
 			return
 		}
 		s.tiering = &driveTiering{
-			cfg:      cfg.withDefaults(),
-			cold:     cold,
-			started:  time.Now().UTC(),
-			locks:    make(map[string]*vmLock),
-			lastUsed: make(map[string]time.Time),
+			cfg:       cfg.withDefaults(),
+			cold:      cold,
+			started:   time.Now().UTC(),
+			locks:     make(map[string]*vmLock),
+			lastUsed:  make(map[string]time.Time),
+			oversized: make(map[string]bool),
 		}
 	}
 }
+
+// errOversized marks an offload refused because the drive outgrew its size.
+var errOversized = errors.New("drive uses more than its size")
 
 // Optional storage capabilities tiering uses.
 type (
@@ -109,7 +120,42 @@ type (
 	stagingCleaner interface {
 		RemoveStaleStaging(ctx context.Context) (int, error)
 	}
+	// volumeQuarantiner moves a volume aside intact, returning where to.
+	volumeQuarantiner interface {
+		QuarantineVolume(ctx context.Context, name string) (string, error)
+	}
 )
+
+// quarantineVolume moves the drive's hot volume aside, intact, instead of
+// deleting it: recovery uses it wherever it would otherwise destroy a volume
+// that might hold the newest data (for example when the database lost a
+// recent tier change). It logs loudly with the new path.
+func (s *VMService) quarantineVolume(ctx context.Context, d *domain.Drive, why string) error {
+	var (
+		path string
+		err  error
+	)
+	if q, ok := s.storage.(volumeQuarantiner); ok {
+		path, err = q.QuarantineVolume(ctx, d.Name)
+	} else {
+		src := s.storage.VolumePath(d.Name)
+		dst := filepath.Join(filepath.Dir(src), ".quarantine-"+d.Name+"-"+s.tierNow().Format("20060102T150405.000000000Z"))
+		if err = os.Rename(src, dst); err == nil {
+			path = dst
+			err = syncFilesystemOf(filepath.Dir(src))
+		}
+	}
+	if err != nil && path == "" {
+		return fmt.Errorf("quarantine volume of drive %q: %w", d.Name, err)
+	}
+	if err != nil {
+		log.Warn("tiering recovery: sync after quarantining volume", "drive", d.Name, "err", err)
+	}
+	log.Error("tiering recovery: QUARANTINED a hot volume instead of deleting it; inspect it and remove it by hand "+
+		"once you are sure it holds nothing newer than the drive's current data",
+		"drive", d.Name, "drive_id", d.ID, "path", path, "reason", why)
+	return nil
+}
 
 // syncVolumes commits the volume filesystem: through the backend when it
 // can, else with syncfs on the directory holding the volume.
@@ -165,6 +211,28 @@ func (t *driveTiering) noteUsed(id string, at time.Time) {
 func (t *driveTiering) forget(id string) {
 	t.usedMu.Lock()
 	delete(t.lastUsed, id)
+	delete(t.oversized, id)
+	t.usedMu.Unlock()
+}
+
+// shouldLogOffloadErr reports whether an offload error is worth logging: an
+// oversize refusal repeats every scan, so it is logged once per drive.
+func (t *driveTiering) shouldLogOffloadErr(id string, err error) bool {
+	if !errors.Is(err, errOversized) {
+		return true
+	}
+	t.usedMu.Lock()
+	defer t.usedMu.Unlock()
+	if t.oversized[id] {
+		return false
+	}
+	t.oversized[id] = true
+	return true
+}
+
+func (t *driveTiering) clearOversized(id string) {
+	t.usedMu.Lock()
+	delete(t.oversized, id)
 	t.usedMu.Unlock()
 }
 
@@ -302,11 +370,15 @@ func (s *VMService) stageHotLocked(ctx context.Context, d *domain.Drive) (retErr
 	if err := s.syncVolumes(ctx, d.Name); err != nil {
 		return fmt.Errorf("stage drive %q from cold tier: sync: %w", d.Name, err)
 	}
+	// UpdateDriveTier returns once the hot record is durable, so from here
+	// the hot volume is the drive's copy and the stream may go.
 	if err := s.setTier(ctx, d, domain.DriveTierHot); err != nil {
 		return err
 	}
-	// The cold stream is kept as a second copy until the next offload
-	// replaces it or the drive is deleted.
+	if err := s.tiering.cold.DeleteStream(cleanCtx, d.ID); err != nil {
+		// Harmless: the next offload drops it first, DeleteDrive removes it.
+		log.Warn("tiering: remove cold stream of staged drive", "drive", d.Name, "err", err)
+	}
 	s.syncDrive(cleanCtx, d)
 	log.Info("drive staged to hot tier", "drive", d.Name, "took", time.Since(start).Round(time.Millisecond))
 	return nil
@@ -328,23 +400,31 @@ func (s *VMService) offloadLocked(ctx context.Context, d *domain.Drive) (retErr 
 			return fmt.Errorf("offload drive %q: %w", d.Name, err)
 		}
 		if used > d.SizeBytes {
-			return fmt.Errorf("offload drive %q: it uses %d bytes, over its %d byte size, so it could not be staged back; keeping it hot: %w",
-				d.Name, used, d.SizeBytes, domain.ErrInvalidState)
+			return fmt.Errorf("offload drive %q: it uses %d bytes, over its %d byte size, so it could not be staged back; keeping it hot: %w: %w",
+				d.Name, used, d.SizeBytes, errOversized, domain.ErrInvalidState)
 		}
 	}
 	if err := s.setTier(ctx, d, domain.DriveTierMigratingToCold); err != nil {
 		return err
 	}
 	cleanCtx := context.WithoutCancel(ctx)
+	recordedCold := false
 	defer func() {
 		if retErr == nil {
 			return
 		}
-		if err := s.tiering.cold.DeleteStream(cleanCtx, d.ID); err != nil {
-			log.Error("tiering: remove partial cold stream", "drive", d.Name, "err", err)
-		}
+		// The hot volume is still there: it becomes the drive's copy again,
+		// durably, before the stream goes.
 		if err := s.setTier(cleanCtx, d, domain.DriveTierHot); err != nil {
 			log.Error("tiering: return drive to hot", "drive", d.Name, "err", err)
+			if recordedCold {
+				// Recorded cold with the volume still there: keep the
+				// stream, recovery quarantines the volume at the next start.
+				return
+			}
+		}
+		if err := s.tiering.cold.DeleteStream(cleanCtx, d.ID); err != nil {
+			log.Error("tiering: remove partial cold stream", "drive", d.Name, "err", err)
 		}
 	}()
 
@@ -375,18 +455,24 @@ func (s *VMService) offloadLocked(ctx context.Context, d *domain.Drive) (retErr 
 	if err := s.verifyColdStream(ctx, d.ID, sum); err != nil {
 		return fmt.Errorf("offload drive %q: %w", d.Name, err)
 	}
-	// The stream is durable and checked; only now may the hot volume go.
+	// The stream is durable and checked. Record the drive cold, durably,
+	// before the hot volume goes: the volume may only be removed once
+	// nothing can bring the drive back to it.
+	if err := s.setTier(ctx, d, domain.DriveTierCold); err != nil {
+		return fmt.Errorf("offload drive %q: %w", d.Name, err)
+	}
+	recordedCold = true
 	if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-		return fmt.Errorf("offload drive %q: remove hot volume: %w", d.Name, err)
+		if still, xerr := s.volumeExists(d.Name); xerr == nil && !still {
+			log.Warn("tiering: hot volume removal reported an error but the volume is gone", "drive", d.Name, "err", err)
+		} else {
+			return fmt.Errorf("offload drive %q: remove hot volume: %w", d.Name, err)
+		}
 	}
 	if err := s.syncVolumes(cleanCtx, d.Name); err != nil {
-		// Recovery removes a hot volume a cold drive still has.
+		// A removal that didn't reach the disk leaves a cold drive with a
+		// hot volume; recovery quarantines it.
 		log.Warn("tiering: sync after removing hot volume", "drive", d.Name, "err", err)
-	}
-	if err := s.settleTier(cleanCtx, d, domain.DriveTierCold); err != nil {
-		// The hot volume is gone; recovery marks it cold at the next start.
-		log.Error("tiering: record drive cold", "drive", d.Name, "err", err)
-		return nil //nolint:nilerr // the data is safe in the cold store
 	}
 	s.syncDrive(cleanCtx, d)
 	log.Info("drive offloaded to cold tier", "drive", d.Name, "stream_bytes", size,
@@ -409,29 +495,6 @@ func (s *VMService) verifyColdStream(ctx context.Context, id, want string) error
 		return fmt.Errorf("read back cold stream: digest %s, want %s", sum, want)
 	}
 	return nil
-}
-
-// settleTierAttempts bounds how often settleTier tries to record a tier.
-const settleTierAttempts = 3
-
-// settleTier records the tier, trying a few times: it is for transitions
-// whose data already moved, so the record should follow without waiting for
-// the next restart's recovery.
-func (s *VMService) settleTier(ctx context.Context, d *domain.Drive, tier domain.DriveTier) error {
-	var err error
-	for i := range settleTierAttempts {
-		if i > 0 {
-			select {
-			case <-ctx.Done():
-				return errors.Join(err, ctx.Err())
-			case <-time.After(time.Duration(i) * 100 * time.Millisecond):
-			}
-		}
-		if err = s.setTier(ctx, d, tier); err == nil {
-			return nil
-		}
-	}
-	return err
 }
 
 // driveIdleSince returns when the drive was last in use, as far as tiering
@@ -520,8 +583,11 @@ func (s *VMService) TierIdleDrives(ctx context.Context, now time.Time) int {
 			defer wg.Done()
 			defer func() { <-sem }()
 			ok, err := s.tryOffload(ctx, d.ID, now)
-			if err != nil {
+			if err != nil && s.tiering.shouldLogOffloadErr(d.ID, err) {
 				log.Warn("tiering: offload failed", "drive", d.Name, "err", err)
+			}
+			if ok {
+				s.tiering.clearOversized(d.ID)
 			}
 			if ok {
 				mu.Lock()
@@ -609,8 +675,10 @@ func (s *VMService) volumeExists(name string) (bool, error) {
 // RecoverDriveTiers settles drives a crash left between tiers: a drive
 // moving to cold goes back to hot if its volume is still there (dropping the
 // partial stream), else to cold if its stream is complete; a drive moving to
-// hot goes back to cold (dropping a staged volume) if its stream is still
-// there, else to hot. It returns how many drives it changed.
+// hot goes back to cold if its stream is still there, else to hot. It never
+// deletes a hot volume: one it can't keep (a staged volume beside a kept
+// stream, or a cold drive's leftover) is quarantined. It returns how many
+// drives it changed.
 func (s *VMService) RecoverDriveTiers(ctx context.Context) int {
 	if !s.tieringOn() {
 		return 0
@@ -684,8 +752,11 @@ func (s *VMService) recoverDrive(ctx context.Context, d *domain.Drive) bool {
 		switch {
 		case cold:
 			if hot {
-				if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-					log.Error("tiering recovery: remove partly staged volume", "drive", d.Name, "err", err)
+				// Most likely a stage cut short before the hot record; but
+				// if the database lost a hot record, the volume holds newer
+				// writes. Keep it either way.
+				if err := s.quarantineVolume(ctx, d, "drive was migrating to hot and still has its cold stream"); err != nil {
+					log.Error("tiering recovery: quarantine staged volume", "drive", d.Name, "err", err)
 					return false
 				}
 			}
@@ -702,8 +773,9 @@ func (s *VMService) recoverDrive(ctx context.Context, d *domain.Drive) bool {
 			log.Error("tiering recovery: cold drive has no cold stream", "drive", d.Name)
 		case hot:
 			// The offload's volume removal didn't reach the disk. If the
-			// stream is whole the leftover volume goes; if not, the volume
-			// is the good copy.
+			// stream is whole the leftover volume is moved aside (never
+			// deleted: it may be newer, if the database lost a hot record);
+			// if not, the volume is the good copy.
 			if err := s.verifyColdStream(ctx, d.ID, ""); err != nil {
 				log.Error("tiering recovery: cold stream of a drive with a leftover hot volume is damaged; keeping the volume",
 					"drive", d.Name, "err", err)
@@ -712,14 +784,10 @@ func (s *VMService) recoverDrive(ctx context.Context, d *domain.Drive) bool {
 				}
 				return settle(domain.DriveTierHot)
 			}
-			if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-				log.Error("tiering recovery: remove leftover hot volume of cold drive", "drive", d.Name, "err", err)
+			if err := s.quarantineVolume(ctx, d, "cold drive still had a hot volume"); err != nil {
+				log.Error("tiering recovery: quarantine leftover hot volume of cold drive", "drive", d.Name, "err", err)
 				return false
 			}
-			if err := s.syncVolumes(ctx, d.Name); err != nil {
-				log.Warn("tiering recovery: sync after removing leftover hot volume", "drive", d.Name, "err", err)
-			}
-			log.Info("tiering recovery: removed leftover hot volume of cold drive", "drive", d.Name)
 			return true
 		}
 	}
@@ -865,11 +933,13 @@ func (s *VMService) deleteDriveDataLocked(ctx context.Context, d *domain.Drive) 
 				return fmt.Errorf("delete volume: %w", err)
 			}
 		}
-		if s.tiering != nil {
-			// A copy kept from the last stage-back.
-			if err := s.tiering.cold.DeleteStream(ctx, d.ID); err != nil {
-				log.Warn("delete drive: remove kept cold stream", "drive", d.Name, "err", err)
+		if s.coldCleanup != nil {
+			// A stream a failed removal left behind, whatever the mode.
+			if err := s.coldCleanup.DeleteStream(ctx, d.ID); err != nil {
+				log.Warn("delete drive: remove leftover cold stream", "drive", d.Name, "err", err)
 			}
+		}
+		if s.tiering != nil {
 			s.tiering.forget(d.ID)
 		}
 		return nil
@@ -891,13 +961,15 @@ func (s *VMService) lockDriveTier(ctx context.Context, id string) (func(), error
 
 // deleteColdStream removes a drive's cold stream when deleting the drive.
 func (s *VMService) deleteColdStream(ctx context.Context, d *domain.Drive) error {
-	if s.tiering == nil {
-		return fmt.Errorf("drive %q is on the cold tier but tiering is not configured: %w", d.Name, domain.ErrInvalidState)
+	if s.coldCleanup == nil {
+		return fmt.Errorf("drive %q is on the cold tier but no cold drive store is configured: %w", d.Name, domain.ErrInvalidState)
 	}
-	if err := s.tiering.cold.DeleteStream(ctx, d.ID); err != nil {
+	if err := s.coldCleanup.DeleteStream(ctx, d.ID); err != nil {
 		return fmt.Errorf("delete cold stream: %w", err)
 	}
-	s.tiering.forget(d.ID)
+	if s.tiering != nil {
+		s.tiering.forget(d.ID)
+	}
 	return nil
 }
 

@@ -182,6 +182,9 @@ type VMService struct {
 	reserved map[string]quotaUsage // in-flight usage per owner
 
 	tiering *driveTiering // nil unless hot/cold drive tiering is enabled
+	// coldCleanup is the configured cold drive store, set even while tiering
+	// is off, so deleting a drive still removes its stream.
+	coldCleanup domain.ColdDriveStore
 
 	// memMu makes the Kata memory cap check and the hold of the admitted
 	// VM's memory one step. It guards memInflight, the memory of creates and

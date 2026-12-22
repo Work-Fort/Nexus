@@ -520,6 +520,10 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		if !isBtrfs {
 			log.Error("cold-drives-dir is set but the drives dir is not on btrfs; drive tiering stays off "+
 				"and cold drives can't be used", "drives_dir", drivesDir)
+			// Still remove a deleted drive's stream from the cold directory.
+			if cold, err := storage.NewPOSIXColdDriveStore(coldDir, false); err == nil {
+				svcOpts = append(svcOpts, app.WithColdDrives(app.ColdDriveConfig{}, cold))
+			}
 		} else {
 			compress := config.GetBool("cold-drives-compress")
 			cold, err := storage.NewPOSIXColdDriveStore(coldDir, compress)

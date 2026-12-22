@@ -53,10 +53,11 @@ drives back first. To stage a drive back now:
 nexus drive stage-hot <drive>
 ```
 
-The received volume is synced to disk before the drive is recorded hot. The
-cold stream is kept as a second copy until the next offload replaces it or
-the drive is deleted, so the cold directory also holds streams of drives that
-are hot again.
+The received volume is synced to disk before the drive is recorded hot, and
+the cold stream is removed only once that record is durable in the database
+(SQLite writes tier changes with `synchronous=FULL`; a committed PostgreSQL
+transaction is durable already). A hot drive has no stream in the cold
+directory.
 
 ## Turning tiering off or downgrading
 
@@ -69,6 +70,11 @@ release without tiering, stage every drive hot:
    isn't `hot`.
 3. Then turn tiering off.
 
+Staging back removes each drive's stream, and deleting a drive removes its
+stream whenever `cold-drives-dir` is set (also with offloads off, and when
+tiering stays off because the drives dir isn't btrfs), so a drained cold
+directory holds nothing but its marker.
+
 With tiering off, using a drive that isn't hot fails with a clear error, and
 the daemon logs the affected drives at start.
 
@@ -76,6 +82,14 @@ the daemon logs the affected drives at start.
 
 An offload writes the stream to a temporary file, syncs it, writes its
 SHA-256 sidecar, renames it into place, reads it back to the end to check the
-digest, and only then removes the hot volume. At daemon start, before any VM
-is restored, Nexus removes leftover temporary files and receive staging
-directories and settles drives a crash left between tiers.
+digest, records the drive cold (durably), and only then removes the hot
+volume. Every tier change is durable before Nexus acts on it.
+
+At daemon start, before any VM is restored, Nexus removes leftover temporary
+files and receive staging directories and settles drives a crash left between
+tiers. Recovery never deletes a hot volume: where a drive has both a hot
+volume and a complete cold stream, it moves the volume aside to
+`<drives dir>/.quarantine-<drive>-<timestamp>`, keeps the stream, and logs an
+error with the path. Inspect a quarantined volume (it may hold writes newer
+than the stream, if the database lost a recent change) and remove it by hand
+(`btrfs subvolume delete`) once you no longer need it.
