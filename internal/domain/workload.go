@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -146,6 +147,36 @@ type NetworkSpec struct {
 	NetNSPath      string
 	Publish        []string
 	ResolvConfPath string
+}
+
+// IsHostNetNSPath reports whether a netns path names the host (init or daemon)
+// network namespace: empty, /proc/1/ns/net, /proc/self/ns/net,
+// /proc/thread-self/ns/net, or /proc/<pid>/task/<tid>/ns/net of those. Joining it
+// is the same as host networking.
+func IsHostNetNSPath(path string) bool {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return true
+	}
+	switch filepath.Clean(p) {
+	case "/proc/1/ns/net", "/proc/self/ns/net", "/proc/thread-self/ns/net",
+		"/proc/self/task/self/ns/net", "/proc/1/task/1/ns/net",
+		"/proc/" + strconv.Itoa(os.Getpid()) + "/ns/net":
+		return true
+	}
+	return false
+}
+
+// UsesHostNetwork reports whether the workload shares the host network namespace:
+// network mode host, or netns mode joining the host namespace (IsHostNetNSPath).
+func (n NetworkSpec) UsesHostNetwork() bool {
+	switch n.Mode {
+	case NetworkHost:
+		return true
+	case NetworkNetNS:
+		return IsHostNetNSPath(n.NetNSPath)
+	}
+	return false
 }
 
 // WorkloadSpec describes a single run-to-completion or long-running containerized workload.
@@ -760,7 +791,7 @@ func (r *RuntimeRouter) Run(ctx context.Context, spec WorkloadSpec) (WorkloadHan
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
-	if err := CheckHostNetworkAllowed(r.cloudBroker, spec.Network.Mode == NetworkHost, "workload", spec.ID); err != nil {
+	if err := CheckHostNetworkAllowed(r.cloudBroker, spec.Network.UsesHostNetwork(), "workload", spec.ID); err != nil {
 		return nil, err
 	}
 	rt, err := r.adapter(spec.Runtime)

@@ -81,7 +81,9 @@ func TestApplyCloudBrokerEnabledByAccount(t *testing.T) {
 
 type fakeLister []rootdomain.BypassNetwork
 
-func (f fakeLister) BypassNetworks(context.Context) ([]rootdomain.BypassNetwork, error) { return f, nil }
+func (f fakeLister) BypassNetworks(context.Context) ([]rootdomain.BypassNetwork, error) {
+	return f, nil
+}
 
 func TestApplyCloudBrokerRefusesBypassNetworks(t *testing.T) {
 	old := brokerBypassListers

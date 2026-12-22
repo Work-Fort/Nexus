@@ -207,6 +207,33 @@ func formatTaints(taints []domain.Taint) []string {
 	return out
 }
 
+// gangSchedules returns the schedule state of every machine a gang names: the
+// local node's own, and each peer's as its status reader reports it (a peer
+// that cannot be read is left out; its router refuses host-network ranks on a
+// cloud broker anyway).
+func (n *NodeControl) gangSchedules(ctx context.Context, spec domain.RDMAGangSpec) map[string]domain.NodeScheduleState {
+	n.mu.RLock()
+	local := n.scheduleStateLocked()
+	reader := n.peerStatus
+	n.mu.RUnlock()
+	out := map[string]domain.NodeScheduleState{}
+	for _, r := range spec.Ranks {
+		if _, ok := out[r.Machine]; ok {
+			continue
+		}
+		if r.Machine == local.Name || r.Machine == "" {
+			out[r.Machine] = local
+			continue
+		}
+		if reader != nil {
+			if st, err := reader.NodeSchedule(ctx, r.Machine); err == nil {
+				out[r.Machine] = st
+			}
+		}
+	}
+	return out
+}
+
 func (n *NodeControl) scheduleStateLocked() domain.NodeScheduleState {
 	return domain.NodeScheduleState{
 		Name:      n.nodeName,
@@ -557,6 +584,9 @@ func (s *Service) StartRDMAGang(ctx context.Context, spec domain.RDMAGangSpec, i
 	}
 	spec, err := s.resolveGangTransport(ctx, spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := spec.CheckCloudBrokerPlacement(nc.gangSchedules(ctx, spec)); err != nil {
 		return nil, err
 	}
 	active, err := nc.rdmaGang.StartGang(ctx, spec, invByMachine)

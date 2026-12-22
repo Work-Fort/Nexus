@@ -28,6 +28,7 @@ import (
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/internal/infra/caches"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
@@ -38,7 +39,6 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
-	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -590,18 +590,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	goCache, checkouts, ociClient := initCaches(cfg)
 	nfsMgr, nfsSpecs, recvHandler := initStorage(cfg, rdmaMon)
 
-	var initialTaints []domain.Taint
 	var ephemeral bool
 	if cfg.Cluster != nil {
 		ephemeral = cfg.Cluster.Ephemeral
-		for _, tc := range cfg.Cluster.Taints {
-			initialTaints = append(initialTaints, domain.Taint{
-				Key:    tc.Key,
-				Value:  tc.Value,
-				Effect: domain.TaintEffect(tc.Effect),
-			})
-		}
 	}
+	initialTaints := cfg.NodeTaints()
 
 	var sharedPeerClient *peerclient.Client
 	if len(cfg.Peers.List) > 0 {

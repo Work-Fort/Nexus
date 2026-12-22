@@ -343,3 +343,19 @@ func buildRDMACommand(gang RDMAGangSpec, rank int, bootstrapHost, containerModel
 	}
 	return slices.Clip(cmd)
 }
+
+// CheckCloudBrokerPlacement refuses a gang with a rank assigned to a machine carrying
+// TaintCloudBroker (schedules by machine name; machines absent from it are not checked):
+// gang ranks always run on the host network, whatever the gang tolerates.
+func (g RDMAGangSpec) CheckCloudBrokerPlacement(schedules map[string]NodeScheduleState) error {
+	for _, r := range g.Ranks {
+		n, ok := schedules[r.Machine]
+		if !ok {
+			continue
+		}
+		if admit, why := CloudBrokerAdmits(n, true); !admit {
+			return fmt.Errorf("rdma gang %q rank %d on %q: %s: %w: %w", g.ID, r.Rank, r.Machine, why, rootdomain.ErrHostNetworkOnCloudNode, rootdomain.ErrValidation)
+		}
+	}
+	return nil
+}
