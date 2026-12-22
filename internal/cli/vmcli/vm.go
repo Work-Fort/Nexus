@@ -196,7 +196,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
-	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Configured host share to attach: <share> or <share>/<subpath> (repeatable); read-only unless the share has read_only: false, which lets the VM write to the host directory")
+	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Configured host share to attach: <share> or <share>/<subpath> (repeatable). A share is read-only unless the operator configured it with read_only: false; a restricted share needs the host-share:attach permission")
 	return cmd
 }
 
@@ -409,10 +409,12 @@ func newSharesCmd(rt *Runtime) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "shares <vm>",
 		Short: "Show or change a VM's host shares (changes require stopped VM)",
-		Long: `Without flags, list the VM's host shares. --add and --remove change individual
-shares and keep the rest; --set replaces them all. Shares that the daemon's
-configuration attaches to every VM (auto_attach) always stay. The next start
-uses the new mounts. The VM keeps its ID, network address, drives, devices,
+		Long: `Without flags, list the VM's host shares, each with rw (the VM can write to it)
+or ro (read-only) and its path in the VM; ? means this node no longer configures
+the share. --add and --remove change individual shares and keep the rest; --set
+replaces them all. Shares that the daemon's configuration attaches to every VM
+(auto_attach) always stay. Adding a restricted share needs the host-share:attach
+permission. The next start uses the new mounts. The VM keeps its ID, network address, drives, devices,
 environment and root filesystem.`,
 		Example: `  nexus vm shares web                                   # list
   nexus vm shares web --add models --remove accounts/a  # change some, keep the rest
@@ -443,10 +445,15 @@ environment and root filesystem.`,
 				fmt.Println("No host shares attached")
 				return nil
 			}
-			for _, share := range vm.Shares {
-				fmt.Println(share)
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
+			for _, sh := range shareRows(vm) {
+				if sh.path == "" {
+					fmt.Fprintf(w, "%s\t%s\n", sh.entry, sh.mode)
+					continue
+				}
+				fmt.Fprintf(w, "%s\t%s\t%s\n", sh.entry, sh.mode, sh.path)
 			}
-			return nil
+			return w.Flush()
 		},
 	}
 	cmd.Flags().StringSliceVar(&add, "add", nil, "Attach <share> or <share>/<subpath> (repeatable)")
@@ -554,6 +561,35 @@ is started explicitly. 0 removes the limit. Without the flag it is unchanged.`,
 	return cmd
 }
 
+// shareRow is one attached host share as the CLI shows it.
+type shareRow struct {
+	entry string
+	mode  string // rw, ro, or ? when the daemon didn't say
+	path  string // path in the container; empty when unknown
+}
+
+// shareRows lists vm's host shares in order with rw or ro from its
+// share_mounts. An entry without a mount (an older daemon, or a share this
+// node no longer configures) shows "?".
+func shareRows(vm *client.VM) []shareRow {
+	mounts := make(map[string]client.ShareMount, len(vm.ShareMounts))
+	for _, m := range vm.ShareMounts {
+		mounts[m.Entry] = m
+	}
+	rows := make([]shareRow, 0, len(vm.Shares))
+	for _, entry := range vm.Shares {
+		row := shareRow{entry: entry, mode: "?"}
+		if m, ok := mounts[entry]; ok {
+			row.mode, row.path = "ro", m.ContainerPath
+			if m.Writable {
+				row.mode = "rw"
+			}
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
 func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 	fmt.Fprintf(w, "ID:\t%s\n", vm.ID)
 	fmt.Fprintf(w, "Name:\t%s\n", vm.Name)
@@ -603,6 +639,17 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 		}
 	}
 	fmt.Fprintf(w, "Image:\t%s\n", vm.Image)
+	if rows := shareRows(vm); len(rows) > 0 {
+		parts := make([]string, len(rows))
+		for i, sh := range rows {
+			parts[i] = sh.entry + " (" + sh.mode
+			if sh.path != "" {
+				parts[i] += " at " + sh.path
+			}
+			parts[i] += ")"
+		}
+		fmt.Fprintf(w, "Shares:\t%s\n", strings.Join(parts, ", "))
+	}
 	fmt.Fprintf(w, "Runtime:\t%s\n", vm.Runtime)
 	if vm.NestedContainers {
 		fmt.Fprintf(w, "Nested Containers:\tyes\n")

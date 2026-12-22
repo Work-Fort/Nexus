@@ -557,30 +557,6 @@ nexus vm update-resources lead --memory 1.5G
 - A running VM is refused with 409, also while it is draining. A pending restart
   after a crash is cancelled: the VM stays stopped until it is started.
 
-#### Restricted shares
-
-A share configured with `restricted: true` can be attached only by callers that
-the policy grants `host-share:attach` for it (optionally limited by a
-`share_scope`), by holders of `*` or `node:admin`, and by the local host and
-cluster peers. Without a policy with `nexus` rules, a restricted share is open
-to every caller, and the daemon logs a warning at start.
-
-- Creating a VM, `PUT` and `PATCH` of its shares, and an import (also with
-  `start=true`) check every entry that they **add** and that names a restricted
-  share. Entries a VM already has are kept without a check, and removing a
-  share never needs `host-share:attach`.
-- A refused entry answers 403 with `"code": "share_not_permitted"`. The detail
-  names the entry, never the host path. The check runs before Nexus looks at the
-  host, so a refused caller learns nothing about the directories below a share.
-- A migration is checked on the destination against the VM's owner, by name:
-  the owner's subject and the policy groups that list it. A VM without an owner
-  is exempt. If the owner may not attach a restricted share there, the
-  migration fails before anything is created.
-
-Rolling out: grant every consumer that attaches the share (for example a
-service that adds per-account folders with `PATCH` shares) `host-share:attach`
-with a `share_scope` for exactly those entries **before** marking the share
-`restricted`. Otherwise those consumers get 403 from then on.
 - If a policy is active, a higher value must fit the limits of the VM's owner,
   including those for VMs tagged `do-not-reap`. If the policy has no rule for the
   owner's name, the caller's limits apply. A value can always be lowered.
@@ -606,6 +582,7 @@ host_shares:
 | `auto_attach` | `false` | `true` attaches the share to every new VM |
 | `allow_subpaths` | `false` | `true` also lets a VM attach one directory below the share, as `<share>/<subpath>` |
 | `subpaths_only` | `false` | `true` implies `allow_subpaths` and refuses the share itself, so that no VM gets all of its directories. Can't be combined with `auto_attach` |
+| `restricted` | `false` | `true` lets only callers granted `host-share:attach` for it attach the share (see [Restricted shares](#restricted-shares)). Can't be combined with `auto_attach` |
 
 ```bash
 nexus vm create web --share models --share accounts/team-a
@@ -633,13 +610,37 @@ Who can reach a share:
 
 - A share is read-only unless the operator configured it with `read_only: false`.
   Then the VM can write to the host directory, and the host sees those writes.
-- `vm:launch` on a VM lets a caller attach every configured share to it,
-  writable ones included. No other permission is checked.
-- Anyone with `vm:exec` on a VM can read, and for a writable share write, what
-  its shares expose.
+- `vm:launch` on a VM lets a caller attach every share that isn't
+  [restricted](#restricted-shares), writable ones included.
+- **`exec` equals access:** anyone with `vm:exec` on a VM can read, and for a
+  writable share write, what its shares expose. Granting `host-share:attach`
+  limits who can *attach* a share, not who can use a VM that has it.
 
-Only list directories in `host_shares` that every caller with `vm:launch` may
-see, and set `read_only: false` only where all of them may change the files.
+Only leave a share unrestricted if every caller with `vm:launch` may see it, and
+may change its files when it has `read_only: false`.
+
+To see which attached shares a VM can write, `nexus vm shares` and `nexus vm get`
+print `rw` or `ro` beside each entry, with its path in the VM:
+
+```bash
+$ nexus vm shares web
+models          ro  /models
+accounts/team-a rw  /run/accounts/team-a
+```
+
+The API's VM output keeps `shares` as a list of entries and adds
+`share_mounts`, one object per attached share. It never contains the host path:
+
+```json
+"shares": ["models", "accounts/team-a"],
+"share_mounts": [
+  {"entry": "models", "container_path": "/models", "writable": false},
+  {"entry": "accounts/team-a", "container_path": "/run/accounts/team-a", "writable": true}
+]
+```
+
+An entry whose share this node no longer configures is missing from
+`share_mounts`; the CLI prints `?` for it.
 
 The shares of an existing VM can be changed while it is stopped:
 
@@ -661,6 +662,101 @@ In the API it is `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or
   be removed in the same change.
 - A running VM is refused with 409, also while it is draining. A pending restart
   after a crash is cancelled: the VM stays stopped until it is started.
+
+#### Restricted shares
+
+A share configured with `restricted: true` can be attached only by callers that
+the [policy](#limiting-vm-permissions) grants `host-share:attach` for it, by holders of `*` or
+`node:admin`, and by the local host and cluster peers:
+
+```yaml
+host_shares:
+  - name: accounts
+    host_path: /srv/accounts
+    container_path: /run/accounts
+    subpaths_only: true
+    restricted: true
+```
+
+```jsonc
+"nexus": [
+  // Team A may attach its own accounts directory and its cache.
+  {
+    "principals": ["group:team-a"],
+    "capabilities": ["vm:launch", "host-share:attach"],
+    "share_scope": { "shares": ["accounts/team-a", "team-a-cache"] }
+  },
+  // Operators may attach every restricted share.
+  { "principals": ["group:ops"], "capabilities": ["host-share:attach"] }
+]
+```
+
+- `share_scope.shares` lists `<share>` or `<share>/<subpath>`. `<share>` covers
+  the share and every directory below it; `<share>/<a>` covers `<a>` and
+  everything below it. Matching is by path segment, so `accounts/team-a` does
+  not cover `accounts/team-ab`.
+- `host-share:attach` without a `share_scope` covers every restricted share.
+  Several matching rules add up.
+- A `share_scope` without `host-share:attach` in the same rule, an empty or
+  `null` scope, unknown keys, a scope on a rule that grants `*` or
+  `node:admin`, and a scope on a rule that matches every cluster peer make the
+  policy fail to load. Share names aren't checked against the
+  configuration, because the policy is cluster-wide and shares are per node: a
+  misspelled name grants nothing.
+- Only a super admin (`policy:admin`) can add, change or remove a rule that
+  grants `host-share:attach`, or change a group such a rule names. Delegated
+  admins can't hand out access to host directories.
+- Unrestricted shares are unchanged: `vm:launch` on the VM is enough, and
+  `host-share:attach` is never needed for them.
+- Without a policy with `nexus` rules, a restricted share is open to every
+  caller, as the daemon trusts its network. It logs a warning at start.
+
+When it is checked:
+
+- Creating a VM, `PUT` and `PATCH` of its shares, and an import (also with
+  `start=true`) check every entry that they **add** and that names a restricted
+  share. Entries a VM already has are kept without a check, and removing a
+  share never needs `host-share:attach`.
+- A refused entry answers 403 with `"code": "share_not_permitted"`. The detail
+  names the entry, never the host path. The check runs before Nexus looks at the
+  host, so a refused caller learns nothing about the directories below a share.
+- A migration is checked on the destination against the VM's owner. If the
+  owner may not attach a restricted share there, the migration fails before
+  anything is created.
+- **The start check:** a grant can be revoked after the share was attached, so
+  every start (also restarts after a crash or a failed health check, boot
+  recovery, and a changed image or resources, which rebuild the container)
+  checks each restricted entry again, against the VM's **owner**. The daemon
+  setting `host-share-start-check` decides what happens when the owner is no
+  longer granted:
+
+  ```yaml
+  host-share-start-check: enforce   # default: warn
+  ```
+
+  - `warn` logs a warning naming the VM and the entry, and starts the VM.
+  - `enforce` refuses the start with `"code": "share_not_permitted"`. The VM
+    stays stopped until the share is detached or the grant is restored.
+- Owners, at start and on migration, are checked by name: the owner's subject
+  and the policy `groups` that list it. Groups that only came from the owner's
+  credential (an OIDC `groups` claim, certificate groups) aren't known then, so
+  grants meant to survive restarts should name subjects or policy groups. A VM
+  without an owner is exempt.
+- A running VM keeps its mounts until it stops; revoking a grant unmounts
+  nothing. Stop the VM to take a share away at once.
+
+Rolling out, in this order:
+
+1. **Grant consumers first.** Give every identity that attaches the share (for
+   example a service that adds per-account folders with `PATCH` shares)
+   `host-share:attach`, with a `share_scope` for exactly the entries it uses.
+2. **Mark the share restricted** with `restricted: true` and restart the
+   daemon. From now on, callers without a grant get 403 when they attach it.
+3. **Warn.** Keep `host-share-start-check: warn` (the default) and read the
+   warnings: they name existing VMs whose owners aren't granted. Grant those
+   owners, or detach the share.
+4. **Enforce.** Once the warnings have stopped, set
+   `host-share-start-check: enforce` and restart the daemon.
 
 ### Secret files
 
@@ -1031,9 +1127,12 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
 | `drive:create` | attach or detach a drive, clone a drive attached to a VM |
 | `device:attach` | attach or detach a device |
+| `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
 
 `vm:launch` on a VM includes attaching any configured [host share](#host-shares)
-to it, also one with `read_only: false`, which the VM can write.
+to it that isn't restricted, also one with `read_only: false`, which the VM can
+write. A [restricted share](#restricted-shares) also needs `host-share:attach`,
+optionally limited by a `share_scope`.
 
 A heartbeat needs `vm:launch` or `vm:exec`. Anything outside the scope is refused
 with 403, over HTTP and MCP alike. An identity with a scoped rule needs a `nexus`

@@ -39,6 +39,15 @@ type HostShare struct {
 	Restricted bool `json:"restricted,omitempty"`
 }
 
+// ShareMount describes one host share attached to a VM as the VM sees it: the
+// entry it was attached as, where it is mounted in the container, and whether
+// the VM can write to it. It never carries the host path.
+type ShareMount struct {
+	Entry         string `json:"entry"`
+	ContainerPath string `json:"container_path"`
+	Writable      bool   `json:"writable"`
+}
+
 // Select returns the share that entry, "<name>" or "<name>/<subpath>", asks for.
 // s is the configured share called <name>. For a subpath the result is named
 // after the whole entry and both its paths are extended by the subpath. Select

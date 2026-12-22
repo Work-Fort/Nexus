@@ -60,7 +60,7 @@ type CreateVMInput struct {
 		NestedContainers bool                `json:"nested_containers,omitempty" doc:"Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission"`
 		Template         string              `json:"template,omitempty" doc:"Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro"`
 		Env              map[string]string   `json:"env,omitempty" doc:"Environment variables"`
-		Shares           []string            `json:"shares,omitempty" doc:"Host shares from the daemon's configuration to attach: a share's name or, if the share allows it, <share>/<subpath>. A share is read-only unless configured with read_only: false; then the VM can write to the host directory. vm:launch on the VM is enough to attach any configured share, writable ones included, and anyone with vm:exec on the VM can read and write what its shares expose"`
+		Shares           []string            `json:"shares,omitempty" doc:"Host shares from the daemon's configuration to attach: a share's name or, if the share allows it, <share>/<subpath>. A share is read-only unless the operator configured it with read_only: false; then the VM can write to the host directory. A restricted share needs the host-share:attach permission; any other share needs only vm:launch on the VM. Anyone with vm:exec on the VM can read and write what its shares expose"`
 		Principal        string              `json:"principal,omitempty" doc:"Agent the VM is created for; the lessee of its remote device leases, sent to the authorizer"`
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
 		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
@@ -325,14 +325,14 @@ type PatchEnvInput struct {
 type UpdateSharesInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
-		Shares []string `json:"shares" doc:"All host shares of the VM, as <share> or <share>/<subpath>; others are detached, except auto_attach shares"`
+		Shares []string `json:"shares" doc:"All host shares of the VM, as <share> or <share>/<subpath>; others are detached, except auto_attach shares. A share is read-only unless the operator configured it with read_only: false; adding a restricted share needs the host-share:attach permission"`
 	}
 }
 
 type PatchSharesInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
-		Add    []string `json:"add,omitempty" doc:"Host shares to attach, as <share> or <share>/<subpath>; other shares are kept"`
+		Add    []string `json:"add,omitempty" doc:"Host shares to attach, as <share> or <share>/<subpath>; other shares are kept. A share is read-only unless the operator configured it with read_only: false; a restricted share needs the host-share:attach permission"`
 		Remove []string `json:"remove,omitempty" doc:"Host shares to detach, spelled as the VM lists them"`
 	}
 }
@@ -510,7 +510,8 @@ type vmResponse struct {
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
 	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
 	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
-	Shares           []string            `json:"shares,omitempty" doc:"Host shares attached: <share> or <share>/<subpath>. Each is read-only unless the share is configured with read_only: false, in which case the VM can write to the host directory"`
+	Shares           []string            `json:"shares,omitempty" doc:"Host shares attached: <share> or <share>/<subpath>. Each is read-only unless the share is configured with read_only: false, in which case the VM can write to the host directory; share_mounts says which"`
+	ShareMounts      []domain.ShareMount `json:"share_mounts,omitempty" doc:"How each attached host share is mounted: the entry from shares, its path in the container, and whether the VM can write to it (writable) or only read it. The host path is never shown. Entries whose share this node no longer configures are left out"`
 	User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as; absent = the image's USER"`
 	AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs of the container process"`
 	AllowRoot        bool                `json:"allow_root,omitempty" doc:"The VM was allowed to run as uid 0"`
@@ -623,7 +624,9 @@ func (w *sseWriter) Write(p []byte) (int, error) {
 
 // --- helpers ---
 
-func vmToResponse(vm *domain.VM) vmResponse {
+// vmToResponse renders vm for the API. svc, when non-nil, resolves the VM's
+// share_mounts from the daemon's host share configuration.
+func vmToResponse(svc *app.VMService, vm *domain.VM) vmResponse {
 	tags := vm.Tags
 	if tags == nil {
 		tags = []string{}
@@ -704,6 +707,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	r.AllowRoot = vm.AllowRoot
 	r.AllowRootReason = vm.AllowRootReason
 	r.Shares = vm.Shares
+	r.ShareMounts = svc.ShareMounts(vm)
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
 	if vm.DNSConfig != nil {
@@ -1091,7 +1095,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1114,7 +1118,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 
 		resp := make([]vmResponse, len(vms))
 		for i, vm := range vms {
-			resp[i] = vmToResponse(vm)
+			resp[i] = vmToResponse(svc, vm)
 		}
 		return &VMListOutput{Body: resp}, nil
 	})
@@ -1130,7 +1134,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1182,7 +1186,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			if err != nil {
 				return nil, mapDomainError(err)
 			}
-			return &VMOutput{Body: vmToResponse(vm)}, nil
+			return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 		})
 	}
 	vmAction("pause-vm", http.MethodPost, "/v1/vms/{id}/pause", "Pause a VM",
@@ -1203,7 +1207,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "interrupt-vm",
@@ -1218,7 +1222,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "release-vm",
@@ -1245,7 +1249,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1340,7 +1344,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1357,7 +1361,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1380,7 +1384,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1394,7 +1398,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1408,7 +1412,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1423,7 +1427,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1438,7 +1442,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1452,7 +1456,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1471,7 +1475,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1485,7 +1489,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 
 	sse.Register(api, huma.Operation{
@@ -1545,7 +1549,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &VMOutput{Body: vmToResponse(vm)}, nil
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
 	})
 }
 
@@ -2210,6 +2214,6 @@ func registerSnapshotRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &struct{ Body vmResponse }{Body: vmToResponse(vm)}, nil
+		return &struct{ Body vmResponse }{Body: vmToResponse(svc, vm)}, nil
 	})
 }

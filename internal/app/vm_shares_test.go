@@ -360,3 +360,25 @@ func TestUpdateSharesRollsBackAndSyncs(t *testing.T) {
 		t.Errorf("synced = %v, want once", syncer.syncedVMs)
 	}
 }
+
+func TestShareMounts(t *testing.T) {
+	e := newShareEnv(t)
+	vm := &domain.VM{Shares: []string{"work/x", "tools", "ca", "gone", "tools", " ", "accounts"}}
+	got := e.svc.ShareMounts(vm)
+	want := []domain.ShareMount{
+		{Entry: "work/x", ContainerPath: "/work/x", Writable: true},
+		{Entry: "tools", ContainerPath: "/tools"},
+		{Entry: "ca", ContainerPath: "/ca"},
+		// "gone" isn't configured and "accounts" is subpaths only: left out.
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("ShareMounts = %+v, want %+v", got, want)
+	}
+	if got := e.svc.ShareMounts(&domain.VM{}); got != nil {
+		t.Errorf("no shares: %+v, want nil", got)
+	}
+	var none *app.VMService
+	if got := none.ShareMounts(vm); got != nil {
+		t.Errorf("nil service: %+v, want nil", got)
+	}
+}

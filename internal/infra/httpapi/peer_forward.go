@@ -216,7 +216,7 @@ func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPee
 		merged := make([]vmResponse, 0, len(localVMs))
 		seenID := make(map[string]bool, len(localVMs))
 		for _, vm := range localVMs {
-			item := vmToResponse(vm)
+			item := vmToResponse(svc, vm)
 			if item.NodeID == "" && selfID != "" {
 				item.NodeID = selfID
 			}
