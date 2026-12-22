@@ -33,6 +33,7 @@ type CreateVMInput struct {
 		Owner            string              `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
 		Name             string              `json:"name" doc:"VM name"`
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
+		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
 		Image            string              `json:"image,omitempty" doc:"OCI image"`
 		Runtime          string              `json:"runtime,omitempty" doc:"Container runtime handler"`
 		NetworkID        string              `json:"network_id,omitempty" doc:"Virtual network ID or name (empty = default bridge)"`
@@ -486,7 +487,7 @@ type vmResponse struct {
 	NestedContainers bool                `json:"nested_containers" doc:"Whether the VM may run containers of its own"`
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
 	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
-	Labels           map[string]string   `json:"labels,omitempty" doc:"Labels set by Nexus: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). For reconciliation only, not an authorization signal"`
+	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
 	Shares           []string            `json:"shares,omitempty" doc:"Allowlisted host shares attached: <share> or <share>/<subpath>"`
 	TemplateID       string              `json:"template_id,omitempty" doc:"Provisioning template ID"`
 	ScriptOverride   string              `json:"script_override,omitempty" doc:"Per-VM script override"`
@@ -657,7 +658,7 @@ func vmToResponse(vm *domain.VM) vmResponse {
 	if r.Secrets == nil {
 		r.Secrets = []domain.SecretInfo{}
 	}
-	r.Labels = vm.Labels()
+	r.Labels = vm.AllLabels()
 	r.Shares = vm.Shares
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
@@ -986,6 +987,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Owner:            input.Body.Owner,
 			Name:             input.Body.Name,
 			Tags:             input.Body.Tags,
+			Labels:           input.Body.Labels,
 			Image:            input.Body.Image,
 			Runtime:          input.Body.Runtime,
 			NetworkID:        input.Body.NetworkID,

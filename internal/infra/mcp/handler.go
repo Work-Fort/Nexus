@@ -146,6 +146,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
 		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
+		mcp.WithString("labels", mcp.Description("Free key=value labels as JSON object (e.g. {\"team\": \"build\"}); carried on the VM's events")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
 		if errRes != nil {
@@ -199,6 +200,13 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 				return errResult(fmt.Errorf("env must be a JSON object: %w", err))
 			}
 			params.Env = envMap
+		}
+		if labelsStr := mcp.ParseString(req, "labels", ""); labelsStr != "" {
+			var labels map[string]string
+			if err := json.Unmarshal([]byte(labelsStr), &labels); err != nil {
+				return errResult(fmt.Errorf("labels must be a JSON object of strings: %w", err))
+			}
+			params.Labels = labels
 		}
 
 		vm, err := svc.CreateVM(ctx, params)

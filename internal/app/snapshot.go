@@ -377,6 +377,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		NodeID:           s.nodeID(),
 		Owner:            owner,
 		Name:             newName,
+		Labels:           copyLabels(vm.Labels),
 		Image:            vm.Image,
 		Runtime:          vm.Runtime,
 		State:            domain.VMStateCreated,

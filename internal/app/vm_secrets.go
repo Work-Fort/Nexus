@@ -229,7 +229,10 @@ func (s *VMService) noteAutoStartSecrets(vm *domain.VM) {
 	}
 	log.Warn("vm started without the secret files it was given", "id", vm.ID, "name", vm.Name)
 	ev := s.vmEvent(VMEventSecretsMissing, vm, nil, "", time.Now())
-	ev.Labels = map[string]string{domain.SecretsLabel: domain.SecretsLabelMissing}
+	if ev.Labels == nil {
+		ev.Labels = map[string]string{}
+	}
+	ev.Labels[domain.SecretsLabel] = domain.SecretsLabelMissing
 	s.publishEvent(ev)
 }
 

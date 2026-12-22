@@ -628,6 +628,8 @@ nexus admin webhooks rm wh_0123456789abcdef
 - `--url`: an `http://` or `https://` URL. Requests time out after 10 s and never follow a
   redirect (a 3xx is a failed attempt).
 - `--label k[=v]` (repeatable): only the jobs whose labels match every selector; none: every job.
+  The VM events (`vm.held`, `vm.released`, `vm.paused`, `vm.resumed`) carry the VM's labels,
+  set when it is created, so the same selectors pick VMs.
 - `--event TYPE` (repeatable): only these event types; none: all of them.
 - `--secret-file F`: the signing secret, `whsec_` and the base64 of 24 to 64 bytes. Without it a
   secret is generated and shown once (or written to `--secret-out F`, mode 0600).

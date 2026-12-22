@@ -97,8 +97,8 @@ type VM struct {
 	// Secrets are the secret files of the VM's current or next run, without
 	// their content.
 	Secrets []SecretInfo `json:"secrets,omitempty"`
-	// Labels are set by Nexus: nexus.secrets=missing when the VM was given
-	// secret files it no longer has.
+	// Labels are the VM's labels, set at create, plus the labels Nexus sets:
+	// nexus.secrets=missing when the VM was given secret files it no longer has.
 	Labels           map[string]string `json:"labels,omitempty"`
 	Init             bool              `json:"init"`
 	NestedContainers bool              `json:"nested_containers"`
@@ -114,6 +114,7 @@ type CreateVMParams struct {
 	Owner            string            `json:"owner,omitempty"`
 	Name             string            `json:"name"`
 	Tags             []string          `json:"tags,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
 	Image            string            `json:"image,omitempty"`
 	Runtime          string            `json:"runtime,omitempty"`
 	NetworkID        string            `json:"network_id,omitempty"`

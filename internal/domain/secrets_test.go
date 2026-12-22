@@ -73,10 +73,10 @@ func TestNormalizeSecretsOnRestart(t *testing.T) {
 }
 
 func TestVMLabels(t *testing.T) {
-	if l := (&VM{}).Labels(); l != nil {
+	if l := (&VM{}).AllLabels(); l != nil {
 		t.Errorf("no labels: %v", l)
 	}
-	if l := (&VM{SecretsMissing: true}).Labels(); l[SecretsLabel] != SecretsLabelMissing {
+	if l := (&VM{SecretsMissing: true}).AllLabels(); l[SecretsLabel] != SecretsLabelMissing {
 		t.Errorf("missing: %v", l)
 	}
 }

@@ -196,9 +196,13 @@ type VM struct {
 	Owner  string
 	// RunsAs is the identity that runs inside the VM, empty = not known. That
 	// identity may not stop, change or delete the VM.
-	RunsAs          string
-	Name            string
-	Tags            []string
+	RunsAs string
+	Name   string
+	Tags   []string
+	// Labels are free key=value pairs set at create (see ValidateLabels).
+	// Nexus gives them no meaning; they are never used for authorization.
+	// AllLabels adds the labels Nexus sets itself.
+	Labels          map[string]string
 	State           VMState
 	Image           string
 	Runtime         string
@@ -317,6 +321,7 @@ type CreateVMParams struct {
 	RunsAs           string // identity that runs inside the VM; empty = not known
 	Name             string
 	Tags             []string
+	Labels           map[string]string // free key=value labels, see ValidateLabels
 	Image            string
 	Runtime          string
 	NetworkID        string

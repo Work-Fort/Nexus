@@ -454,13 +454,9 @@ func peerEventData(data []byte, allVisible bool) ([]byte, bool) {
 	if err := wire.Unmarshal(data, &ev); err != nil {
 		return nil, false
 	}
-	// Other labels and metadata are not sent by this daemon, so not known to
-	// be public.
-	var labels map[string]string
-	if v, ok := ev.GetLabels()[domain.SecretsLabel]; ok {
-		labels = map[string]string{domain.SecretsLabel: v}
-	}
-	ev.Labels, ev.Metadata = labels, exitDetailMetadata(ev.GetMetadata().GetFields()[exitDetailKey].GetStringValue())
+	// Labels are public like tags: the VM's own and the ones Nexus sets.
+	// Other metadata is not sent by this daemon, so not known to be public.
+	ev.Metadata = exitDetailMetadata(ev.GetMetadata().GetFields()[exitDetailKey].GetStringValue())
 	if ev.Meta != nil {
 		ev.Meta.Metadata = nil
 	}

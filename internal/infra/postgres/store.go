@@ -119,6 +119,11 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		b, _ := json.Marshal(vm.Shares)
 		sharesJSON = string(b)
 	}
+	labelsJSON := ""
+	if len(vm.Labels) > 0 {
+		b, _ := json.Marshal(vm.Labels)
+		labelsJSON = string(b)
+	}
 	healthCheck, err := marshalHealthCheck(vm.HealthCheck)
 	if err != nil {
 		return err
@@ -127,14 +132,14 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env, shares, stopped_ttl_sec, stop_grace_sec, restart_max_tries, health_check, nested_containers, runs_as,
-			secrets_expected, memory_mib)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`,
+			secrets_expected, memory_mib, labels)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, domain.MiBToGiBCeil(vm.MemoryMiB), vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, healthCheck, vm.NestedContainers, vm.RunsAs,
-		vm.SecretsExpected, vm.MemoryMiB,
+		vm.SecretsExpected, vm.MemoryMiB, labelsJSON,
 	)
 	if err != nil {
 		return err
@@ -677,13 +682,13 @@ const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, sta
 	ip, gateway, netns_path, network_id, dns_servers, dns_search, root_size, cores, memory_mib, idle_timeout_sec, max_duration_sec,
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
 	stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
-	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected`
+	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected, labels`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_mib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
 	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.exit_detail, v.stop_grace_sec, v.drain_deadline, v.stop_hold, v.held, v.paused, v.hold_generation, v.hold_id, v.hold_reason, v.held_by,
-	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected`
+	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at`
 
@@ -719,7 +724,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var createdAt time.Time
 	var startedAt, stoppedAt, drainDeadline sql.NullTime
 	var dnsServers, dnsSearch, templateID, scriptOverride sql.NullString
-	var envJSON, sharesJSON, healthCheck, healthStatus string
+	var envJSON, sharesJSON, healthCheck, healthStatus, labelsJSON string
 	var exitCode sql.NullInt64
 
 	err := s.Scan(
@@ -729,7 +734,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&restartPolicy, &restartStrategy, &vm.Shell, &vm.Init,
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
 		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
-		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected,
+		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected, &labelsJSON,
 	)
 	if err != nil {
 		return nil, err
@@ -769,6 +774,9 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	}
 	if envJSON != "" && envJSON != "{}" {
 		json.Unmarshal([]byte(envJSON), &vm.Env)
+	}
+	if labelsJSON != "" && labelsJSON != "{}" {
+		json.Unmarshal([]byte(labelsJSON), &vm.Labels)
 	}
 	if healthCheck != "" {
 		json.Unmarshal([]byte(healthCheck), &vm.HealthCheck)

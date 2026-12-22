@@ -63,12 +63,29 @@ const (
 
 var secretNameRe = regexp.MustCompile(`^` + secretNameCharacters + `{1,64}$`)
 
-// Labels returns the labels Nexus sets on vm, nil for none.
-func (vm *VM) Labels() map[string]string {
+// SystemLabels returns the labels Nexus sets on vm, nil for none.
+func (vm *VM) SystemLabels() map[string]string {
 	if vm.SecretsMissing {
 		return map[string]string{SecretsLabel: SecretsLabelMissing}
 	}
 	return nil
+}
+
+// AllLabels returns a copy of vm's labels with the labels Nexus sets added;
+// a label Nexus sets replaces the VM's own of the same key. nil for none.
+func (vm *VM) AllLabels() map[string]string {
+	sys := vm.SystemLabels()
+	if len(vm.Labels) == 0 && len(sys) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(vm.Labels)+len(sys))
+	for k, v := range vm.Labels {
+		out[k] = v
+	}
+	for k, v := range sys {
+		out[k] = v
+	}
+	return out
 }
 
 // SecretContent is the content of a secret file. It never prints, formats or

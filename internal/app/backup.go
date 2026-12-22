@@ -41,6 +41,7 @@ type ExportManifest struct {
 type ManifestVM struct {
 	Name             string            `json:"name"`
 	Tags             []string          `json:"tags,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
 	Image            string            `json:"image"`
 	Runtime          string            `json:"runtime"`
 	RootSize         string            `json:"root_size,omitempty"`
@@ -170,6 +171,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		VM: ManifestVM{
 			Name:             vm.Name,
 			Tags:             vm.Tags,
+			Labels:           vm.Labels,
 			Image:            vm.Image,
 			Runtime:          vm.Runtime,
 			Cores:            vm.Cores,
@@ -457,6 +459,9 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if remote {
 		owner = principal.Subject
 	}
+	if err := domain.ValidateLabels(manifest.VM.Labels); err != nil {
+		return nil, err
+	}
 	if err := s.authorizeNewVM(ctx, owner, manifest.VM.Tags); err != nil {
 		return nil, err
 	}
@@ -546,6 +551,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Owner:            owner,
 		Name:             manifest.VM.Name,
 		Tags:             manifest.VM.Tags,
+		Labels:           copyLabels(manifest.VM.Labels),
 		State:            domain.VMStateCreated,
 		Image:            manifest.VM.Image,
 		Runtime:          runtime,
