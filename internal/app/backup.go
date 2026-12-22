@@ -39,7 +39,11 @@ type ExportManifest struct {
 }
 
 type ManifestVM struct {
-	Name             string            `json:"name"`
+	Name string `json:"name"`
+	// Owner is the VM's owner on the node that wrote the archive. An import
+	// keeps it only from a cluster peer, which sends it on a migration; any
+	// other importer becomes the owner, as for a new VM.
+	Owner            string            `json:"owner,omitempty"`
 	Tags             []string          `json:"tags,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
 	User             string            `json:"user,omitempty"`
@@ -174,6 +178,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 		Version: manifestVersion,
 		VM: ManifestVM{
 			Name:             vm.Name,
+			Owner:            vm.Owner,
 			Tags:             vm.Tags,
 			Labels:           vm.Labels,
 			User:             vm.User,
@@ -469,10 +474,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		rootSize = int64(rs)
 	}
 
-	var owner string
-	if remote {
-		owner = principal.Subject
-	}
+	owner := importedOwner(principal, remote, manifest.VM.Owner)
 	if err := domain.ValidateLabels(manifest.VM.Labels); err != nil {
 		return nil, err
 	}
@@ -942,6 +944,20 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 		warnings = append(warnings, msg)
 	}
 	return present, warnings, nil
+}
+
+// importedOwner is the owner an imported VM gets. A cluster peer imports on a
+// migration, and the VM keeps the owner it had on the source node; any other
+// remote caller becomes the owner, and a local import has none, whatever the
+// archive says.
+func importedOwner(p auth.Principal, remote bool, manifestOwner string) string {
+	if !remote {
+		return ""
+	}
+	if p.IsClusterPeer() && manifestOwner != "" {
+		return manifestOwner
+	}
+	return p.Subject
 }
 
 // importedRunsAs is the runs_as an import keeps: only one that a migration sent,
