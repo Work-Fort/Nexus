@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,6 +73,32 @@ func TestSetup(t *testing.T) {
 	}
 	if err := fs.Teardown(context.Background(), "vm1"); err != nil {
 		t.Fatalf("teardown without files: %v", err)
+	}
+}
+
+func TestSetupAllowSwap(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts []Option
+		want []string
+	}{
+		"default":    {want: []string{"mount"}},
+		"allow swap": {opts: []Option{WithAllowSwap()}, want: []string{"mount", "--allow-swap"}},
+	} {
+		var got []string
+		fs, err := NewWithRunner(filepath.Join(t.TempDir(), "secrets"), func(_ context.Context, args []string, _ []byte) (string, error) {
+			got = args
+			return "", nil
+		}, tc.opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir, err := fs.Setup(context.Background(), "vm1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := append(tc.want, dir); !slices.Equal(got, want) {
+			t.Errorf("%s: args = %q, want %q", name, got, want)
+		}
 	}
 }
 

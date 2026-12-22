@@ -446,6 +446,14 @@ const minRootSize = 64 * 1_000_000 // 64M
 // CreateVM validates parameters, creates a container via the runtime, and
 // persists the VM record.
 func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) (*domain.VM, error) {
+	// Until the VM holds them, a failed create wipes the secret files (the
+	// normalized files share their content).
+	secretsHeld := false
+	defer func() {
+		if !secretsHeld {
+			domain.WipeSecretFiles(params.SecretFiles)
+		}
+	}()
 	for _, tag := range params.Tags {
 		if err := nxid.ValidateName(tag); err != nil {
 			return nil, fmt.Errorf("invalid tag %q: %v: %w", tag, err, domain.ErrValidation)
@@ -751,6 +759,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	s.holdSecrets(vm.ID, secretFiles, secretsOnRestart)
+	secretsHeld = true
 	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 	if vm.NetworkID != "" {
@@ -791,11 +800,16 @@ func (s *VMService) StartVM(ctx context.Context, ref string) error {
 
 // StartVMWithOptions is StartVM, with the secret files to give the VM.
 func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts StartVMOptions) error {
+	// startVMLocked clears opts.SecretFiles once the VM holds them; until
+	// then a failed start wipes the decoded files.
+	defer func() { domain.WipeSecretFiles(opts.SecretFiles) }()
 	var err error
 	if opts.SecretFilesOnRestart != "" || opts.ReplaceSecrets {
-		if opts.SecretFiles, opts.SecretFilesOnRestart, err = s.normalizeSecrets(opts.SecretFiles, opts.SecretFilesOnRestart); err != nil {
+		files, onRestart, err := s.normalizeSecrets(opts.SecretFiles, opts.SecretFilesOnRestart)
+		if err != nil {
 			return err
 		}
+		opts.SecretFiles, opts.SecretFilesOnRestart = files, onRestart
 	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
@@ -829,6 +843,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	if opts != nil {
 		if opts.ReplaceSecrets {
 			s.holdSecrets(vm.ID, opts.SecretFiles, opts.SecretFilesOnRestart)
+			opts.SecretFiles = nil
 		} else if opts.SecretFilesOnRestart != "" {
 			s.setSecretsOnRestart(vm.ID, opts.SecretFilesOnRestart)
 		}
@@ -900,7 +915,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	}
 	if opts != nil {
 		// An explicit start decides whether the VM has secret files.
-		if expected := len(s.heldSecrets(vm.ID)) > 0; expected != vm.SecretsExpected {
+		if expected := s.hasHeldSecrets(vm.ID); expected != vm.SecretsExpected {
 			s.setSecretsExpected(ctx, vm.ID, expected)
 			vm.SecretsExpected = expected
 		}
@@ -1921,6 +1936,9 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	}
 	if params.MountPath == "" {
 		return nil, fmt.Errorf("mount_path is required: %w", domain.ErrValidation)
+	}
+	if err := domain.CheckNotSecretsPath("mount_path", params.MountPath); err != nil {
+		return nil, err
 	}
 	if params.Size == "" {
 		return nil, fmt.Errorf("size is required: %w", domain.ErrValidation)

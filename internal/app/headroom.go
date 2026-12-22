@@ -124,7 +124,12 @@ func (s *VMService) checkStartHeadroom(ctx context.Context, vm *domain.VM) (func
 	if s.hostMem == nil {
 		return noop, nil
 	}
-	if want := s.headroom.MinHostMemFreeBytes; want > 0 {
+	want := s.headroom.MinHostMemFreeBytes
+	if s.hasHeldSecrets(vm.ID) {
+		// The start puts the VM's secret files on a tmpfs, in host RAM.
+		want += domain.SecretsTmpfsBytes
+	}
+	if want > 0 {
 		mem, err := s.hostMem.HostMem(ctx)
 		switch {
 		case err != nil:

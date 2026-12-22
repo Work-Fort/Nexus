@@ -81,6 +81,7 @@ func toSecretFiles(in []secretFileBody) ([]domain.SecretFile, error) {
 	for i, f := range in {
 		content, err := base64.StdEncoding.DecodeString(f.ContentB64)
 		if err != nil {
+			domain.WipeSecretFiles(out[:i])
 			return nil, fmt.Errorf("secret_files[%d].content_b64 is not valid base64: %w", i, domain.ErrValidation)
 		}
 		out[i] = domain.SecretFile{Name: f.Name, Content: content, Mode: f.Mode, UID: f.UID, GID: f.GID}
@@ -963,6 +964,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		}
 		resolved, err := domain.ResolveMemoryMiB(memMiBIn, memGiBIn)
 		if err != nil {
+			domain.WipeSecretFiles(secretFiles)
 			return nil, huma.NewError(http.StatusBadRequest, err.Error())
 		}
 		memoryMiB := 0

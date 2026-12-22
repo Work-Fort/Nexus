@@ -4,13 +4,42 @@ package domain
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // SecretsMountPath is where a VM's secret files appear, each as
 // SecretsMountPath/<name>, in a read-only tmpfs owned by root.
 const SecretsMountPath = "/run/nexus/secrets"
+
+// CheckNotSecretsPath refuses a mount path inside a VM that is
+// SecretsMountPath or under it: a start mounts the secret files there (or
+// drops what is mounted there), so such a mount would be dropped or replaced.
+// /var/run/nexus/secrets is refused too.
+func CheckNotSecretsPath(field, path string) error {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(p)
+	if !strings.HasPrefix(cleaned, "/") {
+		cleaned = filepath.Clean("/" + cleaned)
+	}
+	// /var/run is a symlink to /run in most images.
+	if rest, ok := strings.CutPrefix(cleaned, "/var/run/"); ok {
+		cleaned = "/run/" + rest
+	}
+	if cleaned == SecretsMountPath || strings.HasPrefix(cleaned, SecretsMountPath+"/") {
+		return fmt.Errorf("%s %q is reserved for secret files (%s): %w", field, path, SecretsMountPath, ErrValidation)
+	}
+	return nil
+}
+
+// SecretsTmpfsBytes is the size of the tmpfs that holds a VM's secret files on
+// the host: the content limit plus a page per file.
+const SecretsTmpfsBytes = MaxSecretFilesBytes + MaxSecretFiles*4096
 
 // Limits on a VM's secret files.
 const (
@@ -173,7 +202,7 @@ func WipeSecretFiles(files []SecretFile) {
 // with the files, which the runtime bind-mounts at SecretsMountPath.
 type SecretFS interface {
 	// Setup replaces VM vmID's secret files with files and returns the host
-	// directory to mount.
+	// directory to mount. The caller wipes files once Setup returns.
 	Setup(ctx context.Context, vmID string, files []SecretFile) (hostDir string, err error)
 	// Teardown removes VM vmID's secret files; it is a no-op without any.
 	Teardown(ctx context.Context, vmID string) error

@@ -547,8 +547,8 @@ Kata alike, so nothing in the VM can add, change or replace a file.
   cluster state, logs, events, export archives or responses. VM responses, the
   MCP tools and events show `secrets`, a list of `name`, `mode`, `uid` and `gid`,
   never the content or a hash of it.
-- The files are delivered when the VM starts, on a tmpfs of the host (`noswap`
-  where the kernel has it) that is bind-mounted into the VM and removed when the
+- The files are delivered when the VM starts, on a tmpfs of the host (`noswap`,
+  see below) that is bind-mounted into the VM and removed when the
   VM stops.
 - An explicit **stop** or **delete** wipes them. A later start without
   `secret_files` starts the VM without any, and `secrets` is `[]`.
@@ -568,6 +568,14 @@ Kata alike, so nothing in the VM can add, change or replace a file.
 - A migrated or moved VM starts on its new host without secret files.
 - Secret files need the `nexus-secrets` helper (`cap_sys_admin,cap_chown`, see
   above). Without it, requests with `secret_files` are refused with 400.
+- Secret files need a kernel whose tmpfs supports `noswap` (Linux 6.4+). On
+  older kernels a start with secret files fails unless the operator sets
+  `secrets-allow-swap: true` (flag `--secrets-allow-swap`), accepting that secret
+  pages may be swapped out.
+- The daemon keeps the files under `$XDG_RUNTIME_DIR/nexus/secrets`. Without
+  `XDG_RUNTIME_DIR` (run it as a systemd user service), secret files are
+  disabled and requests with them are refused with 400.
+- Drive and host share mount paths at or under `/run/nexus/secrets` are refused.
 - Nexus only delivers the files and keeps them out of its API. Who may read a
   file inside the VM is up to its `mode`, `uid` and `gid`, and to the users the
   VM's processes run as.

@@ -280,3 +280,23 @@ func TestCloneDrive_SourceAttached_Rejected(t *testing.T) {
 		t.Errorf("err = %v, want ErrInvalidState", err)
 	}
 }
+
+func TestDriveMountPathUnderSecretsRefused(t *testing.T) {
+	svc, _, _, cleanup := newCloneTestSvc(t)
+	defer cleanup()
+	ctx := context.Background()
+
+	for _, p := range []string{domain.SecretsMountPath, domain.SecretsMountPath + "/db"} {
+		if _, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "bad", Size: "10Mi", MountPath: p}); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("CreateDrive mount %q: err = %v, want validation error", p, err)
+		}
+	}
+	if _, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "src", Size: "10Mi", MountPath: "/src"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CloneDrive(ctx, app.CloneDriveParams{
+		SourceVolumeRef: "src", Name: "dst", MountPath: domain.SecretsMountPath + "/x",
+	}); !errors.Is(err, domain.ErrValidation) {
+		t.Errorf("CloneDrive under secrets path: err = %v, want validation error", err)
+	}
+}

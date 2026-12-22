@@ -109,14 +109,30 @@ func (s *VMService) setSecretsOnRestart(id string, onRestart domain.SecretsOnRes
 	}
 }
 
-// heldSecrets returns VM id's usable secret files, nil for none.
+// heldSecrets returns a copy of VM id's usable secret files, nil for none.
+// The copy is made under secretsMu, so a concurrent drop or replace, which
+// wipes the held files, can't zero what the caller uses; the caller wipes the
+// copy when done with it.
 func (s *VMService) heldSecrets(id string) []domain.SecretFile {
 	s.secretsMu.Lock()
 	defer s.secretsMu.Unlock()
-	if set := s.secretSets[id]; set.usable() {
-		return set.files
+	set := s.secretSets[id]
+	if !set.usable() {
+		return nil
 	}
-	return nil
+	out := make([]domain.SecretFile, len(set.files))
+	for i, f := range set.files {
+		f.Content = append(domain.SecretContent(nil), f.Content...)
+		out[i] = f
+	}
+	return out
+}
+
+// hasHeldSecrets reports whether VM id has usable secret files.
+func (s *VMService) hasHeldSecrets(id string) bool {
+	s.secretsMu.Lock()
+	defer s.secretsMu.Unlock()
+	return s.secretSets[id].usable()
 }
 
 // dropSecrets forgets VM id's secret files and wipes them from memory.
@@ -190,6 +206,7 @@ func (s *VMService) secretStartOpts(ctx context.Context, vm *domain.VM) ([]domai
 		s.releaseSecretMount(ctx, vm.ID)
 		return []domain.CreateOpt{domain.WithoutMounts(domain.SecretsMountPath)}, nil
 	}
+	defer domain.WipeSecretFiles(files)
 	dir, err := s.secretFS.Setup(ctx, vm.ID, files)
 	if err != nil {
 		return nil, fmt.Errorf("%w: secret files: %w", domain.ErrRuntimeFailed, err)
@@ -207,7 +224,7 @@ func (s *VMService) secretStartOpts(ctx context.Context, vm *domain.VM) ([]domai
 // noteAutoStartSecrets reports a VM that was given secret files and was just
 // started automatically without them.
 func (s *VMService) noteAutoStartSecrets(vm *domain.VM) {
-	if !vm.SecretsExpected || len(s.heldSecrets(vm.ID)) > 0 {
+	if !vm.SecretsExpected || s.hasHeldSecrets(vm.ID) {
 		return
 	}
 	log.Warn("vm started without the secret files it was given", "id", vm.ID, "name", vm.Name)

@@ -90,7 +90,7 @@ func checkShareContainerPath(name, containerPath string) error {
 	case "/", "/etc/resolv.conf", "/nexus-init.sh", "/sys/fs/cgroup":
 		return fmt.Errorf("host share %q container_path %q collides with reserved path: %w", name, cleaned, ErrValidation)
 	}
-	return nil
+	return CheckNotSecretsPath(fmt.Sprintf("host share %q container_path", name), cleaned)
 }
 
 func validateSharePath(field, raw string) error {

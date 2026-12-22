@@ -498,3 +498,55 @@ func TestSecretFiles_NotExported(t *testing.T) {
 		t.Fatalf("imported: %+v", got)
 	}
 }
+
+// A create or start that fails after the files are decoded and validated, but
+// before the VM holds them, wipes them.
+func TestSecretFiles_WipedOnEarlyFailure(t *testing.T) {
+	ctx := context.Background()
+	e := newCrashEnvWith(t, &cni.NoopNetwork{}, func(*app.VMServiceConfig) {}, app.WithSecretFS(newFakeSecretFS()))
+	content := domain.SecretContent(secretCanary)
+	p := secretParams("web", "")
+	p.SecretFiles[0].Content = content
+	p.Init = true // templates are not enabled: fails after normalizing
+	if _, err := e.svc.CreateVM(ctx, p); err == nil {
+		t.Fatal("create with init and no templates succeeded")
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("create: content not wiped: %q", content.Bytes())
+	}
+
+	content = domain.SecretContent(secretCanary)
+	err := e.svc.StartVMWithOptions(ctx, "no-such-vm", app.StartVMOptions{
+		ReplaceSecrets: true,
+		SecretFiles:    []domain.SecretFile{{Name: "token", Content: content}},
+	})
+	if err == nil {
+		t.Fatal("start of a missing VM succeeded")
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("start: content not wiped: %q", content.Bytes())
+	}
+
+	content = domain.SecretContent(secretCanary)
+	big := domain.SecretContent(make([]byte, domain.MaxSecretFileBytes+1))
+	err = e.svc.StartVMWithOptions(ctx, "no-such-vm", app.StartVMOptions{
+		ReplaceSecrets: true,
+		SecretFiles:    []domain.SecretFile{{Name: "token", Content: content}, {Name: "big", Content: big}},
+	})
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("start with an oversized file: %v", err)
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("start validation: content not wiped: %q", content.Bytes())
+	}
+
+	content = domain.SecretContent(secretCanary)
+	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{
+		SecretFiles: []domain.SecretFile{{Name: "token", Content: content}},
+	}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("create without a name: %v", err)
+	}
+	if !bytes.Equal(content, make([]byte, len(secretCanary))) {
+		t.Fatalf("create validation: content not wiped: %q", content.Bytes())
+	}
+}
