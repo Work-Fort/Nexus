@@ -570,9 +570,10 @@ func (r *Runner) halt(work context.Context, err error) {
 	// whatever the code, the engine goes first: nothing may leave two servers for the port
 	if eerr := r.stopEngine(work); eerr != nil {
 		r.log.Error("the engine could not be stopped after the fatal error", "error", errText(eerr))
-		// a container that cannot be removed is the thing to look at, whatever halted the queue
+		// an engine that did not stop, or a container that cannot be removed, is the thing to
+		// look at, whatever halted the queue: it may still hold memory, so the halt holds every lane
 		var stuck *domain.FatalError
-		if errors.As(eerr, &stuck) && stuck.Code == domain.CodeEngineStopFailed {
+		if errors.As(eerr, &stuck) && (stuck.Code == domain.CodeEngineStopFailed || stuck.Code == domain.CodeEngineStop) {
 			code, detail = stuck.Code, stuck.Detail
 		}
 	}

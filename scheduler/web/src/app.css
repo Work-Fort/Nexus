@@ -550,9 +550,15 @@ body {
 
 .ls-halt-action {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--void-space-3);
+  gap: var(--void-space-2) var(--void-space-3);
   margin-top: var(--void-space-3);
+}
+
+/* the error code and the held lanes each stay on one line; on a narrow page they wrap as a whole */
+.ls-halt-fact {
+  white-space: nowrap;
 }
 
 .ls-value-words {

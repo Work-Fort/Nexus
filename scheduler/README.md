@@ -1437,8 +1437,20 @@ does not change the order of the main lane, and it does not keep a server state 
   carries on; the reply says "this job's background slot is freed while it is paused (resume-job takes a
   slot again when one is free); the main lane continues", and the `job paused` post has `lane:
   background` and no `server`. `resume-job` starts the job again as soon as a slot is free.
-- **Halt.** A halt of the main lane (a server that does not verify) stops new starts in the background
-  lane too; background jobs that run carry on to their end. `unhalt` lets both lanes go on.
+- **Halt.** Which lanes a halt holds depends on its code. A halt that concerns only the model server
+  holds only the main lane: its baseline's backup, restore or check (`remote_error`,
+  `restore_sha_mismatch`, `restore_health`, `restore_props_mismatch`, `backup_sha_mismatch`,
+  `backup_read_mismatch`), its install (`install_sha_mismatch`, `service_failed`, `health_timeout`,
+  `props_mismatch`, `image_missing`, `image_absent`), its companions (`companion_restore`) and an
+  engine that did not come up (`engine_health_timeout`, `engine_exited`, `engine_not_configured`,
+  `engine_models_dir`). Background jobs and builds never touch it, so they keep starting. Every other
+  code holds every lane: anything that may leave a server running and holding memory (an engine or
+  model server that did not stop, `engine_not_stopped`, `server_not_stopped`; a unit someone else
+  installed, `foreign_unit`), a container that cannot be removed (`engine_stop_failed`), the GPU
+  clocks (`gpu_clocks_*`), the disk, and any code not listed here. When the engine does not stop after
+  another fatal error, the halt takes the engine's code. Background jobs that run carry on to their
+  end either way. The queue state's `held_lanes` (the page's halt card, `queue_status`) names the
+  lanes held, e.g. `["main"]` or `["main","background","build"]`. `unhalt` lets every lane go on.
 - **Restart.** The lane is stored with each job. A background step still running when the daemon
   restarts is taken over, as a main step is; a step that ended meanwhile is read; a step that is gone
   is run again, and a resume is counted, when its tool is resumable. A paused background job stays

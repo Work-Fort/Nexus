@@ -630,6 +630,7 @@ export interface QueueState {
   reservation?: Reservation;
   halted?: string;
   halted_detail?: string; // what the code does not say: for engine_stop_failed, the container that could not be removed
+  held_lanes?: string[]; // the lanes the halt holds: ["main"] for a halt of the model server's baseline or an engine, every lane otherwise
   engine_sweeps?: ContainerSweep[]; // containers of an engine no job owned that the queue removed lately, newest first
   stale_reads?: { name: string; age_seconds: number }[]; // readings of the machine shown from an earlier look because it is slow to answer
   outputs_enabled?: boolean; // the daemon serves job logs and result files (outputs.serve)
