@@ -2319,6 +2319,15 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 			continue
 		}
 		if _, want, _ := r.store.GetSetting(work, keyJobResume+job.ID); want && mayResume && allowsOwner(rv, job.Owner) {
+			// The resume may have been asked after the list was read, together with a change
+			// to the job (a parked job put back in line records the end of its wait): run the
+			// job as it is stored now, or that change is lost when the job is written again.
+			cur, err := r.store.GetJob(work, job.ID)
+			if err != nil || cur.State != domain.JobPaused {
+				continue
+			}
+			job = cur
+			holds = job.Run.Pause == nil || job.Run.Pause.Server != domain.ServerYield
 			if !holds {
 				// a job with a worker waits for its new lease: the broker asks for it (worker.go)
 				if singleWorker(job) && !(r.wk != nil && r.wk.granted(work, job)) {
