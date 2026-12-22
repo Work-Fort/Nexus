@@ -202,7 +202,7 @@ func WipeSecretFiles(files []SecretFile) {
 // with the files, which the runtime bind-mounts at SecretsMountPath.
 type SecretFS interface {
 	// Setup replaces VM vmID's secret files with files and returns the host
-	// directory to mount.
+	// directory to mount. The caller wipes files once Setup returns.
 	Setup(ctx context.Context, vmID string, files []SecretFile) (hostDir string, err error)
 	// Teardown removes VM vmID's secret files; it is a no-op without any.
 	Teardown(ctx context.Context, vmID string) error

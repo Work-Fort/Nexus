@@ -24,7 +24,13 @@ type memSecretFS struct {
 func (m *memSecretFS) Setup(_ context.Context, id string, files []domain.SecretFile) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.files[id] = files
+	// The files are wiped once Setup returns: keep a copy.
+	cp := make([]domain.SecretFile, len(files))
+	for i, f := range files {
+		f.Content = append(domain.SecretContent(nil), f.Content...)
+		cp[i] = f
+	}
+	m.files[id] = cp
 	return "/secrets/" + id, nil
 }
 
