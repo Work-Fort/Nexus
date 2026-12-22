@@ -2323,7 +2323,11 @@ func (r *Runner) pausedJobs(work context.Context, mayResume bool, rv *domain.Res
 			// to the job (a parked job put back in line records the end of its wait): run the
 			// job as it is stored now, or that change is lost when the job is written again.
 			cur, err := r.store.GetJob(work, job.ID)
-			if err != nil || cur.State != domain.JobPaused {
+			if err != nil {
+				// Skipping it would leave held unset while it may hold the server.
+				return nil, false, nil, err
+			}
+			if cur.State != domain.JobPaused {
 				continue
 			}
 			job = cur
