@@ -101,6 +101,19 @@ func (e *env) needy(id, tool string, prio int, extra ...string) string {
 	return e.doc(id, base, prio, tool, append([]string{"--needs", e.resPath("ready")}, extra...)...)
 }
 
+// readyOnce is a condition for run: the first time when(status) holds, the resource's ready
+// check starts saying yes; it is done when done is.
+func readyOnce(e *env, when func(domain.ResourceStatus) bool, done func() bool) func() bool {
+	ready := false
+	return func() bool {
+		if !ready && when(e.status()) {
+			ready = true
+			e.resPut("ready", "1")
+		}
+		return done()
+	}
+}
+
 func (e *env) status() domain.ResourceStatus {
 	e.t.Helper()
 	rs := e.svc.Resources(context.Background())
@@ -623,11 +636,8 @@ func TestResourceFailedWakeAndReadyLaterSucceeds(t *testing.T) {
 	e, rec := rscEnv(t)
 	e.resPut("wake_fails", "1")
 	e.submit(e.needy("w1", "needy", 0))
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		e.resPut("ready", "1")
-	}()
-	e.run(e.is("w1", domain.JobDone), nil)
+	// ready says yes only once the wake command has failed, however long the job took to start
+	e.run(readyOnce(e, func(st domain.ResourceStatus) bool { return st.LastWake != nil && st.LastWake.Exit != nil }, e.is("w1", domain.JobDone)), nil)
 	w1 := e.job("w1")
 	eq(t, "state", w1.State, domain.JobDone)
 	if w := w1.Run.ResourceWaits; len(w) != 1 || w[0].Outcome != domain.WaitReady || w[0].Wakes != 1 || w[0].WakeExit == nil || *w[0].WakeExit != 1 {
@@ -675,11 +685,8 @@ func TestResourceWithoutWakeBecomesReadyByItself(t *testing.T) {
 	e, rec := rscEnv(t)
 	e.withoutWake(0)
 	e.submit(e.needy("n1", "needy", 0))
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		e.resPut("ready", "1")
-	}()
-	e.run(e.is("n1", domain.JobDone), nil)
+	// ready says yes only after the wait's first check said no, however long the job took to start
+	e.run(readyOnce(e, func(st domain.ResourceStatus) bool { return len(st.Waiting) > 0 && st.LastCheck != nil }, e.is("n1", domain.JobDone)), nil)
 	n1 := e.job("n1")
 	eq(t, "state", n1.State, domain.JobDone)
 	eq(t, "wake calls", e.resCalls("wake"), 0)

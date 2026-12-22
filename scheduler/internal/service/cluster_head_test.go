@@ -518,9 +518,12 @@ func TestClusterLostAdmissionAnswer(t *testing.T) {
 	e3.run(func() bool {
 		if strings.Contains(holdOf(e3, "b"), "m1 may have taken it (its answer was lost) and does not answer") {
 			sawWait = true
-			if strings.Contains(f3.admitted(), "m2:") {
-				t.Errorf("offered to another member while m1 may hold it: %s", f3.admitted())
-			}
+		}
+		// the admissions first, then the job: if m1's admission is still uncertain now, it was
+		// when the admissions were read (the hold text can trail the head giving m1 up)
+		adm := f3.admitted()
+		if j := e3.job("b"); j.Run.Cluster != nil && j.Run.Cluster.Uncertain != nil && strings.Contains(adm, "m2:") {
+			t.Errorf("offered to another member while m1 may hold it: %s", adm)
 		}
 		return e3.job("b").State == domain.JobRunning
 	}, nil)

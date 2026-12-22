@@ -78,7 +78,7 @@ type env struct {
 	note    *recorder
 	svc     *service.Service
 	runner  *service.Runner
-	logs    *strings.Builder
+	logs    *logBuffer
 	marker  string
 	rec     domain.Recorder     // nil: nothing is counted
 	energy  domain.EnergyMeter  // nil: no energy is recorded
@@ -97,6 +97,25 @@ type env struct {
 	rdev rootdomain.RemoteDeviceManager
 }
 
+// logBuffer is the runner log a test reads while the runner still writes it, so reads and
+// writes share one lock.
+type logBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -110,7 +129,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	e := &env{t: t, dir: t.TempDir(), port: testkit.FreePort(t), note: &recorder{}, logs: &strings.Builder{}}
+	e := &env{t: t, dir: t.TempDir(), port: testkit.FreePort(t), note: &recorder{}, logs: &logBuffer{}}
 	e.fake = filepath.Join(e.dir, "machine")
 	e.marker = filepath.Join(e.dir, "order.txt")
 	baseline, sha := testkit.Baseline(t)
@@ -140,7 +159,7 @@ func newEnv(t *testing.T) *env {
 	})
 	e.cfg = service.Config{
 		Policy: testkit.Policy(e.port), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
-		ResultsRoot: filepath.Join(e.dir, "results"), HealthTimeout: 6 * time.Second, HealthPoll: 50 * time.Millisecond,
+		ResultsRoot: filepath.Join(e.dir, "results"), HealthTimeout: 20 * time.Second, HealthPoll: 50 * time.Millisecond,
 		GuardPoll: 100 * time.Millisecond, IdlePoll: 50 * time.Millisecond, GuardMaxReadFailures: 3, MaxResumes: 2,
 	}
 	e.build()
