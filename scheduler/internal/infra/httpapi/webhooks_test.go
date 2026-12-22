@@ -232,6 +232,22 @@ func TestWebhookRoundTripThroughAJob(t *testing.T) {
 		t.Errorf("a bad label selector: %d", code)
 	}
 
+	// the receiver answers before the dispatcher records the attempt, so wait
+	// for the record of each delivery the receiver has seen
+	waitDeliveries := func(n int) {
+		t.Helper()
+		for time.Now().Before(deadline) {
+			if code, out := call(t, srv, "GET", "/v1/admin/webhooks/"+id+"/deliveries", ""); code == 200 {
+				if ds, _ := out["deliveries"].([]any); len(ds) >= n {
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("fewer than %d deliveries recorded by the deadline", n)
+	}
+	waitDeliveries(len(want))
+
 	// the attempts are listed; a replay after the second event sends the last two again
 	code, out = call(t, srv, "GET", "/v1/admin/webhooks/"+id+"/deliveries", "")
 	if ds, _ := out["deliveries"].([]any); code != 200 || len(ds) != 4 || ds[0].(map[string]any)["status_code"] != 204.0 {
@@ -266,6 +282,7 @@ func TestWebhookRoundTripThroughAJob(t *testing.T) {
 	if got := rcv.types(); len(got) != 6 || got[4] != domain.EventJobStepFinished || got[5] != domain.EventJobFinished {
 		t.Errorf("after the replay: %v", got)
 	}
+	waitDeliveries(6)
 	if code, _ := call(t, srv, "DELETE", "/v1/admin/webhooks/"+id, ""); code != 200 {
 		t.Errorf("delete: %d", code)
 	}
