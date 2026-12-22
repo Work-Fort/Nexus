@@ -97,7 +97,7 @@ func initOwnershipSchema(db *sql.DB) error {
 
 func (f *ClusterFSM) vmNameLocked(name string) (string, bool, error) {
 	var id string
-	err := f.db.QueryRow(`SELECT vm_id FROM cluster_vm_names WHERE name = ?`, name).Scan(&id)
+	err := f.x().QueryRow(`SELECT vm_id FROM cluster_vm_names WHERE name = ?`, name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -115,7 +115,7 @@ func (f *ClusterFSM) VMName(name string) (string, bool, error) {
 }
 
 func (f *ClusterFSM) vmNamesLocked() ([]ClusterVMNameRecord, error) {
-	rows, err := f.db.Query(`SELECT name, vm_id FROM cluster_vm_names ORDER BY name ASC`)
+	rows, err := f.x().Query(`SELECT name, vm_id FROM cluster_vm_names ORDER BY name ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,7 @@ func scanMove(sc interface{ Scan(...any) error }) (ClusterMoveRecord, error) {
 }
 
 func (f *ClusterFSM) moveLocked(id string) (ClusterMoveRecord, bool, error) {
-	m, err := scanMove(f.db.QueryRow(`SELECT `+moveColumns+` FROM cluster_vm_moves WHERE id = ?`, id))
+	m, err := scanMove(f.x().QueryRow(`SELECT `+moveColumns+` FROM cluster_vm_moves WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterMoveRecord{}, false, nil
 	}
@@ -176,7 +176,7 @@ func (f *ClusterFSM) movesLocked(vmID string) ([]ClusterMoveRecord, error) {
 		args = append(args, vmID)
 	}
 	q += ` ORDER BY started_at ASC, id ASC`
-	rows, err := f.db.Query(q, args...)
+	rows, err := f.x().Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +204,7 @@ func (f *ClusterFSM) reserveNameLocked(name, vmID string) (holder string, err er
 	if ok {
 		return cur, nil
 	}
-	_, err = f.db.Exec(`INSERT INTO cluster_vm_names(name, vm_id) VALUES (?, ?)`, name, vmID)
+	_, err = f.x().Exec(`INSERT INTO cluster_vm_names(name, vm_id) VALUES (?, ?)`, name, vmID)
 	return vmID, err
 }
 
@@ -239,7 +239,7 @@ func (f *ClusterFSM) upsertVMLocked(rec ClusterVMRecord, ts int64) error {
 	if owner != "" {
 		nodeID = owner
 	}
-	_, err = f.db.Exec(
+	_, err = f.x().Exec(
 		`INSERT INTO cluster_vms(id, node_id, name, state, image, runtime, ip, network_id, meta_json, updated_at, owner_node, epoch, move_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
@@ -279,10 +279,10 @@ func (f *ClusterFSM) deleteVMLocked(id, node string) error {
 			return &ConflictError{Check: CheckMoveOpen, VMID: id, MoveID: cur.MoveID, Detail: "vm has an open move"}
 		}
 	}
-	if _, err := f.db.Exec("DELETE FROM cluster_vms WHERE id = ?", id); err != nil {
+	if _, err := f.x().Exec("DELETE FROM cluster_vms WHERE id = ?", id); err != nil {
 		return err
 	}
-	_, err = f.db.Exec("DELETE FROM cluster_vm_names WHERE vm_id = ?", id)
+	_, err = f.x().Exec("DELETE FROM cluster_vm_names WHERE vm_id = ?", id)
 	return err
 }
 
@@ -322,14 +322,14 @@ func (f *ClusterFSM) reserveVMLocked(p OwnershipPayload, ts int64) error {
 		return &ConflictError{Check: CheckNotOwner, VMID: p.VMID, Owner: cur.Owner(), Epoch: cur.Epoch}
 	}
 	if !ok {
-		if _, err := f.db.Exec(`INSERT INTO cluster_vm_names(name, vm_id) VALUES (?, ?)`, p.Name, p.VMID); err != nil {
+		if _, err := f.x().Exec(`INSERT INTO cluster_vm_names(name, vm_id) VALUES (?, ?)`, p.Name, p.VMID); err != nil {
 			return err
 		}
 	}
 	if exists {
 		return nil // repeated reservation: nothing to change
 	}
-	_, err = f.db.Exec(
+	_, err = f.x().Exec(
 		`INSERT INTO cluster_vms(id, node_id, name, state, updated_at, owner_node, epoch, move_id)
 		 VALUES (?, ?, ?, 'creating', ?, ?, 1, '')`,
 		p.VMID, p.Node, p.Name, ts, p.Node,
@@ -369,7 +369,7 @@ func (f *ClusterFSM) beginMoveLocked(p OwnershipPayload, ts int64) error {
 	if vm.MoveID != "" {
 		return &ConflictError{Check: CheckMoveOpen, VMID: p.VMID, MoveID: vm.MoveID, Detail: "the vm already has an open move"}
 	}
-	if _, err := f.db.Exec(
+	if _, err := f.x().Exec(
 		`INSERT INTO cluster_vm_moves(id, vm_id, from_node, to_node, epoch, phase, started_at, decided, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.MoveID, p.VMID, p.From, p.To, int64(p.Epoch), MovePhaseBegun, p.StartedAt, MoveUndecided, ts,
@@ -377,7 +377,7 @@ func (f *ClusterFSM) beginMoveLocked(p OwnershipPayload, ts int64) error {
 		return err
 	}
 	// A record from before ownership gets its owner written down with the move.
-	_, err = f.db.Exec(`UPDATE cluster_vms SET move_id = ?, owner_node = ?, updated_at = ? WHERE id = ?`, p.MoveID, vm.Owner(), ts, p.VMID)
+	_, err = f.x().Exec(`UPDATE cluster_vms SET move_id = ?, owner_node = ?, updated_at = ? WHERE id = ?`, p.MoveID, vm.Owner(), ts, p.VMID)
 	return err
 }
 
@@ -408,18 +408,18 @@ func (f *ClusterFSM) decideMoveLocked(moveID, decision string, ts int64) error {
 			// a commit must never hand over a VM whose record moved on.
 			return &ConflictError{Check: CheckEpochMismatch, VMID: m.VMID, MoveID: moveID, Epoch: vm.Epoch, Detail: "vm record no longer matches the move"}
 		}
-		if _, err := f.db.Exec(
+		if _, err := f.x().Exec(
 			`UPDATE cluster_vms SET owner_node = ?, node_id = ?, epoch = ?, move_id = '', updated_at = ? WHERE id = ?`,
 			m.To, m.To, int64(m.Epoch+1), ts, m.VMID,
 		); err != nil {
 			return err
 		}
 	} else if vmOK && vm.MoveID == moveID {
-		if _, err := f.db.Exec(`UPDATE cluster_vms SET move_id = '', updated_at = ? WHERE id = ?`, ts, m.VMID); err != nil {
+		if _, err := f.x().Exec(`UPDATE cluster_vms SET move_id = '', updated_at = ? WHERE id = ?`, ts, m.VMID); err != nil {
 			return err
 		}
 	}
-	_, err = f.db.Exec(`UPDATE cluster_vm_moves SET decided = ?, updated_at = ? WHERE id = ?`, decision, ts, moveID)
+	_, err = f.x().Exec(`UPDATE cluster_vm_moves SET decided = ?, updated_at = ? WHERE id = ?`, decision, ts, moveID)
 	return err
 }
 
@@ -439,12 +439,12 @@ func (f *ClusterFSM) forceOwnerLocked(p OwnershipPayload, ts int64) error {
 			Detail: fmt.Sprintf("epoch is %d, not %d", vm.Epoch, p.Epoch)}
 	}
 	if vm.MoveID != "" {
-		if _, err := f.db.Exec(`UPDATE cluster_vm_moves SET decided = ?, updated_at = ? WHERE id = ? AND decided = ?`,
+		if _, err := f.x().Exec(`UPDATE cluster_vm_moves SET decided = ?, updated_at = ? WHERE id = ? AND decided = ?`,
 			MoveAborted, ts, vm.MoveID, MoveUndecided); err != nil {
 			return err
 		}
 	}
-	_, err = f.db.Exec(
+	_, err = f.x().Exec(
 		`UPDATE cluster_vms SET owner_node = ?, node_id = ?, epoch = ?, move_id = '', updated_at = ? WHERE id = ?`,
 		p.Node, p.Node, int64(vm.Epoch+1), ts, p.VMID,
 	)

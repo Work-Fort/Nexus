@@ -37,6 +37,48 @@ type RegisterNodePayload struct {
 	MinRaftID uint64            `json:"min_raft_id,omitempty"`
 }
 
+// clusterFSMLocalSchema holds this node's own bookkeeping about the tables. It is not
+// replicated state and a restore does not clear it.
+const clusterFSMLocalSchema = `
+CREATE TABLE IF NOT EXISTS cluster_fsm_local (
+	key   TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+);`
+
+const localAppliedIndex = "applied_index"
+
+type sqlExecer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	Query(query string, args ...any) (*sql.Rows, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// x is where table reads and writes go: the transaction of the entry being applied, else the DB.
+func (f *ClusterFSM) x() sqlExecer {
+	if f.tx != nil {
+		return f.tx
+	}
+	return f.db
+}
+
+func readAppliedIndex(q sqlExecer) (uint64, error) {
+	var v int64
+	err := q.QueryRow(`SELECT value FROM cluster_fsm_local WHERE key = ?`, localAppliedIndex).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return uint64(v), nil
+}
+
+func writeAppliedIndex(q sqlExecer, idx uint64) error {
+	_, err := q.Exec(`INSERT INTO cluster_fsm_local(key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, localAppliedIndex, int64(idx))
+	return err
+}
+
 // initClusterFSMSchema creates the tables and adds the columns later releases introduced to
 // tables an older release created.
 func initClusterFSMSchema(db *sql.DB) error {
@@ -44,6 +86,9 @@ func initClusterFSMSchema(db *sql.DB) error {
 		return err
 	}
 	if _, err := db.Exec(clusterFSMMetaSchema); err != nil {
+		return err
+	}
+	if _, err := db.Exec(clusterFSMLocalSchema); err != nil {
 		return err
 	}
 	for _, c := range []struct{ table, column, ddl string }{
@@ -122,7 +167,7 @@ func (f *ClusterFSM) RaftIDCounter() (uint64, error) {
 
 func (f *ClusterFSM) raftIDCounterLocked() (uint64, error) {
 	var v int64
-	err := f.db.QueryRow(`SELECT value FROM cluster_meta WHERE key = ?`, metaRaftIDCounter).Scan(&v)
+	err := f.x().QueryRow(`SELECT value FROM cluster_meta WHERE key = ?`, metaRaftIDCounter).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -133,7 +178,7 @@ func (f *ClusterFSM) raftIDCounterLocked() (uint64, error) {
 }
 
 func (f *ClusterFSM) setRaftIDCounterLocked(v uint64) error {
-	_, err := f.db.Exec(
+	_, err := f.x().Exec(
 		`INSERT INTO cluster_meta(key, value) VALUES (?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = MAX(cluster_meta.value, excluded.value)`,
 		metaRaftIDCounter, int64(v),
@@ -144,7 +189,7 @@ func (f *ClusterFSM) setRaftIDCounterLocked(v uint64) error {
 // raftIDOwnerLocked returns the node holding Raft ID rid ("" when none).
 func (f *ClusterFSM) raftIDOwnerLocked(rid uint64) (string, error) {
 	var id string
-	err := f.db.QueryRow(`SELECT id FROM cluster_nodes WHERE raft_id = ? ORDER BY id LIMIT 1`, int64(rid)).Scan(&id)
+	err := f.x().QueryRow(`SELECT id FROM cluster_nodes WHERE raft_id = ? ORDER BY id LIMIT 1`, int64(rid)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -153,7 +198,7 @@ func (f *ClusterFSM) raftIDOwnerLocked(rid uint64) (string, error) {
 
 func (f *ClusterFSM) maxNodeRaftIDLocked() (uint64, error) {
 	var v sql.NullInt64
-	if err := f.db.QueryRow(`SELECT MAX(raft_id) FROM cluster_nodes`).Scan(&v); err != nil {
+	if err := f.x().QueryRow(`SELECT MAX(raft_id) FROM cluster_nodes`).Scan(&v); err != nil {
 		return 0, err
 	}
 	if !v.Valid || v.Int64 < 0 {
@@ -275,7 +320,7 @@ func (f *ClusterFSM) writeNodeLocked(rec ClusterNodeRecord, ts int64) error {
 			taintsJSON = string(b)
 		}
 	}
-	_, err := f.db.Exec(
+	_, err := f.x().Exec(
 		`INSERT INTO cluster_nodes(id, raft_id, addr, fallback_json, zone, role, ephemeral, labels_json, taints_json, cordoned, draining, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET

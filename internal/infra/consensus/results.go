@@ -35,6 +35,11 @@ func (e *ConflictError) Error() string {
 // Unwrap makes errors.Is(err, ErrConflict) true.
 func (e *ConflictError) Unwrap() error { return ErrConflict }
 
+// Is makes a refused policy revision match ErrPolicyRevisionConflict.
+func (e *ConflictError) Is(target error) bool {
+	return target == ErrPolicyRevisionConflict && e.Check == CheckPolicyRevision
+}
+
 // Conflict checks. They are part of the API.
 const (
 	CheckNameExists     = "name_exists"
@@ -46,6 +51,7 @@ const (
 	CheckMoveOpen       = "move_open"
 	CheckMoveDecided    = "move_decided"
 	CheckInvalid        = "invalid"
+	CheckPolicyRevision = "policy_revision"
 )
 
 // resultLogCap bounds how many apply results a node remembers. A proposer reads its result right

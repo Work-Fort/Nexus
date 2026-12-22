@@ -111,6 +111,9 @@ type raftSnapshotData struct {
 	PolicyRevisions []ClusterPolicyRevision `json:"policy_revisions,omitempty"`
 	// RaftIDCounter is the highest Raft ID ever handed out. IDs are never reused.
 	RaftIDCounter uint64 `json:"raft_id_counter,omitempty"`
+	// AppliedIndex is the Raft index of the last entry the snapshot includes (0 in snapshots
+	// from before it was recorded).
+	AppliedIndex uint64 `json:"applied_index,omitempty"`
 }
 
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
@@ -145,6 +148,12 @@ type ClusterFSM struct {
 	mu     sync.RWMutex
 	db     *sql.DB
 	ownsDB bool
+
+	// tx is the transaction of the entry being applied; set and cleared with mu held for
+	// writing, so readers holding mu never see it.
+	tx *sql.Tx
+	// appliedIdx is the Raft index of the last entry applied (persisted in cluster_fsm_local).
+	appliedIdx uint64
 
 	// nodesDirty is set when an applied command or a restore changed the directory.
 	nodesDirty atomic.Bool
@@ -260,7 +269,16 @@ func NewClusterFSM(db *sql.DB) (*ClusterFSM, error) {
 		}
 		return nil, fmt.Errorf("init cluster fsm schema: %w", err)
 	}
-	return &ClusterFSM{db: db, ownsDB: owns}, nil
+	f := &ClusterFSM{db: db, ownsDB: owns}
+	idx, err := readAppliedIndex(db)
+	if err != nil {
+		if owns {
+			_ = db.Close()
+		}
+		return nil, fmt.Errorf("read cluster fsm applied index: %w", err)
+	}
+	f.appliedIdx = idx
+	return f, nil
 }
 
 // Close closes the underlying SQLite connection if owned by this ClusterFSM.
@@ -291,43 +309,135 @@ func boolInt(b bool) int64 {
 	return 0
 }
 
-// Apply decodes cmdBytes deterministically and mutates the replicated SQLite tables.
+// Apply decodes cmdBytes deterministically and mutates the replicated SQLite tables. It applies
+// without an index, so it never skips; RaftNode uses ApplyIndexed.
 func (f *ClusterFSM) Apply(cmdBytes []byte) error {
+	return f.ApplyIndexed(0, cmdBytes)
+}
+
+// AppliedIndex returns the Raft index of the last entry applied to the tables.
+func (f *ClusterFSM) AppliedIndex() uint64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.appliedIdx
+}
+
+// ApplyIndexed applies the entry at Raft index. An entry at or below the applied index is
+// already in the tables (the tables outlive restarts, and the log is replayed on start), so it
+// is skipped. The entry's writes and the new applied index commit in one transaction.
+//
+// A refused condition (*ConflictError) is the command's recorded result, not an apply error: it
+// changes nothing and the entry still counts as applied. Only decode and database failures are
+// returned.
+func (f *ClusterFSM) ApplyIndexed(index uint64, cmdBytes []byte) error {
 	if len(cmdBytes) == 0 {
-		return nil
+		return f.markApplied(index)
 	}
 	var cmd CoordinationCommand
 	if err := json.Unmarshal(cmdBytes, &cmd); err != nil {
 		return err
 	}
-	err := f.apply(cmd)
-	if cmd.RequestID != "" {
-		f.results.record(cmd.RequestID, err)
-	}
-	return err
-}
-
-func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
-	if cmd.Op == OpSetConfig {
-		changed, err := f.applySetConfig(cmd)
-		if err != nil || !changed {
-			return err
-		}
-		f.notifyConfig(cmd.Key, json.RawMessage(rawOrDefault(cmd.Payload, "{}")))
-		return nil
-	}
-	if cmd.Op == OpSetPolicy {
-		rev, err := f.applySetPolicy(cmd.Payload)
-		if err != nil {
-			return err
-		}
-		f.notifyPolicy(rev, true)
-		return nil
-	}
 
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	if index > 0 && index <= f.appliedIdx {
+		f.mu.Unlock()
+		return nil
+	}
+	notify, result, err := f.applyTxLocked(index, cmd)
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if cmd.RequestID != "" {
+		f.results.record(cmd.RequestID, result)
+	}
+	if notify != nil {
+		notify()
+	}
+	return nil
+}
 
+// markApplied records an entry with no command (an empty entry a new leader appends).
+func (f *ClusterFSM) markApplied(index uint64) error {
+	if index == 0 {
+		return nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if index <= f.appliedIdx {
+		return nil
+	}
+	if err := writeAppliedIndex(f.db, index); err != nil {
+		return err
+	}
+	f.appliedIdx = index
+	return nil
+}
+
+// applyTxLocked runs cmd in a transaction. A refused condition rolls the command's writes back
+// to a savepoint and is returned as result; the applied index is written either way.
+func (f *ClusterFSM) applyTxLocked(index uint64, cmd CoordinationCommand) (notify func(), result, err error) {
+	tx, err := f.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	f.tx = tx
+	defer func() { f.tx = nil }()
+
+	if _, err := tx.Exec(`SAVEPOINT apply_cmd`); err != nil {
+		return nil, nil, err
+	}
+	notify, result = f.apply(cmd)
+	var conflict *ConflictError
+	if result != nil {
+		if !errors.As(result, &conflict) {
+			return nil, nil, result
+		}
+		notify = nil
+		if _, err := tx.Exec(`ROLLBACK TO apply_cmd`); err != nil {
+			return nil, nil, err
+		}
+	}
+	if _, err := tx.Exec(`RELEASE apply_cmd`); err != nil {
+		return nil, nil, err
+	}
+	if index > 0 {
+		if err := writeAppliedIndex(tx, index); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	if index > 0 {
+		f.appliedIdx = index
+	}
+	return notify, result, nil
+}
+
+// apply runs cmd against f.x() with f.mu held. notify, when set, runs after the entry commits
+// and the lock is released (observers may read the FSM).
+func (f *ClusterFSM) apply(cmd CoordinationCommand) (notify func(), err error) {
+	switch cmd.Op {
+	case OpSetConfig:
+		changed, err := f.applySetConfigLocked(cmd)
+		if err != nil || !changed {
+			return nil, err
+		}
+		key, body := cmd.Key, json.RawMessage(rawOrDefault(cmd.Payload, "{}"))
+		return func() { f.notifyConfig(key, body) }, nil
+	case OpSetPolicy:
+		rev, err := f.applySetPolicyLocked(cmd.Payload)
+		if err != nil {
+			return nil, err
+		}
+		return func() { f.notifyPolicy(rev, true) }, nil
+	}
+	return nil, f.applyRowLocked(cmd)
+}
+
+func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 	ts := nowMillis()
 	switch cmd.Op {
 	case OpEnqueueJob:
@@ -336,7 +446,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 			st = "pending"
 		}
 		payload := rawOrDefault(cmd.Payload, "{}")
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
 			 VALUES (?, ?, '', ?, ?)
 			 ON CONFLICT(job_id) DO UPDATE SET status=excluded.status, payload_json=excluded.payload_json, updated_at=excluded.updated_at`,
@@ -345,7 +455,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpAssignJob:
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
 			 VALUES (?, 'assigned', ?, ?, ?)
 			 ON CONFLICT(job_id) DO UPDATE SET
@@ -363,7 +473,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if st == "" {
 			st = "done"
 		}
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_jobs(job_id, status, assigned_node, payload_json, updated_at)
 			 VALUES (?, ?, ?, ?, ?)
 			 ON CONFLICT(job_id) DO UPDATE SET
@@ -381,7 +491,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if err != nil {
 			return err
 		}
-		_, err = f.db.Exec(
+		_, err = f.x().Exec(
 			`INSERT INTO cluster_nodes(id, taints_json, updated_at)
 			 VALUES (?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET taints_json=excluded.taints_json, updated_at=excluded.updated_at`,
@@ -390,7 +500,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpSetCordon:
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_nodes(id, cordoned, updated_at)
 			 VALUES (?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET cordoned=excluded.cordoned, updated_at=excluded.updated_at`,
@@ -425,7 +535,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if id == "" {
 			id = cmd.Key
 		}
-		_, err := f.db.Exec("DELETE FROM cluster_nodes WHERE id = ?", id)
+		_, err := f.x().Exec("DELETE FROM cluster_nodes WHERE id = ?", id)
 		f.nodesDirty.Store(true)
 		return err
 
@@ -470,7 +580,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if rec.NodeID == "" {
 			rec.NodeID = cmd.NodeID
 		}
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_drives(id, node_id, name, size_bytes, mount_path, vm_id, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
@@ -485,7 +595,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpDeleteDrive:
-		_, err := f.db.Exec("DELETE FROM cluster_drives WHERE id = ?", cmd.Key)
+		_, err := f.x().Exec("DELETE FROM cluster_drives WHERE id = ?", cmd.Key)
 		return err
 
 	case OpUpsertNetwork:
@@ -499,7 +609,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if rec.NodeID == "" {
 			rec.NodeID = cmd.NodeID
 		}
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_networks(id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
@@ -518,11 +628,11 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpDeleteNetwork:
-		_, err := f.db.Exec("DELETE FROM cluster_networks WHERE id = ?", cmd.Key)
+		_, err := f.x().Exec("DELETE FROM cluster_networks WHERE id = ?", cmd.Key)
 		return err
 
 	case OpSetConfig:
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_config(section, body_json, updated_at)
 			 VALUES (?, ?, ?)
 			 ON CONFLICT(section) DO UPDATE SET body_json=excluded.body_json, updated_at=excluded.updated_at`,
@@ -531,7 +641,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpSetKV:
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_kv(key, value_json, updated_at)
 			 VALUES (?, ?, ?)
 			 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`,
@@ -540,7 +650,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		return err
 
 	case OpDeleteKV:
-		_, err := f.db.Exec("DELETE FROM cluster_kv WHERE key = ?", cmd.Key)
+		_, err := f.x().Exec("DELETE FROM cluster_kv WHERE key = ?", cmd.Key)
 		return err
 
 	case OpUpsertAPIKey:
@@ -548,7 +658,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if err := json.Unmarshal(cmd.Payload, &rec); err != nil {
 			return err
 		}
-		_, err := f.db.Exec(
+		_, err := f.x().Exec(
 			`INSERT INTO cluster_api_keys(id, identity, prefix, token_hash, created_at, expires_at, revoked_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(id) DO UPDATE SET
@@ -571,7 +681,7 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
 		if revokedAt == "" {
 			revokedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		}
-		_, err := f.db.Exec("UPDATE cluster_api_keys SET revoked_at = ? WHERE id = ?", revokedAt, cmd.Key)
+		_, err := f.x().Exec("UPDATE cluster_api_keys SET revoked_at = ? WHERE id = ?", revokedAt, cmd.Key)
 		return err
 
 	default:
@@ -604,6 +714,7 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 		APIKeys:              keys,
 		PolicyRevisions:      policies,
 		RaftIDCounter:        counter,
+		AppliedIndex:         f.appliedIdx,
 	})
 }
 
@@ -793,7 +904,14 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 		}
 	}
 
-	return tx.Commit()
+	if err := writeAppliedIndex(tx, snap.AppliedIndex); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	f.appliedIdx = snap.AppliedIndex
+	return nil
 }
 
 // Nodes returns all registered cluster nodes sorted by id.
@@ -804,7 +922,7 @@ func (f *ClusterFSM) Nodes() ([]ClusterNodeRecord, error) {
 }
 
 func (f *ClusterFSM) nodesLocked() ([]ClusterNodeRecord, error) {
-	rows, err := f.db.Query(
+	rows, err := f.x().Query(
 		`SELECT ` + nodeColumns + ` FROM cluster_nodes ORDER BY id ASC`,
 	)
 	if err != nil {
@@ -830,7 +948,7 @@ func (f *ClusterFSM) Node(id string) (ClusterNodeRecord, bool, error) {
 }
 
 func (f *ClusterFSM) nodeLocked(id string) (ClusterNodeRecord, bool, error) {
-	row := f.db.QueryRow(
+	row := f.x().QueryRow(
 		`SELECT `+nodeColumns+` FROM cluster_nodes WHERE id = ?`,
 		id,
 	)
@@ -890,7 +1008,7 @@ func (f *ClusterFSM) Jobs() ([]ClusterJobRecord, error) {
 }
 
 func (f *ClusterFSM) jobsLocked() ([]ClusterJobRecord, error) {
-	rows, err := f.db.Query(
+	rows, err := f.x().Query(
 		`SELECT job_id, status, assigned_node, payload_json, updated_at FROM cluster_jobs ORDER BY job_id ASC`,
 	)
 	if err != nil {
@@ -917,7 +1035,7 @@ func (f *ClusterFSM) Job(jobID string) (JobCoordRecord, bool) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	var rec JobCoordRecord
-	err := f.db.QueryRow(`SELECT job_id, status, assigned_node FROM cluster_jobs WHERE job_id = ?`, jobID).
+	err := f.x().QueryRow(`SELECT job_id, status, assigned_node FROM cluster_jobs WHERE job_id = ?`, jobID).
 		Scan(&rec.JobID, &rec.Status, &rec.AssignedNode)
 	if err != nil {
 		return JobCoordRecord{}, false
@@ -956,7 +1074,7 @@ func (f *ClusterFSM) vmsLocked(nodeID string) ([]ClusterVMRecord, error) {
 		args = append(args, nodeID)
 	}
 	query += ` ORDER BY id ASC`
-	rows, err := f.db.Query(query, args...)
+	rows, err := f.x().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -980,7 +1098,7 @@ func (f *ClusterFSM) VM(id string) (ClusterVMRecord, bool, error) {
 }
 
 func (f *ClusterFSM) vmLocked(id string) (ClusterVMRecord, bool, error) {
-	rec, err := scanClusterVM(f.db.QueryRow(`SELECT `+vmColumns+` FROM cluster_vms WHERE id = ?`, id))
+	rec, err := scanClusterVM(f.x().QueryRow(`SELECT `+vmColumns+` FROM cluster_vms WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterVMRecord{}, false, nil
 	}
@@ -1005,7 +1123,7 @@ func (f *ClusterFSM) ResolveVM(ref string) (ClusterVMRecord, bool, error) {
 			return rec, ok, err
 		}
 	}
-	rec, err := scanClusterVM(f.db.QueryRow(
+	rec, err := scanClusterVM(f.x().QueryRow(
 		`SELECT `+vmColumns+` FROM cluster_vms WHERE name = ? ORDER BY updated_at DESC LIMIT 1`, ref))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterVMRecord{}, false, nil
@@ -1031,7 +1149,7 @@ func (f *ClusterFSM) drivesLocked(nodeID string) ([]ClusterDriveRecord, error) {
 		args = append(args, nodeID)
 	}
 	query += ` ORDER BY id ASC`
-	rows, err := f.db.Query(query, args...)
+	rows, err := f.x().Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1052,7 +1170,7 @@ func (f *ClusterFSM) Drive(id string) (ClusterDriveRecord, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	var rec ClusterDriveRecord
-	err := f.db.QueryRow(
+	err := f.x().QueryRow(
 		`SELECT id, node_id, name, size_bytes, mount_path, vm_id, updated_at FROM cluster_drives WHERE id = ?`,
 		id,
 	).Scan(&rec.ID, &rec.NodeID, &rec.Name, &rec.SizeBytes, &rec.MountPath, &rec.VMID, &rec.UpdatedAt)
@@ -1071,7 +1189,7 @@ func (f *ClusterFSM) ConfigSection(section string) (ClusterConfigRecord, bool, e
 	defer f.mu.RUnlock()
 	var rec ClusterConfigRecord
 	var body string
-	err := f.db.QueryRow(`SELECT section, body_json, updated_at FROM cluster_config WHERE section = ?`, section).
+	err := f.x().QueryRow(`SELECT section, body_json, updated_at FROM cluster_config WHERE section = ?`, section).
 		Scan(&rec.Section, &body, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClusterConfigRecord{}, false, nil
@@ -1091,7 +1209,7 @@ func (f *ClusterFSM) AllConfig() ([]ClusterConfigRecord, error) {
 }
 
 func (f *ClusterFSM) allConfigLocked() ([]ClusterConfigRecord, error) {
-	rows, err := f.db.Query(`SELECT section, body_json, updated_at FROM cluster_config ORDER BY section ASC`)
+	rows, err := f.x().Query(`SELECT section, body_json, updated_at FROM cluster_config ORDER BY section ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1114,7 +1232,7 @@ func (f *ClusterFSM) KV(key string) (json.RawMessage, bool, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	var raw string
-	err := f.db.QueryRow(`SELECT value_json FROM cluster_kv WHERE key = ?`, key).Scan(&raw)
+	err := f.x().QueryRow(`SELECT value_json FROM cluster_kv WHERE key = ?`, key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -1125,7 +1243,7 @@ func (f *ClusterFSM) KV(key string) (json.RawMessage, bool, error) {
 }
 
 func (f *ClusterFSM) allKVLocked() ([]ClusterKVRecord, error) {
-	rows, err := f.db.Query(`SELECT key, value_json, updated_at FROM cluster_kv ORDER BY key ASC`)
+	rows, err := f.x().Query(`SELECT key, value_json, updated_at FROM cluster_kv ORDER BY key ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,7 +1270,7 @@ func (f *ClusterFSM) ListNetworks() ([]ClusterNetworkRecord, error) {
 }
 
 func (f *ClusterFSM) networksLocked() ([]ClusterNetworkRecord, error) {
-	rows, err := f.db.Query(
+	rows, err := f.x().Query(
 		`SELECT id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at
 		 FROM cluster_networks ORDER BY id ASC`,
 	)
@@ -1182,7 +1300,7 @@ func (f *ClusterFSM) GetNetwork(id string) (ClusterNetworkRecord, bool, error) {
 	var rec ClusterNetworkRecord
 	var vpnExpose int64
 	var rules string
-	err := f.db.QueryRow(
+	err := f.x().QueryRow(
 		`SELECT id, node_id, name, cidr, gateway, bridge_name, isolation, vpn_expose, firewall_rules, updated_at
 		 FROM cluster_networks WHERE id = ?`,
 		id,
@@ -1203,7 +1321,7 @@ func (f *ClusterFSM) GetAPIKeyByHash(hash string) (ClusterAPIKeyRecord, bool, er
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	var rec ClusterAPIKeyRecord
-	err := f.db.QueryRow(
+	err := f.x().QueryRow(
 		`SELECT id, identity, prefix, token_hash, created_at, expires_at, revoked_at
 		 FROM cluster_api_keys WHERE token_hash = ?`,
 		hash,
@@ -1225,7 +1343,7 @@ func (f *ClusterFSM) ListAPIKeys() ([]ClusterAPIKeyRecord, error) {
 }
 
 func (f *ClusterFSM) apiKeysLocked() ([]ClusterAPIKeyRecord, error) {
-	rows, err := f.db.Query(
+	rows, err := f.x().Query(
 		`SELECT id, identity, prefix, token_hash, created_at, expires_at, revoked_at
 		 FROM cluster_api_keys ORDER BY id ASC`,
 	)

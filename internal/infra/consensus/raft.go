@@ -118,6 +118,20 @@ type CoordinationCommand struct {
 	Precondition string `json:"precondition,omitempty"`
 }
 
+// IndexedFSM is a state machine that knows which entries it already holds: its state outlives
+// restarts, so the committed entries RaftNode replays on start may already be in it. RaftNode
+// applies entries through ApplyIndexed when the state machine has it.
+type IndexedFSM interface {
+	ApplyIndexed(index uint64, cmdBytes []byte) error
+}
+
+func applyEntry(sm FSM, entry *raftpb.Entry) error {
+	if ix, ok := sm.(IndexedFSM); ok {
+		return ix.ApplyIndexed(entry.GetIndex(), entry.GetData())
+	}
+	return sm.Apply(entry.GetData())
+}
+
 // FSM is the deterministic replicated state machine interface driven by RaftNode.
 type FSM interface {
 	Apply(cmdBytes []byte) error
@@ -638,7 +652,7 @@ func NewRaftNode(cfg RaftConfig) (*RaftNode, error) {
 		for _, entry := range replay {
 			switch entry.GetType() {
 			case raftpb.EntryNormal:
-				if err := sm.Apply(entry.GetData()); err != nil {
+				if err := applyEntry(sm, entry); err != nil {
 					_ = sqlStore.Close()
 					return nil, fmt.Errorf("replay committed entry %d: %w", entry.GetIndex(), err)
 				}
@@ -1343,7 +1357,11 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		switch entry.GetType() {
 		case raftpb.EntryNormal:
 			if n.stateMachine != nil {
-				_ = n.stateMachine.Apply(entry.GetData())
+				if err := applyEntry(n.stateMachine, entry); err != nil {
+					if n.logger != nil {
+						n.logger.Error("apply committed raft entry", "index", entry.GetIndex(), "err", err)
+					}
+				}
 			}
 		case raftpb.EntryConfChange:
 			var cc raftpb.ConfChange

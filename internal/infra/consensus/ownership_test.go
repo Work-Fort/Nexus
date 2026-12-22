@@ -19,13 +19,30 @@ func ownCmd(t testing.TB, op CoordinationOp, p OwnershipPayload) CoordinationCom
 	return CoordinationCommand{Op: op, Payload: raw}
 }
 
-func applyT(t testing.TB, fsm *ClusterFSM, cmd CoordinationCommand) error {
+// applyResult applies cmd and returns its outcome: the apply error, else the recorded result
+// (a *ConflictError when a condition refused it).
+func applyResult(t testing.TB, fsm *ClusterFSM, cmd CoordinationCommand) error {
 	t.Helper()
+	if cmd.RequestID == "" {
+		cmd.RequestID = NewRequestID()
+	}
 	raw, err := json.Marshal(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fsm.Apply(raw)
+	if err := fsm.Apply(raw); err != nil {
+		return err
+	}
+	res, ok := fsm.Result(cmd.RequestID)
+	if !ok {
+		t.Fatalf("no result recorded for %s", cmd.Op)
+	}
+	return res
+}
+
+func applyT(t testing.TB, fsm *ClusterFSM, cmd CoordinationCommand) error {
+	t.Helper()
+	return applyResult(t, fsm, cmd)
 }
 
 func checkOf(err error) string {

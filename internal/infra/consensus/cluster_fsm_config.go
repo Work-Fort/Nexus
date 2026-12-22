@@ -42,13 +42,11 @@ func (f *ClusterFSM) notifyConfig(section string, body json.RawMessage) {
 }
 
 // applySetConfig writes one config section, honouring the command's precondition. It
-// reports whether the section was written.
-func (f *ClusterFSM) applySetConfig(cmd CoordinationCommand) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// reports whether the section was written. It runs inside the entry's transaction.
+func (f *ClusterFSM) applySetConfigLocked(cmd CoordinationCommand) (bool, error) {
 	if cmd.Precondition != "" {
 		var body string
-		err := f.db.QueryRow(`SELECT body_json FROM cluster_config WHERE section = ?`, cmd.Key).Scan(&body)
+		err := f.x().QueryRow(`SELECT body_json FROM cluster_config WHERE section = ?`, cmd.Key).Scan(&body)
 		cur := ConfigAbsent
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -63,7 +61,7 @@ func (f *ClusterFSM) applySetConfig(cmd CoordinationCommand) (bool, error) {
 			return false, nil
 		}
 	}
-	_, err := f.db.Exec(
+	_, err := f.x().Exec(
 		`INSERT INTO cluster_config(section, body_json, updated_at)
 		 VALUES (?, ?, ?)
 		 ON CONFLICT(section) DO UPDATE SET body_json=excluded.body_json, updated_at=excluded.updated_at`,

@@ -19,11 +19,7 @@ import (
 
 func applyCmd(t *testing.T, fsm *ClusterFSM, cmd CoordinationCommand) error {
 	t.Helper()
-	raw, err := json.Marshal(cmd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fsm.Apply(raw)
+	return applyResult(t, fsm, cmd)
 }
 
 func registerCmd(t *testing.T, rec ClusterNodeRecord, floor uint64) CoordinationCommand {
