@@ -182,6 +182,9 @@ type Deps struct {
 	// (needed when the policy has builds).
 	Workspaces domain.BuildWorkspaces
 	Fetcher    domain.SourceFetcher
+	// OutputSink uploads build jobs' declared outputs to their output sink; nil: none is
+	// configured, and a job naming one fails with output_upload_failed.
+	OutputSink domain.OutputUploader
 	// Cluster: a cluster head's line to its members (needed when the policy makes this
 	// machine a head).
 	Cluster domain.ClusterPeers
@@ -461,6 +464,9 @@ type JobDetail struct {
 	// LeaseFor: for a lease a peer holds on this machine's lane, the machine and the job it is
 	// for (the holder, split), so that the head's job can be found on the head.
 	LeaseFor *LeaseFor `json:"lease_for,omitempty"`
+	// SinkReceipt: the output sink's receipt (Proto workfort.nexus.v1.OutputSinkReceipt), once
+	// the job ended done after uploading its outputs.
+	SinkReceipt *domain.OutputSinkReceipt `json:"sink_receipt,omitempty"`
 }
 
 // LeaseFor names the head's job that a lease is held for.
@@ -939,10 +945,14 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 		spans = []domain.Span{}
 	}
 	s.runner.res.annotate(job)
+	var receipt *domain.OutputSinkReceipt
+	if job.State == domain.JobDone {
+		receipt = job.Run.SinkReceipt
+	}
 	s.runner.annotateStart(job)
 	s.runner.annotateHold(job)
 	s.annotateDeps(ctx, job)
-	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job)}
+	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job), SinkReceipt: receipt}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
 		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())

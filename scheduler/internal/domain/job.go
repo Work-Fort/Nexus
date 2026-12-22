@@ -16,15 +16,18 @@ import (
 // Patterns every job-supplied value must match before it can reach a unit file, a command
 // line or the test machine.
 var (
-	idRE      = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,47}$`)
-	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
-	flagRE    = regexp.MustCompile(`^--[a-z0-9-]+$`)
-	valueRE   = regexp.MustCompile(`^[A-Za-z0-9_./:=,+-]+$`)
-	tagRE     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-	relPathRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?$`)
-	cPathRE   = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
-	topicRE   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	ctrlRE    = regexp.MustCompile(`[\x00-\x1f\x7f]`)
+	idRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,47}$`)
+	ownerRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`)
+	// typedOwnerRE: "user:<oidc subject>" or "agent:<principal id>" (see TypedOwner); a
+	// subject is any printable ASCII without spaces.
+	typedOwnerRE = regexp.MustCompile(`^(user|agent):[!-~]{1,200}$`)
+	flagRE       = regexp.MustCompile(`^--[a-z0-9-]+$`)
+	valueRE      = regexp.MustCompile(`^[A-Za-z0-9_./:=,+-]+$`)
+	tagRE        = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	relPathRE    = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*/?$`)
+	cPathRE      = regexp.MustCompile(`^/[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
+	topicRE      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	ctrlRE       = regexp.MustCompile(`[\x00-\x1f\x7f]`)
 )
 
 // Priority bounds. Higher runs first.
@@ -196,7 +199,8 @@ func ValidID(s string) bool {
 }
 
 // ValidOwner reports whether s can be an owner name.
-func ValidOwner(s string) bool { return ownerRE.MatchString(s) }
+// It is a short name, or a typed owner ("user:<id>", "agent:<id>").
+func ValidOwner(s string) bool { return ownerRE.MatchString(s) || typedOwnerRE.MatchString(s) }
 
 // ValidTopic reports whether s is a plain ntfy topic name.
 func ValidTopic(s string) bool { return topicRE.MatchString(s) }
@@ -212,7 +216,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true, "output_sink": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -244,7 +248,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		}
 	}
 	if json.Unmarshal(doc["owner"], &job.Owner) != nil || !ValidOwner(job.Owner) {
-		errs = append(errs, "owner: a short name (letters, digits, '.', '_', '-')")
+		errs = append(errs, "owner: a short name (letters, digits, '.', '_', '-'), or "+TypedOwnerRule)
 	}
 	if v, ok := doc["priority"]; ok {
 		n, ok := strictInt(v)
@@ -273,11 +277,20 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		errs = append(errs, parseLabels(v, job)...)
 	}
 	errs = append(errs, parseRemoteDevices(doc, job)...)
+	_, hasSink := doc["output_sink"]
 	if _, ok := doc["build"]; ok || job.Lane == LaneBuild {
+		if hasSink {
+			sink, problems := parseOutputSink(doc["output_sink"], job.Owner)
+			errs = append(errs, problems...)
+			job.OutputSink = sink
+		}
 		if len(job.RemoteDevices) > 0 {
 			errs = append(errs, "remote_devices: not for build jobs")
 		}
 		return parseBuildJob(doc, job, p, errs)
+	}
+	if hasSink {
+		errs = append(errs, "output_sink: for build jobs only")
 	}
 	if len(job.RemoteDevices) > 0 && job.ClusterJob {
 		errs = append(errs, "remote_devices: not for cluster jobs; a remote device is reachable only on the machine its client connected to")
@@ -1236,7 +1249,7 @@ func DescribeFormat(p *Policy) JobFormat {
 	return JobFormat{
 		Fields: map[string]string{
 			"id":           "optional; letters, digits, '.', '_', '-', at most 48; names the results directory and the configuration tag of every step; never reused; assigned when left out",
-			"owner":        "required; a short name (letters, digits, '.', '_', '-')",
+			"owner":        "required; a short name (letters, digits, '.', '_', '-'), or a typed owner \"user:<oidc subject>\" / \"agent:<principal id>\" (required with a web-bundle output sink)",
 			"priority":     fmt.Sprintf("integer %d..%d, default 0; higher runs first; ties run in submit order; can be changed while the job is pending; never pre-empts a running job", MinPriority, MaxPriority),
 			"kind":         `optional: what the job's machine time counts as in the usage reports ("other" and "verify" are always allowed, the others are the daemon's usage.kinds: see kinds); it overrides the kind of every tool in the job; left out, each step counts as its tool's kind, else "other"`,
 			"lane":         `"main" (default): one job at a time, with the model server; "background": runs beside the main lane, up to background_slots at once, and never touches the model server (server must be left out or "any"; every tool must be in background_tools); "build": a build job (see build), implied by a build block`,

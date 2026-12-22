@@ -63,6 +63,7 @@ func checkJobScope(rule NexusPolicyRule) error {
 type JobAccess struct {
 	all      bool
 	subject  string
+	person   bool // the caller authenticated by OIDC: a person, not an agent or service
 	profiles map[string]bool
 }
 
@@ -72,13 +73,25 @@ func (a JobAccess) All() bool { return a.all }
 // Subject is the only owner that a limited caller's jobs may have.
 func (a JobAccess) Subject() string { return a.subject }
 
+// TypedSubject is the limited caller's identity as a typed owner: "user:<subject>" for a
+// person authenticated by OIDC, "agent:<subject>" for a certificate or other principal.
+func (a JobAccess) TypedSubject() string {
+	if a.subject == "" {
+		return ""
+	}
+	if a.person {
+		return "user:" + a.subject
+	}
+	return "agent:" + a.subject
+}
+
 // AllowsProfile reports whether a covers build jobs with this profile.
 func (a JobAccess) AllowsProfile(name string) bool { return a.all || a.profiles[name] }
 
-// Allows reports whether a covers a job with this owner and build profile. The
-// profile of a job that is not a build is "".
+// Allows reports whether a covers a job with this owner and build profile: the owner is the
+// caller's subject, plain or typed. The profile of a job that is not a build is "".
 func (a JobAccess) Allows(owner, profile string) bool {
-	return a.all || (a.subject != "" && owner == a.subject && a.profiles[profile])
+	return a.all || (a.subject != "" && (owner == a.subject || owner == a.TypedSubject()) && a.profiles[profile])
 }
 
 // Profiles lists the build profiles that a limited caller may use.
@@ -101,7 +114,7 @@ func (e *PolicyEngine) JobAccess(p Principal) JobAccess {
 		return JobAccess{all: true}
 	}
 	identities := e.expandIdentities(p)
-	a := JobAccess{subject: p.Subject, profiles: map[string]bool{}}
+	a := JobAccess{subject: p.Subject, person: p.AuthMethod == "oidc", profiles: map[string]bool{}}
 	for _, rule := range e.nexusRules {
 		if !matchSrc(rule.Principals, identities) {
 			continue

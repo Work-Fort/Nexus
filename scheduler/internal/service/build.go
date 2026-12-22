@@ -27,12 +27,15 @@ type buildState struct {
 	set   *domain.BuildSettings
 	ws    domain.BuildWorkspaces
 	fetch domain.SourceFetcher
+	// sink uploads a job's declared outputs to its output sink; nil: a job with an output
+	// sink fails with output_upload_failed (no sink is configured).
+	sink  domain.OutputUploader
 	mu    sync.Mutex
 	inUse map[string]string // workspace name -> the job that builds in it
 }
 
 func newBuildState(cfg Config, d Deps, _ *Runner) *buildState {
-	return &buildState{set: cfg.Policy.Builds, ws: d.Workspaces, fetch: d.Fetcher, inUse: map[string]string{}}
+	return &buildState{set: cfg.Policy.Builds, ws: d.Workspaces, fetch: d.Fetcher, sink: d.OutputSink, inUse: map[string]string{}}
 }
 
 // buildSlots is how many builds may run at once (builds.slots); 0 without builds.
@@ -688,7 +691,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			for i := range job.Run.Steps {
 				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
 			}
-			job.Run.Build.Commit = ""
+			job.Run.Build.Commit, job.Run.SinkReceipt = "", nil
 			_ = r.store.UpdateJob(work, job)
 		}
 	}
@@ -709,7 +712,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			for i := range job.Run.Steps {
 				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
 			}
-			job.Run.Build.Commit = ""
+			job.Run.Build.Commit, job.Run.SinkReceipt = "", nil
 		}
 		job.Run.Build.Workspace, job.Run.Build.Reused = name, reused
 		_ = r.store.UpdateJob(work, job)
@@ -812,9 +815,15 @@ attempt:
 		final, code = domain.JobCancelled, domain.CodeCancelled
 	case stopped != "":
 		final, code = domain.JobFailed, stopped
+	case !stepsSucceeded(job):
+		// a step failed before a stop that left its end unrecorded: the build never ends
+		// done, and its outputs are never uploaded
+		final, code = domain.JobFailed, domain.CodeStepFailed
+	case job.Run.SinkReceipt != nil:
+		// taken up again after the sink accepted the outputs: the receipt stands
 	default:
 		for {
-			err := r.collectArtifacts(work, job)
+			err := r.collectAgain(work, job)
 			if err == nil {
 				break
 			}
@@ -841,6 +850,16 @@ attempt:
 			}
 			final, code, keepStaged = domain.JobDone, "", false
 			job.Run.ErrorDetail = ""
+		}
+		if final == domain.JobDone && job.Spec.OutputSink != nil {
+			detail, stopped := r.uploadOutputs(ctx, work, job)
+			if stopped {
+				return nil // the daemon stops: the job is taken up again and uploads again
+			}
+			if detail != "" {
+				final, code = domain.JobFailed, domain.CodeOutputUploadFailed
+				job.Run.ErrorDetail = detail
+			}
 		}
 	}
 	r.builds.release(job.Run.Build.Workspace, job.ID, job.Run.Build.Commit != "")
@@ -1084,3 +1103,73 @@ type reasonError struct{ reason, msg string }
 
 func (e reasonError) Error() string      { return e.msg }
 func (e reasonError) StepReason() string { return e.reason }
+
+// uploadOutputs uploads the job's declared outputs to its output sink and keeps the sink's
+// receipt on the run record before the job may end done; the artifacts stay on disk until
+// then. A job taken up again after a stop between the upload and its end uploads again: the
+// sink returns the same job's receipt. It returns "" on success, else the error detail.
+// stopped: ctx ended (the daemon stops) before the upload was accepted.
+func (r *Runner) uploadOutputs(ctx, work context.Context, job *domain.Job) (detail string, stopped bool) {
+	sink := job.Spec.OutputSink
+	if r.builds.sink == nil {
+		return "no output sink is configured on this machine for " + sink.Type, false
+	}
+	files, problems := domain.SelectOutputs(sink.OutputNames, job.Run.Build.Artifacts)
+	if len(problems) > 0 {
+		return "the declared outputs cannot be uploaded: " + strings.Join(problems, "; "), false
+	}
+	root := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
+	u := domain.OutputUpload{Sink: *sink, JobID: job.ID, SourceSHA: job.Run.Build.Commit, Owner: job.Owner, Root: root, Files: files}
+	uctx, cancel := context.WithTimeout(ctx, outputUploadTimeout)
+	defer cancel()
+	receipt, err := r.builds.sink.UploadOutputs(uctx, u)
+	if err != nil {
+		if ctx.Err() != nil {
+			r.log.Info("the daemon stops during the output upload; it is repeated when the job is taken up again", "job", job.ID)
+			return "", true
+		}
+		r.log.Warn("job outputs not uploaded", "job", job.ID, "sink", sink.Type, "error", err)
+		return "the outputs were not accepted by the " + sink.Type + " sink: " + err.Error(), false
+	}
+	job.Run.SinkReceipt = &receipt
+	if err := r.store.UpdateJob(work, job); err != nil {
+		r.log.Warn("output receipt not recorded; the upload is repeated if the job is taken up again", "job", job.ID, "error", err)
+	}
+	r.log.Info("job outputs uploaded", "job", job.ID, "sink", sink.Type, "files", len(files))
+	return "", false
+}
+
+const (
+	// outputUploadTimeout bounds one job's whole output upload, retries included.
+	outputUploadTimeout = time.Hour
+)
+
+// stepsSucceeded reports whether every step of the job ended ok or skipped.
+func stepsSucceeded(job *domain.Job) bool {
+	for _, s := range job.Run.Steps {
+		if s.Outcome != domain.OutcomeOK && s.Outcome != domain.OutcomeSkipped {
+			return false
+		}
+	}
+	return true
+}
+
+// collectAgain collects the artifacts, unless an earlier run of the job already collected
+// them and they are all still on disk (a job taken up again during its output upload: a
+// cloud job's staged outputs are gone by then).
+func (r *Runner) collectAgain(work context.Context, job *domain.Job) error {
+	if job.Run.Build.Collected && len(job.Run.Build.Artifacts) > 0 && !job.Run.Build.ArtifactsRemoved {
+		dest := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
+		kept := true
+		for _, a := range job.Run.Build.Artifacts {
+			if st, err := os.Stat(filepath.Join(dest, filepath.FromSlash(a.Name))); err != nil || st.Size() != a.Bytes {
+				kept = false
+				break
+			}
+		}
+		if kept {
+			return nil
+		}
+	}
+	return r.collectArtifacts(work, job)
+}

@@ -302,8 +302,18 @@ func startedPayload(job *domain.Job, c common) proto.Message {
 func finishedPayload(job *domain.Job, c common) proto.Message {
 	return &nexusv1.JobFinished{
 		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-		Error: job.Error, ErrorDetail: job.Run.ErrorDetail,
+		Error: job.Error, ErrorDetail: job.Run.ErrorDetail, SinkReceipt: sinkReceipt(job),
 	}
+}
+
+// sinkReceipt is the output sink's receipt kept on the job; nil when the job uploaded no
+// outputs (or did not end done).
+func sinkReceipt(job *domain.Job) *nexusv1.OutputSinkReceipt {
+	r := job.Run.SinkReceipt
+	if r == nil || job.State != domain.JobDone {
+		return nil
+	}
+	return &nexusv1.OutputSinkReceipt{Type: r.Type, Ref: r.Ref, Digest: r.Digest}
 }
 
 func (e *jobEvents) stepFinished(ctx context.Context, job *domain.Job, i int) {
