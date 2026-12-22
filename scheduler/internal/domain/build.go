@@ -49,12 +49,17 @@ const (
 	CodeCloudCredentials     = "cloud_credentials"     // the provider refused the pool's credentials
 	CodeCloudCredentialsTTL  = "cloud_credentials_ttl" // the credentials cannot sign URLs that live long enough
 	CodeCloudPoolNotBrokered = "cloud_pool_not_brokered"
+	CodeCloudImagePull       = "cloud_image_pull"  // the provider could not pull the image
+	CodeCloudSecret          = "cloud_secret"      // a secret the task names could not be read
+	CodeCloudLimits          = "cloud_limits"      // the task asked more than the pool allows
+	CodeCloudInterrupted     = "cloud_interrupted" // the provider reclaimed the task (spot)
 )
 
 // IsCloudCode says whether code is one of the cloud error codes.
 func IsCloudCode(code string) bool {
 	switch code {
-	case CodeCloudLost, CodeCloudStaging, CodeCloudCapacity, CodeCloudCredentials, CodeCloudCredentialsTTL, CodeCloudPoolNotBrokered:
+	case CodeCloudLost, CodeCloudStaging, CodeCloudCapacity, CodeCloudCredentials, CodeCloudCredentialsTTL, CodeCloudPoolNotBrokered,
+		CodeCloudImagePull, CodeCloudSecret, CodeCloudLimits, CodeCloudInterrupted:
 		return true
 	}
 	return false

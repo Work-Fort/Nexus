@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -382,6 +383,9 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 		}
 		if final >= 0 {
 			r.log.Info("background job finished on recovery", "job", job.ID, "state", final.String(), "error", code)
+			if pool := r.cloudPoolOf(job); pool != "" && final != domain.JobDone {
+				r.cloudEnd(work, string(rootdomain.CloudRuntimeKind(pool)), job) // its task must not run on
+			}
 			if err := r.finish(work, job, final, code, false); err != nil {
 				r.log.Error("finish background job", "job", job.ID, "error", errText(err))
 			}

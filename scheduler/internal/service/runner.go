@@ -1313,7 +1313,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				if reason := domain.ReasonOf(err); reason != "" {
 					rec.Error = reason
 				}
-				r.cloudGiveUp(work, cmd)
+				r.cloudGiveUp(work, job, cmd)
 			}
 			return finish(domain.OutcomeSpawnFailed)
 		}
@@ -1459,6 +1459,13 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	}
 	if why == "" && !r.now().Before(deadline) {
 		why = onTimeout()
+	}
+	if why == "" && att != nil {
+		// a cancel stored while no daemon watched (or before this run took the signal)
+		// still stops a step taken over
+		if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
+			why = domain.OutcomeCancelled
+		}
 	}
 	for why == "" {
 		select {

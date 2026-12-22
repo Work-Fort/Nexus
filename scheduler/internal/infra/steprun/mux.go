@@ -161,3 +161,30 @@ func (m *Mux) CloudMaxConcurrent(runtime string) (int, bool) {
 	}
 	return r.MaxConcurrent, true
 }
+
+// TerminateCloud stops a cloud job's tasks in any state: the job's own task name and the
+// tasks named in units (the units its steps stored), each at most once.
+func (m *Mux) TerminateCloud(ctx context.Context, runtime, jobID string, units []string) error {
+	r, _, err := m.remoteFor(runtime)
+	if err != nil || r == nil {
+		return err
+	}
+	seen := map[string]bool{}
+	tasks := []string{CloudTaskName(r.ClusterID, jobID)}
+	for _, u := range units {
+		if _, task, _, perr := ParseCloudUnit(u); perr == nil {
+			tasks = append(tasks, task)
+		}
+	}
+	var first error
+	for _, t := range tasks {
+		if seen[t] {
+			continue
+		}
+		seen[t] = true
+		if err := r.Terminate(ctx, t); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}

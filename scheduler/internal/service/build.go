@@ -259,8 +259,8 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 		MaxFileBytes:  int64(prof.MaxArtifactMiB) << 20,
 		MaxTotalBytes: int64(prof.MaxJobArtifactsMiB) << 20,
 		Timeout:       timeout,
-		SourceDir:     r.builds.ws.Path(job.Run.Build.Workspace),
-		StageDir:      filepath.Join(r.jobDir(job.ID), "stage"),
+		SourceDir:     r.cloudSourceDir(job),
+		StageDir:      r.cloudStageDir(job),
 	}
 	if job.Spec.Build.MemoryGiB > 0 {
 		plan.MemoryBytes = int64(job.Spec.Build.MemoryGiB) << 30
@@ -300,6 +300,27 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 	return nil
 }
 
+// cloudStageDir is a cloud job's directory on disk under its results (design 7.7): the
+// source checkout to stage (src), the spooled archives and the downloaded outputs (out).
+// A cloud job takes no RAM-disk workspace: nobody claimed that memory for it.
+func (r *Runner) cloudStageDir(job *domain.Job) string {
+	return filepath.Join(r.jobDir(job.ID), "stage")
+}
+
+// cloudSourceDir is where a cloud job's commit is checked out, on disk.
+func (r *Runner) cloudSourceDir(job *domain.Job) string {
+	return filepath.Join(r.cloudStageDir(job), "src")
+}
+
+// buildSourceDir is where a build job's commit is checked out: its RAM-disk workspace,
+// or for a cloud job its stage directory on disk.
+func (r *Runner) buildSourceDir(job *domain.Job) string {
+	if prof := r.buildProfile(job); prof != nil && rootdomain.RuntimeKind(prof.Runtime).IsCloud() {
+		return r.cloudSourceDir(job)
+	}
+	return r.builds.ws.Path(job.Run.Build.Workspace)
+}
+
 // errBuildProfileGone: the build profile or the step a build job runs is no longer configured.
 var errBuildProfileGone = errors.New("the build profile or its step is no longer in the configuration")
 
@@ -310,7 +331,11 @@ var errBuildProfileGone = errors.New("the build profile or its step is no longer
 func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *domain.StepCommand) error {
 	prof := r.buildProfile(job)
 	name := domain.BuildStepName(&job.Spec, i)
-	if prof == nil || job.Run.Build == nil || job.Run.Build.Workspace == "" {
+	if prof == nil || job.Run.Build == nil {
+		return errBuildProfileGone
+	}
+	cloud := rootdomain.RuntimeKind(prof.Runtime).IsCloud()
+	if !cloud && job.Run.Build.Workspace == "" {
 		return errBuildProfileGone
 	}
 	var step *domain.BuildStep
@@ -322,7 +347,7 @@ func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *
 	if step == nil {
 		return errBuildProfileGone
 	}
-	if k := rootdomain.RuntimeKind(prof.Runtime); k.IsCloud() {
+	if cloud {
 		return r.cloudBuildCommand(job, i, prof, cmd)
 	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
@@ -504,19 +529,39 @@ func (r *Runner) cloudCleanup(work context.Context, runtime, jobID string) {
 	}
 }
 
-// cloudGiveUp ends what a cloud step that failed to start may have left: a task still
-// queued is cancelled (7.10 guard 4) and the staged objects go.
-func (r *Runner) cloudGiveUp(work context.Context, cmd domain.StepCommand) {
+// cloudGiveUp ends what a cloud step that failed to start may have left: the task, queued
+// or running, is terminated (7.10 guard 4) and the staged objects go.
+func (r *Runner) cloudGiveUp(work context.Context, job *domain.Job, cmd domain.StepCommand) {
 	if cmd.Remote == nil {
 		return
 	}
-	if cq, ok := r.steps.(interface {
-		CancelQueuedCloud(ctx context.Context, runtime, jobID string) (bool, error)
-	}); ok {
-		_, _ = cq.CancelQueuedCloud(work, cmd.Runtime, cmd.JobID)
-	}
-	r.cloudCleanup(work, cmd.Runtime, cmd.JobID)
+	r.cloudEnd(work, cmd.Runtime, job)
 }
+
+// cloudEnd ends a cloud job that will not be done: its tasks are terminated in any state
+// (a cancel between steps, a failed start, a recovery that gives up), then its staged
+// objects are deleted. Best effort, bounded by cloudEndTimeout.
+func (r *Runner) cloudEnd(work context.Context, runtime string, job *domain.Job) {
+	ctx, cancel := context.WithTimeout(work, cloudEndTimeout)
+	defer cancel()
+	if t, ok := r.steps.(interface {
+		TerminateCloud(ctx context.Context, runtime, jobID string, units []string) error
+	}); ok {
+		var units []string
+		for i := range job.Run.Steps {
+			if u := job.Run.Steps[i].Unit; domain.IsCloudStepUnit(u) {
+				units = append(units, u)
+			}
+		}
+		if err := t.TerminateCloud(ctx, runtime, job.ID, units); err != nil {
+			r.log.Warn("cloud job's task not terminated", "job", job.ID, "error", errText(err))
+		}
+	}
+	r.cloudCleanup(ctx, runtime, job.ID)
+}
+
+// cloudEndTimeout bounds how long ending a cloud job waits on the provider.
+const cloudEndTimeout = 2 * time.Minute
 
 // stepReason is the machine-readable reason a done step process ended with, "" for none.
 func stepReason(proc domain.StepProcess) string {
@@ -594,8 +639,11 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		// outputs are collected, then deleted, in collectArtifacts): failed, cancelled or
 		// timed out (design 7.10).
 		defer func() {
-			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() {
-				r.cloudCleanup(work, cloudRuntime, job.ID)
+			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() && job.Error != domain.CodeCloudStaging {
+				r.cloudEnd(work, cloudRuntime, job)
+			}
+			if job.Run.Final != "" { // the checkout on disk is only needed while the job runs
+				_ = os.RemoveAll(r.cloudStageDir(job))
 			}
 		}()
 	}
@@ -603,11 +651,25 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	if ram, err := r.builds.ws.IsRAM(); cloudRuntime == "" && (err != nil || !ram) {
 		return fail(domain.CodeWorkspaceNotRAM, "builds.workspace_root is not on a RAM disk (tmpfs)")
 	}
+	// A cloud job checks out on disk under its results (no workspace); one whose checkout is
+	// gone before its task was submitted starts again with the fetch.
+	if cloudRuntime != "" && att == nil && job.Run.Build.Commit != "" {
+		if _, err := os.Stat(r.cloudSourceDir(job)); err != nil && !cloudTaskSubmitted(job) {
+			r.log.Info("the cloud build's checkout is gone; it starts again with the fetch", "job", job.ID)
+			for i := range job.Run.Steps {
+				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
+			}
+			job.Run.Build.Commit = ""
+			_ = r.store.UpdateJob(work, job)
+		}
+	}
 	// The workspace: the one the record names when it is still there and free (a takeover, a
 	// resume), else a kept or new one; a build that lost its workspace starts again with the
 	// fetch.
 	ws := job.Run.Build.Workspace
-	if ws == "" || !r.builds.claim(ws, job.ID) {
+	if cloudRuntime != "" {
+		// no RAM-disk workspace for a cloud job
+	} else if ws == "" || !r.builds.claim(ws, job.ID) {
 		name, reused, err := r.builds.acquire(job)
 		if err != nil {
 			r.log.Error("no workspace for the build", "job", job.ID, "error", errText(err))
@@ -707,6 +769,9 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	default:
 		if err := r.collectArtifacts(work, job); err != nil {
 			final, code = domain.JobFailed, domain.CodeArtifactsFailed
+			if reason := domain.ReasonOf(err); domain.IsCloudCode(reason) {
+				code = reason // cloud_staging: the staged outputs are kept for a retry (design 10)
+			}
 			job.Run.ErrorDetail = "the artifacts could not be kept: " + err.Error()
 		}
 	}
@@ -746,7 +811,7 @@ func (r *Runner) buildFetch(ctx, work context.Context, job *domain.Job, sig lane
 		}
 	}()
 	b := job.Spec.Build
-	commit, err := r.builds.fetch.Fetch(fctx, domain.FetchRequest{Dir: r.builds.ws.Path(job.Run.Build.Workspace), URL: b.URL, Ref: b.Ref,
+	commit, err := r.builds.fetch.Fetch(fctx, domain.FetchRequest{Dir: r.buildSourceDir(job), URL: b.URL, Ref: b.Ref,
 		AllowLocal: b.FromRepos(), LogPath: rec.Log})
 	end := time.Now().UTC()
 	rec.FinishedAt = &end
@@ -800,14 +865,19 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 		if !ok {
 			return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
 		}
-		stage := filepath.Join(r.jobDir(job.ID), "stage")
+		stage := r.cloudStageDir(job)
 		defer func() { _ = os.RemoveAll(stage) }()
-		if err := cc.CollectCloudOutputs(work, prof.Runtime, job.ID, stage); err != nil {
+		out := filepath.Join(stage, "out")
+		_ = os.RemoveAll(out) // what an interrupted earlier collection unpacked
+		if err := cc.CollectCloudOutputs(work, prof.Runtime, job.ID, out); err != nil {
 			_ = os.WriteFile(filepath.Join(r.jobDir(job.ID), "artifacts.log"), []byte(err.Error()+"\n"), 0o600)
+			if reason := domain.ReasonOf(err); reason != "" {
+				return reasonError{reason: reason, msg: "see artifacts.log in the job's results"}
+			}
 			return fmt.Errorf("see artifacts.log in the job's results")
 		}
 		defer func() { _ = cc.CleanupCloud(work, prof.Runtime, job.ID) }()
-		ws = stage
+		ws = out
 	}
 	vals := domain.BuildValues(job.Spec.Build, ws, job.Run.Build.Commit, dest)
 	globs := make([]string, 0, len(prof.Artifacts))
@@ -848,3 +918,20 @@ func (r *Runner) admits(work context.Context, b *backgroundLane, job *domain.Job
 	}
 	return true
 }
+
+// cloudTaskSubmitted says whether a cloud job's task may already exist: a step stored its
+// unit, so the source was staged and the task does not need the checkout again.
+func cloudTaskSubmitted(job *domain.Job) bool {
+	for i := range job.Run.Steps {
+		if domain.IsCloudStepUnit(job.Run.Steps[i].Unit) {
+			return true
+		}
+	}
+	return false
+}
+
+// reasonError is an error that carries a machine-readable reason (domain.ReasonOf).
+type reasonError struct{ reason, msg string }
+
+func (e reasonError) Error() string      { return e.msg }
+func (e reasonError) StepReason() string { return e.reason }

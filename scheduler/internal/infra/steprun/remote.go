@@ -810,3 +810,14 @@ func (r *RemoteRunner) waitEnded(ctx context.Context, task string) {
 		}
 	}
 }
+
+// Terminate stops task whatever state it is in (queued or running); a task that has
+// exited or cannot be found is left as it is. Every non-done end of a cloud job calls it
+// so that a task the job no longer waits for does not run on (design 7.10).
+func (r *RemoteRunner) Terminate(ctx context.Context, task string) error {
+	st, found, err := r.lookup(ctx, task)
+	if err != nil || !found || st.State == rootdomain.WorkloadExited {
+		return err
+	}
+	return r.Runtime.Stop(ctx, task, r.grace())
+}
