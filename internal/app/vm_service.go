@@ -403,12 +403,16 @@ func (s *VMService) syncVMDeleted(ctx context.Context, id string) {
 	if cs == nil {
 		return
 	}
+	// Delete at once, so a create that reuses the name right after doesn't find it taken;
+	// queue (and retry with backoff) only when the cluster can't be reached.
+	err := cs.DeleteVM(ctx, id)
+	if err == nil || isConflict(err) {
+		return
+	}
 	if s.enqueueOutbox(ctx, outboxVMKey+id) {
 		return
 	}
-	if err := cs.DeleteVM(ctx, id); err != nil {
-		log.Warn("cluster vm delete sync failed", "vm", id, "err", err)
-	}
+	log.Warn("cluster vm delete sync failed", "vm", id, "err", err)
 }
 
 func (s *VMService) syncDrive(ctx context.Context, d *domain.Drive) {
@@ -1110,6 +1114,9 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		return err
 	}
 	defer unlock()
+	if err := s.checkDeletable(ctx, vm.ID); err != nil {
+		return err
+	}
 	return s.deleteVMLocked(ctx, vm.ID)
 }
 

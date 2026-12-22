@@ -125,6 +125,7 @@ func (e *ConflictError) Unwrap() error { return ErrConflict }
 const (
 	CheckNameExists = "name_exists"
 	CheckFenced     = "fenced"
+	CheckMoveOpen   = "move_open"
 )
 
 // ReconcileItem is one finding of an ownership reconcile.

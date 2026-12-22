@@ -1155,3 +1155,83 @@ func TestOwnership_FailedHoldWriteFailsCreate(t *testing.T) {
 		t.Fatalf("reservation kept: %v %v", fc.names, fc.recs)
 	}
 }
+
+// A delete reaches the cluster at once, so the name is free for the next create.
+func TestOwnership_DeleteThenRecreateSameName(t *testing.T) {
+	ctx := context.Background()
+	e, _, fc := newClusterOwnEnv(t)
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "web"})
+	if err != nil {
+		t.Fatalf("recreate without an outbox flush: %v", err)
+	}
+	if fc.names["web"] != again.ID {
+		t.Fatalf("names = %v", fc.names)
+	}
+}
+
+// A VM in a move here can't be deleted: its cluster record and name would be left behind.
+func TestOwnership_DeleteRefusedDuringMove(t *testing.T) {
+	ctx := context.Background()
+	for _, state := range []domain.OwnershipState{domain.OwnershipReleasing, domain.OwnershipIncoming} {
+		t.Run(string(state), func(t *testing.T) {
+			e, st := newOwnEnv(t)
+			id := createStopped(t, e, "web")
+			putHold(t, st, id, state, "mv-1", 1)
+			err := e.svc.DeleteVM(ctx, id)
+			var ce *domain.ConflictError
+			if !errors.As(err, &ce) || ce.Check != domain.CheckMoveOpen || ce.VMID != id {
+				t.Fatalf("err = %v, want move_open", err)
+			}
+			if _, err := e.svc.GetVM(ctx, id); err != nil {
+				t.Fatalf("vm gone: %v", err)
+			}
+		})
+	}
+}
+
+// Only the holder may migrate a VM away.
+func TestOwnership_MigrateNeedsHold(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range notHeld {
+		t.Run(tc.name, func(t *testing.T) {
+			e, st := newOwnEnv(t)
+			id := createStopped(t, e, "web")
+			tc.set(t, st, id)
+			_, err := e.svc.MigrateVM(ctx, id, "", "http://192.0.2.10:8377", false)
+			wantFenced(t, err, id)
+		})
+	}
+}
+
+// brokenHolds is a hold store that can't be read or written.
+type brokenHolds struct {
+	ownStore
+	err error
+}
+
+func (b brokenHolds) GetHold(context.Context, string) (domain.OwnershipHold, bool, error) {
+	return domain.OwnershipHold{}, false, b.err
+}
+func (b brokenHolds) ListHolds(context.Context) ([]domain.OwnershipHold, error) { return nil, b.err }
+func (b brokenHolds) PutHold(context.Context, domain.OwnershipHold) error       { return b.err }
+
+// A hold store failure at boot must not stop healthy running VMs.
+func TestOwnership_BootLeavesRunningVMsOnHoldStoreError(t *testing.T) {
+	e, st := newOwnEnv(t)
+	id := e.run(domain.CreateVMParams{Name: "web", RestartPolicy: domain.RestartPolicyAlways})
+	if err := st.DeleteHold(context.Background(), id); err != nil { // needs claiming
+		t.Fatal(err)
+	}
+	e.opts = ownershipOpts(brokenHolds{ownStore: st, err: errors.New("disk full")})
+	e.restart()
+	if running, _ := e.rt.TaskRunning(context.Background(), id); !running {
+		t.Fatal("running vm stopped because the hold store failed")
+	}
+}

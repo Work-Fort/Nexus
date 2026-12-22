@@ -77,6 +77,24 @@ func (s *VMService) checkHeld(ctx context.Context, id string) error {
 	return &domain.ConflictError{Check: domain.CheckFenced, VMID: id, Detail: detail}
 }
 
+// checkDeletable refuses to delete a VM that is part of a move here (releasing or incoming):
+// the cluster refuses delete_vm while the move is open, and the local copy would be gone with
+// its cluster record and name left behind. The caller holds the VM's lock.
+func (s *VMService) checkDeletable(ctx context.Context, id string) error {
+	if s.holds == nil {
+		return nil
+	}
+	h, ok, err := s.holds.GetHold(ctx, id)
+	if err != nil {
+		return fmt.Errorf("read ownership hold: %w", err)
+	}
+	if ok && (h.State == domain.OwnershipReleasing || h.State == domain.OwnershipIncoming) {
+		return &domain.ConflictError{Check: domain.CheckMoveOpen, VMID: id,
+			Detail: fmt.Sprintf("the vm is %s here for move %s", h.State, h.MoveID)}
+	}
+	return nil
+}
+
 // holdNewVM writes the held hold, at epoch 1, of a VM that was just created or imported here.
 func (s *VMService) holdNewVM(ctx context.Context, id string) error {
 	if s.holds == nil {
@@ -258,8 +276,8 @@ func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer
 			return err
 		}
 		cp := *vm
-		if cp.NodeID == "" {
-			cp.NodeID = nid
+		if nid != "" {
+			cp.NodeID = nid // the VM is here, whatever node ID its row was written with
 		}
 		return cs.SyncVM(ctx, &cp)
 	case strings.HasPrefix(key, outboxDriveKey):
@@ -275,7 +293,7 @@ func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer
 			return err
 		}
 		cp := *d
-		if cp.NodeID == "" {
+		if nid != "" {
 			cp.NodeID = nid
 		}
 		return cs.SyncDrive(ctx, &cp)
@@ -431,6 +449,24 @@ func (s *VMService) ReconcileOwnership(ctx context.Context, dryRun bool) (domain
 	var errs []error
 	put := func(h domain.OwnershipHold) {
 		if dryRun {
+			return
+		}
+		// Write under the VM's lock, and only if the hold is still the one this pass
+		// decided from: a concurrent reconcile or move may have changed it since.
+		unlock, err := s.lockVM(ctx, h.VMID)
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		defer unlock()
+		prev, hadPrev := holds[h.VMID]
+		cur, hasCur, err := s.holds.GetHold(ctx, h.VMID)
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		if hasCur != hadPrev || (hasCur && (cur.State != prev.State || cur.Epoch != prev.Epoch || cur.MoveID != prev.MoveID)) {
+			log.Info("reconcile: hold changed meanwhile; leaving it", "vm", h.VMID)
 			return
 		}
 		h.UpdatedAt = s.clock.now()

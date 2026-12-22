@@ -40,8 +40,10 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 
 	// VMs from before ownership (or created just before a crash) are claimed
 	// before anything below can start one.
+	claimed := true
 	if _, err := s.ClaimLocalVMs(ctx); err != nil {
-		log.Error("restore: claim local vms", "err", err)
+		claimed = false
+		log.Error("restore: claim local vms; leaving running vms alone", "err", err)
 	}
 
 	vms, err := s.store.List(ctx, domain.VMFilter{})
@@ -89,7 +91,9 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 		if liveTasks[vm.ID] {
 			// A VM this node no longer holds (fenced for a move when the daemon
 			// died) must not keep running.
-			if err := s.checkHeld(ctx, vm.ID); err != nil {
+			// Only a refusal stops it: a failed claim or a hold read error must not stop
+			// healthy VMs.
+			if err := s.checkHeld(ctx, vm.ID); err != nil && claimed && isConflict(err) {
 				log.Warn("restore: stopping vm this node does not hold", "id", vm.ID, "name", vm.Name, "err", err)
 				if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
 					log.Error("restore: stop fenced vm", "id", vm.ID, "err", stopErr)

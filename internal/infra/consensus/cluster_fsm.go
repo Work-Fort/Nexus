@@ -158,6 +158,9 @@ type ClusterFSM struct {
 	tx *sql.Tx
 	// appliedIdx is the Raft index of the last entry applied (persisted in cluster_fsm_local).
 	appliedIdx uint64
+	// stopped is the failure of the entry after appliedIdx. Once set, no later entry
+	// applies (skipping one would diverge for good); a restart replays from that entry.
+	stopped error
 
 	// nodesDirty is set when an applied command or a restore changed the directory.
 	nodesDirty atomic.Bool
@@ -348,7 +351,15 @@ func (f *ClusterFSM) ApplyIndexed(index uint64, cmdBytes []byte) error {
 		f.mu.Unlock()
 		return nil
 	}
+	if index > 0 && f.stopped != nil {
+		err := fmt.Errorf("cluster state machine stopped after entry %d: %w", f.appliedIdx, f.stopped)
+		f.mu.Unlock()
+		return err
+	}
 	notify, result, err := f.applyTxLocked(index, cmd)
+	if err != nil && index > 0 {
+		f.stopped = err
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return err
@@ -372,7 +383,11 @@ func (f *ClusterFSM) markApplied(index uint64) error {
 	if index <= f.appliedIdx {
 		return nil
 	}
+	if f.stopped != nil {
+		return fmt.Errorf("cluster state machine stopped after entry %d: %w", f.appliedIdx, f.stopped)
+	}
 	if err := writeAppliedIndex(f.db, index); err != nil {
+		f.stopped = err
 		return err
 	}
 	f.appliedIdx = index
@@ -922,6 +937,7 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 		return err
 	}
 	f.appliedIdx = snap.AppliedIndex
+	f.stopped = nil // the tables were replaced as a whole
 	return nil
 }
 

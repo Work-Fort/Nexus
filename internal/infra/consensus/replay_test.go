@@ -292,3 +292,36 @@ func TestClusterFSM_RefusalRollsBackAndAdvancesIndex(t *testing.T) {
 		t.Fatal("decode failure must be an apply error")
 	}
 }
+
+// A database failure stops the state machine at that entry: later entries must not apply (and
+// advance the index past it), so a restart replays from the failed entry.
+func TestClusterFSM_FailedEntryStopsLaterEntries(t *testing.T) {
+	t.Parallel()
+	f, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	ok, _ := json.Marshal(CoordinationCommand{Op: OpSetKV, Key: "a", Payload: json.RawMessage(`1`)})
+	if err := f.ApplyIndexed(2, ok); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(`DROP TABLE cluster_kv`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ApplyIndexed(3, ok); err == nil {
+		t.Fatal("write to a dropped table must fail")
+	}
+	if err := f.ApplyIndexed(4, []byte(`{"op":"enqueue_job","job_id":"j"}`)); err == nil {
+		t.Fatal("entry after a failed one applied")
+	}
+	if err := f.ApplyIndexed(5, nil); err == nil {
+		t.Fatal("empty entry after a failed one advanced the index")
+	}
+	if f.AppliedIndex() != 2 {
+		t.Fatalf("applied = %d, want 2", f.AppliedIndex())
+	}
+	if _, ok := f.Job("j"); ok {
+		t.Fatal("job applied after the failure")
+	}
+}
