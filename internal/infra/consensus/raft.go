@@ -110,6 +110,12 @@ type CoordinationCommand struct {
 	// RequestID, when set, makes every node remember the command's outcome so the proposer can
 	// read it back (see ProposeChecked). It does not change how the command applies.
 	RequestID string `json:"request_id,omitempty"`
+	// Precondition, for OpSetConfig: the sha256 (hex) of the section body the proposer
+	// read, or ConfigAbsent when it read none. Empty: no precondition. A command whose
+	// precondition no longer holds changes nothing, so two concurrent edits do not
+	// silently overwrite each other. The body hash is used rather than updated_at because
+	// updated_at is each node's own apply time.
+	Precondition string `json:"precondition,omitempty"`
 }
 
 // FSM is the deterministic replicated state machine interface driven by RaftNode.

@@ -13,10 +13,12 @@ import (
 	"syscall"
 	"time"
 
+	apievents "github.com/containerd/containerd/api/events"
 	"github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/cio"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/typeurl/v2"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
@@ -39,6 +41,9 @@ type workloadTask interface {
 	Wait(ctx context.Context) (uint32, time.Time, error)
 	Kill(ctx context.Context, sig syscall.Signal) error
 	Stop(ctx context.Context, timeout time.Duration) error
+	// OOMKilled reports, once Wait has returned, whether the kernel killed a
+	// process of the task for memory.
+	OOMKilled() bool
 }
 
 type workloadBackend interface {
@@ -77,25 +82,87 @@ func (r *Runtime) StartTask(ctx context.Context, id string, stdout, stderr io.Wr
 	if stdout != nil || stderr != nil {
 		ioCreator = cio.NewCreator(cio.WithFIFODir(os.TempDir()), cio.WithStreams(nil, stdout, stderr))
 	}
+	// OOM events of this container, from before its task starts, so none is
+	// missed; they end when the task's exit has been looked into.
+	w := &exitWatcher{inspect: r.inspectExit, settle: oomSettle, oom: map[string]struct{}{}}
+	subCtx, cancelSub := context.WithCancel(nsCtx)
+	subscribed := make(chan struct{})
+	go func() {
+		defer close(subscribed)
+		r.watchOOM(subCtx, id, w)
+	}()
 	task, err := c.NewTask(nsCtx, ioCreator)
 	if err != nil {
+		cancelSub()
 		return nil, fmt.Errorf("create task %s: %w", id, err)
 	}
 	ch, err := task.Wait(nsCtx)
 	if err != nil {
+		cancelSub()
 		_, _ = task.Delete(nsCtx, client.WithProcessKill)
 		return nil, fmt.Errorf("wait task %s: %w", id, err)
 	}
 	if err := task.Start(nsCtx); err != nil {
+		cancelSub()
 		_, _ = task.Delete(nsCtx, client.WithProcessKill)
 		return nil, fmt.Errorf("start task %s: %w", id, err)
 	}
-	return &ctrWorkloadTask{
-		ns:   r.namespace,
-		id:   id,
-		task: task,
-		ch:   ch,
-	}, nil
+	t := &ctrWorkloadTask{
+		ns:     r.namespace,
+		id:     id,
+		task:   task,
+		exited: make(chan struct{}),
+	}
+	go func() {
+		st := <-ch
+		ctx, cancel := context.WithTimeout(namespaces.WithNamespace(context.Background(), r.namespace), exitInspectTimeout+oomSettle)
+		t.status, t.oom = st, exitOOM(ctx, w, id, st.ExitCode())
+		cancel()
+		cancelSub()
+		<-subscribed
+		close(t.exited)
+	}()
+	return t, nil
+}
+
+// watchOOM feeds the OOM events of container id into w until ctx is canceled.
+func (r *Runtime) watchOOM(ctx context.Context, id string, w *exitWatcher) {
+	ch, errs := r.client.Subscribe(ctx, `topic=="/tasks/oom"`)
+	for {
+		select {
+		case env := <-ch:
+			if env == nil {
+				return
+			}
+			if env.Namespace != r.namespace {
+				continue
+			}
+			v, err := typeurl.UnmarshalAny(env.Event)
+			if err != nil {
+				continue
+			}
+			if e, ok := v.(*apievents.TaskOOM); ok && e.ContainerID == id {
+				w.handle(ctx, e)
+			}
+		case <-errs:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// exitOOM reports whether the task of container id, which exited with code,
+// was killed for memory: an OOM event w got, or the task's cgroup counting an
+// OOM kill. A process other than the init process may have been killed, so any
+// failed exit is looked into, as the host step supervisor does. It must run
+// before the task is deleted, which removes its cgroup.
+func exitOOM(ctx context.Context, w *exitWatcher, id string, code uint32) bool {
+	if code == 0 {
+		return false
+	}
+	ev := w.explain(ctx, domain.ExitEvent{ContainerID: id, ExitCode: code}, w.takeOOM(id))
+	return ev.OOMKilled
 }
 
 func (r *Runtime) StopContainer(ctx context.Context, id string, timeout time.Duration) error {
@@ -206,19 +273,34 @@ type ctrWorkloadTask struct {
 	ns   string
 	id   string
 	task client.Task
-	ch   <-chan client.ExitStatus
+	// exited is closed once the task's exit has been taken from containerd
+	// (only once: a second receive from its channel gets a zero status) and
+	// looked into; status and oom are set before.
+	exited chan struct{}
+	status client.ExitStatus
+	oom    bool
 }
 
 func (t *ctrWorkloadTask) PID() int { return int(t.task.Pid()) }
 
+func (t *ctrWorkloadTask) OOMKilled() bool {
+	select {
+	case <-t.exited:
+		return t.oom
+	default:
+		return false
+	}
+}
+
 func (t *ctrWorkloadTask) Wait(ctx context.Context) (uint32, time.Time, error) {
 	cleanupCtx := namespaces.WithNamespace(context.Background(), t.ns)
 	select {
-	case st := <-t.ch:
+	case <-t.exited:
 		if ioH := t.task.IO(); ioH != nil {
 			ioH.Wait()
 		}
 		_, _ = t.task.Delete(cleanupCtx, client.WithProcessKill)
+		st := t.status
 		return st.ExitCode(), st.ExitTime(), st.Error()
 	case <-ctx.Done():
 		return 0, time.Now().UTC(), ctx.Err()
@@ -237,17 +319,17 @@ func (t *ctrWorkloadTask) Stop(ctx context.Context, timeout time.Duration) error
 	}
 	if err := t.task.Kill(nsCtx, syscall.SIGTERM); err == nil {
 		select {
-		case <-t.ch:
+		case <-t.exited:
 		case <-ctx.Done():
 			_ = t.task.Kill(cleanupCtx, syscall.SIGKILL)
 			select {
-			case <-t.ch:
+			case <-t.exited:
 			case <-time.After(5 * time.Second):
 			}
 		case <-time.After(timeout):
 			_ = t.task.Kill(cleanupCtx, syscall.SIGKILL)
 			select {
-			case <-t.ch:
+			case <-t.exited:
 			case <-time.After(5 * time.Second):
 			}
 		}
@@ -294,6 +376,9 @@ func (*WorkloadAdapter) Kind() domain.RuntimeKind { return domain.RuntimeContain
 
 // Run creates and starts a containerd workload with enforced claims, log capture, and persisted exit records.
 func (a *WorkloadAdapter) Run(ctx context.Context, spec domain.WorkloadSpec) (domain.WorkloadHandle, error) {
+	if spec.Runtime != "" && spec.Runtime != domain.RuntimeContainerd {
+		return nil, fmt.Errorf("containerd runtime cannot run %q workload: %w", spec.Runtime, domain.ErrValidation)
+	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
 	}
@@ -496,6 +581,7 @@ func (h *ctrWorkloadHandle) monitor() {
 	}
 	rec := domain.ExitRecord{
 		ExitCode:   int(code),
+		OOMKilled:  err == nil && h.task.OOMKilled(),
 		StartedAt:  h.startedAt,
 		FinishedAt: exitedAt,
 	}

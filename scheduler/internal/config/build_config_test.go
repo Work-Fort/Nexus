@@ -172,3 +172,40 @@ func TestBuildsDevicesCapabilitiesNetwork(t *testing.T) {
 		}
 	}
 }
+
+// An image profile under containerd or kata needs runner.step_launch: container, so its step
+// never runs on the host; podman profiles run with any step launch; config check refuses an
+// unknown runtime.
+func TestBuildsImageRuntimeNeedsContainerSteps(t *testing.T) {
+	withRuntime := func(rt string) string {
+		return strings.Replace(buildDoc, "memory_gib: 24", "memory_gib: 24\n      image: localhost/builder:1\n      runtime: "+rt, 1)
+	}
+	for _, rt := range []string{"containerd", "kata"} {
+		for _, launch := range []string{"auto", "systemd", "detached", "child"} {
+			c := validCfg(load(t, withRuntime(rt)))
+			c.Runner.StepLaunch = launch
+			err := c.Validate("config.yaml")
+			if err == nil || !strings.Contains(err.Error(), "builds.profiles.rust-release.runtime") ||
+				!strings.Contains(err.Error(), "runner.step_launch: container") || !strings.Contains(err.Error(), `"`+launch+`"`) {
+				t.Errorf("%s with step_launch %s: %v", rt, launch, err)
+			}
+		}
+		c := validCfg(load(t, withRuntime(rt)))
+		c.Runner.StepLaunch = "container"
+		c.Runner.DefaultImage = "localhost/default:1"
+		if err := c.Validate("config.yaml"); err != nil {
+			t.Errorf("%s with step_launch container: %v", rt, err)
+		}
+	}
+	for _, launch := range []string{"auto", "systemd", "detached", "child"} {
+		c := validCfg(load(t, withRuntime("podman")))
+		c.Runner.StepLaunch = launch
+		if err := c.Validate("config.yaml"); err != nil {
+			t.Errorf("podman with step_launch %s: %v", launch, err)
+		}
+	}
+	err := validCfg(load(t, withRuntime("firecracker"))).Validate("config.yaml")
+	if err == nil || !strings.Contains(err.Error(), "builds.profiles.rust-release.runtime") || !strings.Contains(err.Error(), `"firecracker"`) {
+		t.Errorf("unknown runtime: %v", err)
+	}
+}

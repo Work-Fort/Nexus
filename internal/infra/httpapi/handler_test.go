@@ -119,7 +119,7 @@ func (m *mockStore) UpdateState(_ context.Context, id string, state domain.VMSta
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.State = state
+	vm.State, vm.Paused = state, false
 	switch state {
 	case domain.VMStateRunning:
 		vm.StartedAt = &now
@@ -136,7 +136,7 @@ func (m *mockStore) RecordExit(_ context.Context, id string, exitCode *int, reas
 	if !ok {
 		return domain.ErrNotFound
 	}
-	vm.State = domain.VMStateStopped
+	vm.State, vm.Paused = domain.VMStateStopped, false
 	vm.StoppedAt = &stoppedAt
 	vm.DrainDeadline = nil
 	vm.ExitReason, vm.ExitDetail = reason, detail
@@ -198,6 +198,28 @@ func (m *mockStore) SetDrain(_ context.Context, id string, deadline *time.Time, 
 		return domain.ErrNotFound
 	}
 	vm.DrainDeadline, vm.StopHold = deadline, hold
+	return nil
+}
+
+func (m *mockStore) SetHold(_ context.Context, id string, h domain.VMHold) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Held, vm.HoldGeneration, vm.HoldID, vm.HoldReason, vm.HeldBy = h.Held, h.Generation, h.ID, h.Reason, h.By
+	return nil
+}
+
+func (m *mockStore) SetPaused(_ context.Context, id string, paused bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	vm.Paused = paused
 	return nil
 }
 
@@ -1230,5 +1252,64 @@ func TestDriveEndpoints_MultiAttach(t *testing.T) {
 	}
 	if n := len(get()["attachments"].([]any)); n != 2 {
 		t.Fatalf("after detach: %d attachments, want 2", n)
+	}
+}
+
+// Pause and Resume make mockRuntime a domain.Pauser.
+func (m *mockRuntime) Pause(context.Context, string) error  { return nil }
+func (m *mockRuntime) Resume(context.Context, string) error { return nil }
+
+func TestHoldReleaseGeneration(t *testing.T) {
+	h := setupHandler()
+	createRec := doRequest(h, "POST", "/v1/vms", map[string]any{
+		"name": "held", "tags": []string{"agent"}, "image": "alpine:latest", "runtime": "runc",
+	})
+	var created map[string]any
+	decodeJSON(t, createRec, &created)
+	id := created["id"].(string)
+	if rec := doRequest(h, "POST", "/v1/vms/"+id+"/start", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec := doRequest(h, "POST", "/v1/vms/"+id+"/interrupt", map[string]any{"hold_id": "g1", "reason": "harmful"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("interrupt: %d %s", rec.Code, rec.Body.String())
+	}
+	var vm map[string]any
+	decodeJSON(t, rec, &vm)
+	if vm["state"] != "paused" || vm["held"] != true || vm["hold_generation"] != float64(1) || vm["hold_id"] != "g1" || vm["hold_reason"] != "harmful" || vm["held_by"] == "" {
+		t.Fatalf("interrupted vm = %v", vm)
+	}
+
+	for _, q := range []string{"", "?generation=2"} {
+		rec = doRequest(h, "DELETE", "/v1/vms/"+id+"/hold"+q, nil)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("release%s: %d %s, want 409", q, rec.Code, rec.Body.String())
+		}
+		var e map[string]any
+		decodeJSON(t, rec, &e)
+		if e["check"] != "hold_generation" {
+			t.Fatalf("release%s: body %v, want check hold_generation", q, e)
+		}
+	}
+
+	rec = doRequest(h, "DELETE", "/v1/vms/"+id+"/hold", map[string]any{"generation": 1, "resume": true})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("release with resume: %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &vm)
+	if vm["state"] != "running" || vm["held"] != false || vm["hold_generation"] != float64(1) {
+		t.Fatalf("released vm = %v", vm)
+	}
+
+	// A forced release ends any generation; releasing a paused VM stops it.
+	doRequest(h, "POST", "/v1/vms/"+id+"/interrupt", nil)
+	rec = doRequest(h, "DELETE", "/v1/vms/"+id+"/hold?force=true", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("force release: %d %s", rec.Code, rec.Body.String())
+	}
+	decodeJSON(t, rec, &vm)
+	if vm["state"] != "stopped" || vm["held"] != false || vm["hold_generation"] != float64(2) {
+		t.Fatalf("force-released vm = %v", vm)
 	}
 }

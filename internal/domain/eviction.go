@@ -49,6 +49,9 @@ type MigratedWorkload struct {
 	WasRunning bool   `json:"was_running,omitempty"`
 	NewID      string `json:"new_id,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// CleanupError is set when the VM moved but removing the source's copy
+	// (the VM or its drives) failed.
+	CleanupError string `json:"cleanup_error,omitempty"`
 }
 
 // WorkloadEvictor migrates local running containers/VMs onto eligible peer nodes.

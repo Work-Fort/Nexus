@@ -38,9 +38,21 @@ type CLI struct {
 	tlsFlags                                                      rootconfig.ClientTLSOptions
 	timeoutFlag                                                   time.Duration
 	cfg                                                           *config.Config
-	machines                                                      *apiclient.Machines
-	target                                                        apiclient.Machine
-	fleet                                                         []apiclient.Machine
+	// the daemon's command-line overrides, applied again to a reloaded config
+	listenFlag, mtlsSANFlag string
+	mtlsListenFlag          []string
+	machines                *apiclient.Machines
+	target                  apiclient.Machine
+	fleet                   []apiclient.Machine
+	// liveMetadataBlock reads the metadata addresses the live firewall table
+	// drops (through the VM service's nexus-nft helper); nil when none is set.
+	liveMetadataBlock func(ctx context.Context) ([]string, error)
+}
+
+// SetLiveMetadataBlock sets the reader config check uses on a cloud broker to
+// report whether the live firewall table holds the metadata block.
+func (c *CLI) SetLiveMetadataBlock(read func(ctx context.Context) ([]string, error)) {
+	c.liveMetadataBlock = read
 }
 
 // Mount adds the scheduler's commands to root (the nexus command) and its --config flag,
@@ -144,6 +156,26 @@ func Mount(root *cobra.Command, version string) *CLI {
 			info := cfg.BothRolesInfo()
 			if len(dbOverlaid) > 0 {
 				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
+			}
+			cloudLines := cfg.CloudCheckLines()
+			if cfg.IsCloudBroker() {
+				mctx, mcancel := context.WithTimeout(cmd.Context(), 2*time.Second)
+				results := append(cfg.CloudMetadataCheck(mctx), config.MetadataBlockLiveCheck(mctx, c.liveMetadataBlock))
+				cloudLines = append(cloudLines, config.MetadataCheckLines(results)...)
+				mcancel()
+			}
+			var cloudErrs []string
+			for _, line := range cloudLines {
+				if e, ok := strings.CutPrefix(line, "error: "); ok {
+					cloudErrs = append(cloudErrs, e)
+				} else if w, ok := strings.CutPrefix(line, "warning: "); ok {
+					warnings = append(warnings, w)
+				} else {
+					info = append(info, line)
+				}
+			}
+			if len(cloudErrs) > 0 {
+				return fmt.Errorf("config: cloud check failed: %s", strings.Join(cloudErrs, "; "))
 			}
 			if cfg.NoModelServer() {
 				info = append(info, "no model server: baseline.manage is false and no engine is configured, so this machine takes builds, leases, holds and tiering moves; a job with steps needs a tool of its own")
@@ -329,10 +361,15 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	c.listenFlag = listen
 	useListenFlag(cfg, listen)
 	c.cfg = cfg
 	return cfg.Enabled, nil
 }
+
+// IsCloudBroker reports whether the configuration LoadDaemon loaded gives this node a
+// cloud account: the metadata block must then be installed before any workload starts.
+func (c *CLI) IsCloudBroker() bool { return c.cfg.IsCloudBroker() }
 
 // CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
 // must hold before anything starts.
@@ -349,13 +386,16 @@ type DaemonOptions = daemon.Options
 // RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
 // it returns nil.
 func (c *CLI) RunDaemon(ctx context.Context) error {
-	return daemon.RunWithOptions(ctx, c.cfg, c.version, DaemonOptions{ConfigPath: c.ConfigPath()})
+	return daemon.RunWithOptions(ctx, c.cfg, c.version, DaemonOptions{ConfigPath: c.ConfigPath(), Overrides: c.applyFlags})
 }
 
 // RunDaemonWithOptions runs the scheduler with additional HTTP routes and MCP tools on its listener.
 func (c *CLI) RunDaemonWithOptions(ctx context.Context, opts DaemonOptions) error {
 	if opts.ConfigPath == "" {
 		opts.ConfigPath = c.ConfigPath()
+	}
+	if opts.Overrides == nil {
+		opts.Overrides = c.applyFlags
 	}
 	return daemon.RunWithOptions(ctx, c.cfg, c.version, opts)
 }
@@ -371,17 +411,29 @@ func (c *CLI) UseMTLSFlags(addrs []string, sanSuffix string) {
 	if c.cfg == nil {
 		return
 	}
+	c.mtlsListenFlag, c.mtlsSANFlag = append([]string(nil), addrs...), sanSuffix
+	useMTLSFlags(c.cfg, addrs, sanSuffix)
+}
+
+// applyFlags applies every daemon command-line override (--scheduler-listen, --mtls-listen,
+// --mtls-san-suffix) to cfg: a reload applies them to the config it reads, as at start.
+func (c *CLI) applyFlags(cfg *config.Config) {
+	useListenFlag(cfg, c.listenFlag)
+	useMTLSFlags(cfg, c.mtlsListenFlag, c.mtlsSANFlag)
+}
+
+func useMTLSFlags(cfg *config.Config, addrs []string, sanSuffix string) {
 	if len(addrs) > 0 {
-		c.cfg.MTLSListen = append([]string(nil), addrs...)
+		cfg.MTLSListen = append([]string(nil), addrs...)
 	}
 	if strings.TrimSpace(sanSuffix) != "" {
-		if c.cfg.Auth == nil {
-			c.cfg.Auth = &config.AuthConfig{}
+		if cfg.Auth == nil {
+			cfg.Auth = &config.AuthConfig{}
 		}
-		if c.cfg.Auth.MTLS == nil {
-			c.cfg.Auth.MTLS = &config.AuthMTLSConfig{}
+		if cfg.Auth.MTLS == nil {
+			cfg.Auth.MTLS = &config.AuthMTLSConfig{}
 		}
-		c.cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
+		cfg.Auth.MTLS.SANSuffix = strings.TrimSpace(sanSuffix)
 	}
 }
 

@@ -92,15 +92,18 @@ type NodeControl struct {
 	cordoned     bool
 	autoCordoned bool
 	taints       []domain.Taint
-	awayStatus   *interactive.AwayStatus
-	agedAfter    time.Duration
-	raft         *consensus.RaftNode
-	gossip       *consensus.ObservationalStore
-	vip          *consensus.VIPManager
-	away         *interactive.AwayController
-	router       *rootdomain.RuntimeRouter
-	rdmaMon      rootdomain.RDMAMonitor
-	rdmaGang     *RDMAGangCoordinator
+	// cloudBroker: the initial taints carry the cloud-broker taint (the node
+	// has a cloud account); SetNodeTaints always keeps it.
+	cloudBroker bool
+	awayStatus  *interactive.AwayStatus
+	agedAfter   time.Duration
+	raft        *consensus.RaftNode
+	gossip      *consensus.ObservationalStore
+	vip         *consensus.VIPManager
+	away        *interactive.AwayController
+	router      *rootdomain.RuntimeRouter
+	rdmaMon     rootdomain.RDMAMonitor
+	rdmaGang    *RDMAGangCoordinator
 	// linkHealthInterval: see Deps.LinkHealthInterval.
 	linkHealthInterval time.Duration
 	checkouts          *SharedCheckoutManager
@@ -153,6 +156,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		nodeName:           name,
 		ephemeral:          d.Ephemeral,
 		taints:             append([]domain.Taint(nil), d.InitialTaints...),
+		cloudBroker:        domain.HasCloudBrokerTaint(d.InitialTaints),
 		agedAfter:          aged,
 		raft:               d.Raft,
 		gossip:             gossip,
@@ -202,6 +206,33 @@ func formatTaints(taints []domain.Taint) []string {
 			out = append(out, fmt.Sprintf("%s=%s:%s", t.Key, t.Value, t.Effect))
 		} else {
 			out = append(out, fmt.Sprintf("%s:%s", t.Key, t.Effect))
+		}
+	}
+	return out
+}
+
+// gangSchedules returns the schedule state of every machine a gang names: the
+// local node's own, and each peer's as its status reader reports it (a peer
+// that cannot be read is left out; its router refuses host-network ranks on a
+// cloud broker anyway).
+func (n *NodeControl) gangSchedules(ctx context.Context, spec domain.RDMAGangSpec) map[string]domain.NodeScheduleState {
+	n.mu.RLock()
+	local := n.scheduleStateLocked()
+	reader := n.peerStatus
+	n.mu.RUnlock()
+	out := map[string]domain.NodeScheduleState{}
+	for _, r := range spec.Ranks {
+		if _, ok := out[r.Machine]; ok {
+			continue
+		}
+		if r.Machine == local.Name || r.Machine == "" {
+			out[r.Machine] = local
+			continue
+		}
+		if reader != nil {
+			if st, err := reader.NodeSchedule(ctx, r.Machine); err == nil {
+				out[r.Machine] = st
+			}
 		}
 	}
 	return out
@@ -298,13 +329,15 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 }
 
 // SetNodeTaints validates and updates node taints, replicating through Raft when leader and
-// recording an observational update in gossip.
+// recording an observational update in gossip. On a node with a cloud account the
+// cloud-broker taint is always kept: a new list without it gets it re-added.
 func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) error {
 	if err := validateTaints(taints); err != nil {
 		return err
 	}
 	nc := s.nodeCtrl
 	nc.mu.Lock()
+	taints = domain.WithCloudBrokerTaint(taints, nc.cloudBroker)
 	nc.taints = append([]domain.Taint(nil), taints...)
 	nodeName := nc.nodeName
 	raftNode := nc.raft
@@ -557,6 +590,9 @@ func (s *Service) StartRDMAGang(ctx context.Context, spec domain.RDMAGangSpec, i
 	}
 	spec, err := s.resolveGangTransport(ctx, spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := spec.CheckCloudBrokerPlacement(nc.gangSchedules(ctx, spec)); err != nil {
 		return nil, err
 	}
 	active, err := nc.rdmaGang.StartGang(ctx, spec, invByMachine)

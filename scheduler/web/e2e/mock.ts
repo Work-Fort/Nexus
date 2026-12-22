@@ -20,6 +20,22 @@ export interface MockState {
   build?: string; // the build id of the page it serves (none: the page cannot tell builds apart)
 }
 
+interface MockVM {
+  id: string;
+  name: string;
+  tags: string[];
+  state: string;
+  image: string;
+  runtime: string;
+  ip: string;
+  gateway: string;
+  runs_as?: string;
+  held: boolean;
+  hold_generation?: number;
+  hold_reason?: string;
+  created_at: string;
+}
+
 // hostShell is a host page that loads the remote and runs mountScript (with mod in scope).
 function hostShell(meta: string, mountScript: string): string {
   return `<!doctype html>
@@ -54,6 +70,33 @@ function hostShell(meta: string, mountScript: string): string {
 // startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
 export function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
   const buildMeta = () => (state.build ? `<meta name="nexus-ui-build" content="${state.build}" />` : "");
+  const vms: MockVM[] = [
+    {
+      id: "vm-01",
+      name: "ci-runner-alpha",
+      tags: ["builder", "linux"],
+      state: "running",
+      image: "ghcr.io/example/runner:latest",
+      runtime: "kata-clh",
+      ip: "10.77.0.14",
+      gateway: "10.77.0.1",
+      runs_as: "agent-ci",
+      held: false,
+      created_at: "2026-12-10T10:00:00Z",
+    },
+    {
+      id: "vm-02",
+      name: "dev-sandbox",
+      tags: ["ephemeral"],
+      state: "stopped",
+      image: "ghcr.io/example/debian:13",
+      runtime: "containerd",
+      ip: "",
+      gateway: "10.77.0.1",
+      held: false,
+      created_at: "2026-12-10T09:00:00Z",
+    },
+  ];
   return new Promise((resolvePromise, reject) => {
     const server: Server = createServer((req, res) => {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -461,32 +504,44 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       }
 
       if (path === "/v1/vms") {
-        res.end(
-          JSON.stringify([
-            {
-              id: "vm-01",
-              name: "ci-runner-alpha",
-              tags: ["builder", "linux"],
-              state: "running",
-              image: "ghcr.io/example/runner:latest",
-              runtime: "kata-clh",
-              ip: "10.77.0.14",
-              gateway: "10.77.0.1",
-              created_at: "2026-12-10T10:00:00Z",
-            },
-            {
-              id: "vm-02",
-              name: "dev-sandbox",
-              tags: ["ephemeral"],
-              state: "stopped",
-              image: "ghcr.io/example/debian:13",
-              runtime: "containerd",
-              ip: "",
-              gateway: "10.77.0.1",
-              created_at: "2026-12-10T09:00:00Z",
-            },
-          ]),
-        );
+        res.end(JSON.stringify(vms));
+        return;
+      }
+
+      // Interrupt, resume and release a mock VM, as the daemon does: resume is refused while held, a
+      // release must name the current generation, and releasing a paused VM stops it unless resume=true.
+      const vmAction = /^\/v1\/vms\/([^/]+)\/(interrupt|resume|hold)$/.exec(path);
+      if (vmAction) {
+        const vm = vms.find((v) => v.id === decodeURIComponent(vmAction[1]));
+        if (!vm) {
+          res.writeHead(404).end(JSON.stringify({ detail: "vm not found" }));
+          return;
+        }
+        const action = vmAction[2] === "hold" && req.method === "DELETE" ? "release" : vmAction[2];
+        const q = new URL(req.url ?? "", "http://x").searchParams;
+        if (action === "interrupt" || action === "hold") {
+          if (!vm.held) {
+            vm.held = true;
+            vm.hold_generation = (vm.hold_generation ?? 0) + 1;
+            vm.hold_reason = action === "interrupt" ? "interrupted from the web UI" : undefined;
+          }
+          if (action === "interrupt" && vm.state === "running") vm.state = "paused";
+        } else if (action === "resume") {
+          if (vm.held) {
+            res.writeHead(409).end(JSON.stringify({ detail: `vm ${vm.name} is held; release the hold first` }));
+            return;
+          }
+          if (vm.state === "paused") vm.state = "running";
+        } else if (vm.held) {
+          if (q.get("force") !== "true" && Number(q.get("generation")) !== vm.hold_generation) {
+            res.writeHead(409).end(JSON.stringify({ detail: "stale hold generation", check: "hold_generation" }));
+            return;
+          }
+          if (vm.state === "paused") vm.state = q.get("resume") === "true" ? "running" : "stopped";
+          vm.held = false;
+          vm.hold_reason = undefined;
+        }
+        res.end(JSON.stringify(vm));
         return;
       }
 

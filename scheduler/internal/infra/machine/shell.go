@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -292,7 +293,9 @@ func engineStartScript(run domain.EngineRun) string {
 	var overrideOrder []string
 	for _, prop := range run.Properties {
 		k, v, ok := strings.Cut(prop, "=")
-		if !ok {
+		if !ok || k == "Slice" {
+			// engines always run in the engine slice: on a node with a cloud account
+			// it is a metadata-blocked workload cgroup, so it cannot be overridden
 			continue
 		}
 		if _, seen := overrides[k]; !seen {
@@ -318,7 +321,7 @@ func engineStartScript(run domain.EngineRun) string {
 		}
 	}
 	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
-		` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + propArgs.String() + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
+		` --slice=` + quote(rootdomain.EngineSlice) + ` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + propArgs.String() + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
 }
 
 // StartEngine runs the command line as a transient user unit and returns without waiting

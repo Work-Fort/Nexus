@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -30,6 +31,10 @@ type ContainerRunner struct {
 	RequireDigest bool
 	Poll          time.Duration
 	StopTimeout   time.Duration
+	// Now and After are the clock a step's time limit is kept with (time.Now and
+	// time.After when nil); tests replace them.
+	Now   func() time.Time
+	After func(time.Duration) <-chan time.Time
 }
 
 var _ domain.StepRunner = (*ContainerRunner)(nil)
@@ -68,7 +73,11 @@ func (r *ContainerRunner) Start(ctx context.Context, c domain.StepCommand) (doma
 	}
 	_ = os.Remove(c.StatusPath)
 
-	spec, err := r.buildSpec(ctx, c, image)
+	var deadline time.Time
+	if c.MaxSeconds > 0 {
+		deadline = r.now().Add(time.Duration(c.MaxSeconds) * time.Second)
+	}
+	spec, err := r.buildSpec(ctx, c, image, deadline)
 	if err != nil {
 		return nil, err
 	}
@@ -93,6 +102,9 @@ func (r *ContainerRunner) Start(ctx context.Context, c domain.StepCommand) (doma
 		done:   make(chan struct{}),
 	}
 	go proc.waitHandle()
+	if !deadline.IsZero() {
+		go proc.enforce(deadline)
+	}
 	return proc, nil
 }
 
@@ -125,6 +137,10 @@ func (r *ContainerRunner) Attach(ctx context.Context, h domain.StepHandle) (doma
 			done: make(chan struct{}),
 		}
 		go proc.pollAttach()
+		// the step's own ceiling holds also across a daemon restart
+		if d, err := time.Parse(time.RFC3339Nano, st.Labels[domain.LabelStepDeadline]); err == nil {
+			go proc.enforce(d)
+		}
 		return proc, domain.StepRunning
 	}
 	if rec, rerr := rootdomain.ReadExitRecord(h.Status); rerr == nil {
@@ -138,7 +154,7 @@ func (*ContainerRunner) KillOrphan(ctx context.Context, pid int, marker string) 
 	return Runner{}.KillOrphan(ctx, pid, marker)
 }
 
-func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, image string) (rootdomain.WorkloadSpec, error) {
+func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, image string, deadline time.Time) (rootdomain.WorkloadSpec, error) {
 	requireDigest := c.RequireDigest || r.RequireDigest
 	vols := append([]string(nil), c.Volumes...)
 	if c.Dir != "" && c.WorkspaceTmpfsBytes <= 0 {
@@ -187,6 +203,24 @@ func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, i
 		spec.Resources.CPUWeight = cpuWeight
 	}
 	spec.StopTimeout = r.stopTimeout()
+	labels := map[string]string{}
+	if c.JobID != "" {
+		labels[domain.LabelJob] = c.JobID
+	}
+	if c.Step != "" {
+		labels[domain.LabelStep] = c.Step
+	}
+	if !deadline.IsZero() {
+		labels[domain.LabelStepDeadline] = deadline.UTC().Format(time.RFC3339Nano)
+	}
+	if len(labels) > 0 {
+		if spec.Labels == nil {
+			spec.Labels = make(map[string]string, len(labels))
+		}
+		for k, v := range labels {
+			spec.Labels[k] = v
+		}
+	}
 	if err := spec.Validate(); err != nil {
 		return rootdomain.WorkloadSpec{}, err
 	}
@@ -205,6 +239,20 @@ func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, i
 		}
 	}
 	return spec, nil
+}
+
+func (r *ContainerRunner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *ContainerRunner) after(d time.Duration) <-chan time.Time {
+	if r.After != nil {
+		return r.After(d)
+	}
+	return time.After(d)
 }
 
 func (r *ContainerRunner) pollInterval() time.Duration {
@@ -229,6 +277,8 @@ type containerProcess struct {
 	once   sync.Once
 	code   int
 	oom    bool
+	// timedOut: the step's own time limit stopped it
+	timedOut atomic.Bool
 }
 
 var (
@@ -244,10 +294,54 @@ func newFinishedContainerProcess(r *ContainerRunner, h domain.StepHandle, rec ro
 
 func (p *containerProcess) finish(code int, oom bool) {
 	p.once.Do(func() {
+		if p.timedOut.Load() {
+			if code == 0 {
+				code = -1 // stopped before it was done: never a success
+			}
+			p.recordTimeLimit(code, oom)
+		}
 		p.code = code
 		p.oom = oom
 		close(p.done)
 	})
+}
+
+// enforce stops the step at deadline unless it is done by then, as the host step
+// supervisor does with its --max-seconds: the step gets the stop signal, then is killed
+// after the stop timeout. The exit is reported as usual, with its record marked
+// ExitReasonTimeLimit.
+func (p *containerProcess) enforce(deadline time.Time) {
+	select {
+	case <-p.done:
+		return
+	case <-p.r.after(max(deadline.Sub(p.r.now()), 0)):
+	}
+	select {
+	case <-p.done:
+		return
+	default:
+	}
+	p.timedOut.Store(true)
+	ctx := context.Background()
+	if p.handle != nil {
+		_ = p.handle.Stop(ctx, p.r.stopTimeout())
+	} else {
+		_ = p.r.Runtime.Stop(ctx, p.h.Unit, p.r.stopTimeout())
+	}
+}
+
+// recordTimeLimit marks the step's exit record as ended by its time limit.
+func (p *containerProcess) recordTimeLimit(code int, oom bool) {
+	rec, err := rootdomain.ReadExitRecord(p.h.Status)
+	if err != nil {
+		rec = rootdomain.ExitRecord{FinishedAt: p.r.now().UTC(), OOMKilled: oom}
+	}
+	rec.ExitCode = code
+	rec.Reason = rootdomain.ExitReasonTimeLimit
+	if rec.Error == "" {
+		rec.Error = "step time limit reached"
+	}
+	_ = rootdomain.WriteExitRecord(p.h.Status, rec)
 }
 
 func (p *containerProcess) waitHandle() {

@@ -214,6 +214,11 @@ var vmRoutes = []scopeRoute{
 	{op: "delete-vm", method: "DELETE", path: "/v1/vms/V"},
 	{op: "start-vm", method: "POST", path: "/v1/vms/V/start"},
 	{op: "stop-vm", method: "POST", path: "/v1/vms/V/stop", running: true},
+	{op: "pause-vm", method: "POST", path: "/v1/vms/V/pause", running: true},
+	{op: "resume-vm", method: "POST", path: "/v1/vms/V/resume", running: true},
+	{op: "hold-vm", method: "POST", path: "/v1/vms/V/hold"},
+	{op: "release-vm", method: "DELETE", path: "/v1/vms/V/hold"},
+	{op: "interrupt-vm", method: "POST", path: "/v1/vms/V/interrupt", running: true},
 	{op: "exec-vm", method: "POST", path: "/v1/vms/V/exec", body: `{"cmd":["id"]}`, running: true},
 	{op: "exec-stream-vm", method: "POST", path: "/v1/vms/V/exec/stream", body: `{"cmd":["id"]}`, running: true},
 	{op: "patch-vm", method: "PATCH", path: "/v1/vms/V", body: `{"shell":"/bin/x"}`},
@@ -376,6 +381,8 @@ func peerAt(n *scopeNode) *stubForwarder {
 // its arguments; V is the VM's name. A nil entry does neither.
 var mcpTools = map[string][]string{
 	"vm_delete": {`{"id":"V"}`}, "vm_start": {`{"id":"V"}`}, "vm_stop": {`{"id":"V"}`},
+	"vm_pause": {`{"id":"V"}`}, "vm_resume": {`{"id":"V"}`}, "vm_hold": {`{"id":"V"}`},
+	"vm_release": {`{"id":"V"}`}, "vm_interrupt": {`{"id":"V"}`},
 	"vm_exec":             {`{"id":"V","cmd":"[\"id\"]"}`},
 	"vm_patch":            {`{"id":"V","image":"other"}`, `{"id":"V","stop_grace_sec":60}`, `{"id":"V","root_size":"3G"}`},
 	"vm_update_resources": {`{"id":"V","cores":2}`},
@@ -456,7 +463,8 @@ func TestVMScopeOnEveryMCPTool(t *testing.T) {
 				t.Run(caller.as+"/"+tool+args, func(t *testing.T) {
 					t.Parallel()
 					n := newScopeNode(t, scopePolicy, nil)
-					running := tool == "vm_exec" || tool == "vm_stop" || tool == "vm_sync_shell"
+					running := tool == "vm_exec" || tool == "vm_stop" || tool == "vm_sync_shell" ||
+						tool == "vm_pause" || tool == "vm_resume" || tool == "vm_interrupt"
 					n.addVM(t, "inside", caller.owner, running, caller.tag)
 					outside := n.addVM(t, "outside", "someone", running, "web")
 					before := storedVM(t, n, outside.ID)
@@ -667,11 +675,15 @@ func scopeArchive(t *testing.T, name string, tags ...string) []byte {
 	var out bytes.Buffer
 	zw, _ := zstd.NewWriter(&out)
 	tw := tar.NewWriter(zw)
-	for name, data := range map[string][]byte{"manifest.json": manifest, "image.tar": []byte("image")} {
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data))}); err != nil {
+	// The manifest comes first, as an export writes it.
+	for _, e := range []struct {
+		name string
+		data []byte
+	}{{"manifest.json", manifest}, {"image.tar", []byte("image")}} {
+		if err := tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o600, Size: int64(len(e.data))}); err != nil {
 			t.Fatal(err)
 		}
-		tw.Write(data) //nolint:errcheck
+		tw.Write(e.data) //nolint:errcheck
 	}
 	if err := errors.Join(tw.Close(), zw.Close()); err != nil {
 		t.Fatal(err)

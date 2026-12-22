@@ -14,6 +14,8 @@ echo "✓ Formatting clean"
 
 echo "Running go vet..."
 go vet ./...
+# The smoke test sits behind a build tag; vet it so it keeps compiling.
+go vet -tags cloudsmoke ./internal/infra/cloud/...
 echo "✓ Vet passed"
 
 echo "Running golangci-lint..."

@@ -163,6 +163,29 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 	return quota, limits, err
 }
 
+// growStorage adds extra bytes of storage to a reservation that reserveVM
+// made for params plus driveBytes, after checking the larger total against p's
+// limits. A nil pe only grows the reservation.
+func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams, driveBytes, extra int64) error {
+	s.quotaMu.Lock()
+	defer s.quotaMu.Unlock()
+	if r.done {
+		return fmt.Errorf("quota reservation already released: %w", domain.ErrInvalidState)
+	}
+	// The check counts the owner's reservations, which this one is part of.
+	s.reserved[r.owner] = s.reserved[r.owner].add(r.usage, -1)
+	if pe != nil {
+		params.RootSize += driveBytes + extra
+		if _, err := s.enforceVMPolicyQuotas(ctx, pe, p, params); err != nil {
+			s.reserved[r.owner] = s.reserved[r.owner].add(r.usage, 1)
+			return err
+		}
+	}
+	r.usage.storage += extra
+	s.reserved[r.owner] = s.reserved[r.owner].add(r.usage, 1)
+	return nil
+}
+
 // enforceResourceChange checks vm's new cores and memory against the limits of
 // its owner, counting them instead of its current ones. Only what grows is
 // checked, so an owner over a limit can still lower the other values. The caller

@@ -103,6 +103,9 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps, r.opaque = routeAction, []string{"vm:exec"}, true
 	case is("heartbeat"):
 		r.kind, r.caps = routeAction, []string{"vm:launch", "vm:exec"}
+	case is("hold"):
+		// Holding and releasing (DELETE) need the same capability as start and stop.
+		r.kind, r.caps = routeAction, []string{"vm:launch"}
 	case method == http.MethodDelete:
 		r.kind, r.caps = routeAction, []string{"vm:delete"}
 	case is("tags"):

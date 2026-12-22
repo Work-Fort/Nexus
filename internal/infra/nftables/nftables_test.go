@@ -4,6 +4,8 @@ package nftables
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -500,4 +502,90 @@ func TestBuildPlan_VPCHostDenyProjection(t *testing.T) {
 		}
 	}
 	assertInputRulesCompile(t, plan)
+}
+
+func TestBuildPlanMetadataBlockWithoutNetworks(t *testing.T) {
+	plan, err := BuildPlan(PolicySpec{MetadataBlock: []string{"fd00:ec2::254", "169.254.169.254", "169.254.169.254"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.ForwardRules) != 2 {
+		t.Fatalf("forward rules = %+v", plan.ForwardRules)
+	}
+	if r := plan.ForwardRules[0]; r.DstCIDR != "169.254.169.254/32" || r.Verdict != VerdictDrop || r.InIface != "" {
+		t.Fatalf("ipv4 rule = %+v", r)
+	}
+	if r := plan.ForwardRules[1]; r.DstCIDR != "fd00:ec2::254/128" || r.Verdict != VerdictDrop {
+		t.Fatalf("ipv6 rule = %+v", r)
+	}
+	if got := plan.MetadataBlockAddresses(); len(got) != 2 {
+		t.Fatalf("addresses = %v", got)
+	}
+}
+
+func TestBuildPlanMetadataBlockPrecedesNetworkRules(t *testing.T) {
+	plan, err := BuildPlan(PolicySpec{
+		MetadataBlock: []string{"169.254.169.254"},
+		Networks:      []NetworkPolicy{{ID: "n1", CIDR: "10.10.0.0/24", BridgeName: "nxbr1", Isolation: domain.NetworkIsolationNone}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(plan.ForwardRules[0].Comment, MetadataBlockCommentPrefix) {
+		t.Fatalf("first forward rule = %+v", plan.ForwardRules[0])
+	}
+}
+
+func TestBuildPlanMetadataBlockRejectsInvalid(t *testing.T) {
+	if _, err := BuildPlan(PolicySpec{MetadataBlock: []string{"169.254.0.0/16"}}); err == nil {
+		t.Fatal("want error for a prefix")
+	}
+}
+
+func TestHelperEnforcerMetadataBlockKeptAcrossSyncs(t *testing.T) {
+	var payloads []PolicySpec
+	e := NewHelperEnforcer("nexus-nft")
+	e.run = func(_ context.Context, payload []byte) error {
+		var s PolicySpec
+		if err := json.Unmarshal(payload, &s); err != nil {
+			return err
+		}
+		payloads = append(payloads, s)
+		return nil
+	}
+	ctx := context.Background()
+	if err := e.SetMetadataBlock(ctx, domain.DefaultMetadataAddresses); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SyncNetworks(ctx, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(payloads) != 2 {
+		t.Fatalf("applies = %d", len(payloads))
+	}
+	for i, p := range payloads {
+		if len(p.MetadataBlock) != 2 {
+			t.Fatalf("apply %d lost the block: %+v", i, p)
+		}
+	}
+	if got := e.MetadataBlock(); len(got) != 2 {
+		t.Fatalf("MetadataBlock() = %v", got)
+	}
+}
+
+func TestHelperEnforcerMetadataBlockRollsBackOnFailure(t *testing.T) {
+	e := NewHelperEnforcer("nexus-nft")
+	e.run = func(context.Context, []byte) error { return errors.New("boom") }
+	if err := e.SetMetadataBlock(context.Background(), domain.DefaultMetadataAddresses); err == nil {
+		t.Fatal("want error")
+	}
+	if got := e.MetadataBlock(); len(got) != 0 {
+		t.Fatalf("block kept after failed apply: %v", got)
+	}
+}
+
+func TestHelperEnforcerMetadataBlockNeedsHelper(t *testing.T) {
+	if err := NewHelperEnforcer("").SetMetadataBlock(context.Background(), domain.DefaultMetadataAddresses); err == nil {
+		t.Fatal("want error without helper")
+	}
 }

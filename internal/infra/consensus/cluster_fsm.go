@@ -152,6 +152,7 @@ type ClusterFSM struct {
 
 	observerMu     sync.RWMutex
 	policyObserver PolicyObserver
+	configObserver ConfigObserver
 }
 
 const clusterFSMSchema = `
@@ -307,6 +308,14 @@ func (f *ClusterFSM) Apply(cmdBytes []byte) error {
 }
 
 func (f *ClusterFSM) apply(cmd CoordinationCommand) error {
+	if cmd.Op == OpSetConfig {
+		changed, err := f.applySetConfig(cmd)
+		if err != nil || !changed {
+			return err
+		}
+		f.notifyConfig(cmd.Key, json.RawMessage(rawOrDefault(cmd.Payload, "{}")))
+		return nil
+	}
 	if cmd.Op == OpSetPolicy {
 		rev, err := f.applySetPolicy(cmd.Payload)
 		if err != nil {

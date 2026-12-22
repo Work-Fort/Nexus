@@ -2,11 +2,9 @@
 package app_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -25,24 +23,10 @@ func importHandler(svc *app.VMService) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		body, err := io.ReadAll(r.Body)
+		res, err := svc.ImportAndStartVM(r.Context(), r.Body, false, r.URL.Query().Get("start") == "true")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		}
-		res, err := svc.ImportVM(r.Context(), bytes.NewReader(body), false)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		if r.URL.Query().Get("start") == "true" {
-			if err := svc.StartVM(r.Context(), res.VM.ID); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			if fresh, gErr := svc.GetVM(r.Context(), res.VM.ID); gErr == nil {
-				res.VM = fresh
-			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)

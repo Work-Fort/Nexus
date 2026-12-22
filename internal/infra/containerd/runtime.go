@@ -1000,8 +1000,9 @@ func (r *Runtime) ImportImage(ctx context.Context, reader io.Reader) (string, er
 	return imgs[0].Name, nil
 }
 
-// TaskRunning reports whether container id currently has a running containerd task.
-// Missing containers or tasks return (false, nil).
+// TaskRunning reports whether container id currently has a live containerd
+// task: running, or frozen by Pause. Missing containers or tasks return
+// (false, nil).
 func (r *Runtime) TaskRunning(ctx context.Context, id string) (bool, error) {
 	ctx = r.nsCtx(ctx)
 	container, err := r.client.LoadContainer(ctx, id)
@@ -1025,5 +1026,48 @@ func (r *Runtime) TaskRunning(ctx context.Context, id string) (bool, error) {
 		}
 		return false, fmt.Errorf("task status %s: %w", id, err)
 	}
-	return status.Status == client.Running, nil
+	switch status.Status {
+	case client.Running, client.Paused, client.Pausing:
+		return true, nil
+	}
+	return false, nil
+}
+
+// Pause freezes container id's task in place: through the cgroup freezer for
+// runc, through the shim for Kata. Memory and state are kept.
+func (r *Runtime) Pause(ctx context.Context, id string) error {
+	task, err := r.loadTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := task.Pause(ctx); err != nil {
+		return fmt.Errorf("pause task %s: %w", id, err)
+	}
+	return nil
+}
+
+// Resume thaws container id's paused task.
+func (r *Runtime) Resume(ctx context.Context, id string) error {
+	task, err := r.loadTask(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := task.Resume(ctx); err != nil {
+		return fmt.Errorf("resume task %s: %w", id, err)
+	}
+	return nil
+}
+
+// loadTask returns container id's task, in r's namespace.
+func (r *Runtime) loadTask(ctx context.Context, id string) (client.Task, error) {
+	ctx = r.nsCtx(ctx)
+	container, err := r.client.LoadContainer(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("load container %s: %w", id, err)
+	}
+	task, err := container.Task(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get task %s: %w", id, err)
+	}
+	return task, nil
 }

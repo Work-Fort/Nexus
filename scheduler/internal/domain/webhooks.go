@@ -27,9 +27,23 @@ func JobEventTypes() []string {
 	return []string{EventJobSubmitted, EventJobStarted, EventJobStepFinished, EventJobArtifactsReady, EventJobFinished}
 }
 
-// ValidJobEventType reports whether t is a known job event type.
+// VM event types pushed to webhook subscribers: a VM was held, released, paused or
+// resumed. The data is a workfort.nexus.v1.VmEvent.
+const (
+	EventVMHeld     = "vm.held"
+	EventVMReleased = "vm.released"
+	EventVMPaused   = "vm.paused"
+	EventVMResumed  = "vm.resumed"
+)
+
+// WebhookEventTypes lists every event type a subscription can ask for.
+func WebhookEventTypes() []string {
+	return append(JobEventTypes(), EventVMHeld, EventVMReleased, EventVMPaused, EventVMResumed)
+}
+
+// ValidJobEventType reports whether t is a known webhook event type (job or VM).
 func ValidJobEventType(t string) bool {
-	for _, k := range JobEventTypes() {
+	for _, k := range WebhookEventTypes() {
 		if k == t {
 			return true
 		}
@@ -157,7 +171,7 @@ func ValidateWebhookInput(in WebhookInput) ([]LabelSelector, []string) {
 	seen := map[string]bool{}
 	for _, e := range in.Events {
 		if !ValidJobEventType(e) {
-			errs = append(errs, fmt.Sprintf("events: %q is not one of %s", ctrlRE.ReplaceAllString(trunc(e, 40), "?"), strings.Join(JobEventTypes(), ", ")))
+			errs = append(errs, fmt.Sprintf("events: %q is not one of %s", ctrlRE.ReplaceAllString(trunc(e, 40), "?"), strings.Join(WebhookEventTypes(), ", ")))
 		}
 		if seen[e] {
 			errs = append(errs, fmt.Sprintf("events: %s twice", e))

@@ -104,6 +104,7 @@ func init() {
 	}
 	rootCmd.Version = Version
 	sched = schedcmd.Mount(rootCmd, Version)
+	sched.SetLiveMetadataBlock(liveMetadataBlock)
 
 	rootCmd.AddGroup(&cobra.Group{ID: "vm", Title: "VM commands:"})
 	rootCmd.AddCommand(newDaemonCmd(), newPolicyCmd(), newKeyCmd(), newPodmanSandboxCmd(), newPodmanSandboxHoldCmd(), newSkillsCmd())

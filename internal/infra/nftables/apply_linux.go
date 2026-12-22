@@ -10,7 +10,9 @@ import (
 	"net/netip"
 
 	"github.com/google/nftables"
+	"github.com/google/nftables/binaryutil"
 	"github.com/google/nftables/expr"
+	"github.com/google/nftables/userdata"
 	"github.com/mdlayher/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -97,9 +99,9 @@ func isPermErr(err error) bool {
 }
 
 // planMessageCount is the number of netlink messages a non-empty plan queues:
-// add/delete/add table, up to three chains, and one message per rule.
+// add/delete/add table, up to four chains, and one message per rule.
 func planMessageCount(plan *RulePlan) int {
-	return 3 + 3 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.PostroutingRules)
+	return 3 + 4 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.OutputRules) + len(plan.PostroutingRules)
 }
 
 // ApplyNetlink atomically replaces the `inet nexus` table and applies plan via netlink.
@@ -112,17 +114,20 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		return fmt.Errorf("nil rule plan")
 	}
 
-	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.PostroutingRules) == 0
+	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.OutputRules) == 0 && len(plan.PostroutingRules) == 0
 
 	// Compile everything before touching the kernel: a compile error must
 	// leave the live table untouched.
-	var inExprs, fwdExprs, natExprs [][]expr.Any
+	var inExprs, fwdExprs, outExprs, natExprs []compiledExprs
 	if !empty {
 		var err error
 		if inExprs, err = compileAll("input", plan.InputRules); err != nil {
 			return err
 		}
 		if fwdExprs, err = compileAll("forward", plan.ForwardRules); err != nil {
+			return err
+		}
+		if outExprs, err = compileAll("output", plan.OutputRules); err != nil {
 			return err
 		}
 		if natExprs, err = compileAll("postrouting", plan.PostroutingRules); err != nil {
@@ -175,6 +180,20 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		Policy:   &acceptPolicy,
 	})
 
+	// Host-netns workloads never cross the forward hook; their metadata block
+	// matches the sending socket's cgroup in the output hook.
+	if len(outExprs) > 0 {
+		outChain := conn.AddChain(&nftables.Chain{
+			Name:     "output",
+			Table:    tbl,
+			Type:     nftables.ChainTypeFilter,
+			Hooknum:  nftables.ChainHookOutput,
+			Priority: nftables.ChainPriorityFilter,
+			Policy:   &acceptPolicy,
+		})
+		addRules(conn, tbl, outChain, outExprs)
+	}
+
 	natChain := conn.AddChain(&nftables.Chain{
 		Name:     "postrouting",
 		Table:    tbl,
@@ -193,26 +212,82 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 	return nil
 }
 
-func compileAll(chain string, rules []CompiledRule) ([][]expr.Any, error) {
-	out := make([][]expr.Any, 0, len(rules))
+// compiledExprs is one rule's expressions and its comment.
+type compiledExprs struct {
+	exprs   []expr.Any
+	comment string
+}
+
+func compileAll(chain string, rules []CompiledRule) ([]compiledExprs, error) {
+	out := make([]compiledExprs, 0, len(rules))
 	for _, cr := range rules {
 		exprs, err := compileExprs(cr)
 		if err != nil {
 			return nil, fmt.Errorf("compile %s rule %q: %w", chain, cr.Comment, err)
 		}
-		out = append(out, exprs)
+		out = append(out, compiledExprs{exprs: exprs, comment: cr.Comment})
 	}
 	return out, nil
 }
 
-func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, rules [][]expr.Any) {
-	for _, exprs := range rules {
-		conn.AddRule(&nftables.Rule{
+// addRules adds the rules; the comment goes into the rule's user data (as nft
+// writes it), so the live table can be read back (metadata-block status).
+func addRules(conn *nftables.Conn, tbl *nftables.Table, chain *nftables.Chain, rules []compiledExprs) {
+	for _, r := range rules {
+		rule := &nftables.Rule{
 			Table: tbl,
 			Chain: chain,
-			Exprs: exprs,
-		})
+			Exprs: r.exprs,
+		}
+		if r.comment != "" {
+			rule.UserData = userdata.AppendString(nil, userdata.TypeComment, r.comment)
+		}
+		conn.AddRule(rule)
 	}
+}
+
+// LiveMetadataStatusNetlink reads the live metadata block from the `inet nexus`
+// table: the addresses the forward chain drops and the output-hook rules per
+// workload cgroup (from the comments Nexus writes on those rules). No table or
+// chain means no block there.
+func LiveMetadataStatusNetlink() (LiveMetadataStatus, error) {
+	var st LiveMetadataStatus
+	conn, err := nftables.New()
+	if err != nil {
+		return st, fmt.Errorf("open nftables netlink: %w", err)
+	}
+	tbl, err := conn.ListTableOfFamily(nexusTableName, nftables.TableFamilyINet)
+	if err != nil || tbl == nil {
+		return st, nil
+	}
+	comments := func(name string) ([]string, error) {
+		chain, err := conn.ListChain(tbl, name)
+		if err != nil || chain == nil {
+			return nil, nil
+		}
+		rules, err := conn.GetRules(tbl, chain)
+		if err != nil {
+			return nil, fmt.Errorf("list %s rules: %w", name, err)
+		}
+		var out []string
+		for _, r := range rules {
+			if c, ok := userdata.GetString(r.UserData, userdata.TypeComment); ok {
+				out = append(out, c)
+			}
+		}
+		return out, nil
+	}
+	fwd, err := comments("forward")
+	if err != nil {
+		return st, err
+	}
+	outc, err := comments("output")
+	if err != nil {
+		return st, err
+	}
+	st.Forward = MetadataAddressesFromComments(fwd)
+	st.Output = LiveCgroupRulesFromComments(outc)
+	return st, nil
 }
 
 // TeardownNetlink idempotently removes the `inet nexus` table.
@@ -283,24 +358,43 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 	}
 
 	if cr.SrcCIDR != "" || cr.DstCIDR != "" {
+		v6, err := ruleIsIPv6(cr)
+		if err != nil {
+			return nil, err
+		}
+		nfproto, srcOff, dstOff := byte(unix.NFPROTO_IPV4), uint32(12), uint32(16)
+		if v6 {
+			nfproto, srcOff, dstOff = unix.NFPROTO_IPV6, 8, 24
+		}
 		out = append(out,
 			&expr.Meta{Key: expr.MetaKeyNFPROTO, Register: 1},
-			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{unix.NFPROTO_IPV4}},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: []byte{nfproto}},
 		)
-	}
-	if cr.SrcCIDR != "" {
-		ipExprs, err := matchIPv4Prefix(12, cr.SrcCIDR)
-		if err != nil {
-			return nil, err
+		if cr.SrcCIDR != "" {
+			ipExprs, err := matchIPPrefix(srcOff, cr.SrcCIDR, v6)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ipExprs...)
 		}
-		out = append(out, ipExprs...)
-	}
-	if cr.DstCIDR != "" {
-		ipExprs, err := matchIPv4Prefix(16, cr.DstCIDR)
-		if err != nil {
-			return nil, err
+		if cr.DstCIDR != "" {
+			ipExprs, err := matchIPPrefix(dstOff, cr.DstCIDR, v6)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, ipExprs...)
 		}
-		out = append(out, ipExprs...)
+	}
+
+	if cr.CgroupID != 0 {
+		if cr.CgroupLevel == 0 {
+			return nil, fmt.Errorf("cgroup match needs a level")
+		}
+		id := binaryutil.NativeEndian.PutUint64(cr.CgroupID)
+		out = append(out,
+			&expr.Socket{Key: expr.SocketKeyCgroupv2, Level: cr.CgroupLevel, Register: 1},
+			&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: id},
+		)
 	}
 
 	if cr.Protocol != "" {
@@ -355,6 +449,51 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 		return nil, fmt.Errorf("unsupported verdict %q", cr.Verdict)
 	}
 	return out, nil
+}
+
+// ruleIsIPv6 reports whether a rule's addresses are IPv6; mixing families in one
+// rule is an error.
+func ruleIsIPv6(cr CompiledRule) (bool, error) {
+	fam := 0
+	for _, raw := range []string{cr.SrcCIDR, cr.DstCIDR} {
+		if raw == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return false, fmt.Errorf("invalid cidr %q", raw)
+		}
+		f := 4
+		if p.Addr().Is6() && !p.Addr().Is4In6() {
+			f = 6
+		}
+		if fam != 0 && fam != f {
+			return false, fmt.Errorf("rule %q mixes IPv4 and IPv6 addresses", cr.Comment)
+		}
+		fam = f
+	}
+	return fam == 6, nil
+}
+
+func matchIPPrefix(offset uint32, raw string, v6 bool) ([]expr.Any, error) {
+	if !v6 {
+		return matchIPv4Prefix(offset, raw)
+	}
+	p, err := netip.ParsePrefix(raw)
+	if err != nil || !p.Addr().Is6() {
+		return nil, fmt.Errorf("invalid ipv6 cidr %q", raw)
+	}
+	masked := p.Masked()
+	addr := masked.Addr().As16()
+	mask := make([]byte, 16)
+	for i := 0; i < masked.Bits(); i++ {
+		mask[i/8] |= 0x80 >> (i % 8)
+	}
+	return []expr.Any{
+		&expr.Payload{OperationType: expr.PayloadLoad, DestRegister: 1, Base: expr.PayloadBaseNetworkHeader, Offset: offset, Len: 16},
+		&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 16, Mask: mask, Xor: make([]byte, 16)},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: addr[:]},
+	}, nil
 }
 
 func matchIPv4Prefix(offset uint32, raw string) ([]expr.Any, error) {

@@ -2,9 +2,9 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,7 +36,9 @@ func (s *VMService) peerTransportState() (*transport.EndpointPool, *http.Client)
 	hc := s.peerHTTP
 	s.syncMu.RUnlock()
 	if hc == nil {
-		hc = &http.Client{Timeout: 2 * time.Minute}
+		// No overall timeout: a migration takes as long as its archive takes
+		// to send. The caller's context ends it.
+		hc = &http.Client{}
 	}
 	return pool, hc
 }
@@ -116,40 +118,64 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 		}
 	}
 
-	var archive bytes.Buffer
-	if err := s.exportVMLocked(ctx, vm.ID, false, true, &archive); err != nil {
-		restoreOnError()
-		return nil, fmt.Errorf("export VM for migration: %w", err)
-	}
-
 	wantStart := wasRunning && start
 	path := fmt.Sprintf("/v1/vms/import?start=%t", wantStart)
-	payload := archive.Bytes()
+
+	// The archive is piped straight into the request body as it is written,
+	// so no copy of it is held in memory.
+	pr, pw := io.Pipe()
+	exportCtx, cancelExport := context.WithCancel(ctx)
+	defer cancelExport()
+	exportDone := make(chan error, 1)
+	go func() {
+		err := s.exportVMLocked(exportCtx, vm.ID, false, true, pw)
+		pw.CloseWithError(err)
+		exportDone <- err
+	}()
+	// finishExport stops the export, if it still runs, and returns its error.
+	finishExport := func(cause error) error {
+		pr.CloseWithError(cause)
+		cancelExport()
+		return <-exportDone
+	}
 
 	var resp *http.Response
 	var chosenBase string
 	if targetNode != "" && pool != nil && pool.Known(targetNode) {
-		resp, chosenBase, err = pool.Do(ctx, hc, targetNode, http.MethodPost, path, payload, "application/zstd")
+		resp, chosenBase, err = pool.DoOnce(ctx, hc, targetNode, http.MethodPost, path, pr, "application/zstd")
 	} else {
-		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, targetURL+path, bytes.NewReader(payload))
-		if rErr != nil {
-			restoreOnError()
-			return nil, fmt.Errorf("build migration request: %w", rErr)
+		var req *http.Request
+		req, err = http.NewRequestWithContext(ctx, http.MethodPost, targetURL+path, pr)
+		if err == nil {
+			req.Header.Set("Content-Type", "application/zstd")
+			chosenBase = targetURL
+			resp, err = hc.Do(req)
 		}
-		req.Header.Set("Content-Type", "application/zstd")
-		chosenBase = targetURL
-		resp, err = hc.Do(req)
 	}
 	if err != nil {
+		exportErr := finishExport(err)
 		restoreOnError()
+		if exportErr != nil && !errors.Is(exportErr, io.ErrClosedPipe) && !errors.Is(exportErr, context.Canceled) && !errors.Is(exportErr, err) {
+			return nil, fmt.Errorf("export VM for migration: %w", exportErr)
+		}
 		return nil, fmt.Errorf("send VM archive to %s: %w", chosenBase, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		exportErr := finishExport(errMigrationRejected)
 		restoreOnError()
+		if exportErr != nil && !errors.Is(exportErr, errMigrationRejected) && !errors.Is(exportErr, io.ErrClosedPipe) && !errors.Is(exportErr, context.Canceled) {
+			return nil, fmt.Errorf("export VM for migration: %w (destination %s answered %d: %s)",
+				exportErr, chosenBase, resp.StatusCode, strings.TrimSpace(string(respBody)))
+		}
 		return nil, fmt.Errorf("destination %s rejected import (%d): %s", chosenBase, resp.StatusCode, strings.TrimSpace(string(respBody)))
+	}
+	// The destination accepts an archive only after reading it to its end,
+	// so the export has finished.
+	if exportErr := finishExport(errMigrationAccepted); exportErr != nil {
+		log.Debug("export ended with an error after the destination accepted the VM", "id", vm.ID, "err", exportErr)
 	}
 
 	var importResp struct {
@@ -161,14 +187,71 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 		res.NewID = importResp.VM.ID
 	}
 
+	// The VM now lives on the destination. Its drives go with it, so moving
+	// it back finds no drive of the same name here.
 	done := s.markStopping(vm.ID)
-	err = s.deleteVMLocked(ctx, vm.ID)
+	err = s.deleteVMAndDrivesLocked(ctx, vm.ID)
 	done()
 	if err != nil {
+		res.CleanupError = err.Error()
 		log.Warn("migrated VM succeeded on destination, local cleanup incomplete", "id", vm.ID, "dest", chosenBase, "err", err)
 	}
 	log.Info("migrated VM", "id", vm.ID, "name", vm.Name, "from", fromNode, "to", chosenBase, "new_id", res.NewID, "started", wantStart)
 	return res, nil
+}
+
+var (
+	errMigrationRejected = errors.New("destination rejected the migration")
+	errMigrationAccepted = errors.New("destination accepted the migration")
+)
+
+// deleteVMAndDrivesLocked deletes VM id, whose lock the caller holds after
+// marking it as stopping, and then the drives that were attached only to it:
+// their volumes and their records. A drive another VM here still uses stays.
+// Every failure is returned.
+func (s *VMService) deleteVMAndDrivesLocked(ctx context.Context, id string) error {
+	var drives []*domain.Drive
+	if s.driveStore != nil {
+		ds, err := s.driveStore.GetDrivesByVM(ctx, id)
+		if err != nil {
+			return fmt.Errorf("get drives: %w", err)
+		}
+		drives = ds
+	}
+	if err := s.deleteVMLocked(ctx, id); err != nil {
+		return err
+	}
+	var errs []error
+	for _, d := range drives {
+		cur, err := s.driveStore.GetDrive(ctx, d.ID)
+		if errors.Is(err, domain.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("drive %s: %w", d.Name, err))
+			continue
+		}
+		if _, still := cur.Attachment(id); still {
+			errs = append(errs, fmt.Errorf("drive %s: still attached to the deleted VM", cur.Name))
+			continue
+		}
+		if cur.Attached() {
+			log.Info("drive kept: another VM uses it", "drive", cur.Name, "attached", describeAttachments(cur))
+			continue
+		}
+		if s.storage != nil {
+			if err := s.storage.DeleteVolume(ctx, cur.Name); err != nil {
+				errs = append(errs, fmt.Errorf("delete volume of drive %s: %w", cur.Name, err))
+				continue
+			}
+		}
+		if err := s.driveStore.DeleteDrive(ctx, cur.ID); err != nil {
+			errs = append(errs, fmt.Errorf("delete drive record %s: %w", cur.Name, err))
+			continue
+		}
+		s.syncDriveDeleted(ctx, cur.ID)
+	}
+	return errors.Join(errs...)
 }
 
 // EvictWorkloads migrates local running non-pinned VMs matching req.SourceTaints onto eligible

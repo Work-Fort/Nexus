@@ -4,7 +4,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,6 +91,39 @@ type UpdateTagsInput struct {
 
 type VMPathInput struct {
 	ID string `path:"id" doc:"VM ID or name"`
+}
+
+// HoldBody is a hold's optional caller-supplied identity.
+type HoldBody struct {
+	HoldID string `json:"hold_id,omitempty" maxLength:"256" doc:"Opaque caller id of the hold (for example the caller's own generation)"`
+	Reason string `json:"reason,omitempty" maxLength:"1024" doc:"Why the VM is held"`
+}
+
+func (b *HoldBody) opts() app.HoldOptions {
+	if b == nil {
+		return app.HoldOptions{}
+	}
+	return app.HoldOptions{ID: b.HoldID, Reason: b.Reason}
+}
+
+type HoldVMInput struct {
+	ID   string    `path:"id" doc:"VM ID or name"`
+	Body *HoldBody `required:"false"`
+}
+
+// ReleaseBody names the hold to release; the query parameters do the same.
+type ReleaseBody struct {
+	Generation int64 `json:"generation,omitempty" doc:"The VM's current hold_generation"`
+	Force      bool  `json:"force,omitempty" doc:"Release whatever the generation (logged)"`
+	Resume     bool  `json:"resume,omitempty" doc:"Thaw a paused VM, continuing the interrupted command, instead of stopping it"`
+}
+
+type ReleaseVMInput struct {
+	ID         string       `path:"id" doc:"VM ID or name"`
+	Generation int64        `query:"generation" doc:"The VM's current hold_generation"`
+	Force      bool         `query:"force" doc:"Release whatever the generation (logged)"`
+	Resume     bool         `query:"resume" doc:"Thaw a paused VM instead of stopping it"`
+	Body       *ReleaseBody `required:"false"`
 }
 
 type PatchVMInput struct {
@@ -372,6 +404,11 @@ type vmResponse struct {
 	Draining         bool                `json:"draining" doc:"The VM was told to stop and has not exited yet; state stays running until it has"`
 	DrainDeadline    *string             `json:"drain_deadline,omitempty" doc:"When a draining VM is killed"`
 	StopHold         bool                `json:"stop_hold" doc:"The VM was stopped explicitly and stays stopped, whatever its restart policy, until it is started explicitly"`
+	Held             bool                `json:"held" doc:"The VM is held (hold or interrupt): nothing starts or resumes it until the hold is released"`
+	HoldGeneration   int64               `json:"hold_generation" doc:"The VM's hold generation: incremented by each new hold; a release must name it"`
+	HoldID           string              `json:"hold_id,omitempty" doc:"The caller's opaque id of the current hold"`
+	HoldReason       string              `json:"hold_reason,omitempty" doc:"Why the VM is held"`
+	HeldBy           string              `json:"held_by,omitempty" doc:"The principal that set the current hold"`
 	LastExitCode     *int                `json:"last_exit_code,omitempty" doc:"Exit code of the main process's last exit"`
 	ExitReason       string              `json:"exit_reason,omitempty" doc:"Why the VM last stopped: exited, crashed, oom_killed, runtime_lost or stopped"`
 	ExitDetail       string              `json:"exit_detail,omitempty" doc:"Diagnostic detail on exit_reason, when there is any"`
@@ -517,10 +554,18 @@ func vmToResponse(vm *domain.VM) vmResponse {
 		RunsAs:         vm.RunsAs,
 		Draining:       vm.Draining(),
 		StopHold:       vm.StopHold,
+		Held:           vm.Held,
+		HoldGeneration: vm.HoldGeneration,
+		HoldID:         vm.HoldID,
+		HoldReason:     vm.HoldReason,
+		HeldBy:         vm.HeldBy,
 		LastExitCode:   vm.LastExitCode,
 		ExitReason:     vm.ExitReason,
 		ExitDetail:     vm.ExitDetail,
 		CreatedAt:      vm.CreatedAt.UTC().Format(timeFormatJSON),
+	}
+	if vm.Paused && vm.State == domain.VMStateRunning {
+		r.State = string(domain.VMStatePaused)
 	}
 	r.RestartPolicy = string(vm.RestartPolicy)
 	r.RestartStrategy = string(vm.RestartStrategy)
@@ -625,6 +670,9 @@ func templateToResponse(t *domain.Template) templateResponse {
 const (
 	codeInsufficientCapacity = "insufficient_capacity"
 	codeShareSubpathNotFound = "share_subpath_not_found"
+	// checkHoldGeneration: a release named no hold generation, or not the
+	// VM's current one.
+	checkHoldGeneration = "hold_generation"
 )
 
 // codedError is huma's problem response with a fixed code, for errors that
@@ -632,6 +680,8 @@ const (
 type codedError struct {
 	huma.ErrorModel
 	Code string `json:"code,omitempty" doc:"Machine-readable reason for the error"`
+	// Check names the precondition that failed, for 409 answers.
+	Check string `json:"check,omitempty" doc:"The precondition that failed"`
 }
 
 func newCodedError(status int, code, detail string) huma.StatusError {
@@ -658,6 +708,12 @@ func mapDomainError(err error) error {
 			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
 			Check:      conflict.Check,
 			VMID:       conflict.VMID,
+		}
+	case errors.Is(err, app.ErrHoldGeneration):
+		return &codedError{
+			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},
+			Code:       checkHoldGeneration,
+			Check:      checkHoldGeneration,
 		}
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
 		return huma.NewError(http.StatusNotFound, err.Error())
@@ -754,6 +810,11 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
 	mux.Handle("POST /v1/vms/{id}/stop", withoutDeadlines(vmRefHandler))
+	// Export, import and migrate run as long as their archives take, also
+	// when forwarded to the VM's node.
+	mux.Handle("POST /v1/vms/{id}/export", withoutDeadlines(vmRefHandler))
+	mux.Handle("POST /v1/vms/{id}/migrate", withoutDeadlines(vmRefHandler))
+	mux.Handle("POST /v1/vms/import", withoutDeadlines(vmRefHandler))
 	// The cluster-wide event stream fans in from peers itself; it is never
 	// forwarded as if "events" were a VM.
 	mux.Handle("GET /v1/vms/events", handleVMEvents(svc, fwd))
@@ -935,6 +996,85 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return nil, nil
+	})
+
+	vmAction := func(id, method, path, summary, desc string, fn func(context.Context, string) (*domain.VM, error)) {
+		huma.Register(api, huma.Operation{
+			OperationID: id,
+			Method:      method,
+			Path:        path,
+			Summary:     summary,
+			Description: desc,
+			Tags:        []string{"VMs"},
+		}, func(ctx context.Context, input *VMPathInput) (*VMOutput, error) {
+			vm, err := fn(ctx, input.ID)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			return &VMOutput{Body: vmToResponse(vm)}, nil
+		})
+	}
+	vmAction("pause-vm", http.MethodPost, "/v1/vms/{id}/pause", "Pause a VM",
+		"Freezes a running VM's processes in place; it keeps its memory and state and is reported as paused.", svc.PauseVM)
+	vmAction("resume-vm", http.MethodPost, "/v1/vms/{id}/resume", "Resume a paused VM",
+		"Thaws a paused VM. A held VM is refused with 409 until its hold is released.", svc.ResumeVM)
+	huma.Register(api, huma.Operation{
+		OperationID: "hold-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/hold",
+		Summary:     "Hold a VM",
+		Description: "Until the hold is released, nothing starts or resumes the VM: no restart policy, health restart, " +
+			"reaper, start or resume. Stop and delete still work. Kept across daemon restarts. Each new hold " +
+			"increments hold_generation; holding a held VM returns its current hold.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *HoldVMInput) (*VMOutput, error) {
+		vm, err := svc.HoldVM(ctx, input.ID, input.Body.opts())
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "interrupt-vm",
+		Method:      http.MethodPost,
+		Path:        "/v1/vms/{id}/interrupt",
+		Summary:     "Interrupt a VM",
+		Description: "Holds the VM and, if it is running, pauses it, in one call. Releasing the hold then stops it " +
+			"(a fresh launch next time); release with resume to continue the interrupted command.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *HoldVMInput) (*VMOutput, error) {
+		vm, err := svc.InterruptVM(ctx, input.ID, input.Body.opts())
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "release-vm",
+		Method:      http.MethodDelete,
+		Path:        "/v1/vms/{id}/hold",
+		Summary:     "Release a VM's hold",
+		Description: "Ends the hold named by its generation (?generation=N or the body); a missing or stale " +
+			"generation is refused with 409 and check hold_generation, unless force. A paused VM is stopped " +
+			"first, so its next start is a fresh launch; with resume it is thawed instead, continuing the " +
+			"interrupted command. A VM that is not paused is not started.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *ReleaseVMInput) (*VMOutput, error) {
+		opts := app.ReleaseOptions{Force: input.Force, Resume: input.Resume}
+		gen := input.Generation
+		if input.Body != nil {
+			opts.Force = opts.Force || input.Body.Force
+			opts.Resume = opts.Resume || input.Body.Resume
+			if input.Body.Generation != 0 {
+				gen = input.Body.Generation
+			}
+		}
+		opts.Generation = gen
+		vm, err := svc.ReleaseVM(ctx, input.ID, opts)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(vm)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1579,28 +1719,39 @@ func registerTemplateRoutes(api huma.API, svc *app.VMService) {
 // --- Backup routes ---
 
 func registerBackupRoutes(api huma.API, svc *app.VMService) {
+	// Export and import stream the archive through the raw request and
+	// response, so neither is held in memory, and run as long as the archive
+	// takes: the server's read and write timeouts are lifted for them.
 	huma.Register(api, huma.Operation{
 		OperationID: "export-vm",
 		Method:      http.MethodPost,
 		Path:        "/v1/vms/{id}/export",
 		Summary:     "Export a stopped VM as a backup archive",
-		Tags:        []string{"Backup"},
+		Description: "Streams a tar.zst archive. An error found before the archive starts is answered with " +
+			"its status; one found later ends the response before the archive is complete.",
+		Tags: []string{"Backup"},
 	}, func(ctx context.Context, input *struct {
 		ID             string `path:"id" doc:"VM ID or name"`
 		IncludeDevices bool   `query:"include_devices" default:"false" doc:"Include device mappings"`
 	}) (*huma.StreamResponse, error) {
-		// Buffer the archive so errors can be reported properly
-		// rather than partially streaming a corrupt archive.
-		var buf bytes.Buffer
-		if err := svc.ExportVM(ctx, input.ID, input.IncludeDevices, &buf); err != nil {
-			return nil, mapDomainError(err)
-		}
-
 		return &huma.StreamResponse{
-			Body: func(ctx huma.Context) {
-				ctx.SetHeader("Content-Type", "application/zstd")
-				ctx.SetHeader("Content-Disposition", `attachment; filename="nexus-backup.tar.zst"`)
-				ctx.BodyWriter().Write(buf.Bytes()) //nolint:errcheck
+			Body: func(hctx huma.Context) {
+				r, w := humago.Unwrap(hctx)
+				liftDeadlines(w)
+				out := &lazyArchiveWriter{w: w}
+				if err := svc.ExportVM(r.Context(), input.ID, input.IncludeDevices, out); err != nil {
+					if !out.started {
+						writeStatusError(w, mapDomainError(err))
+						return
+					}
+					log.Warn("export failed after the archive started", "vm", input.ID, "err", err)
+					// The status is sent; aborting tells the client the
+					// archive is incomplete instead of ending it cleanly.
+					panic(http.ErrAbortHandler)
+				}
+				if !out.started {
+					out.begin()
+				}
 			},
 		}, nil
 	})
@@ -1610,45 +1761,13 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		Method:        http.MethodPost,
 		Path:          "/v1/vms/import",
 		Summary:       "Import a VM from a backup archive",
+		Description:   "The archive is read as a stream. The body may not be larger than the daemon's import-max-size.",
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Backup"},
-	}, func(ctx context.Context, input *struct {
-		StrictDevices bool `query:"strict_devices" default:"false" doc:"Error on missing devices"`
-		Start         bool `query:"start" default:"false" doc:"Start the VM immediately after import"`
-		RawBody       []byte
-	}) (*struct {
-		Body struct {
-			VM       vmResponse `json:"vm"`
-			Warnings []string   `json:"warnings,omitempty"`
-		}
-	}, error) {
-		result, err := svc.ImportVM(ctx, bytes.NewReader(input.RawBody), input.StrictDevices)
-		if err != nil {
-			return nil, mapDomainError(err)
-		}
-		if input.Start {
-			if err := svc.StartVM(ctx, result.VM.ID); err != nil {
-				return nil, mapDomainError(err)
-			}
-			if refreshed, err := svc.GetVM(ctx, result.VM.ID); err == nil {
-				result.VM = refreshed
-			}
-		}
-
-		return &struct {
-			Body struct {
-				VM       vmResponse `json:"vm"`
-				Warnings []string   `json:"warnings,omitempty"`
-			}
-		}{
-			Body: struct {
-				VM       vmResponse `json:"vm"`
-				Warnings []string   `json:"warnings,omitempty"`
-			}{
-				VM:       vmToResponse(result.VM),
-				Warnings: result.Warnings,
-			},
-		}, nil
+		Middlewares:   huma.Middlewares{streamImport(svc)},
+	}, func(ctx context.Context, input *importVMInput) (*importVMOutput, error) {
+		// streamImport answers every request; this only documents the operation.
+		return nil, huma.Error500InternalServerError("import is handled by its stream handler")
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1657,6 +1776,11 @@ func registerBackupRoutes(api huma.API, svc *app.VMService) {
 		Path:        "/v1/vms/{id}/migrate",
 		Summary:     "Migrate a VM/container to a cluster peer",
 		Tags:        []string{"Backup"},
+		// A migration takes as long as its archive takes to send: no read
+		// deadline (net/http cancels a request when one passes, also after the
+		// body was read) and no write deadline.
+		BodyReadTimeout: -1,
+		Middlewares:     huma.Middlewares{withoutDeadlinesMiddleware},
 	}, func(ctx context.Context, input *struct {
 		ID   string `path:"id" doc:"VM ID or name"`
 		Body struct {

@@ -349,7 +349,7 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 	}
 	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	want := append([]string{
-		"--user", "--quiet", "--unit=nexus-llama-server", "--collect",
+		"--user", "--quiet", "--unit=nexus-llama-server", "--slice=nexus.slice", "--collect",
 		"--property=TimeoutStopSec=120",
 		"--property=MemorySwapMax=0",
 		"--property=OOMScoreAdjust=500",
@@ -426,7 +426,7 @@ func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
 	}
 	got := strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
 	want := append([]string{
-		"--user", "--quiet", "--unit=nexus-env-engine", "--collect",
+		"--user", "--quiet", "--unit=nexus-env-engine", "--slice=nexus.slice", "--collect",
 		"--property=TimeoutStopSec=30",
 		"--property=MemorySwapMax=0",
 		"--property=OOMScoreAdjust=500",

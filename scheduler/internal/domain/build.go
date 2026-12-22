@@ -129,6 +129,14 @@ type BuildProfile struct {
 	// weights, so a build yields the machine to everything else.
 	CPUWeight string `json:"cpu_weight"`
 	IOWeight  int    `json:"io_weight"`
+	// Cloud-only keys (runtime cloud:<pool>). CPUs is a provider sizing hint only, never
+	// scheduled (0: derived from MemoryGiB); DiskGiB defaults to 20; Arch to amd64; Secrets
+	// maps an env name to a provider secret reference.
+	CPUs    int               `json:"cpus,omitempty"`
+	DiskGiB int               `json:"disk_gib,omitempty"`
+	GPUs    int               `json:"gpus,omitempty"`
+	Arch    string            `json:"arch,omitempty"`
+	Secrets map[string]string `json:"-"`
 }
 
 // BuildParam is a parameter a job may give: a value that matches Pattern, or one of Values.
@@ -299,6 +307,26 @@ func BuildValues(b *BuildSpec, workspace, commit, artifacts string) map[string]s
 	return vals
 }
 
+// StepLaunchContainer is the runner.step_launch value that starts every step in a containerd
+// workload (steprun.ContainerRunner).
+const StepLaunchContainer = "container"
+
+// NeedsContainerSteps reports whether the profile's image can only run as a containerd
+// workload: runtime containerd or kata. Podman images (runtime empty or podman) run with any
+// runner.step_launch.
+func (p *BuildProfile) NeedsContainerSteps() bool {
+	return p.Image != "" && (p.Runtime == "containerd" || p.Runtime == "kata")
+}
+
+// CheckStepLaunch checks the profile against runner.step_launch: an image under containerd or
+// kata runs only when steps are launched in containers, never as the raw step on the host.
+func (p *BuildProfile) CheckStepLaunch(stepLaunch string) error {
+	if p.NeedsContainerSteps() && stepLaunch != StepLaunchContainer {
+		return fmt.Errorf("runtime: %s needs runner.step_launch: container (runner.step_launch is %q, which would run the step on the host, not in the image)", p.Runtime, stepLaunch)
+	}
+	return nil
+}
+
 // CheckProfile checks a profile for the configuration; the error says which key is wrong.
 func (p *BuildProfile) Check() error {
 	if len(p.Repos) == 0 && len(p.RepoPatterns) == 0 {
@@ -377,10 +405,18 @@ func (p *BuildProfile) Check() error {
 	if len(p.Wrapper) > 0 && !strings.HasPrefix(p.Wrapper[0], "/") {
 		return fmt.Errorf("wrapper: the first word is an absolute path")
 	}
-	switch p.Runtime {
-	case "", "podman", "containerd", "kata":
+	cloudPool, isCloud := CloudPoolOfRuntime(p.Runtime)
+	switch {
+	case isCloud:
+		if err := p.validateCloudShape(cloudPool); err != nil {
+			return err
+		}
+	case p.Runtime == "", p.Runtime == "podman", p.Runtime == "containerd", p.Runtime == "kata":
 	default:
-		return fmt.Errorf("runtime: must be one of podman, containerd, kata (got %q)", p.Runtime)
+		return fmt.Errorf("runtime: must be one of podman, containerd, kata or cloud:<pool> (got %q)", p.Runtime)
+	}
+	if err := p.validateCloudKeys(isCloud); err != nil {
+		return err
 	}
 	if p.Image != "" && len(p.Wrapper) > 0 {
 		return fmt.Errorf("image and wrapper cannot both be set")

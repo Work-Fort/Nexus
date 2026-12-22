@@ -38,3 +38,16 @@ func TestEngineStartScriptStopTimeIsNotDoubled(t *testing.T) {
 		t.Errorf("default MemorySwapMax=0 should be overridden: %s", overridden)
 	}
 }
+
+func TestEngineStartScriptPinsEngineSlice(t *testing.T) {
+	got := engineStartScript(domain.EngineRun{Unit: "eng.service", Argv: []string{"x"}, Properties: []string{"Slice=other.slice", "CPUWeight=50"}})
+	if !strings.Contains(got, "--slice='nexus.slice'") {
+		t.Errorf("engine not started in the engine slice: %s", got)
+	}
+	if strings.Contains(got, "other.slice") {
+		t.Errorf("Slice property override was honoured: %s", got)
+	}
+	if !strings.Contains(got, "CPUWeight=50") {
+		t.Errorf("other properties dropped: %s", got)
+	}
+}

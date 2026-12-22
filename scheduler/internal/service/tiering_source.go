@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -210,16 +211,18 @@ func (c *coldSide) put(ctx context.Context, u domain.TierUnit, fast, cold map[st
 	src := putSource{
 		file: func(r string) domain.TierFile { return fast[r] },
 		sums: func(ctx context.Context, rels []string) ([]domain.TierSum, string) {
-			fs, err := t.mover.Sums(ctx, p.Fast.Path, rels)
+			var bytes int64
+			for _, r := range rels {
+				bytes += fast[r].Size
+			}
+			fs, err := t.checkSums(ctx, p.Fast.Path, rels, bytes, progress)
 			if err != nil {
 				return nil, "the fast copy could not be read: " + errText(err)
 			}
 			return fs, ""
 		},
 		copy: func(ctx context.Context, rels []string, bytes int64, progress func(int64)) ([]domain.TierSum, error) {
-			stop := t.watchCopy(ctx, t.tmpBytes(p.Cold.Path, rels), bytes, progress, nil, nil)
-			defer stop()
-			return t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: rels, Hash: true})
+			return t.localCopy(ctx, domain.CopyRequest{SrcRoot: p.Fast.Path, DstRoot: p.Cold.Path, Rels: rels, Hash: true}, bytes, progress)
 		},
 		nocow: func(ctx context.Context) []string {
 			nocow, _ := t.mover.NoCowDirs(ctx, p.Fast.Path, unitDirs(u))
@@ -321,15 +324,20 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 		if cf-absentBytes < floorBytes(p.ColdVol) {
 			return domain.CodeDiskLow, fmt.Sprintf("cold storage would be left with %s GiB, below its %s GiB minimum", gib(cf-absentBytes), domain.FmtGiB(p.ColdVol.MinFreeGiB)), 0
 		}
+		// progress counts the files to copy only: the ones cold storage has were compared above
+		hooksOf(ctx).setStep(domain.StepCopying, absentBytes)
 		got, cerr := src.copy(ctx, absent, absentBytes, progress)
 		if cerr != nil {
 			if ctx.Err() != nil {
 				return putFailed, "stopped", 0
 			}
 			t.dropTmp(ctx, p.Cold.Path, absent)
+			if errors.Is(cerr, errSatisfied) {
+				return putFailed, errSatisfied.Error() + ", so the copy was stopped", 0
+			}
 			return putFailed, "the copy failed: " + errText(cerr), 0
 		}
-		reason, err := t.place(ctx, p.Cold.Path, absent, sumsByRel(got))
+		reason, err := t.place(ctx, p.Cold.Path, absent, sumsByRel(got), progress)
 		if err != nil {
 			return putFailed, "stopped", 0
 		}
@@ -347,7 +355,5 @@ func (c *coldSide) putWith(ctx context.Context, u domain.TierUnit, src putSource
 }
 
 func (c *coldSide) Fetch(ctx context.Context, u domain.TierUnit, rels []string, dstRoot string, nocow []string, hash bool, progress func(int64)) ([]domain.TierSum, error) {
-	stop := c.t.watchCopy(ctx, c.t.tmpBytes(dstRoot, rels), u.Bytes, progress, nil, nil)
-	defer stop()
-	return c.t.mover.Copy(ctx, domain.CopyRequest{SrcRoot: c.t.plan.Cold.Path, DstRoot: dstRoot, Rels: rels, NoCow: nocow, Hash: hash})
+	return c.t.localCopy(ctx, domain.CopyRequest{SrcRoot: c.t.plan.Cold.Path, DstRoot: dstRoot, Rels: rels, NoCow: nocow, Hash: hash}, u.Bytes, progress)
 }

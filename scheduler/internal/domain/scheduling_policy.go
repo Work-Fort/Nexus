@@ -51,8 +51,11 @@ type ScheduleRequest struct {
 	Exclusive   bool         `json:"exclusive,omitempty"`
 	Preemptible bool         `json:"preemptible,omitempty"`
 	Tolerations []Toleration `json:"tolerations,omitempty"`
-	SubmittedAt time.Time    `json:"submitted_at,omitempty"`
-	Priority    int          `json:"priority,omitempty"`
+	// HostNetwork: the job needs the host network (or is an RDMA gang rank); it is never
+	// placed on a node carrying TaintCloudBroker.
+	HostNetwork bool      `json:"host_network,omitempty"`
+	SubmittedAt time.Time `json:"submitted_at,omitempty"`
+	Priority    int       `json:"priority,omitempty"`
 }
 
 // ScheduleDecision describes chosen nodes, any preemptible jobs to evict (never ordinary jobs),
@@ -100,6 +103,9 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 			n.Schedule.Name = n.Name
 		}
 		admitted, penalty, _, _ := EvaluateTaints(n.Schedule, req.Tolerations)
+		if ok, _ := CloudBrokerAdmits(n.Schedule, req.HostNetwork); !ok {
+			admitted = false
+		}
 		if !admitted || n.ExclusiveJob != "" {
 			continue
 		}

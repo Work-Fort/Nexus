@@ -253,6 +253,45 @@ func TestRefusedLifecycleEventIsRetriedWhileTheDaemonRuns(t *testing.T) {
 	}
 }
 
+// healingSink refuses the first event of type once, then takes every event: the queue was
+// down for a moment and is back before the job ends.
+type healingSink struct {
+	eventLog
+	mu      sync.Mutex
+	once    string
+	refused bool
+}
+
+func (h *healingSink) Emit(ctx context.Context, ev domain.JobEvent) error {
+	h.mu.Lock()
+	if ev.Type == h.once && !h.refused {
+		h.refused = true
+		h.mu.Unlock()
+		return errors.New("queue down")
+	}
+	h.mu.Unlock()
+	return h.eventLog.Emit(ctx, ev)
+}
+
+// The queue refuses job.started and is back before the job ends: job.finished is not sent
+// ahead of the owed job.started, but after it, once the retry pass sends both. The retry
+// pass does not run while the job does (an hour), so the order does not depend on timing.
+func TestFinishedWaitsForARefusedStarted(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	sink := &healingSink{once: domain.EventJobStarted}
+	e.events = sink
+	e.cfg.EventRetry = time.Hour
+	e.build()
+	e.submit(`{"id":"h1","owner":"tester","lane":"background","steps":[{"tool":"fetch","args":["exp1","--ignore-server"]}]}`)
+	e.run(e.is("h1", domain.JobDone), nil)
+	if _, types := sink.of("h1"); types != "job.submitted job.step_finished" {
+		t.Fatalf("before the retry: %s", types)
+	}
+	e.build() // the next pass (here: a restart) sends the held events in order
+	e.run(sink.has("h1", "job.submitted job.step_finished job.started job.finished"), nil)
+}
+
 // A build job keeps its labels (also from a caller limited by a job_scope): they are stored,
 // select it in the job list, and come with every event, so a webhook's label_filter gets them.
 func TestBuildJobLabelsReachStoreListAndEvents(t *testing.T) {

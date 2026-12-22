@@ -47,6 +47,9 @@ func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
 
 	mux.HandleFunc("GET /v1/config/memory", ca.getSectionHandler(domain.ConfigSectionMemory, json.RawMessage("{}")))
 	mux.HandleFunc("PUT /v1/config/memory", ca.putSectionHandler(domain.ConfigSectionMemory))
+
+	mux.HandleFunc("GET /v1/config/cloud_pools", ca.getSectionHandler(domain.ConfigSectionCloudPools, json.RawMessage("{}")))
+	mux.HandleFunc("PUT /v1/config/cloud_pools", ca.putSectionHandler(domain.ConfigSectionCloudPools))
 }
 
 type configStoreAPI struct{ svc *service.Service }
@@ -72,6 +75,7 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Listen       json.RawMessage            `json:"listen"`
 		Builds       json.RawMessage            `json:"builds"`
 		Memory       json.RawMessage            `json:"memory"`
+		CloudPools   json.RawMessage            `json:"cloud_pools"`
 		Overwrite    bool                       `json:"overwrite"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
@@ -89,6 +93,7 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Listen:       body.Listen,
 		Builds:       body.Builds,
 		Memory:       body.Memory,
+		CloudPools:   body.CloudPools,
 	}, body.Overwrite)
 	if err != nil {
 		controlError(rw, err)

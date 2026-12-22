@@ -152,6 +152,10 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 	}
 	if v.Schedule != nil {
 		admitted, penalty, _, taintReason := EvaluateTaints(*v.Schedule, j.Tolerations)
+		if ok, why := CloudBrokerAdmits(*v.Schedule, j.HostNetwork); !ok {
+			admitted = false
+			taintReason = strings.Trim(taintReason+"; "+why, "; ")
+		}
 		s.penalty = penalty
 		if !admitted && taintReason != "" {
 			waits = append(waits, taintReason)

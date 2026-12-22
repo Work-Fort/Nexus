@@ -29,7 +29,7 @@ func webhooksCmd(base func() string) *cobra.Command {
 		Use:   "add --url URL [--secret-file FILE] [--owner SUBJECT] [--label k[=v]]... [--event TYPE]...",
 		Short: "Subscribe a receiver to job events; without --secret-file a secret is generated and shown once",
 		Long: "Subscribe a receiver to job events. Every --label must match for a job's events to be sent (none: every job); " +
-			"--event limits the event types (none: all of " + strings.Join(domain.JobEventTypes(), ", ") + "). " +
+			"--event limits the event types (none: all of " + strings.Join(domain.WebhookEventTypes(), ", ") + "). " +
 			"The secret (whsec_...) signs every delivery; it is read from --secret-file, or generated and shown once " +
 			"(written to --secret-out instead when given). It is never shown again. " +
 			"--owner names a principal subject that may replay the subscription and read its deliveries without node:admin.",
