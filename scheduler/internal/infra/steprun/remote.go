@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -154,6 +155,9 @@ type RemoteRunner struct {
 	// (for example <results>/<job>/stage); empty means os.TempDir() for the
 	// source and the output directory's parent for outputs.
 	SpoolDir string
+	// Logger gets the runner's warnings, for example a step log that cannot be
+	// read (default slog.Default()).
+	Logger *slog.Logger
 
 	// nonces caches each task's marker nonce (design 7.4) by task name. A daemon that
 	// did not stage the task reads it back from the staged manifest.
@@ -167,6 +171,13 @@ type RemoteRunner struct {
 }
 
 var _ domain.StepRunner = (*RemoteRunner)(nil)
+
+func (r *RemoteRunner) logger() *slog.Logger {
+	if r.Logger != nil {
+		return r.Logger
+	}
+	return slog.Default()
+}
 
 func (r *RemoteRunner) now() time.Time {
 	if r.Now != nil {
@@ -559,8 +570,14 @@ type remoteProc struct {
 	reason string
 	detail string
 	logCur string
-	// logs is only used by the watch goroutine (pumpLogs).
+	// logs, logRead and logWarned are only used by the watch goroutine
+	// (pumpLogs, drainLogs).
 	logs stepLogFilter
+	// logRead counts the bytes of the task's log stream read for this step.
+	logRead int64
+	// logWarned holds the log read failures already logged for this step, so
+	// each distinct one is logged once, not at every poll.
+	logWarned map[string]bool
 }
 
 var (
@@ -729,7 +746,9 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	}
 	nonce, err := p.r.nonceFor(ctx, p.task)
 	if err != nil {
-		return // the store is unreachable: try again at the next poll
+		// The store is unreachable: try again at the next poll.
+		p.warnLogRead("cloud step log: marker nonce lookup failed", err)
+		return
 	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 		return
@@ -745,8 +764,10 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	var raw bytes.Buffer
 	next, err := ls.StreamLogs(ctx, p.task, cur, &raw)
 	if err != nil {
+		p.warnLogRead("cloud step log: reading the log failed", err)
 		return
 	}
+	p.logRead += int64(raw.Len())
 	// Only the watch goroutine pumps, so p.logs needs no lock.
 	p.logs.nonce, p.logs.known, p.logs.step = nonce, true, p.step
 	_, _ = f.Write(p.logs.filter(raw.Bytes()))
@@ -769,13 +790,41 @@ func (p *remoteProc) drainLogs(ctx context.Context, logPath string) {
 	until := r.now().Add(r.logGrace())
 	for {
 		p.pumpLogs(ctx, logPath)
-		if p.logs.ended || (p.logs.known && p.logs.nonce == "") || !r.now().Before(until) {
+		if p.logs.ended || (p.logs.known && p.logs.nonce == "") {
+			return
+		}
+		if !r.now().Before(until) {
+			if !p.logWarned[logGraceWarning] {
+				p.markLogWarned(logGraceWarning)
+				r.logger().Warn("cloud step log: gave up waiting for the step's end marker",
+					"task", p.task, "step", p.step, "log_grace", r.logGrace(), "bytes_read", p.logRead)
+			}
 			return
 		}
 		if r.sleep(ctx, r.poll()) != nil {
 			return
 		}
 	}
+}
+
+// logGraceWarning keys the LogGrace warning in remoteProc.logWarned.
+const logGraceWarning = "\x00log_grace"
+
+// warnLogRead logs a failed log read of the step, once per distinct failure.
+func (p *remoteProc) warnLogRead(msg string, err error) {
+	key := msg + ": " + err.Error()
+	if p.logWarned[key] {
+		return
+	}
+	p.markLogWarned(key)
+	p.r.logger().Warn(msg, "task", p.task, "step", p.step, "error", err)
+}
+
+func (p *remoteProc) markLogWarned(key string) {
+	if p.logWarned == nil {
+		p.logWarned = map[string]bool{}
+	}
+	p.logWarned[key] = true
 }
 
 func (r *RemoteRunner) logGrace() time.Duration {
