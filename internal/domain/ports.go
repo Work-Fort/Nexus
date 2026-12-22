@@ -594,6 +594,13 @@ type ColdDriveStore interface {
 	DeleteStream(ctx context.Context, driveID string) error
 	// Exists reports whether the drive has a complete stream.
 	Exists(ctx context.Context, driveID string) (bool, error)
+	// Ready reports whether the store is really there (for example its
+	// network directory is mounted). Nothing may be offloaded, and no
+	// interrupted transition settled, while it fails.
+	Ready(ctx context.Context) error
+	// RemoveTemp removes what an interrupted PutStream left for the drive.
+	// The caller makes sure no PutStream for the drive is running.
+	RemoveTemp(ctx context.Context, driveID string) error
 }
 
 // DNSConfig holds per-VM DNS resolution settings.

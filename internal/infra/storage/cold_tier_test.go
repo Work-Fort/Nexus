@@ -23,6 +23,12 @@ var coldKinds = map[string]bool{"raw": false, "zstd": true}
 
 func newColdStore(t *testing.T, dir string, compress bool) *POSIXColdDriveStore {
 	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitPOSIXColdDriveStore(dir); err != nil {
+		t.Fatal(err)
+	}
 	s, err := NewPOSIXColdDriveStore(dir, compress)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +83,9 @@ func dirNames(t *testing.T, dir string) []string {
 	}
 	var names []string
 	for _, e := range entries {
-		names = append(names, e.Name())
+		if e.Name() != ColdStoreMarker {
+			names = append(names, e.Name())
+		}
 	}
 	return names
 }
@@ -231,5 +239,71 @@ func TestColdStoreMissing(t *testing.T) {
 	}
 	if _, _, err := s.GetStream(ctx, "drv-none"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("GetStream missing = %v, want ErrNotFound", err)
+	}
+}
+
+// Without its marker (an unmounted network directory, say) the store
+// refuses to write, and neither the constructor nor init creates the
+// directory.
+func TestColdStoreNeedsMarker(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	missing := filepath.Join(root, "not-mounted")
+	s, err := NewPOSIXColdDriveStore(missing, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := InitPOSIXColdDriveStore(missing); err == nil {
+		t.Fatal("init of a missing directory succeeded")
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory was created: %v", err)
+	}
+	if err := s.Ready(ctx); !errors.Is(err, ErrColdStoreNotReady) {
+		t.Fatalf("Ready = %v, want ErrColdStoreNotReady", err)
+	}
+
+	// An existing but unmarked directory: no writes.
+	if err := os.Mkdir(missing, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.PutStream(ctx, "drv-1", strings.NewReader("x")); !errors.Is(err, ErrColdStoreNotReady) {
+		t.Fatalf("PutStream unmarked = %v, want ErrColdStoreNotReady", err)
+	}
+	if names := dirNames(t, missing); len(names) != 0 {
+		t.Fatalf("wrote into an unmarked directory: %v", names)
+	}
+	if err := InitPOSIXColdDriveStore(missing); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitPOSIXColdDriveStore(missing); err != nil { // idempotent
+		t.Fatal(err)
+	}
+	if err := s.Ready(ctx); err != nil {
+		t.Fatalf("Ready after init: %v", err)
+	}
+	putCold(t, s, "drv-1", []byte("x"))
+}
+
+func TestColdStoreRemoveTemp(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := newColdStore(t, dir, false)
+	putCold(t, s, "drv-1", []byte("keep"))
+	for _, n := range []string{".drv-1.tmp-123", ".drv-1.sum-456", ".drv-2.tmp-789"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RemoveTemp(ctx, "drv-1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{".drv-2.tmp-789", "drv-1" + coldSuffixRaw, "drv-1" + coldSuffixSum}
+	if got := dirNames(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("files = %v, want %v", got, want)
+	}
+	checkCold(t, s, "drv-1", []byte("keep"))
+	if err := s.RemoveTemp(ctx, "../x"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("RemoveTemp bad id = %v", err)
 	}
 }

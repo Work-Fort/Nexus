@@ -518,15 +518,22 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithStorage(store, storageBackend))
 	if coldDir := strings.TrimSpace(config.GetString("cold-drives-dir")); coldDir != "" {
 		if !isBtrfs {
-			log.Warn("cold-drives-dir is set but the drives dir is not on btrfs; drive tiering stays off", "drives_dir", drivesDir)
+			log.Error("cold-drives-dir is set but the drives dir is not on btrfs; drive tiering stays off "+
+				"and cold drives can't be used", "drives_dir", drivesDir)
 		} else {
 			compress := config.GetBool("cold-drives-compress")
 			cold, err := storage.NewPOSIXColdDriveStore(coldDir, compress)
 			if err != nil {
 				return nil, fmt.Errorf("init cold drive store: %w", err)
 			}
+			if err := cold.Ready(context.Background()); err != nil {
+				// Not fatal: the store may be mounted later. Tiering checks
+				// again before every scan and stage.
+				log.Error("cold drive store not ready; offloads and recovery wait for it", "err", err)
+			}
 			svcOpts = append(svcOpts, app.WithColdDrives(app.ColdDriveConfig{
 				Enabled:       true,
+				NoOffload:     !config.GetBool("cold-drives-offload"),
 				Dir:           coldDir,
 				Compress:      compress,
 				IdleCooldown:  config.GetDuration("cold-drives-cooldown"),
@@ -642,6 +649,8 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	if err := svc.SyncDNS(context.Background()); err != nil {
 		return nil, fmt.Errorf("sync dns: %w", err)
 	}
+	// Interrupted tier transitions are settled before any VM starts.
+	svc.PrepareDriveTiering(context.Background())
 	svc.RestoreVMs(context.Background())
 
 	if dnsProcess != nil {
@@ -803,7 +812,9 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("snapshotter", config.DefaultSnapshotter, "Containerd snapshotter for new VMs (default: overlayfs). "+
 		"root_size requires btrfs; Kata VMs on btrfs need a Kata configuration that allows block devices")
 	cmd.Flags().String("drives-dir", config.DefaultDrivesDir, "Directory for drive volumes (default: $XDG_STATE_HOME/nexus/drives)")
-	cmd.Flags().String("cold-drives-dir", "", "Directory (local or NFSv4.2) for cold drive send streams; set to tier idle btrfs drives off the drives dir (empty disables tiering)")
+	cmd.Flags().String("cold-drives-dir", "", "Existing directory (local or NFSv4.2), marked once with `nexus drive cold-init`, for cold drive send streams; "+
+		"set to tier idle btrfs drives off the drives dir (empty disables tiering; stage every drive hot before unsetting it)")
+	cmd.Flags().Bool("cold-drives-offload", true, "Offload idle drives to the cold tier; false keeps only staging cold drives back (to drain the cold tier before turning tiering off)")
 	cmd.Flags().Duration("cold-drives-cooldown", app.DefaultColdDriveCooldown, "How long a drive's VMs must be stopped (or the drive detached) before it moves to the cold tier")
 	cmd.Flags().Bool("cold-drives-compress", true, "Compress cold drive streams with zstd")
 	cmd.Flags().Duration("cold-drives-scan-interval", app.DefaultColdDriveScanInterval, "How often to look for idle drives to move to the cold tier")

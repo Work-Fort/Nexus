@@ -2165,17 +2165,8 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 		}
 	}
 
-	switch d.EffectiveTier() {
-	case domain.DriveTierHot:
-		if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-			return fmt.Errorf("delete volume: %w", err)
-		}
-	case domain.DriveTierCold:
-		if err := s.deleteColdStream(ctx, d); err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("drive %q is %s; retry once it settles: %w", d.Name, d.Tier, domain.ErrInvalidState)
+	if err := s.deleteDriveDataLocked(ctx, d); err != nil {
+		return err
 	}
 	if err := s.driveStore.DeleteDrive(ctx, d.ID); err != nil {
 		return fmt.Errorf("store delete drive: %w", err)
@@ -3725,7 +3716,7 @@ func copyLabels(labels map[string]string) map[string]string {
 // holdAttachedDrivesHot is holdDrivesHot for the drives attached to vmID.
 // The caller holds the VM's lock.
 func (s *VMService) holdAttachedDrivesHot(ctx context.Context, vmID string) (func(), error) {
-	if !s.tieringOn() {
+	if s.driveStore == nil {
 		return func() {}, nil
 	}
 	drives, err := s.driveStore.GetDrivesByVM(ctx, vmID)

@@ -177,6 +177,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"cold-drives-dir":            "",
 		"cold-drives-cooldown":       "24h",
 		"cold-drives-compress":       true,
+		"cold-drives-offload":        true,
 		"cold-drives-scan-interval":  "5m",
 		"cold-drives-max-concurrent": 1,
 		"metrics.listen-port":        DefaultMetricsPort,

@@ -691,8 +691,8 @@ func toMCPDrive(d *domain.Drive) *domain.Drive {
 }
 
 // registerDriveTools registers drive_create, drive_list, drive_get,
-// drive_delete, drive_attach, drive_detach, drive_clone, and drive_pin_hot
-// tools.
+// drive_delete, drive_attach, drive_detach, drive_clone, drive_pin_hot and
+// drive_stage_hot tools.
 func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 	// drive_create
 	s.AddTool(mcp.NewTool("drive_create",
@@ -782,6 +782,22 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			return errRes, nil
 		}
 		drive, err := svc.SetDrivePinHot(ctx, id, mcp.ParseBoolean(req, "pin", true))
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(toMCPDrive(drive))
+	})
+
+	// drive_stage_hot
+	s.AddTool(mcp.NewTool("drive_stage_hot",
+		mcp.WithDescription("Stage a cold drive back to the hot tier now instead of when it is next used. Does nothing to a hot drive. Usage: drive_stage_hot(id: \"data\")"),
+		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		drive, err := svc.StageDriveHot(ctx, id)
 		if err != nil {
 			return errResult(err)
 		}
@@ -880,7 +896,6 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 
 // registerDeviceTools registers device_create, device_list, device_get,
 // device_delete, device_attach, and device_detach tools.
-
 func registerDeviceTools(s *server.MCPServer, svc *app.VMService) {
 	// device_create
 	s.AddTool(mcp.NewTool("device_create",

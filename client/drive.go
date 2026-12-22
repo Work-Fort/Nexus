@@ -90,9 +90,23 @@ func (c *Client) GetDrive(ctx context.Context, ref string) (*Drive, error) {
 }
 
 // SetDrivePinHot sets or clears a drive's pin_hot flag. Pinning a cold drive
-// does not stage it back immediately.
+// does not stage it back immediately (see StageDriveHot).
 func (c *Client) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*Drive, error) {
 	resp, err := c.put(ctx, "/v1/drives/"+url.PathEscape(ref)+"/pin-hot", map[string]bool{"pin_hot": pin})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Drive](resp)
+}
+
+// StageDriveHot stages a cold drive back to the hot tier now. It does
+// nothing to a hot drive.
+func (c *Client) StageDriveHot(ctx context.Context, ref string) (*Drive, error) {
+	resp, err := c.post(ctx, "/v1/drives/"+url.PathEscape(ref)+"/stage-hot", nil)
 	if err != nil {
 		return nil, err
 	}

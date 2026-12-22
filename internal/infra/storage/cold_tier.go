@@ -4,6 +4,7 @@ package storage
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -50,17 +51,108 @@ type POSIXColdDriveStore struct {
 
 var _ domain.ColdDriveStore = (*POSIXColdDriveStore)(nil)
 
-// NewPOSIXColdDriveStore returns a cold store in dir, creating dir if needed.
-// With compress, new streams are written zstd-compressed; streams of either
-// kind are read back.
+// ColdStoreMarker is the file that marks a directory as a cold drive store.
+// InitPOSIXColdDriveStore writes it; the store refuses to write streams, and
+// tiering refuses to run, while it is missing, so an unmounted network
+// directory never silently receives drives on the local disk underneath.
+const ColdStoreMarker = ".nexus-cold-store"
+
+// ErrColdStoreNotReady is returned while the store's directory or its marker
+// is missing (for example a network filesystem that isn't mounted).
+var ErrColdStoreNotReady = errors.New("cold drive store not ready")
+
+// NewPOSIXColdDriveStore returns a cold store in dir. It does not create
+// dir: the directory must exist and carry the marker that
+// InitPOSIXColdDriveStore writes before the store is used (see Ready). With
+// compress, new streams are written zstd-compressed; streams of either kind
+// are read back.
 func NewPOSIXColdDriveStore(dir string, compress bool) (*POSIXColdDriveStore, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, fmt.Errorf("cold drive store: empty directory: %w", domain.ErrValidation)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("cold drive store: create %s: %w", dir, err)
-	}
 	return &POSIXColdDriveStore{dir: dir, compress: compress}, nil
+}
+
+// InitPOSIXColdDriveStore marks the existing directory dir as a cold drive
+// store by writing its marker file, if it isn't marked already. Run it once
+// on the mounted directory; it never creates dir.
+func InitPOSIXColdDriveStore(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return fmt.Errorf("cold drive store: empty directory: %w", domain.ErrValidation)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("cold drive store: %w", err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("cold drive store: %s is not a directory: %w", dir, domain.ErrValidation)
+	}
+	marker := filepath.Join(dir, ColdStoreMarker)
+	if _, err := os.Stat(marker); err == nil {
+		return nil
+	}
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return fmt.Errorf("cold drive store: marker id: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, ColdStoreMarker+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("cold drive store: write marker: %w", err)
+	}
+	_, err = fmt.Fprintf(tmp, "nexus cold drive store %s\n", hex.EncodeToString(id[:]))
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), marker)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return fmt.Errorf("cold drive store: write marker: %w", err)
+	}
+	syncDir(dir)
+	return nil
+}
+
+// Ready reports whether the store's directory exists and carries its
+// marker. It fails with ErrColdStoreNotReady otherwise.
+func (s *POSIXColdDriveStore) Ready(context.Context) error {
+	fi, err := os.Stat(filepath.Join(s.dir, ColdStoreMarker))
+	if err != nil {
+		return fmt.Errorf("cold drive store %s: marker %s missing (not mounted, or not set up with `nexus drive cold-init`): %w: %w",
+			s.dir, ColdStoreMarker, ErrColdStoreNotReady, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("cold drive store %s: marker %s is not a file: %w", s.dir, ColdStoreMarker, ErrColdStoreNotReady)
+	}
+	return nil
+}
+
+// RemoveTemp removes temporary files an interrupted PutStream left for the
+// drive. Call it only while no PutStream for the drive can be running.
+func (s *POSIXColdDriveStore) RemoveTemp(_ context.Context, driveID string) error {
+	if err := checkColdID(driveID); err != nil {
+		return err
+	}
+	var errs []error
+	for _, pat := range []string{"." + driveID + ".tmp-*", "." + driveID + ".sum-*"} {
+		matches, err := filepath.Glob(filepath.Join(s.dir, pat))
+		if err != nil {
+			return fmt.Errorf("cold drive store: %w", err)
+		}
+		for _, m := range matches {
+			if err := os.Remove(m); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("cold drive store: remove temp files of %s: %w", driveID, err)
+	}
+	return nil
 }
 
 // Dir returns the store's directory.
@@ -83,6 +175,11 @@ func (s *POSIXColdDriveStore) path(id, suffix string) string {
 // for the drive, if any, is left as it was.
 func (s *POSIXColdDriveStore) PutStream(ctx context.Context, driveID string, src io.Reader) (size int64, sum string, err error) {
 	if err := checkColdID(driveID); err != nil {
+		return 0, "", err
+	}
+	// Never write into a directory that isn't the store (an unmounted
+	// mount point, say).
+	if err := s.Ready(ctx); err != nil {
 		return 0, "", err
 	}
 	tmp, err := os.CreateTemp(s.dir, "."+driveID+".tmp-*")

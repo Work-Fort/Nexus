@@ -6,10 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/client"
+	"github.com/Work-Fort/Nexus/internal/infra/storage"
 )
 
 func TestDriveAttachAndCloneRequests(t *testing.T) {
@@ -109,5 +112,22 @@ func TestDriveTierColumn(t *testing.T) {
 		if got := driveTierColumn(d); got != want {
 			t.Errorf("driveTierColumn(%+v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+func TestDriveColdInit(t *testing.T) {
+	dir := t.TempDir()
+	cmd := newDriveColdInitCmd()
+	cmd.SetArgs([]string{dir})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, storage.ColdStoreMarker)); err != nil {
+		t.Fatalf("marker not written: %v", err)
+	}
+	cmd = newDriveColdInitCmd()
+	cmd.SetArgs([]string{filepath.Join(dir, "missing")})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("cold-init of a missing directory succeeded")
 	}
 }

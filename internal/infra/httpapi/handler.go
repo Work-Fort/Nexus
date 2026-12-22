@@ -1644,6 +1644,22 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 	})
 
 	huma.Register(api, huma.Operation{
+		OperationID: "stage-drive-hot",
+		Method:      http.MethodPost,
+		Path:        "/v1/drives/{id}/stage-hot",
+		Summary:     "Stage a cold drive back to the hot tier now",
+		Description: "Receives a cold drive's stream back into a hot volume now instead of when it is " +
+			"next used. Does nothing to a hot drive. Fails with 409 when drive tiering is off.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, input *DrivePathInput) (*DriveOutput, error) {
+		d, err := svc.StageDriveHot(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &DriveOutput{Body: driveToResponse(d)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
 		OperationID: "attach-drive",
 		Method:      http.MethodPost,
 		Path:        "/v1/drives/{id}/attach",

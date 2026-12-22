@@ -4,6 +4,7 @@ package httpapi_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -41,5 +42,20 @@ func TestDriveTierAndPinHotEndpoints(t *testing.T) {
 	rec := doRequest(h, "PUT", "/v1/drives/missing/pin-hot", map[string]any{"pin_hot": true})
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("pin missing drive: status %d, want 404: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStageDriveHotEndpoint(t *testing.T) {
+	ctx := context.Background()
+	h, svc, _ := setupHandlerWithStorage(t)
+	if _, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "data", Size: "10Mi", MountPath: "/data"}); err != nil {
+		t.Fatalf("CreateDrive: %v", err)
+	}
+	rec := doRequest(h, "POST", "/v1/drives/data/stage-hot", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tier":"hot"`) {
+		t.Fatalf("stage-hot: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := doRequest(h, "POST", "/v1/drives/missing/stage-hot", nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("stage-hot missing: %d", rec.Code)
 	}
 }
