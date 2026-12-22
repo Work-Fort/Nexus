@@ -253,3 +253,113 @@ func TestCloudBuildRefusedCredentials(t *testing.T) {
 	be.run(be.is("c10", domain.JobFailed), nil)
 	eq(t, "error", be.job("c10").Error, domain.CodeCloudCredentials)
 }
+
+// A step the watch reports with cloud_staging while its task still runs ends the job with
+// cloud_staging, and the task is terminated and its staged objects deleted: only a
+// cloud_staging while the outputs are collected keeps them (design 7.10 row 10).
+func TestCloudBuildStagingReportedWhileRunningTerminatesTask(t *testing.T) {
+	be, rt, st, rr := cloudBuildEnv(t)
+	task := steprun.CloudTaskName(rr.ClusterID, "c11")
+	go func() {
+		for deadline := time.Now().Add(20 * time.Second); len(rt.Submissions()) == 0 && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+		_ = rt.Start(task)
+		b := []byte(`{"exit":1,"reason":"cloud_staging"}`)
+		_ = st.Upload(context.Background(), rr.JobPrefix(task)+"steps/0.json", bytes.NewReader(b), int64(len(b)))
+		// the task is left running: the node must end it
+	}()
+	be.submit(be.buildDoc("c11", be.commits[1]))
+	terminated := func() bool {
+		for _, tk := range rt.Tasks() {
+			if tk.Spec.ID == task && tk.Exit != nil {
+				return true
+			}
+		}
+		return false
+	}
+	be.run(func() bool { return be.job("c11").State == domain.JobFailed && terminated() }, nil)
+	eq(t, "error", be.job("c11").Error, domain.CodeCloudStaging)
+	for _, k := range st.Keys() {
+		if strings.HasPrefix(k, rr.JobPrefix(task)) {
+			t.Errorf("staged object %q was not deleted", k)
+		}
+	}
+}
+
+// A recovered cloud job whose pool this node no longer brokers ends with
+// cloud_pool_not_brokered, not step_failed.
+func TestCloudBuildRecoveredUnbrokeredPool(t *testing.T) {
+	be, rt, _, _ := cloudBuildEnv(t)
+	be.submit(be.buildDoc("c12", be.commits[1]))
+	stop := be.startDaemon()
+	be.await("the step is running", func() bool {
+		j := be.job("c12")
+		return len(rt.Submissions()) == 1 && len(j.Run.Steps) > 1 && j.Run.Steps[1].Outcome == domain.OutcomeRunning
+	}, stop)
+	be.svc.StopDaemon(true)
+	stop()
+	eq(t, "step", be.job("c12").Run.Steps[1].Outcome, domain.OutcomeInterrupted)
+
+	// the pool is removed from this node's configuration
+	be.steps = &steprun.Mux{Base: be.cmds, Remote: map[string]*steprun.RemoteRunner{}}
+	be.build()
+	be.run(be.is("c12", domain.JobFailed), nil)
+	j := be.job("c12")
+	eq(t, "error", j.Error, domain.CodeCloudPoolNotBrokered)
+	if len(be.cmds.all()) != 0 {
+		t.Errorf("a cloud step fell through to the local runner")
+	}
+}
+
+// A cloud job that recovery finishes (cancelled while no daemon ran) has its task
+// terminated and its stage directory removed beside the lane.
+func TestCloudBuildRecoveryEndsTaskBesideLane(t *testing.T) {
+	be, rt, st, rr := cloudBuildEnv(t)
+	task := steprun.CloudTaskName(rr.ClusterID, "c13")
+	be.submit(be.buildDoc("c13", be.commits[1]))
+	stop := be.startDaemon()
+	be.await("the step is running", func() bool {
+		j := be.job("c13")
+		return len(rt.Submissions()) == 1 && len(j.Run.Steps) > 1 && j.Run.Steps[1].Outcome == domain.OutcomeRunning
+	}, stop)
+	be.svc.StopDaemon(true)
+	stop()
+	if _, err := be.svc.Cancel(context.Background(), "c13"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	// the stop ended the first task: a second, still running task with staged objects
+	// stands for one the stop could not reach
+	live := task + "-live"
+	spec := rt.Submissions()[0]
+	spec.ID = live
+	if _, err := rt.Run(context.Background(), spec); err != nil {
+		t.Fatalf("seed task: %v", err)
+	}
+	_ = rt.Start(live)
+	j := be.job("c13")
+	j.Run.Build.CloudTask = live
+	if err := be.store.UpdateJob(context.Background(), j); err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	b := []byte("staged")
+	_ = st.Upload(context.Background(), rr.JobPrefix(live)+"src.tar.zst", bytes.NewReader(b), int64(len(b)))
+	stage := filepath.Join(be.cfg.ResultsRoot, "c13", "stage")
+	_ = os.MkdirAll(stage, 0o700)
+	be.build()
+	terminated := func() bool {
+		for _, k := range st.Keys() {
+			if strings.HasPrefix(k, rr.JobPrefix(live)) {
+				return false
+			}
+		}
+		for _, tk := range rt.Tasks() {
+			if tk.Spec.ID == live && tk.Exit != nil {
+				return true
+			}
+		}
+		return false
+	}
+	gone := func() bool { _, err := os.Stat(stage); return os.IsNotExist(err) }
+	be.run(func() bool { return be.job("c13").State == domain.JobCancelled && terminated() && gone() }, nil)
+}
