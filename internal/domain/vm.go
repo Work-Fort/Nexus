@@ -66,6 +66,26 @@ func (s HostShare) Select(entry string) (HostShare, error) {
 	return sub, nil
 }
 
+// SplitHostShareEntry splits entry, "<name>" or "<name>/<subpath>", into the
+// share name and the subpath's segments, with the same syntax rules as Select
+// and ValidateHostShare. It does not look at any configured share.
+func SplitHostShareEntry(entry string) (name string, subpath []string, err error) {
+	name, rest, isSub := strings.Cut(entry, "/")
+	if !hostShareNameRe.MatchString(name) {
+		return "", nil, fmt.Errorf("host share entry %q: the name must match %s: %w", entry, hostShareNameRe.String(), ErrValidation)
+	}
+	if !isSub {
+		return name, nil, nil
+	}
+	subpath = strings.Split(rest, "/")
+	for _, seg := range subpath {
+		if !hostShareSubpathSegRe.MatchString(seg) {
+			return "", nil, fmt.Errorf("host share entry %q: each segment of the subpath must match %s: %w", entry, hostShareSubpathSegRe.String(), ErrValidation)
+		}
+	}
+	return name, subpath, nil
+}
+
 // ValidateHostShare checks that a configured HostShare has a safe name and clean absolute paths.
 func ValidateHostShare(s HostShare) error {
 	name := strings.TrimSpace(s.Name)
