@@ -724,6 +724,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		}
 	}()
 
+attempt:
 	stopped := ""
 	for i := range job.Run.Steps {
 		rec := &job.Run.Steps[i]
@@ -784,6 +785,22 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			return r.pauseJob(work, job, -1)
 		}
 	}
+	if cloudRuntime != "" && domain.RetryableCloud(stopped) {
+		// a fresh attempt under a new task name, while the profile's retries remain
+		switch r.cloudRetry(ctx, work, job, sig, cloudRuntime, stopped, true) {
+		case retryAgain:
+			goto attempt
+		case retryStopped:
+			return nil // the daemon stops: the job stays running and the next start goes on
+		case retryCancelled:
+			stopped = domain.OutcomeCancelled
+			for i := range job.Run.Steps {
+				if !job.Run.Steps[i].Final() {
+					job.Run.Steps[i].Outcome = domain.OutcomeSkipped
+				}
+			}
+		}
+	}
 	if err := r.fsm.fire(work, job.ID, domain.TriggerCollect); err != nil {
 		return err
 	}
@@ -796,19 +813,114 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	case stopped != "":
 		final, code = domain.JobFailed, stopped
 	default:
-		if err := r.collectArtifacts(work, job); err != nil {
+		for {
+			err := r.collectArtifacts(work, job)
+			if err == nil {
+				break
+			}
 			final, code = domain.JobFailed, domain.CodeArtifactsFailed
 			if reason := domain.ReasonOf(err); domain.IsCloudCode(reason) {
 				code = reason // cloud_staging: the staged outputs are kept for a retry (design 10)
 			}
 			keepStaged = code == domain.CodeCloudStaging
 			job.Run.ErrorDetail = "the artifacts could not be kept: " + err.Error()
+			if !keepStaged {
+				break
+			}
+			// The task has ended done and its outputs stay in the store: the download is
+			// tried again, without running the task again.
+			// A stop of the daemon meanwhile ends the job with cloud_staging, as without a retry.
+			detail := job.Run.ErrorDetail
+			v := r.cloudRetry(ctx, work, job, sig, cloudRuntime, code, false)
+			if v != retryAgain {
+				job.Run.ErrorDetail = detail
+				if v == retryCancelled {
+					final, code, keepStaged = domain.JobCancelled, domain.CodeCancelled, false
+				}
+				break
+			}
+			final, code, keepStaged = domain.JobDone, "", false
+			job.Run.ErrorDetail = ""
 		}
 	}
 	r.builds.release(job.Run.Build.Workspace, job.ID, job.Run.Build.Commit != "")
 	err := r.finish(work, job, final, code, false)
 	r.sweepArtifacts(work) // the new artifacts may put all of them over max_artifacts_gib
 	return err
+}
+
+// Verdicts of cloudRetry.
+const (
+	retryNo        = iota // no retries left (or none apply): the job ends with its code
+	retryAgain            // the next attempt starts now
+	retryCancelled        // the job was cancelled before the next attempt
+	retryStopped          // the daemon stops during the backoff
+)
+
+// cloudRetry decides whether a cloud build that ended with the retryable cloud code code
+// gets another attempt (design section 10): only on a node that runs the job for itself (a
+// job a cluster head placed is placed again by the head, which counts the retries), only
+// while the profile's retries remain, never after a cancel. The ended attempt is recorded
+// in the job, then the backoff is waited. With fresh, the ended attempt's task is
+// terminated and its staged objects deleted, and the next attempt runs every step after
+// the fetch again under a new task name (and so a new staging prefix), so the old task
+// can never be adopted; without, only the collection of the outputs is tried again.
+func (r *Runner) cloudRetry(ctx, work context.Context, job *domain.Job, sig laneSig, runtime, code string, fresh bool) int {
+	prof := r.buildProfile(job)
+	if prof == nil || job.Spec.PlacedBy != nil || len(job.Run.Build.CloudAttempts) >= prof.Retries {
+		return retryNo
+	}
+	if j, err := r.store.GetJob(work, job.ID); err == nil && j.CancelRequested {
+		return retryCancelled
+	}
+	now := r.now().UTC()
+	b := job.Run.Build
+	b.CloudAttempts = append(b.CloudAttempts, domain.CloudAttempt{Task: b.CloudTask, Code: code, Detail: job.Run.ErrorDetail, EndedAt: &now})
+	n := len(b.CloudAttempts) + 1
+	r.log.Warn("cloud build retried", "job", job.ID, "code", code, "attempt", n, "of", prof.Retries+1, "fresh_task", fresh)
+	if fresh {
+		r.cloudEnd(work, runtime, job)
+		base := b.CloudTask
+		if cr, ok := r.steps.(cloudStepRunner); ok {
+			base, _ = cr.CloudTaskName(runtime, job.ID)
+		}
+		b.CloudTask = domain.CloudAttemptTask(base, n)
+		for i := 1; i < len(job.Run.Steps); i++ { // step 0, the fetch, stays: the checkout is kept
+			job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
+		}
+	}
+	job.Run.ErrorDetail = ""
+	if err := r.store.UpdateJob(work, job); err != nil {
+		r.log.Error("cloud build retry not stored", "job", job.ID, "error", err)
+	}
+	backoff := r.cfg.CloudRetryBackoff
+	if backoff <= 0 {
+		backoff = 30 * time.Second
+	}
+	timer := time.NewTimer(backoff)
+	defer timer.Stop()
+	tick := time.NewTicker(min(backoff, time.Second))
+	defer tick.Stop()
+	for {
+		select {
+		case id := <-sig.cancel:
+			if id == job.ID {
+				return retryCancelled
+			}
+		case <-ctx.Done():
+			return retryStopped
+		case <-tick.C:
+			// a cancel whose signal was dropped is still stored
+			if j, err := r.store.GetJob(work, job.ID); err == nil && j.CancelRequested {
+				return retryCancelled
+			}
+		case <-timer.C:
+			if j, err := r.store.GetJob(work, job.ID); err == nil && j.CancelRequested {
+				return retryCancelled
+			}
+			return retryAgain
+		}
+	}
 }
 
 // buildFetch runs the fetch step: the commit into the workspace, git's output in the step's

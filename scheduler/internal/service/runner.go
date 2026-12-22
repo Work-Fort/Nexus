@@ -1298,6 +1298,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			// and if that store fails nothing is submitted.
 			if cr, ok := r.steps.(cloudStepRunner); ok && interrupted && job.Run.Build.CloudTask != "" {
 				base, _ := cr.CloudTaskName(cmd.Runtime, job.ID)
+				// a retried job's attempt keeps its own name under the resume suffix
+				base = domain.CloudAttemptTask(base, len(job.Run.Build.CloudAttempts)+1)
 				oldTask = job.Run.Build.CloudTask
 				cmd.Remote.TaskName = fmt.Sprintf("%s-r%d", base, job.Run.Resumes+rec.Resumes)
 				cmd.Remote.Resubmit = true

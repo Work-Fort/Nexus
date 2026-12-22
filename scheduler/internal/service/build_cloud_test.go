@@ -41,11 +41,17 @@ func cloudBuildEnv(t *testing.T) (*buildEnv, *cloudfake.Runtime, *cloudfake.Stor
 // uploads out.tar.zst laid out as workspace/<rel> and artifacts/<rel>.
 func driveTask(t *testing.T, rt *cloudfake.Runtime, st *cloudfake.Store, rr *steprun.RemoteRunner, task string, codes []int) {
 	t.Helper()
+	driveTaskAfter(t, rt, st, rr, task, codes, 1)
+}
+
+// driveTaskAfter is driveTask that waits until the provider has seen subs submissions.
+func driveTaskAfter(t *testing.T, rt *cloudfake.Runtime, st *cloudfake.Store, rr *steprun.RemoteRunner, task string, codes []int, subs int) {
+	t.Helper()
 	outDir := t.TempDir()
 	go func() {
 		deadline := time.Now().Add(20 * time.Second)
 		for time.Now().Before(deadline) {
-			if len(rt.Submissions()) > 0 {
+			if len(rt.Submissions()) >= subs {
 				break
 			}
 			time.Sleep(time.Millisecond)

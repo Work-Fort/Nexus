@@ -654,9 +654,10 @@ nexus-<cluster id, first 8 characters>-<job id>
 (characters outside the provider's set replaced; the first provider allows
 128 characters, which this fits). A retry of a failed job is already a new
 job with a new ID (`queue.go`, `Attempt: n + 1, RetryOf: root`), so it gets
-a new name. Within one job there is no in-place rerun: a cloud step that
-is lost fails the job with `cloud_lost`, and the profile's `retries` decide
-whether a new job runs. That is what makes the name safe as a key: the same
+a new name. A task is never rerun under its own name: a cloud step that is
+lost ends the attempt with `cloud_lost`, and the profile's `retries` decide
+whether a fresh attempt runs, under a new task name `<name>-a<n>` (section
+10). That is what makes the name safe as a key: the same
 name always means the same submission.
 
 #### Step unit names
@@ -1461,18 +1462,32 @@ the serverless platform or on a node with Kata.
 | Step or job timeout | existing timeout codes | No | Stager enforces step timeouts; the daemon's timer and the provider-side timeout back it up. |
 | Image cannot be pulled | `cloud_image_pull` | No | The provider's message is in the log. |
 | Secret reference cannot be resolved | `cloud_secret` | No | |
-| Task queued past the pool's `max_queue_minutes` | `cloud_capacity` | Yes | The broker cancels the task (7.10). Queue time also counts toward the job timeout. |
-| Task started after its start deadline | `cloud_capacity` | Yes | It stops at init or in the stager without running a step (7.10). |
+| Task queued past the pool's `max_queue_minutes` | `cloud_capacity` | Yes, fresh attempt | The broker cancels the task (7.10). Queue time also counts toward the job timeout. |
+| Task started after its start deadline | `cloud_capacity` | Yes, fresh attempt | It stops at init or in the stager without running a step (7.10). |
 | The profile no longer fits the pool (pool edited) | `cloud_limits` | No | Refused at submit, or failed at admission (8.1). |
 | The pool has no account on this node | `cloud_pool_not_brokered` | n/a | The job waits pending; a placed job is refused by `AdmitPlacement`. |
-| Spot or host interruption | `cloud_interrupted` | Yes | |
+| Spot or host interruption | `cloud_interrupted` | Yes, fresh attempt | |
 | Provider API refuses the call (permissions, expired credentials) | `cloud_credentials` | No | The pool is marked unhealthy; pending jobs wait, visibly. |
 | Credentials expire before the job could finish | `cloud_credentials_ttl` | No | Refused before staging. |
 | Budget reached, or pool paused | `cloud_budget_exhausted`, `cloud_pool_paused` | n/a | The job waits pending. It does not fail. |
 | Provider API unreachable or throttled | (none) | n/a | Calls back off and retry. A running task is unaffected. The job shows the last known state and its age. |
-| Task vanished at the provider, or not found by name within `adopt_wait` after a restart | `cloud_lost` | Yes, as a new job | Never resubmitted from the same job (7.6). |
-| Staging upload or download fails | `cloud_staging` | Yes | Outputs remain in the bucket until the retry window closes, so a download can be retried without re-running the task. |
+| Task vanished at the provider, or not found by name within `adopt_wait` after a restart | `cloud_lost` | Yes, fresh attempt | Never resubmitted under the same task name (7.6): the attempt has a new task name and staging prefix. |
+| Staging upload or download fails | `cloud_staging` | Yes | At submit (upload): a fresh attempt. At collection (download): the outputs stay staged and only the download is tried again, without re-running the task. |
 | Outputs exceed the caps or the archive is malformed | `artifacts_failed` (existing) | No | |
+
+**What is implemented** (`domain.RetryableCloud`, `Runner.cloudRetry`). A *fresh
+attempt* terminates the ended task, deletes its staged objects, waits a
+30 s backoff and runs the steps after the fetch again in the same job as a
+new task named `<first task>-a<n>`, so under a new staging prefix; the old
+task can never be adopted. Each retried attempt is kept in
+`run.build.cloud_attempts` (task, code, detail, end time) and shown by
+`nexus status`. A build gets at most `retries` more attempts; then it fails
+with the last code. A cancel (also during the backoff), a non-zero step
+exit and every code marked No above are never retried. On a node without a
+cluster head the node retries; a job a head placed is never retried by its
+member, which reports the code, and the head places it again as a new member
+job (`RetryableOnMember` includes the four codes), against the same
+`retries`, so a build is never retried twice over.
 
 Daemon and node events:
 
