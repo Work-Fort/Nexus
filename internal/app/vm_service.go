@@ -57,6 +57,10 @@ type VMServiceConfig struct {
 	// RootCheck is how VM containers that run as root without an opt-in are
 	// treated (the vm-root-check setting); empty = domain.RootCheckWarn.
 	RootCheck domain.RootCheckMode
+	// HostShareStartCheck is how a VM whose owner is no longer granted a
+	// restricted host share it has is treated when its container starts or is
+	// rebuilt (the host-share-start-check setting); empty = warn.
+	HostShareStartCheck domain.HostShareStartCheckMode
 }
 
 // rootCheck is the daemon's vm-root-check mode.
@@ -330,6 +334,15 @@ func WithConfig(cfg VMServiceConfig) func(*VMService) {
 func WithRootCheck(mode domain.RootCheckMode) func(*VMService) {
 	return func(s *VMService) {
 		s.config.RootCheck = mode
+	}
+}
+
+// WithHostShareStartCheck sets how a VM whose owner is no longer granted a
+// restricted host share it has is treated at start and container rebuild,
+// keeping the rest of the config.
+func WithHostShareStartCheck(mode domain.HostShareStartCheckMode) func(*VMService) {
+	return func(s *VMService) {
+		s.config.HostShareStartCheck = mode
 	}
 }
 
@@ -3657,6 +3670,14 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 	if err := checkHostShareNesting(shares); err != nil {
 		return err
 	}
+	// Under enforce, refuse before any work is done. Under warn the refused
+	// entries are logged once, by hostShareMountsForVM, which every start and
+	// rebuild goes through.
+	if s.hostShareStartCheck() == domain.HostShareStartCheckEnforce {
+		if err := s.checkOwnerShares(vm); err != nil {
+			return err
+		}
+	}
 	for _, sh := range shares {
 		if _, err := s.statHostPath(sh.HostPath); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -3671,9 +3692,15 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 	return nil
 }
 
+// hostShareMountsForVM returns the mounts of vm's host shares. Every start,
+// restart and container rebuild goes through it, so it also re-checks the
+// restricted entries against the VM's owner (checkOwnerShares).
 func (s *VMService) hostShareMountsForVM(vm *domain.VM) ([]domain.Mount, error) {
 	shares, err := s.hostSharesForVM(vm)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.checkOwnerShares(vm); err != nil {
 		return nil, err
 	}
 	var mounts []domain.Mount

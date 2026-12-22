@@ -174,6 +174,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"network-auto-migrate":       true,
 		"vm-detach-on-shutdown":      true,
 		"vm-root-check":              "warn",
+		"host-share-start-check":     "warn",
 		"cold-drives-dir":            "",
 		"cold-drives-cooldown":       "24h",
 		"cold-drives-compress":       true,
