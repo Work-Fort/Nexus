@@ -70,7 +70,11 @@ type ManifestVM struct {
 	StopGraceSec     int                 `json:"stop_grace_sec,omitempty"`
 	// RunsAs is only written when a VM is migrated, and only taken from a
 	// cluster peer or the local host: another identity may run in an import.
-	RunsAs          string              `json:"runs_as,omitempty"`
+	RunsAs string `json:"runs_as,omitempty"`
+	// Migrated marks an archive a migration wrote. Like RunsAs it is only
+	// taken from a cluster peer or the local host; the importing node then
+	// sends vm.moved instead of vm.created.
+	Migrated        bool                `json:"migrated,omitempty"`
 	RestartMaxTries int                 `json:"restart_max_tries,omitempty"`
 	HealthCheck     *domain.HealthCheck `json:"health_check,omitempty"`
 	DNS             *ManifestDNS        `json:"dns,omitempty"`
@@ -220,6 +224,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	}
 	if keepRunsAs {
 		manifest.VM.RunsAs = vm.RunsAs
+		manifest.VM.Migrated = true
 	}
 	if vm.NestedContainers {
 		manifest.Version, manifest.MinVersion = 0, manifestMinVersion
@@ -396,6 +401,9 @@ func (s *VMService) spoolDir() string {
 type ImportResult struct {
 	VM       *domain.VM
 	Warnings []string
+	// Moved is set when the archive came from a migration (see
+	// ManifestVM.Migrated): the VM moved here rather than being created.
+	Moved bool
 }
 
 // ImportVM reads a tar.zst archive from r and recreates the VM, drives, and
@@ -716,7 +724,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Handle devices.
-	result := &ImportResult{VM: vm, Warnings: deviceWarnings}
+	result := &ImportResult{VM: vm, Warnings: deviceWarnings,
+		Moved: manifest.VM.Migrated && (!remote || auth.RunsAsExempt(principal))}
 	if s.deviceStore != nil {
 		for _, d := range devices {
 			device := &domain.Device{
@@ -899,8 +908,12 @@ func (s *VMService) receiveArchiveEntries(ctx context.Context, tr *tar.Reader, z
 // and the VM must not then exist on both nodes.
 func (s *VMService) ImportAndStartVM(ctx context.Context, r io.Reader, strictDevices, start bool) (*ImportResult, error) {
 	res, err := s.ImportVM(ctx, r, strictDevices)
-	if err != nil || !start {
+	if err != nil {
 		return res, err
+	}
+	if !start {
+		s.emitImported(ctx, res)
+		return res, nil
 	}
 	if err := s.StartVM(ctx, res.VM.ID); err != nil {
 		if rmErr := s.removeImportedVM(ctx, res.VM.ID); rmErr != nil {
@@ -911,7 +924,21 @@ func (s *VMService) ImportAndStartVM(ctx context.Context, r io.Reader, strictDev
 	if vm, err := s.GetVM(ctx, res.VM.ID); err == nil {
 		res.VM = vm
 	}
+	s.emitImported(ctx, res)
 	return res, nil
+}
+
+// emitImported sends vm.moved for a VM a migration brought here (from this,
+// the node that now runs it), or vm.created for any other import.
+func (s *VMService) emitImported(ctx context.Context, res *ImportResult) {
+	if res == nil || res.VM == nil {
+		return
+	}
+	typ := WebhookVMCreated
+	if res.Moved {
+		typ = WebhookVMMoved
+	}
+	s.emitLifecycleEvent(ctx, typ, res.VM)
 }
 
 // removeImportedVM deletes a VM that ImportAndStartVM just imported, with its

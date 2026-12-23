@@ -100,7 +100,9 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					log.Error("restore: stop fenced vm", "id", vm.ID, "err", stopErr)
 				}
 				if vm.State == domain.VMStateRunning {
-					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+					if s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) == nil {
+						s.emitStoppedByID(ctx, vm.ID)
+					}
 				}
 				continue
 			}
@@ -163,6 +165,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			}
 			s.secretsAfterExit(ctx, vm, vm.StopHold)
 			s.syncVM(ctx, vm)
+			s.emitStopped(ctx, vm)
 			cleaned++
 			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
 		}
@@ -176,6 +179,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				}
 				vm.State, vm.StoppedAt = domain.VMStateStopped, &now
 				s.releaseRemoteDevices(ctx, vm.ID)
+				s.emitStopped(ctx, vm)
 			}
 			s.resumeHealthRestart(ctx, vm, nil)
 			continue
@@ -219,7 +223,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				if !migrated {
 					if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 						log.Error("restore: refresh network", "id", vm.ID, "name", vm.Name, "err", err)
-						s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+						s.markRestoreStopped(ctx, vm)
 						return
 					}
 				}
@@ -238,7 +242,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				if err != nil {
 					log.Error("restore: start vm", "id", vm.ID, "name", vm.Name, "err", err)
 					// Mark as stopped so state is honest.
-					s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()) //nolint:errcheck
+					s.markRestoreStopped(ctx, vm)
 					return
 				}
 				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
@@ -249,6 +253,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.noteStarted(vm.ID)
 				s.noteAutoStartSecrets(vm)
 				s.syncVM(ctx, vm)
+				s.emitLifecycleEvent(ctx, WebhookVMStarted, vm)
 				restored++
 				log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
 
@@ -266,6 +271,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					vm.State = domain.VMStateStopped
 					s.releaseRemoteDevices(ctx, vm.ID)
 					s.syncVM(ctx, vm)
+					s.emitStopped(ctx, vm)
 					cleaned++
 					log.Info("vm marked stopped", "id", vm.ID, "name", vm.Name)
 				}
@@ -431,6 +437,10 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		}()
 	}
 	stopRunning := func(vm *domain.VM) {
+		// The crash monitor leaves this exit alone: recorded (and announced)
+		// once, here.
+		done := s.markStopping(vm.ID)
+		defer done()
 		if err := s.runtime.Stop(ctx, vm.ID, domain.WithStopGrace(min(vm.StopGrace(), domain.DefaultStopGrace))); err != nil {
 			failed.Add(1)
 			log.Warn("shutdown: stop vm", "id", vm.ID, "name", vm.Name, "err", err)
@@ -441,6 +451,8 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		s.releaseSecretMount(ctx, vm.ID)
 		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
+		} else {
+			s.emitStoppedByID(ctx, vm.ID)
 		}
 	}
 	for id, done := range restarts {
@@ -474,5 +486,18 @@ func (s *VMService) Shutdown(ctx context.Context) {
 	wg.Wait()
 	if sCount, fCount := stopped.Load(), failed.Load(); sCount > 0 || fCount > 0 {
 		log.Info("shutdown: finished stopping running vms", "stopped", sCount, "failed", fCount)
+	}
+}
+
+// markRestoreStopped records vm, which restore could not start, as stopped,
+// and sends vm.stopped when the store still had it running (it was running
+// when the daemon went away).
+func (s *VMService) markRestoreStopped(ctx context.Context, vm *domain.VM) {
+	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
+		log.Warn("restore: mark stopped", "id", vm.ID, "err", err)
+		return
+	}
+	if vm.State == domain.VMStateRunning {
+		s.emitStoppedByID(ctx, vm.ID)
 	}
 }

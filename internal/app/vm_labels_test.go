@@ -117,6 +117,9 @@ func TestHoldEventsCarryVMLabels(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var got []sent
+	// Created before the emitter is set: only the hold events are counted.
+	labelled := e.run(domain.CreateVMParams{Name: "labelled", Labels: map[string]string{"example.item": "wi_x"}})
+	plain := e.run(domain.CreateVMParams{Name: "plain"})
 	e.svc.SetWebhookEmitter(func(_ context.Context, typ string, _ time.Time, labels map[string]string, p proto.Message) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -124,8 +127,6 @@ func TestHoldEventsCarryVMLabels(t *testing.T) {
 		got = append(got, sent{typ, ev.GetVmId(), labels, ev.GetLabels()})
 		return nil
 	})
-	labelled := e.run(domain.CreateVMParams{Name: "labelled", Labels: map[string]string{"example.item": "wi_x"}})
-	plain := e.run(domain.CreateVMParams{Name: "plain"})
 	for _, id := range []string{labelled, plain} {
 		if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{}); err != nil {
 			t.Fatal(err)
