@@ -93,3 +93,36 @@ func TestHiveAuthzRequestAndAnswers(t *testing.T) {
 		t.Fatalf("non-2xx must deny: %v %q %v", ok, reason, err)
 	}
 }
+
+// Hive's answer is read with the generated CheckAuthzResponse: the wire form
+// (defaults left out, unknown keys) and today's hand-written JSON read alike.
+func TestHiveAuthzAnswerForms(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		allowed    bool
+		reason     string
+	}{
+		{"today, allowed", `{"allowed":true,"reason":"owner"}`, true, "owner"},
+		{"wire, allowed", `{"allowed":true,"reason":"owner","added_later":7}`, true, "owner"},
+		{"today, denied", `{"allowed":false,"reason":""}`, false, "not allowed"},
+		{"wire, denied with defaults left out", `{}`, false, "not allowed"},
+		{"today, denied with reason", `{"allowed":false,"reason":"not_granted"}`, false, "not_granted"},
+		{"wire, denied with reason", `{"reason":"not_granted"}`, false, "not_granted"},
+		{"not an answer", `{"allowed":"yes"}`, false, "not allowed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			h, err := NewHiveAuthz(HiveAuthzConfig{URL: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ok, reason, err := h.CheckDeviceUse(context.Background(), domain.RemoteDeviceAuthzRequest{Principal: "p", Kind: "adb"})
+			if err != nil || ok != tc.allowed || reason != tc.reason {
+				t.Errorf("got %v %q %v, want %v %q", ok, reason, err, tc.allowed, tc.reason)
+			}
+		})
+	}
+}
