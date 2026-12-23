@@ -1017,6 +1017,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 		"/v1/networks",
 		"/v1/networks/",
 		"/v1/vpn/",
+		// Prometheus discovery lists this node's VMs; it is never forwarded.
+		"GET /v1/sd/prometheus",
 		"/health",
 	} {
 		mux.Handle(pat, vmHandler)

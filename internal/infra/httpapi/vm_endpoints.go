@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -81,9 +82,12 @@ func promLabelName(k string) string {
 }
 
 // handlePrometheusSD serves GET /v1/sd/prometheus: Prometheus HTTP service
-// discovery for the metrics endpoints of this node's running VMs. Targets
-// name the address the request reached (the node's listener, such as its
-// mTLS listener), so scrapes come back through Nexus.
+// discovery for the metrics endpoints of this node's running VMs that the
+// caller's vm:metrics rules cover (node:admin sees them all), so a scoped
+// scraper is never handed targets that would refuse it. Targets name the
+// operator-set advertised address (advertise_address with the listener's
+// port), or the address the request reached when none is set, so scrapes come
+// back through Nexus.
 func handlePrometheusSD(svc *app.VMService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		vms, err := svc.ListVMs(r.Context(), domain.VMFilter{})
@@ -91,8 +95,17 @@ func handlePrometheusSD(svc *app.VMService) http.HandlerFunc {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if access := svc.MetricsAccess(r.Context()); !access.All() {
+			vms = slices.DeleteFunc(vms, func(vm *domain.VM) bool {
+				return vm == nil || !access.Allows(vm.Owner, vm.Tags)
+			})
+		}
+		addr := svc.AdvertisedAddress()
+		if addr == "" {
+			addr = r.Host
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(promSDTargets(vms, r.Host))
+		_ = json.NewEncoder(w).Encode(promSDTargets(vms, addr))
 	}
 }
 
@@ -125,6 +138,10 @@ func handleVMEndpointMetrics(svc *app.VMService) http.HandlerFunc {
 				return
 			}
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := svc.CheckMetrics(r.Context(), vm); err != nil {
+			writeJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
 		ep, ok := vm.Endpoint(r.PathValue("name"))
