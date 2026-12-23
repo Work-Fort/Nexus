@@ -78,10 +78,40 @@ func TestWorkerAttachedWithinTimesOut(t *testing.T) {
 	defer stopP()
 	defer stopH()
 	p.headJob("hj", headOK, "--spans", "2")
-	p.head.waitState("hj", domain.JobFailed)
+	// Wait for the job to end, not for it to fail: a job that wrongly passed the check runs its
+	// steps and ends done, and the test says so then instead of waiting for a failure that never comes.
+	waitFor(t, "the head job to end", func() bool { return p.head.job("hj").State.Terminal() })
 	j := p.head.job("hj")
+	if j.State != domain.JobFailed {
+		t.Fatalf("the job is %v, want failed\n%s", j.State, p.logs())
+	}
 	eq(t, "error", j.Error, domain.CodeWorkerNotAttached)
 	if !strings.Contains(j.Run.ErrorDetail, attachWorkerLine) {
 		t.Errorf("detail %q", j.Run.ErrorDetail)
+	}
+}
+
+// The worker's log cannot be read at first when the engine is about to start: the baseline is read
+// again, so the connection logged before this start still does not count and the check fails.
+func TestWorkerAttachBaselineIsReadAgain(t *testing.T) {
+	t.Parallel()
+	p := newPair(t)
+	p.head.cfg.Policy.Engines[headEngine].Worker.Attached = &domain.AttachCheck{WorkerLogMatches: attachWorkerLine, WithinS: 1}
+	p.head.build()
+	p.head.write("engine_log", "server is listening\n")
+	p.periph.write("engine_log", attachWorkerLine+"\n")
+	p.line.journalFails.Store(3)
+	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
+	defer stopP()
+	defer stopH()
+	p.headJob("hj", headOK, "--spans", "2")
+	waitFor(t, "the head job to end", func() bool { return p.head.job("hj").State.Terminal() })
+	j := p.head.job("hj")
+	if j.State != domain.JobFailed {
+		t.Fatalf("the job is %v, want failed\n%s", j.State, p.logs())
+	}
+	eq(t, "error", j.Error, domain.CodeWorkerNotAttached)
+	if n := p.line.journalFails.Load(); n >= 0 {
+		t.Errorf("the failing reads were not all used: %d left", n)
 	}
 }

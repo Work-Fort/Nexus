@@ -23,6 +23,8 @@ type inProc struct {
 	down atomic.Bool
 	// labels: the machine.labels each peer answers with; a peer not in it does not answer.
 	labels map[string]map[string]string
+	// journalFails: how many more Journal reads fail (a worker's log that cannot be read yet).
+	journalFails atomic.Int32
 }
 
 func (p *inProc) err(err error) error {
@@ -82,6 +84,9 @@ func (p *inProc) Release(ctx context.Context, _, id string) error {
 func (p *inProc) Journal(ctx context.Context, _, id string) (string, error) {
 	if p.down.Load() {
 		return "", p.err(nil)
+	}
+	if p.journalFails.Add(-1) >= 0 {
+		return "", domain.ErrPeerUnreachable
 	}
 	return p.svc.LeaseJournal(ctx, id)
 }
