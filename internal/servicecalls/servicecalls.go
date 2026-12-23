@@ -79,6 +79,8 @@ var Typed = map[string]Route{
 	"GET /v1/peers":                       {Callers: []string{hive}, Response: "workfort.nexus.v1.ListPeersResponse", Writer: WriterHandBuilt},
 	"POST /v1/admin/webhooks/{id}/replay": {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
 	"GET /ui/health":                      {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
+	"GET /v1/commands":                    {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
+	"GET /v1/commands/cluster":            {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
 }
 
 // Gaps are routes other services call that have no Proto type yet, with the
@@ -88,8 +90,6 @@ var Gaps = map[string]string{
 	"POST /v1/jobs":             "Flow submits jobs: the job document has no type yet (Proto wi_3d8164e5)",
 	"GET /v1/jobs/{id}":         "Flow reads a job back: the job document has no type yet (Proto wi_3d8164e5)",
 	"POST /v1/jobs/{id}/cancel": "Flow cancels a job; the answer is the job document (Proto wi_3d8164e5)",
-	"GET /v1/commands":          "Scope reads the slash-command manifest named by /ui/health's commands_path; no Proto type yet",
-	"GET /v1/commands/cluster":  "Scope reads a slash command's Markdown answer; no Proto type yet",
 }
 
 // Reasons a route needs no Proto type.
