@@ -208,7 +208,7 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	}
 	attachBase := 0
 	if set.Worker != nil && set.Worker.Attached != nil && set.Worker.Attached.WorkerLogMatches != "" {
-		attachBase, _ = r.workerLogCount(work, job, set.Worker.Attached) // the connections it has seen so far are not this start's
+		attachBase = r.attachBaseline(ctx, work, job, set.Worker.Attached) // the connections it has seen so far are not this start's
 	}
 	if err := r.mach.StartEngine(work, domain.EngineRun{Unit: unit, Argv: argv, Container: set.ContainerName(job.ID), StopTimeoutS: set.StopSeconds()}); err != nil {
 		return err
@@ -256,6 +256,31 @@ func (r *Runner) workerLogCount(work context.Context, job *domain.Job, chk *doma
 		return 0, false
 	}
 	return chk.WorkerMatches(text), true
+}
+
+// attachBaselineTries bounds how often the worker's log is read for the attach check's baseline.
+const attachBaselineTries = 10
+
+// attachBaseline counts the worker's log lines that match the attach check before the engine
+// starts. A read that fails is tried again (a few times, a health poll apart): with no baseline
+// a connection the worker logged before this start would count as this start's, and the check
+// would pass for an engine that never connected. When the log stays unreadable it is logged and
+// the baseline is 0.
+func (r *Runner) attachBaseline(ctx, work context.Context, job *domain.Job, chk *domain.AttachCheck) int {
+	for try := 1; ; try++ {
+		if n, ok := r.workerLogCount(work, job, chk); ok {
+			return n
+		}
+		if try == attachBaselineTries {
+			r.log.Warn("the worker's log could not be read before the engine's start: the attach check counts every matching line", "job", job.ID)
+			return 0
+		}
+		select {
+		case <-time.After(min(r.cfg.HealthPoll, time.Second)):
+		case <-ctx.Done():
+			return 0
+		}
+	}
 }
 
 // checkAttached is the worker attach check (the engine's worker.attached_when) after the engine
