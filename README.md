@@ -1065,6 +1065,27 @@ VM's node. The web UI has Interrupt, Resume, Stop and Release on the Cluster &
 VMs page, and the MCP server has `vm_interrupt`, `vm_pause`, `vm_resume`,
 `vm_hold` and `vm_release`.
 
+#### Lifecycle webhooks
+
+The VM lifecycle goes to the same webhook subscriptions as `vm.created`,
+`vm.started`, `vm.stopped`, `vm.deleted` and `vm.moved`, signed per Standard
+Webhooks like the hold events, and with the VM's [labels](#labels) as the
+webhook labels, so `label_filter` works the same way. The data is a
+`workfort.nexus.v1.VmEvent` with the VM's id, name, node, owner, `runs_as`,
+`state` after the operation, `tags` and `labels`.
+
+- An event is sent only after the operation succeeded; a failed operation
+  sends none. Sending never blocks or fails the operation: an error is logged.
+- `vm.stopped` is sent when a stop Nexus made finishes (an API stop, the stop
+  of a health restart or before a migration). A VM that exits on its own sends
+  none; see `GET /v1/vms/events` for exits.
+- A move (migration or eviction) sends `vm.moved` from the node that runs the
+  VM afterwards, with that node in `node_id`. The source node sends no
+  `vm.deleted` for it. Any other import sends `vm.created`.
+- Events can be lost (for example when a daemon stops before queuing one) or
+  arrive out of order. Treat them as hints and reconcile against
+  `GET /v1/vms`, which is the source of truth.
+
 ### Stopping VMs
 
 A stop sends the VM's stop signal and kills the VM if it has not exited within

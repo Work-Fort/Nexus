@@ -226,13 +226,13 @@ func TestHoldEvents(t *testing.T) {
 	e := newStopEnv(t)
 	var mu sync.Mutex
 	var got []emitted
+	id := e.run(domain.CreateVMParams{}) // before the emitter: only hold events count
 	e.svc.SetWebhookEmitter(func(_ context.Context, typ string, _ time.Time, _ map[string]string, p proto.Message) error {
 		mu.Lock()
 		defer mu.Unlock()
 		got = append(got, emitted{typ, p.(*nexusv1.VmEvent)})
 		return nil
 	})
-	id := e.run(domain.CreateVMParams{})
 	if _, err := e.svc.InterruptVM(ctx, id, app.HoldOptions{ID: "h1", Reason: "harmful"}); err != nil {
 		t.Fatal(err)
 	}
