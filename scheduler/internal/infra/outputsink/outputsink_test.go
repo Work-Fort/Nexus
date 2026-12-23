@@ -272,3 +272,31 @@ func TestUploadJobConflictExistingReceipt(t *testing.T) {
 		t.Fatalf("other commit: %v", err)
 	}
 }
+
+// Combine's answers are read with the generated types: int64 as a JSON string
+// (the wire form) or a number (hand-written), json_name keys, and defaults
+// left out all read the same.
+func TestSinkAnswersReadEveryForm(t *testing.T) {
+	read := func(body string) *combinev1.UploadWebBundleFileResponse {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		}))
+		defer srv.Close()
+		var out combinev1.UploadWebBundleFileResponse
+		c := &Client{BaseURL: srv.URL}
+		if err := c.do(context.Background(), http.MethodPut, "/f", http.NoBody, 0, "application/octet-stream", &out); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		return &out
+	}
+	want := read(`{"sha256":"ab","size":42}`)
+	for _, body := range []string{`{"sha256":"ab","size":"42"}`, `{"sha256":"ab","size":"42","added_later":true}`} {
+		if got := read(body); !proto.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", body, got, want)
+		}
+	}
+	if got := read(`{"sha256":"ab"}`); got.GetSize() != 0 || got.GetSha256() != "ab" {
+		t.Errorf("defaults left out: %v", got)
+	}
+}

@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Package servicecalls lists the HTTP routes Nexus serves and, for each route
+// another WorkFort service calls, the Proto types of its bodies (Proto's
+// docs/service-calls.md). A test reads every route registered in
+// internal/infra/httpapi and scheduler/internal/infra/httpapi and fails when
+// one is in none of the lists below, so a new route served to another service
+// can't ship without a type.
+package servicecalls
+
+import "strings"
+
+// Writer says how Nexus writes a route's answer.
+type Writer string
+
+const (
+	// WriterWire: the generated type, encoded with Proto's wire helpers.
+	WriterWire Writer = "wire"
+	// WriterHandBuilt: a hand-written struct with the same keys. It moves to
+	// the generated type once the callers read with it (the reader adopts
+	// first).
+	WriterHandBuilt Writer = "hand-built"
+	// WriterNone: no body (204, or no answer to type).
+	WriterNone Writer = ""
+)
+
+// Route is a route another service calls, with its Proto types.
+type Route struct {
+	// Callers are the services that call it.
+	Callers []string
+	// Request is the full name of the request body's message; empty when
+	// the route takes no body. Nexus decodes it with the generated type.
+	Request string
+	// Response is the full name of the answer's message; empty for none.
+	Response string
+	// ResponseArray: the answer is a bare JSON array of Response.
+	ResponseArray bool
+	// Writer is how the answer is written today.
+	Writer Writer
+}
+
+const (
+	flow  = "flow"
+	hive  = "hive"
+	pylon = "pylon"
+	scope = "scope"
+)
+
+// Typed lists the routes other services call, keyed "METHOD /path" as
+// registered.
+var Typed = map[string]Route{
+	// VMs (Flow and Hive).
+	"POST /v1/vms":                {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.CreateVmRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"GET /v1/vms":                 {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Vm", ResponseArray: true, Writer: WriterHandBuilt},
+	"GET /v1/vms/{id}":            {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"DELETE /v1/vms/{id}":         {Callers: []string{flow, hive}},
+	"POST /v1/vms/{id}/start":     {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StartVmRequest"},
+	"POST /v1/vms/{id}/stop":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StopVmRequest"},
+	"POST /v1/vms/{id}/exec":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.ExecVmRequest", Response: "workfort.nexus.v1.ExecVmResponse", Writer: WriterHandBuilt},
+	"PUT /v1/vms/{id}/image":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.SetVmImageRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"PATCH /v1/vms/{id}/env":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmEnvRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"PATCH /v1/vms/{id}/shares":   {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmSharesRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"POST /v1/vms/{id}/heartbeat": {Callers: []string{flow}, Response: "workfort.nexus.v1.VmHeartbeat", Writer: WriterHandBuilt},
+	"POST /v1/vms/{id}/hold":      {Callers: []string{flow}, Request: "workfort.nexus.v1.HoldVmRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"POST /v1/vms/{id}/interrupt": {Callers: []string{flow}, Request: "workfort.nexus.v1.HoldVmRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"DELETE /v1/vms/{id}/hold":    {Callers: []string{flow}, Request: "workfort.nexus.v1.ReleaseVmRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"POST /v1/vms/{id}/pause":     {Callers: []string{flow}, Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"POST /v1/vms/{id}/resume":    {Callers: []string{flow}, Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
+	"GET /v1/vms/events":          {Callers: []string{flow}, Response: "workfort.nexus.v1.VmEvent", Writer: WriterWire},
+	"POST /v1/drives":             {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.CreateDriveRequest", Response: "workfort.nexus.v1.Drive", Writer: WriterHandBuilt},
+	"GET /v1/drives":              {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Drive", ResponseArray: true, Writer: WriterHandBuilt},
+	"GET /v1/drives/{id}":         {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Drive", Writer: WriterHandBuilt},
+	"DELETE /v1/drives/{id}":      {Callers: []string{flow, hive}},
+	"POST /v1/drives/clone":       {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.CloneDriveRequest", Response: "workfort.nexus.v1.Drive", Writer: WriterHandBuilt},
+	"POST /v1/drives/{id}/attach": {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.AttachDriveRequest", Response: "workfort.nexus.v1.VmOperationStatus", Writer: WriterHandBuilt},
+	"POST /v1/drives/{id}/detach": {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.VmOperationStatus", Writer: WriterHandBuilt},
+	// Scheduler (Flow and Hive).
+	"GET /v1/images":                      {Callers: []string{hive}, Response: "workfort.nexus.v1.ListImagesResponse", Writer: WriterHandBuilt},
+	"GET /v1/peers":                       {Callers: []string{hive}, Response: "workfort.nexus.v1.ListPeersResponse", Writer: WriterHandBuilt},
+	"POST /v1/admin/webhooks/{id}/replay": {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
+	"GET /ui/health":                      {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
+}
+
+// Gaps are routes other services call that have no Proto type yet, with the
+// item that adds it. Remove an entry when its type lands and the route moves
+// to Typed.
+var Gaps = map[string]string{
+	"POST /v1/jobs":             "Flow submits jobs: the job document has no type yet (Proto wi_3d8164e5)",
+	"GET /v1/jobs/{id}":         "Flow reads a job back: the job document has no type yet (Proto wi_3d8164e5)",
+	"POST /v1/jobs/{id}/cancel": "Flow cancels a job; the answer is the job document (Proto wi_3d8164e5)",
+	"GET /v1/commands":          "Scope reads the slash-command manifest named by /ui/health's commands_path; no Proto type yet",
+	"GET /v1/commands/cluster":  "Scope reads a slash command's Markdown answer; no Proto type yet",
+}
+
+// Reasons a route needs no Proto type.
+const (
+	uiCLI        = "used only by the web UI, the CLI or the desktop app"
+	nodeToNode   = "between nodes of one Nexus cluster (the same service)"
+	notJSON      = "not a JSON body: log text, files, archives, terminal or exec streams, UI assets"
+	mount        = "a prefix mount; the routes behind it are listed one by one"
+	probe        = "a health probe for load balancers and monitoring"
+	externalTool = "read by a tool outside WorkFort (Prometheus service discovery)"
+)
+
+// ClientOnly are the routes no other WorkFort service calls, with the reason.
+var ClientOnly = map[string]string{
+	"DELETE /v1/admin/keys/{id}":                 uiCLI,
+	"DELETE /v1/admin/webhooks/{id}":             uiCLI,
+	"DELETE /v1/bundles/{name}":                  uiCLI,
+	"DELETE /v1/config/engines/{name}":           uiCLI,
+	"DELETE /v1/config/tools/{name}":             uiCLI,
+	"DELETE /v1/devices/{id}":                    uiCLI,
+	"DELETE /v1/drive-snapshot-schedules/{id}":   uiCLI,
+	"DELETE /v1/drive-snapshots/{id}":            uiCLI,
+	"DELETE /v1/engine-states/{name}":            uiCLI,
+	"DELETE /v1/networks/{id}":                   uiCLI,
+	"DELETE /v1/queue/reservation":               uiCLI,
+	"DELETE /v1/remote-devices/{id}/lease":       uiCLI,
+	"DELETE /v1/states/{name}":                   uiCLI,
+	"DELETE /v1/templates/{ref}":                 uiCLI,
+	"DELETE /v1/vms/{id}/snapshots/{snap}":       uiCLI,
+	"GET /v1/admin/keys":                         uiCLI,
+	"GET /v1/admin/policy":                       uiCLI,
+	"GET /v1/admin/policy/revisions":             uiCLI,
+	"GET /v1/admin/policy/revisions/{revision}":  uiCLI,
+	"GET /v1/admin/webhooks":                     uiCLI,
+	"GET /v1/admin/webhooks/{id}":                uiCLI,
+	"GET /v1/admin/webhooks/{id}/deliveries":     uiCLI,
+	"GET /v1/auth/me":                            uiCLI,
+	"GET /v1/build-groups/{id}":                  uiCLI,
+	"GET /v1/bundles":                            uiCLI,
+	"GET /v1/bundles/{name}":                     uiCLI,
+	"GET /v1/changes":                            uiCLI,
+	"GET /v1/claims":                             uiCLI,
+	"GET /v1/cluster/consensus":                  uiCLI,
+	"GET /v1/cluster/links":                      uiCLI,
+	"GET /v1/cluster/state":                      uiCLI,
+	"GET /v1/config":                             uiCLI,
+	"GET /v1/config/baseline":                    uiCLI,
+	"GET /v1/config/builds":                      uiCLI,
+	"GET /v1/config/cloud_pools":                 uiCLI,
+	"GET /v1/config/cluster":                     uiCLI,
+	"GET /v1/config/cluster-links":               uiCLI,
+	"GET /v1/config/engines":                     uiCLI,
+	"GET /v1/config/gpu-clocks":                  uiCLI,
+	"GET /v1/config/listen":                      uiCLI,
+	"GET /v1/config/memory":                      uiCLI,
+	"GET /v1/config/peers":                       uiCLI,
+	"GET /v1/config/tools":                       uiCLI,
+	"GET /v1/devices":                            uiCLI,
+	"GET /v1/devices/{id}":                       uiCLI,
+	"GET /v1/disk":                               uiCLI,
+	"GET /v1/drive-snapshot-schedules":           uiCLI,
+	"GET /v1/drive-snapshot-schedules/{id}":      uiCLI,
+	"GET /v1/drive-snapshots":                    uiCLI,
+	"GET /v1/drive-snapshots/{id}":               uiCLI,
+	"GET /v1/engine-states":                      uiCLI,
+	"GET /v1/engine-states/{name}":               uiCLI,
+	"GET /v1/images/tasks":                       uiCLI,
+	"GET /v1/images/tasks/{id}":                  uiCLI,
+	"GET /v1/job-format":                         uiCLI,
+	"GET /v1/jobs":                               uiCLI,
+	"GET /v1/jobs/{id}/artifacts":                uiCLI,
+	"GET /v1/jobs/{id}/files":                    uiCLI,
+	"GET /v1/jobs/{id}/render":                   uiCLI,
+	"GET /v1/networks":                           uiCLI,
+	"GET /v1/networks/{id}":                      uiCLI,
+	"GET /v1/node/status":                        uiCLI,
+	"GET /v1/node/telemetry":                     uiCLI,
+	"GET /v1/queue":                              uiCLI,
+	"GET /v1/queue/order":                        uiCLI,
+	"GET /v1/queue/reservation":                  uiCLI,
+	"GET /v1/rdma/ports":                         uiCLI,
+	"GET /v1/remote-devices":                     uiCLI,
+	"GET /v1/resources":                          uiCLI,
+	"GET /v1/state/changes":                      uiCLI,
+	"GET /v1/states":                             uiCLI,
+	"GET /v1/states/{name}":                      uiCLI,
+	"GET /v1/storage/nfs":                        uiCLI,
+	"GET /v1/templates":                          uiCLI,
+	"GET /v1/templates/{ref}":                    uiCLI,
+	"GET /v1/usage":                              uiCLI,
+	"GET /v1/usage/intervals":                    uiCLI,
+	"GET /v1/vms/{id}/snapshots":                 uiCLI,
+	"GET /v1/vpn/status":                         uiCLI,
+	"PATCH /v1/drive-snapshot-schedules/{id}":    uiCLI,
+	"PATCH /v1/drive-snapshots/{id}":             uiCLI,
+	"PATCH /v1/vms/{id}":                         uiCLI,
+	"POST /v1/admin/keys":                        uiCLI,
+	"POST /v1/admin/keys/register":               uiCLI,
+	"POST /v1/admin/policy/rollback":             uiCLI,
+	"POST /v1/admin/reload":                      uiCLI,
+	"POST /v1/admin/webhooks":                    uiCLI,
+	"POST /v1/artifacts/oci/pull":                uiCLI,
+	"POST /v1/artifacts/oci/push":                uiCLI,
+	"POST /v1/build-groups/plan":                 uiCLI,
+	"POST /v1/bundles/{name}/sync":               uiCLI,
+	"POST /v1/claims":                            uiCLI,
+	"POST /v1/cluster/schedule-preview":          uiCLI,
+	"POST /v1/config/import":                     uiCLI,
+	"POST /v1/daemon/restart":                    uiCLI,
+	"POST /v1/daemon/stop":                       uiCLI,
+	"POST /v1/devices":                           uiCLI,
+	"POST /v1/devices/{id}/attach":               uiCLI,
+	"POST /v1/devices/{id}/detach":               uiCLI,
+	"POST /v1/disk/scan":                         uiCLI,
+	"POST /v1/drive-snapshot-schedules":          uiCLI,
+	"POST /v1/drive-snapshots":                   uiCLI,
+	"POST /v1/drive-snapshots/{id}/restore":      uiCLI,
+	"POST /v1/drive-snapshots/{id}/rollback":     uiCLI,
+	"POST /v1/drives/{id}/stage-hot":             uiCLI,
+	"POST /v1/engine-states/{name}/resolve":      uiCLI,
+	"POST /v1/engine-states/{name}/verify":       uiCLI,
+	"POST /v1/images/pull":                       uiCLI,
+	"POST /v1/images/sync":                       uiCLI,
+	"POST /v1/jobs/render":                       uiCLI,
+	"POST /v1/jobs/validate":                     uiCLI,
+	"POST /v1/jobs/{id}/move":                    uiCLI,
+	"POST /v1/jobs/{id}/pause":                   uiCLI,
+	"POST /v1/jobs/{id}/requeue":                 uiCLI,
+	"POST /v1/jobs/{id}/resume":                  uiCLI,
+	"POST /v1/network/reset":                     uiCLI,
+	"POST /v1/networks":                          uiCLI,
+	"POST /v1/node/cordon":                       uiCLI,
+	"POST /v1/node/drain":                        uiCLI,
+	"POST /v1/node/evacuate":                     uiCLI,
+	"POST /v1/node/lend":                         uiCLI,
+	"POST /v1/node/link-mode":                    uiCLI,
+	"POST /v1/node/reclaim":                      uiCLI,
+	"POST /v1/node/reconcile":                    uiCLI,
+	"POST /v1/node/taints":                       uiCLI,
+	"POST /v1/notify/test":                       uiCLI,
+	"POST /v1/queue/pause":                       uiCLI,
+	"POST /v1/queue/reservation":                 uiCLI,
+	"POST /v1/queue/resume":                      uiCLI,
+	"POST /v1/queue/unhalt":                      uiCLI,
+	"POST /v1/remote-devices/{id}/lease":         uiCLI,
+	"POST /v1/state/apply":                       uiCLI,
+	"POST /v1/state/default":                     uiCLI,
+	"POST /v1/state/import":                      uiCLI,
+	"POST /v1/storage/nfs/mount":                 uiCLI,
+	"POST /v1/storage/nfs/unmount":               uiCLI,
+	"POST /v1/templates":                         uiCLI,
+	"POST /v1/usage/backfill":                    uiCLI,
+	"POST /v1/vms/{id}/migrate":                  uiCLI,
+	"POST /v1/vms/{id}/snapshots":                uiCLI,
+	"POST /v1/vms/{id}/snapshots/{snap}/clone":   uiCLI,
+	"POST /v1/vms/{id}/snapshots/{snap}/restore": uiCLI,
+	"POST /v1/vms/{id}/sync-shell":               uiCLI,
+	"PUT /v1/admin/policy":                       uiCLI,
+	"PUT /v1/bundles/{name}":                     uiCLI,
+	"PUT /v1/config/baseline":                    uiCLI,
+	"PUT /v1/config/builds":                      uiCLI,
+	"PUT /v1/config/cloud_pools":                 uiCLI,
+	"PUT /v1/config/cluster":                     uiCLI,
+	"PUT /v1/config/cluster-links":               uiCLI,
+	"PUT /v1/config/engines/{name}":              uiCLI,
+	"PUT /v1/config/gpu-clocks":                  uiCLI,
+	"PUT /v1/config/listen":                      uiCLI,
+	"PUT /v1/config/memory":                      uiCLI,
+	"PUT /v1/config/peers":                       uiCLI,
+	"PUT /v1/config/tools/{name}":                uiCLI,
+	"PUT /v1/drives/{id}/owner":                  uiCLI,
+	"PUT /v1/drives/{id}/pin-hot":                uiCLI,
+	"PUT /v1/drives/{id}/snapshot-space":         uiCLI,
+	"PUT /v1/engine-states/{name}":               uiCLI,
+	"PUT /v1/jobs/{id}/priority":                 uiCLI,
+	"PUT /v1/networks/{id}/policy":               uiCLI,
+	"PUT /v1/states/{name}":                      uiCLI,
+	"PUT /v1/templates/{ref}":                    uiCLI,
+	"PUT /v1/vms/{id}/env":                       uiCLI,
+	"PUT /v1/vms/{id}/health-check":              uiCLI,
+	"PUT /v1/vms/{id}/resources":                 uiCLI,
+	"PUT /v1/vms/{id}/restart-policy":            uiCLI,
+	"PUT /v1/vms/{id}/shares":                    uiCLI,
+	"PUT /v1/vms/{id}/tags":                      uiCLI,
+	"/v1/cache/":                                 nodeToNode,
+	"/v1/gossip/":                                nodeToNode,
+	"/v1/peers/{name}/{rest...}":                 nodeToNode,
+	"/v1/raft/msg":                               nodeToNode,
+	"/v1/storage/receive":                        nodeToNode,
+	"DELETE /v1/cluster/members/{id}":            nodeToNode,
+	"DELETE /v1/rdma/gangs/{id}":                 nodeToNode,
+	"DELETE /v1/tier/holds/{id}":                 nodeToNode,
+	"DELETE /v1/tier/intakes/{id}":               nodeToNode,
+	"DELETE /v1/worker/leases/{id}":              nodeToNode,
+	"GET /v1/cluster/placed":                     nodeToNode,
+	"GET /v1/tier/intakes/{id}":                  nodeToNode,
+	"GET /v1/tier/manifest":                      nodeToNode,
+	"GET /v1/tier/units":                         nodeToNode,
+	"GET /v1/worker/leases/{id}":                 nodeToNode,
+	"POST /v1/cluster/members":                   nodeToNode,
+	"POST /v1/cluster/placed/{id}/cancel":        nodeToNode,
+	"POST /v1/cluster/placements":                nodeToNode,
+	"POST /v1/cluster/sync":                      nodeToNode,
+	"POST /v1/rdma/gangs":                        nodeToNode,
+	"POST /v1/tier/holds":                        nodeToNode,
+	"POST /v1/tier/holds/{id}/heartbeat":         nodeToNode,
+	"POST /v1/tier/intakes":                      nodeToNode,
+	"POST /v1/tier/sums":                         nodeToNode,
+	"POST /v1/worker/leases":                     nodeToNode,
+	"POST /v1/worker/leases/{id}/heartbeat":      nodeToNode,
+	"GET /ui/":                                   notJSON,
+	"GET /v1/images/export":                      notJSON,
+	"GET /v1/jobs/{id}/artifacts/content":        notJSON,
+	"GET /v1/jobs/{id}/engine-log":               notJSON,
+	"GET /v1/jobs/{id}/files/content":            notJSON,
+	"GET /v1/jobs/{id}/steps/{step}/log":         notJSON,
+	"GET /v1/node/logs":                          notJSON,
+	"GET /v1/remote-devices/connect":             notJSON,
+	"GET /v1/vms/{id}/console":                   notJSON,
+	"GET /v1/vms/{id}/logs":                      notJSON,
+	"GET /v1/worker/leases/{id}/journal":         notJSON,
+	"GET /{$}":                                   notJSON,
+	"POST /v1/images/import":                     notJSON,
+	"POST /v1/vms/import":                        notJSON,
+	"POST /v1/vms/{id}/exec/stream":              notJSON,
+	"POST /v1/vms/{id}/export":                   notJSON,
+	"/health":                                    mount,
+	"/v1/devices":                                mount,
+	"/v1/devices/":                               mount,
+	"/v1/drive-snapshot-schedules":               mount,
+	"/v1/drive-snapshot-schedules/":              mount,
+	"/v1/drive-snapshots":                        mount,
+	"/v1/drive-snapshots/":                       mount,
+	"/v1/drives":                                 mount,
+	"/v1/drives/":                                mount,
+	"/v1/network":                                mount,
+	"/v1/network/":                               mount,
+	"/v1/networks":                               mount,
+	"/v1/networks/":                              mount,
+	"/v1/templates":                              mount,
+	"/v1/templates/":                             mount,
+	"/v1/vms":                                    mount,
+	"/v1/vms/":                                   mount,
+	"/v1/vpn/":                                   mount,
+	"GET /health":                                probe,
+	"GET /v1/health":                             probe,
+	"GET /v1/health/leader":                      probe,
+	"GET /v1/prometheus/targets":                 externalTool,
+}
+
+// Lookup returns the typed route registered as method and path.
+func Lookup(method, path string) (Route, bool) {
+	r, ok := Typed[strings.ToUpper(method)+" "+path]
+	return r, ok
+}

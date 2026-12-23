@@ -18,6 +18,13 @@ go vet ./...
 go vet -tags cloudsmoke ./internal/infra/cloud/...
 echo "✓ Vet passed"
 
+echo "Checking that routes served to other services have Proto types..."
+# Fails on a route in internal/infra/httpapi or scheduler/internal/infra/httpapi
+# that internal/servicecalls doesn't list (typed, a known gap, or UI/CLI only).
+go test -count=1 -run 'TestServiceRoutesHaveTypes|TestTypedRoutesNameRealMessages' ./internal/servicecalls/
+go test -count=1 -run 'TestTypedRequestsMatchHandlerSchemas' ./internal/infra/httpapi/
+echo "✓ Service routes typed"
+
 echo "Running golangci-lint..."
 golangci-lint run ./...
 echo "✓ Lint passed"

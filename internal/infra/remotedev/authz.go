@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -114,11 +117,6 @@ type authzRequest struct {
 	Resource   authzResource `json:"resource"`
 }
 
-type authzResponse struct {
-	Allowed bool   `json:"allowed"`
-	Reason  string `json:"reason"`
-}
-
 // CheckDeviceUse implements domain.RemoteDeviceAuthzChecker. A non-2xx answer
 // is a denial.
 func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceAuthzRequest) (bool, string, error) {
@@ -154,17 +152,22 @@ func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceA
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	var out authzResponse
-	_ = json.Unmarshal(raw, &out)
+	// The answer is Hive's CheckAuthzResponse, read with the generated type.
+	// An answer that isn't one reads as a denial.
+	var out hivev1.CheckAuthzResponse
+	if err := wire.Unmarshal(raw, &out); err != nil {
+		out.Reset()
+	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		reason := out.Reason
+		reason := out.GetReason()
 		if reason == "" {
 			reason = fmt.Sprintf("authorizer answered %d", resp.StatusCode)
 		}
 		return false, reason, nil
 	}
-	if !out.Allowed && out.Reason == "" {
-		out.Reason = "not allowed"
+	reason := out.GetReason()
+	if !out.GetAllowed() && reason == "" {
+		reason = "not allowed"
 	}
-	return out.Allowed, out.Reason, nil
+	return out.GetAllowed(), reason, nil
 }
