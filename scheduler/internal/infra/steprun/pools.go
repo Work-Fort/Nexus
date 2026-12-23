@@ -21,6 +21,7 @@ type CloudBackendFactory func(name string, pool *domain.CloudPool) (CloudBackend
 func NewRemoteRunner(name string, pool *domain.CloudPool, b CloudBackend, clusterID string) *RemoteRunner {
 	return &RemoteRunner{
 		Pool:          name,
+		Provider:      pool.Provider,
 		Runtime:       b.Runtime,
 		Store:         b.Store,
 		Prefix:        pool.Staging.Prefix,

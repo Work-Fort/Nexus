@@ -922,8 +922,14 @@ type BuildRun struct {
 	Workspace string `json:"workspace,omitempty"`
 	Reused    bool   `json:"reused,omitempty"`
 	Commit    string `json:"commit,omitempty"`
+	// Runtime: the build profile runtime the job started with ("" for the default, or
+	// "cloud:<pool>"); job.started and job.finished report it and its pool.
+	Runtime string `json:"runtime,omitempty"`
 	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
 	CloudTask string `json:"cloud_task,omitempty"`
+	// Remote: the provider task of a cloud job, in the Proto JobRemoteStatus form; absent
+	// for a local job.
+	Remote *JobRemote `json:"remote,omitempty"`
 	// CloudAttempts: the earlier attempts of a cloud job that ended with a retryable cloud
 	// code (RetryableCloud) and were retried; the running or last attempt is not listed.
 	CloudAttempts []CloudAttempt `json:"cloud_attempts,omitempty"`

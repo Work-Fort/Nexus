@@ -653,10 +653,15 @@ host when there is no policy); for any other subscription, or any other route, i
 | Type | When | Its own data |
 |---|---|---|
 | `job.submitted` | a job is queued (also a requeue) | `priority`, `lane`, `attempt`, `retry_of` |
-| `job.started` | the job enters `running` (again after a resume) | `attempt`, `lane` |
+| `job.started` | the job enters `running` (again after a resume) | `attempt`, `lane`, `runtime` and `cloud_pool` (below) |
 | `job.step_finished` | a step ends (not when it is paused or yields) | `step_index`, `step`, `tool`, `outcome`, `exit_code` (absent when none; `0` is sent), `error`, `skip_when` and `pass_when` (`"true"`, `"false"` or `"error: ..."`, when the step has the gate) |
 | `job.artifacts_ready` | once per build job, after its artifacts are kept and before its end state | `commit`, `artifact_bytes`, `artifacts`: `[{name, bytes, sha256, url}]` (`url` is the download, `GET /v1/jobs/{id}/artifacts/content?name=...`) |
-| `job.finished` | the job ends | `state` (`done`, `failed` or `cancelled`), `error`, `error_detail` |
+| `job.finished` | the job ends | `state` (`done`, `failed` or `cancelled`), `error`, `error_detail`, `runtime` and `cloud_pool` (below) |
+
+`runtime` is the build profile runtime the job started with (for example `podman` or
+`cloud:burst`), absent for the default runtime and for jobs that are not builds; `cloud_pool` is the
+pool of a cloud job (`burst`), absent for a local job. They are the Proto `JobStarted` and
+`JobFinished` fields of the same names.
 
 Every event's data also has `meta` (`{"source": "nexus", "subject": "<job id>"}`), `job_id`,
 `owner`, `labels`, `state`, `at` and `links`: `{"api": "/v1/jobs/{id}", "web": "/#/job/{id}"}`. The links (and artifact URLs) start with
@@ -1677,6 +1682,11 @@ task: the outputs stay staged and only the download is tried again. The job keep
 retried (`run.build.cloud_attempts`, each with its task and code), and `nexus status` shows them
 (`Cloud attempts: 3 (earlier: 1 cloud_interrupted, 2 cloud_capacity), task ...`). When no
 retries are left, the job fails with the last attempt's code.
+
+A build job's status keeps the runtime it started with in `run.build.runtime`. A cloud job's status
+also has `run.build.remote`, the Proto `JobRemoteStatus` object: `pool`, `provider` and `task_name`
+of the task it submitted (the current attempt's), in the Proto wire form, so an empty field is left
+out and the `int64` fields are JSON strings.
 
 A job a cluster head placed is never retried by its member: the member reports the code, and the
 head places the build again as a new member job (with a new task name), counted against the same

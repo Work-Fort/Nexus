@@ -201,6 +201,27 @@ type cloudStepRunner interface {
 	CloudMaxConcurrent(runtime string) (int, bool)
 }
 
+// cloudProviderRunner is a step runner that knows the provider of each pool it brokers.
+type cloudProviderRunner interface {
+	// CloudProvider returns the provider of the pool of a cloud runtime kind ("" when
+	// this node does not broker the pool).
+	CloudProvider(runtime string) string
+}
+
+// setRemote records the cloud task a job's step is about to submit in run.build.remote: a
+// new task starts a fresh remote object; the same task keeps what was learnt about it.
+func (r *Runner) setRemote(job *domain.Job, runtime, task string) {
+	b := job.Run.Build
+	if b.Remote != nil && b.Remote.TaskName == task {
+		return
+	}
+	rem := &domain.JobRemote{Pool: rootdomain.RuntimeKind(runtime).CloudPool(), TaskName: task}
+	if pr, ok := r.steps.(cloudProviderRunner); ok {
+		rem.Provider = pr.CloudProvider(runtime)
+	}
+	b.Remote = rem
+}
+
 // cloudPoolOf is the cloud pool a build job's profile runs in, "" for a local job.
 func (r *Runner) cloudPoolOf(job *domain.Job) string {
 	if job == nil || !job.Spec.IsBuild() {
@@ -612,6 +633,9 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		now := r.now().UTC()
 		job.StartedAt, job.Error, job.FinishedAt = &now, "", nil
 		job.Run = domain.RunRecord{Results: r.jobDir(job.ID), Build: &domain.BuildRun{}}
+		if prof := r.buildProfile(job); prof != nil {
+			job.Run.Build.Runtime = prof.Runtime
+		}
 		for i, s := range job.Spec.Steps {
 			job.Run.Steps = append(job.Run.Steps, domain.StepResult{Name: domain.StepName(i, s), Tool: s.Tool})
 		}

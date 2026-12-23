@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -295,7 +296,7 @@ func (e *jobEvents) finished(ctx context.Context, job *domain.Job) {
 func startedPayload(job *domain.Job, c common) proto.Message {
 	return &nexusv1.JobStarted{
 		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-		Attempt: int32(job.Attempt), Lane: job.Spec.LaneName(),
+		Attempt: int32(job.Attempt), Lane: job.Spec.LaneName(), Runtime: runtimeOf(job), CloudPool: cloudPoolOf(job),
 	}
 }
 
@@ -303,7 +304,22 @@ func finishedPayload(job *domain.Job, c common) proto.Message {
 	return &nexusv1.JobFinished{
 		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
 		Error: job.Error, ErrorDetail: job.Run.ErrorDetail, SinkReceipt: sinkReceipt(job),
+		Runtime: runtimeOf(job), CloudPool: cloudPoolOf(job),
 	}
+}
+
+// runtimeOf is the build profile runtime a job started with, "" for the default runtime
+// and for jobs that are not builds.
+func runtimeOf(job *domain.Job) string {
+	if job.Run.Build == nil {
+		return ""
+	}
+	return job.Run.Build.Runtime
+}
+
+// cloudPoolOf is the cloud pool that ran a job, "" for a local job.
+func cloudPoolOf(job *domain.Job) string {
+	return rootdomain.RuntimeKind(runtimeOf(job)).CloudPool()
 }
 
 // sinkReceipt is the output sink's receipt kept on the job; nil when the job uploaded no
