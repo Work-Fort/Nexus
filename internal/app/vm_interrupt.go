@@ -249,6 +249,8 @@ func (s *VMService) emitHoldEvent(ctx context.Context, typ string, vm *domain.VM
 		Tags:      ev.Tags,
 		Labels:    ev.Labels,
 		Metadata:  md,
+		ProjectId: vm.ProjectID,
+		Endpoints: VMEndpointsProto(vm.Endpoints),
 		Hold: &nexusv1.VmHold{
 			Held:       vm.Held,
 			Generation: HoldGeneration32(vm.HoldGeneration),

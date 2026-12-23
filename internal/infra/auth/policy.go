@@ -458,6 +458,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	// mistaken for it.
 	vmRest, _ := strings.CutPrefix(reqPath, "/v1/vms/")
 	if method == http.MethodGet || method == http.MethodHead {
+		// Prometheus service discovery and scrapes through Nexus: a
+		// metrics-only right, not node:admin.
+		if reqPath == "/v1/sd/prometheus" || (vmRest != reqPath && isEndpointMetricsPath(vmRest)) {
+			return []string{CapVMMetrics, "node:admin"}, false
+		}
 		if vmRest != reqPath && strings.HasSuffix(vmRest, "/console") {
 			return []string{"vm:exec"}, false
 		}
@@ -623,4 +628,21 @@ func matchPath(pattern, reqPath string) bool {
 	}
 	ok, _ := path.Match(pattern, reqPath)
 	return ok
+}
+
+// CapVMMetrics allows Prometheus service discovery (GET /v1/sd/prometheus) and
+// scraping VMs' metrics endpoints through Nexus
+// (GET /v1/vms/{id}/endpoints/{name}/metrics), and nothing else.
+const CapVMMetrics = "vm:metrics"
+
+// isEndpointMetricsPath reports whether vmRest ("{id}/...") is
+// "{id}/endpoints/{name}/metrics". The path is decoded, so the VM or endpoint
+// name may seem to hold a slash; any such path takes the metrics right.
+func isEndpointMetricsPath(vmRest string) bool {
+	rest, ok := strings.CutSuffix(vmRest, "/metrics")
+	if !ok {
+		return false
+	}
+	i := strings.LastIndex(rest, "/endpoints/")
+	return i > 0 && rest[i+len("/endpoints/"):] != ""
 }
