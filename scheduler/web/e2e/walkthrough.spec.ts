@@ -660,14 +660,16 @@ test("21 real shapes: every job differs, and a run of the same", async ({ page }
 
 test("22 pause and resume a job", async ({ page }) => {
   await d.waitQueue("nothing is left from the steps before", (q) => q.counts.pending === 0 && !q.current_job);
-  await d.submit(jobDoc("pz", RAM16, 5, "--spans", "40", "--sleep", "0.4", "--progress", "yes"));
+  // long enough (80 s of spans) that it is still running at the last pause on a slow machine; it is
+  // cancelled at the end, so the length costs no time (with 40 spans it had only 16 s in all)
+  await d.submit(jobDoc("pz", RAM16, 5, "--spans", "200", "--sleep", "0.4", "--progress", "yes"));
   await d.submit(jobDoc("behind", "baseline", 0, "--spans", "2"));
   await open(page);
   const running = card(page, "Running now");
   const words = running.locator("[data-field='job-words']");
   const paused = page.locator("[data-card='paused-jobs']");
   await expect(running.locator("a")).toHaveText("pz");
-  await expect(words).toContainText(/\d+ of 40 spans/);
+  await expect(words).toContainText(/\d+ of 200 spans/);
   await expect(paused).toHaveCount(0); // no paused job, no section
 
   // graceful: the tool finishes the span it is on; the variant stays and nothing else runs
@@ -691,7 +693,7 @@ test("22 pause and resume a job", async ({ page }) => {
   await shot(page, "22b-job-paused-hold");
   const atPause = (await d.api("GET", "/v1/jobs/pz")).run.steps[0];
   expect(atPause.outcome).toBe("paused");
-  expect(atPause.progress.done).toBeLessThan(40);
+  expect(atPause.progress.done).toBeLessThan(200);
 
   // both themes of the paused state pass the accessibility rules
   const all: string[] = [];
@@ -707,7 +709,7 @@ test("22 pause and resume a job", async ({ page }) => {
   await button(paused.locator("tr[data-job='pz']"), "resume-job").click();
   await expect(running.locator("a")).toHaveText("pz");
   await expect(paused).toHaveCount(0);
-  await expect(words).toContainText(/\d+ of 40 spans/);
+  await expect(words).toContainText(/\d+ of 200 spans/);
   await button(running, "pause-job").click();
   await running.locator("void-dropdown-menu-item[data-action='pause-unit-hold']").click();
   const keep = button(running, "keep-running");
@@ -1446,16 +1448,48 @@ const noAxeViolations = async (page: Page) => {
   expect(found.violations.map((v) => `${v.id} ${v.nodes.map((n) => n.target.join(" ")).join(";")}`)).toEqual([]);
 };
 
-// first seen: when (ms since the navigation began) each card first existed in the page
+// first seen: when (ms since the navigation began) each card first existed in the page, and
+// what had arrived by then: the bytes received (the page and every finished request), the
+// part of them that was API answers, and the API requests that had finished. A paint is judged by what it waited for, not by the clock,
+// so a slow machine does not fail it.
+type Seen = { at: number; bytes: number; apiBytes: number; api: string[] };
 const watchCards = (page: Page) =>
   page.addInitScript(() => {
-    const seen: Record<string, number> = {};
+    const seen: Record<string, { at: number; bytes: number; apiBytes: number; api: string[] }> = {};
     (window as any).__seen = seen;
     new MutationObserver(() => {
-      for (const k of ["queue", "finished-count", "pending", "finished"]) if (!seen[k] && document.querySelector(`[data-card='${k}']`)) seen[k] = Math.round(performance.now());
+      for (const k of ["queue", "finished-count", "pending", "finished"]) {
+        if (seen[k] || !document.querySelector(`[data-card='${k}']`)) continue;
+        const now = performance.now();
+        const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+        const done = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((r) => r.responseEnd > 0 && r.responseEnd <= now);
+        const api = done.filter((r) => new URL(r.name).pathname.startsWith("/v1/"));
+        seen[k] = {
+          at: Math.round(now),
+          bytes: (nav?.transferSize ?? 0) + done.reduce((n, r) => n + r.transferSize, 0),
+          apiBytes: api.reduce((n, r) => n + r.transferSize, 0),
+          api: api.map((r) => new URL(r.name).pathname + new URL(r.name).search),
+        };
+      }
     }).observe(document, { childList: true, subtree: true });
   });
-const firstSeen = (page: Page, card: string) => page.evaluate((k) => (window as any).__seen?.[k] as number | undefined, card);
+const firstSeen = (page: Page, card: string) => page.evaluate((k) => (window as any).__seen?.[k] as Seen | undefined, card);
+
+// holdAnswers keeps the answers to the requests that match until the returned release is called, so a
+// test can show that the page did not wait for them, however fast or slow the machine is.
+const holdAnswers = async (page: Page, ...urls: string[]) => {
+  let release!: () => void;
+  const released = new Promise<void>((r) => (release = r));
+  const wait = async (route: import("@playwright/test").Route) => {
+    await released;
+    await route.continue().catch(() => undefined);
+  };
+  for (const u of urls) await page.route(u, wait);
+  return async () => {
+    release();
+    for (const u of urls) await page.unroute(u, wait);
+  };
+};
 
 test("32 the queue paints at once on a long history, on a slow link, and when the lists are slow", async ({ page }) => {
   test.setTimeout(120_000);
@@ -1471,40 +1505,44 @@ test("32 the queue paints at once on a long history, on a slow link, and when th
     await s.submit(jobDoc("next-up", "baseline", 0, "--spans", "2"));
     await s.waitQueue("running", (q) => q.current_job === "run-now");
 
-    // (a) a slow link (about 100 KiB/s and 100 ms): what travels first is the page itself
+    // (a) a slow link (about 100 KiB/s and 100 ms): what travels first is the page itself and the
+    // small queue state, and the figures are painted from them. That is measured in bytes over the
+    // emulated link, not in milliseconds: a slower machine adds its own time to the same bytes (a
+    // 4-CPU container took 3029 ms against a 3000 ms budget). That the figures never wait for the
+    // lists is shown in (b).
     await watchCards(page);
     const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 100, downloadThroughput: 100 * 1024, uploadThroughput: 1024 * 1024 });
+    const link = 100 * 1024; // bytes per second
+    await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 100, downloadThroughput: link, uploadThroughput: 1024 * 1024 });
     await page.goto(s.url + "/ui/");
     await expect(page.locator("[data-card='finished-count']")).toBeVisible();
     await expect(page.locator("[data-card='finished-count'] .ls-value")).toHaveText("126");
     const slowLink = (await firstSeen(page, "finished-count"))!;
-    console.log(`first render on a 100 KiB/s link: ${slowLink} ms`);
-    expect(slowLink).toBeLessThan(3000);
+    console.log(`first render on a 100 KiB/s link: ${slowLink.at} ms, after ${slowLink.bytes} bytes (${(slowLink.bytes / link).toFixed(1)} s of the link), ${slowLink.apiBytes} of them API answers: ${slowLink.api.join(" ")}`);
+    expect(slowLink.api).toContain("/v1/queue"); // painted from the queue state
+    // the API answers the first paint needs are small on a long history: a few KiB, not the
+    // 125 jobs and their 5000 spans (the three answers come to about 2.3 KiB today)
+    expect(slowLink.apiBytes).toBeLessThan(32 * 1024);
+    // everything before the first paint, mostly the page's own code (about 270 KB, 2.6 s of this
+    // link today), fits in 4 s of the link: room to grow, but a page that doubles is caught
+    expect(slowLink.bytes).toBeLessThan(4 * link);
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     await expect(page.locator("[data-card='finished'] tbody tr")).toHaveCount(10);
 
-    // (b) the pending order and the history take 5 s to answer: the figures must not wait for them
-    const slow = async (route: import("@playwright/test").Route) => {
-      await new Promise((r) => setTimeout(r, 5000));
-      await route.continue().catch(() => undefined);
-    };
-    await page.route("**/v1/queue/order", slow);
-    await page.route("**/v1/jobs?state=done*", slow);
+    // (b) the pending order and the history do not answer: the figures must not wait for them.
+    // Both are held until the figures are shown, so no clock decides the outcome.
     await page.goto("about:blank");
-    const t0 = Date.now();
+    const release = await holdAnswers(page, "**/v1/queue/order", "**/v1/jobs?state=done*");
     await page.goto(s.url + "/ui/");
-    await expect(page.locator("[data-card='finished-count'] .ls-value")).toHaveText("126", { timeout: 3000 });
-    expect(Date.now() - t0).toBeLessThan(3000);
+    await expect(page.locator("[data-card='finished-count'] .ls-value")).toHaveText("126");
     await expect(page.locator("[data-card='pending'] [data-field='loading']")).toContainText("Loading the pending jobs");
     await expect(page.locator("[data-card='finished'] [data-field='loading']")).toContainText("Loading the history");
+    await release();
     await expect(page.locator("[data-card='pending'] [data-field='loading']")).toHaveCount(0, { timeout: 15_000 });
     await expect(page.locator("[data-card='pending'] tr[data-job='next-up']")).toBeVisible();
     await expect(page.locator("[data-card='finished'] tbody tr")).toHaveCount(10);
     await shot(page, "32a-long-history");
     await noAxeViolations(page);
-    await page.unroute("**/v1/queue/order");
-    await page.unroute("**/v1/jobs?state=done*");
     unlinkSync(hold);
     await s.waitJob("run-now", "done");
   } finally {
@@ -1657,11 +1695,12 @@ test("36 a slow change poll does not hold the first paint, and a hidden tab lets
   const s = await Daemon.create();
   try {
     // the change long poll never answers: the page must be shown from the three loads before it
+    // (the poll is never answered, so the figures being shown at all proves they did not wait)
     await page.route("**/v1/changes*", () => undefined); // held open, never answered
     await watchCards(page);
     await page.goto(s.url + "/ui/");
-    await expect(page.locator("[data-card='finished-count']")).toBeVisible({ timeout: 3000 });
-    expect((await firstSeen(page, "finished-count"))!).toBeLessThan(3000);
+    await expect(page.locator("[data-card='finished-count']")).toBeVisible();
+    expect((await firstSeen(page, "finished-count"))!.api.filter((u) => u.startsWith("/v1/changes"))).toEqual([]);
     await page.unroute("**/v1/changes*");
     await page.goto("about:blank");
 
@@ -2669,7 +2708,8 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
     await o.submit(jobDoc("out2", "baseline", 0, "--spans", "3", "--sleep", "0.2", "--hold", hold));
     await o.waitJob("out2", "running");
     const logFile = join(o.dir, "results", "out2", "01-fake-exp1.log");
-    for (let i = 0; i < 50 && !existsSync(logFile); i++) await page.waitForTimeout(100);
+    // wait for the log itself, not a fixed 5 s: on a slow machine the step may open it later
+    await expect.poll(() => existsSync(logFile), { timeout: 30_000 }).toBe(true);
     await go("#/job/out2");
     await expect(outputs.locator("[data-field='step-log']")).toBeVisible();
     await outputs.locator("[data-action='log-follow']").click();
@@ -2690,7 +2730,8 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
     const hold2 = join(o.dir, "hold-eng");
     writeFileSync(hold2, "");
     await o.submit({ id: "out3", owner: "walk", priority: 5, server: ENGINE_SERVER, steps: [{ tool: "fake", args: ["exp1", "--spans", "3", "--sleep", "0.2", "--hold", hold2] }] });
-    await o.waitQueue("the engine runs for out3", (q) => q.engine?.job === "out3" && q.engine?.healthy === true);
+    // the step has started too: the page asks for its log, which a slow machine may not have yet
+    await o.waitQueue("the engine runs for out3 and its step started", (q) => q.engine?.job === "out3" && q.engine?.healthy === true && q.current_job === "out3" && !!q.current_step);
     await go("#/job/out3");
     await tab("engine").click();
     await expect(outputs.locator("[data-field='engine-log']")).toContainText("engine: ready");

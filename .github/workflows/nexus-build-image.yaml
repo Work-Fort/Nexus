@@ -23,6 +23,7 @@ on:
       - images/nexus-build/**
       - scheduler/web/package.json
       - .mise/tasks/ci/job
+      - scheduler/web/e2e/**
       - .mise/tasks/postgres/with
       - .github/workflows/nexus-build-image.yaml
   workflow_dispatch:
