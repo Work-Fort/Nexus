@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+package postgres_test
+
+import (
+	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/infra/storetest"
+)
+
+// TestConformance runs the shared store suite against PostgreSQL. Each
+// subtest gets its own schema; without a postgres:// NEXUS_DB it skips (see
+// testDSN).
+func TestConformance(t *testing.T) {
+	testDSN(t) // skip early, once, when there is no database
+	storetest.RunAll(t, func(t *testing.T) storetest.Store {
+		return openTestStore(t)
+	})
+}

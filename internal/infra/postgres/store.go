@@ -147,7 +147,7 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		vm.SecretsExpected, vm.MemoryMiB, labelsJSON, vm.User, gidsJSON, vm.AllowRoot, vm.AllowRootReason,
 	)
 	if err != nil {
-		return err
+		return mapUnique(err, "VM "+vm.Name)
 	}
 	for _, tag := range vm.Tags {
 		if _, err := s.db.ExecContext(ctx,
@@ -410,7 +410,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
 		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, d.CreatedAt.UTC(),
 		string(d.EffectiveTier()), d.PinHot, d.TierUpdatedAt); err != nil {
-		return err
+		return mapUnique(err, "drive "+d.Name)
 	}
 	for _, a := range d.Attachments {
 		if err := insertDriveAttachment(ctx, tx, d.ID, a.VMID, a.ReadOnly); err != nil {
@@ -488,6 +488,17 @@ func (s *Store) AttachDrive(ctx context.Context, driveID, vmID string, readOnly 
 
 type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// mapUnique turns a unique or primary-key violation (SQLSTATE 23505) from an
+// insert into domain.ErrAlreadyExists, as the SQLite store does. Other errors
+// (and nil) pass through.
+func mapUnique(err error, what string) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return fmt.Errorf("%s: %w", what, domain.ErrAlreadyExists)
+	}
+	return err
 }
 
 // insertDriveAttachment adds one attachment row. A second writable
@@ -651,7 +662,7 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.Template) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO templates (id, name, distro, script, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 		t.ID, t.Name, t.Distro, t.Script, t.CreatedAt.UTC(), t.UpdatedAt.UTC())
-	return err
+	return mapUnique(err, "template "+t.Name)
 }
 
 func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.Template, error) {
@@ -960,7 +971,7 @@ func (s *Store) CreateSnapshot(ctx context.Context, snap *domain.Snapshot) error
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO snapshots (id, vm_id, name, created_at) VALUES ($1, $2, $3, $4)`,
 		snap.ID, snap.VMID, snap.Name, snap.CreatedAt)
-	return err
+	return mapUnique(err, "snapshot "+snap.Name)
 }
 
 func (s *Store) GetSnapshot(ctx context.Context, id string) (*domain.Snapshot, error) {
