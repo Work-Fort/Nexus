@@ -56,6 +56,9 @@ type VMEvent struct {
 	// Labels are the VM's labels, with the labels Nexus sets, such as
 	// nexus.secrets=missing on secrets_missing events.
 	Labels map[string]string `json:"labels,omitempty"`
+	// ProjectID and Endpoints are the VM's, as on GET /v1/vms/{id}.
+	ProjectID string              `json:"project_id,omitempty"`
+	Endpoints []domain.VMEndpoint `json:"endpoints,omitempty"`
 }
 
 // vmEventBufferSize is each subscriber's queue. A subscriber that falls this
@@ -139,5 +142,7 @@ func (s *VMService) vmEvent(typ string, vm *domain.VM, exitCode *int, reason str
 		DrainDeadline: drain,
 		Tags:          tags,
 		Labels:        vm.AllLabels(),
+		ProjectID:     vm.ProjectID,
+		Endpoints:     domain.CopyEndpoints(vm.Endpoints),
 	}
 }

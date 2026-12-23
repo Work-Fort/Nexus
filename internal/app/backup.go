@@ -44,28 +44,30 @@ type ManifestVM struct {
 	// Owner is the VM's owner on the node that wrote the archive. An import
 	// keeps it only from a cluster peer, which sends it on a migration; any
 	// other importer becomes the owner, as for a new VM.
-	Owner            string            `json:"owner,omitempty"`
-	Tags             []string          `json:"tags,omitempty"`
-	Labels           map[string]string `json:"labels,omitempty"`
-	User             string            `json:"user,omitempty"`
-	AdditionalGIDs   []uint32          `json:"additional_gids,omitempty"`
-	AllowRoot        bool              `json:"allow_root,omitempty"`
-	AllowRootReason  string            `json:"allow_root_reason,omitempty"`
-	Image            string            `json:"image"`
-	Runtime          string            `json:"runtime"`
-	RootSize         string            `json:"root_size,omitempty"`
-	Cores            int               `json:"cores,omitempty"`
-	MemoryMiB        int               `json:"memory_mib,omitempty"`
-	MemoryGiB        int               `json:"memory_gib,omitempty"` // MemoryMiB rounded up, for older readers; read when memory_mib is absent
-	Shell            string            `json:"shell,omitempty"`
-	Init             bool              `json:"init,omitempty"`
-	NestedContainers bool              `json:"nested_containers,omitempty"`
-	NetworkID        string            `json:"network_id,omitempty"`
-	Env              map[string]string `json:"env,omitempty"`
-	Shares           []string          `json:"shares,omitempty"`
-	RestartPolicy    string            `json:"restart_policy,omitempty"`
-	RestartStrategy  string            `json:"restart_strategy,omitempty"`
-	StopGraceSec     int               `json:"stop_grace_sec,omitempty"`
+	Owner            string              `json:"owner,omitempty"`
+	Tags             []string            `json:"tags,omitempty"`
+	Labels           map[string]string   `json:"labels,omitempty"`
+	ProjectID        string              `json:"project_id,omitempty"`
+	Endpoints        []domain.VMEndpoint `json:"endpoints,omitempty"`
+	User             string              `json:"user,omitempty"`
+	AdditionalGIDs   []uint32            `json:"additional_gids,omitempty"`
+	AllowRoot        bool                `json:"allow_root,omitempty"`
+	AllowRootReason  string              `json:"allow_root_reason,omitempty"`
+	Image            string              `json:"image"`
+	Runtime          string              `json:"runtime"`
+	RootSize         string              `json:"root_size,omitempty"`
+	Cores            int                 `json:"cores,omitempty"`
+	MemoryMiB        int                 `json:"memory_mib,omitempty"`
+	MemoryGiB        int                 `json:"memory_gib,omitempty"` // MemoryMiB rounded up, for older readers; read when memory_mib is absent
+	Shell            string              `json:"shell,omitempty"`
+	Init             bool                `json:"init,omitempty"`
+	NestedContainers bool                `json:"nested_containers,omitempty"`
+	NetworkID        string              `json:"network_id,omitempty"`
+	Env              map[string]string   `json:"env,omitempty"`
+	Shares           []string            `json:"shares,omitempty"`
+	RestartPolicy    string              `json:"restart_policy,omitempty"`
+	RestartStrategy  string              `json:"restart_strategy,omitempty"`
+	StopGraceSec     int                 `json:"stop_grace_sec,omitempty"`
 	// RunsAs is only written when a VM is migrated, and only taken from a
 	// cluster peer or the local host: another identity may run in an import.
 	RunsAs          string              `json:"runs_as,omitempty"`
@@ -192,6 +194,8 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 			Owner:            vm.Owner,
 			Tags:             vm.Tags,
 			Labels:           vm.Labels,
+			ProjectID:        vm.ProjectID,
+			Endpoints:        vm.Endpoints,
 			User:             vm.User,
 			AdditionalGIDs:   vm.AdditionalGIDs,
 			AllowRoot:        vm.AllowRoot,
@@ -496,6 +500,12 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := domain.ValidateLabels(manifest.VM.Labels); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateProjectID(manifest.VM.ProjectID); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateEndpoints(manifest.VM.Endpoints); err != nil {
+		return nil, err
+	}
 	cu, err := domain.ContainerUser{
 		User: manifest.VM.User, AdditionalGIDs: manifest.VM.AdditionalGIDs,
 		AllowRoot: manifest.VM.AllowRoot, AllowRootReason: manifest.VM.AllowRootReason,
@@ -597,6 +607,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Name:             manifest.VM.Name,
 		Tags:             manifest.VM.Tags,
 		Labels:           copyLabels(manifest.VM.Labels),
+		ProjectID:        manifest.VM.ProjectID,
+		Endpoints:        domain.CopyEndpoints(manifest.VM.Endpoints),
 		User:             cu.User,
 		AdditionalGIDs:   cu.AdditionalGIDs,
 		AllowRoot:        cu.AllowRoot,

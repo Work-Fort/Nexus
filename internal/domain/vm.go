@@ -239,6 +239,12 @@ type VM struct {
 	// Nexus gives them no meaning; they are never used for authorization.
 	// AllLabels adds the labels Nexus sets itself.
 	Labels map[string]string
+	// ProjectID is the opaque ID of the Hive project the VM belongs to, empty
+	// for none. It stands beside Owner and does not replace it.
+	ProjectID string
+	// Endpoints are the network endpoints the VM declares (see
+	// ValidateEndpoints).
+	Endpoints []VMEndpoint
 	// User is the container process's numeric "UID:GID", empty = the image's
 	// USER. AdditionalGIDs are supplementary numeric groups.
 	User           string
@@ -366,6 +372,8 @@ type CreateVMParams struct {
 	Name             string
 	Tags             []string
 	Labels           map[string]string // free key=value labels, see ValidateLabels
+	ProjectID        string            // Hive project ID, beside Owner; empty = none
+	Endpoints        []VMEndpoint      // declared endpoints, see ValidateEndpoints
 	User             string            // numeric "UID:GID", empty = the image's USER
 	AdditionalGIDs   []uint32          // supplementary numeric GIDs
 	AllowRoot        bool              // allow a container that runs as uid 0
