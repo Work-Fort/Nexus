@@ -379,6 +379,7 @@ func (s *VMService) recordStop(vm *domain.VM, st *vmStop, hold bool, stopErr err
 	switch cur, err := s.store.Get(ctx, vm.ID); {
 	case err == nil:
 		s.syncVM(ctx, cur)
+		s.emitLifecycleEvent(ctx, WebhookVMStopped, cur)
 	case !errors.Is(err, domain.ErrNotFound):
 		log.Warn("stop: reload vm", "id", vm.ID, "err", err)
 	}
