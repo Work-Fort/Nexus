@@ -440,6 +440,7 @@ test without Podman.
 | `POST` | `/v1/drives/{id}/attach` | Attach a drive to a stopped VM, optionally read-only (see [Sharing a drive between VMs](#sharing-a-drive-between-vms)) |
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `PUT` | `/v1/drives/{id}/owner` | Assign a drive's owner and tags, operators only (see [Who may use a drive](#who-may-use-a-drive)) |
+| `PUT` | `/v1/drives/{id}/snapshot-space` | Set how much a drive's snapshots may hold, `drive:snapshot-admin` only (see [Drive snapshot space](#drive-snapshot-space)) |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
 ### Labels
@@ -890,6 +891,63 @@ don't use it for shared drives.
 Rolling back to an older Nexus after this upgrade shows shared drives as detached
 (the upgrade moves attachments to a new table and clears the old columns), so
 reattach them after a rollback.
+
+### Drive snapshot space
+
+A drive's snapshots (see `docs/drive-snapshots-design.md`) can't take more
+space than you give them, and running out never costs a snapshot:
+
+- With the quota helper (`nexus-quota`), each drive with snapshots has a
+  level-1 btrfs qgroup that holds the drive and all of its snapshots, with what
+  they share counted once. Its limit is the drive's size plus its **snapshot
+  space**. The drive's own limit (its size) is unchanged.
+- The snapshot space is the largest of the matching snapshot schedules', else
+  the drive's own setting (`PUT /v1/drives/{id}/snapshot-space` with
+  `{"bytes": N}`, `drive:snapshot-admin` only; 0 means the drive's size), else
+  the drive's size.
+- When the group is full, writes **to the drive** fail with "disk quota
+  exceeded". Nexus never deletes a snapshot early to make room: raise the
+  snapshot space or delete snapshots. Drive responses then show
+  `snapshot_space_full: true`, the health check `drive-snapshot-space` is
+  degraded, and the daemon logs it.
+- The owner's storage quota (`max_storage_gib`) counts the snapshot space as
+  declared bytes, next to the drive's size, from the drive's first snapshot for
+  as long as the drive or any of its snapshots exists. Once the drive is
+  deleted, its remaining snapshots count at the drive's recorded size. A
+  caller's first manual snapshot of a drive must fit its quota; an admin's
+  setting applies even past the quota.
+- A drive's first snapshot puts the existing drive into its group, which
+  rescans the filesystem's quota numbers once and can take as long as such a
+  rescan. Drives created since this version joined their group when they were
+  created and skip it.
+- Without the quota helper nothing is enforced; only the declared charge
+  applies.
+
+Drive responses have `snapshot_count`, `snapshot_space_bytes` (the effective
+space) and `snapshot_space_full`. Each snapshot's `exclusive_bytes`, the space
+only it holds, is measured every minute, for information only.
+
+`/metrics` has `nexus_drive_snapshot_space_used_ratio{drive,owner,node}`: the
+group's used bytes over its limit, for every drive with snapshots on that
+node. At 1 writes to the drive fail. Alert well before that, routed to the
+operator, so the space is raised in time:
+
+```yaml
+groups:
+  - name: nexus-drive-snapshots
+    rules:
+      - alert: NexusDriveSnapshotSpaceHigh
+        expr: nexus_drive_snapshot_space_used_ratio > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Drive {{ $labels.drive }} has used {{ $value | humanizePercentage }} of its snapshot space"
+          description: >-
+            Writes to drive {{ $labels.drive }} (owner {{ $labels.owner }}, node {{ $labels.node }})
+            fail once its snapshot space is full. Raise it with
+            PUT /v1/drives/{id}/snapshot-space or delete snapshots.
+```
 
 ### Interrupting a VM
 

@@ -24,3 +24,38 @@ func TestParseSubvolArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseGroupArgs(t *testing.T) {
+	dir, group, size, err := parseGroupArgs([]string{"/data", "1/300", "4096"})
+	if err != nil || dir != "/data" || group != 1<<48|300 || size != 4096 {
+		t.Errorf("got %q %#x %d %v", dir, group, size, err)
+	}
+	for name, args := range map[string][]string{
+		"too few":      {"/data", "1/300"},
+		"level 0":      {"/data", "0/300", "1"},
+		"id 0":         {"/data", "1/0", "1"},
+		"not a qgroup": {"/data", "300", "1"},
+		"zero bytes":   {"/data", "1/300", "0"},
+		"bad bytes":    {"/data", "1/300", "1G"},
+	} {
+		if _, _, _, err := parseGroupArgs(args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestParseAssignArgs(t *testing.T) {
+	path, group, err := parseAssignArgs([]string{"/data/d", "1/7"})
+	if err != nil || path != "/data/d" || group != 1<<48|7 {
+		t.Errorf("got %q %#x %v", path, group, err)
+	}
+	for name, args := range map[string][]string{
+		"too few":  {"/data/d"},
+		"too many": {"/data/d", "1/7", "x"},
+		"level 0":  {"/data/d", "0/7"},
+	} {
+		if _, _, err := parseAssignArgs(args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

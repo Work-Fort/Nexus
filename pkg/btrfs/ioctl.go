@@ -22,20 +22,34 @@ const (
 	iocQuotaCtl    = 0xC0109428 // _IOWR(0x94, 40, btrfs_ioctl_quota_ctl_args)
 	iocQgroupLimit = 0x8030942B // _IOR(0x94, 43, btrfs_ioctl_qgroup_limit_args)
 	iocInoLookup   = 0xD0009412 // _IOWR(0x94, 18, btrfs_ioctl_ino_lookup_args)
+
+	iocQgroupAssign    = 0x40189429 // _IOW(0x94, 41, btrfs_ioctl_qgroup_assign_args)
+	iocQgroupCreate    = 0x4010942A // _IOW(0x94, 42, btrfs_ioctl_qgroup_create_args)
+	iocQuotaRescan     = 0x4040942C // _IOW(0x94, 44, btrfs_ioctl_quota_rescan_args)
+	iocQuotaRescanWait = 0x0000942E // _IO(0x94, 46)
 )
 
 // btrfs flags.
 const (
-	subvolRdonly   = uint64(1 << 1) // BTRFS_SUBVOL_RDONLY
-	superMagic     = 0x9123683e     // BTRFS_SUPER_MAGIC (statfs f_type)
-	firstFreeObjID = 256            // BTRFS_FIRST_FREE_OBJECTID (subvolume root inode)
+	subvolRdonly = uint64(1 << 1) // BTRFS_SUBVOL_RDONLY
+	// subvolQgroupInherit (BTRFS_SUBVOL_QGROUP_INHERIT) says that the
+	// vol_args_v2 union holds the size of and a pointer to a
+	// btrfs_qgroup_inherit.
+	subvolQgroupInherit = uint64(1 << 2)
+	superMagic          = 0x9123683e // BTRFS_SUPER_MAGIC (statfs f_type)
+	firstFreeObjID      = 256        // BTRFS_FIRST_FREE_OBJECTID (subvolume root inode)
 )
 
 // Quota constants.
 const (
 	quotaCtlEnable     = uint64(1)      // BTRFS_QUOTA_CTL_ENABLE
 	qgroupLimitMaxRfer = uint64(1 << 0) // BTRFS_QGROUP_LIMIT_MAX_RFER
-	qgroupLevelShift   = 48             // BTRFS_QGROUP_LEVEL_SHIFT
+	qgroupLimitMaxExcl = uint64(1 << 1) // BTRFS_QGROUP_LIMIT_MAX_EXCL
+	// qgroupInheritWords is the size of struct btrfs_qgroup_inherit, before
+	// its qgroup IDs, in 64-bit words: flags, num_qgroups, num_ref_copies,
+	// num_excl_copies and a btrfs_qgroup_limit (5 words).
+	qgroupInheritWords = 9
+	qgroupLevelShift   = 48 // BTRFS_QGROUP_LEVEL_SHIFT
 )
 
 // ioctlVolArgs maps to struct btrfs_ioctl_vol_args (4096 bytes).
@@ -92,6 +106,26 @@ type ioctlQgroupLimitArgs struct {
 	Lim      qgroupLimit
 }
 
+// ioctlQgroupAssignArgs maps to struct btrfs_ioctl_qgroup_assign_args (24 bytes).
+type ioctlQgroupAssignArgs struct {
+	Assign uint64
+	Src    uint64
+	Dst    uint64
+}
+
+// ioctlQgroupCreateArgs maps to struct btrfs_ioctl_qgroup_create_args (16 bytes).
+type ioctlQgroupCreateArgs struct {
+	Create   uint64
+	Qgroupid uint64
+}
+
+// ioctlQuotaRescanArgs maps to struct btrfs_ioctl_quota_rescan_args (64 bytes).
+type ioctlQuotaRescanArgs struct {
+	Flags    uint64
+	Progress uint64
+	Reserved [6]uint64
+}
+
 // ioctlInoLookupArgs maps to struct btrfs_ioctl_ino_lookup_args (4096 bytes).
 type ioctlInoLookupArgs struct {
 	Treeid   uint64
@@ -106,6 +140,9 @@ var _ [4096]byte = [unsafe.Sizeof(ioctlVolArgsV2{})]byte{}
 var _ [16]byte = [unsafe.Sizeof(ioctlQuotaCtlArgs{})]byte{}
 var _ [48]byte = [unsafe.Sizeof(ioctlQgroupLimitArgs{})]byte{}
 var _ [4096]byte = [unsafe.Sizeof(ioctlInoLookupArgs{})]byte{}
+var _ [24]byte = [unsafe.Sizeof(ioctlQgroupAssignArgs{})]byte{}
+var _ [16]byte = [unsafe.Sizeof(ioctlQgroupCreateArgs{})]byte{}
+var _ [64]byte = [unsafe.Sizeof(ioctlQuotaRescanArgs{})]byte{}
 
 // ioctl performs a raw ioctl syscall.
 func ioctl(fd uintptr, req uintptr, arg uintptr) error {

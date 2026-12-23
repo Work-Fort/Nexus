@@ -146,3 +146,60 @@ func testDriveSnapshotTombstones(t *testing.T, s Store) {
 		t.Fatalf("live after purge = %v", got)
 	}
 }
+
+// testDriveSnapshotSpace covers a drive's snapshot space and group, which
+// every way of reading the drive returns, and snapshots' measured exclusive
+// bytes.
+func testDriveSnapshotSpace(t *testing.T, s Store) {
+	ctx := context.Background()
+	must(t, s.CreateDrive(ctx, &domain.Drive{ID: "drv-1", Name: "data", SizeBytes: 1 << 20, MountPath: "/d", CreatedAt: now}))
+	got, err := s.GetDrive(ctx, "drv-1")
+	must(t, err)
+	if got.SnapshotSpaceBytes != 0 || got.SnapshotQgroup != "" {
+		t.Fatalf("new drive: snapshot space %d, group %q", got.SnapshotSpaceBytes, got.SnapshotQgroup)
+	}
+	must(t, s.SetDriveSnapshotSpace(ctx, "drv-1", 3<<30))
+	must(t, s.SetDriveSnapshotQgroup(ctx, "drv-1", "1/42"))
+	for name, get := range map[string]func() (*domain.Drive, error){
+		"GetDrive":       func() (*domain.Drive, error) { return s.GetDrive(ctx, "drv-1") },
+		"GetDriveByName": func() (*domain.Drive, error) { return s.GetDriveByName(ctx, "data") },
+		"ResolveDrive":   func() (*domain.Drive, error) { return s.ResolveDrive(ctx, "data") },
+		"ListDrives": func() (*domain.Drive, error) {
+			all, err := s.ListDrives(ctx)
+			if err != nil || len(all) != 1 {
+				t.Fatalf("ListDrives = %v, %v", all, err)
+			}
+			return all[0], nil
+		},
+	} {
+		d, err := get()
+		must(t, err)
+		if d.SnapshotSpaceBytes != 3<<30 || d.SnapshotQgroup != "1/42" {
+			t.Errorf("%s: snapshot space %d, group %q", name, d.SnapshotSpaceBytes, d.SnapshotQgroup)
+		}
+	}
+	must(t, s.SetDriveSnapshotSpace(ctx, "drv-1", 0))
+	got, err = s.GetDrive(ctx, "drv-1")
+	must(t, err)
+	if got.SnapshotSpaceBytes != 0 {
+		t.Fatalf("snapshot space after reset = %d", got.SnapshotSpaceBytes)
+	}
+	wantErr(t, "space of a missing drive", s.SetDriveSnapshotSpace(ctx, "nope", 1), domain.ErrNotFound)
+	wantErr(t, "group of a missing drive", s.SetDriveSnapshotQgroup(ctx, "nope", "1/1"), domain.ErrNotFound)
+
+	must(t, s.CreateDriveSnapshot(ctx, newDriveSnapshot("ds-1", "drv-1", "first", now)))
+	must(t, s.UpdateDriveSnapshotExclusiveBytes(ctx, "ds-1", 8192))
+	snap, err := s.GetDriveSnapshot(ctx, "ds-1")
+	must(t, err)
+	if snap.ExclusiveBytes != 8192 {
+		t.Fatalf("exclusive_bytes = %d", snap.ExclusiveBytes)
+	}
+	// Measuring a deleted or missing snapshot is no error and changes
+	// nothing.
+	must(t, s.TombstoneDriveSnapshot(ctx, "ds-1", now, "admin", domain.DriveSnapshotDeletedByAdmin))
+	must(t, s.UpdateDriveSnapshotExclusiveBytes(ctx, "ds-1", 1))
+	must(t, s.UpdateDriveSnapshotExclusiveBytes(ctx, "nope", 1))
+	if snap, _ = s.GetDriveSnapshot(ctx, "ds-1"); snap.ExclusiveBytes != 8192 {
+		t.Fatalf("tombstone's exclusive_bytes changed to %d", snap.ExclusiveBytes)
+	}
+}

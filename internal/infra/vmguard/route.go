@@ -71,6 +71,9 @@ func ParseRoute(method, path string) Route {
 		if len(segs) == 4 && method == http.MethodPost && (segs[3] == "attach" || segs[3] == "detach") {
 			r.ref, r.attachment, r.attach, r.changes = segs[2], segs[1], segs[3] == "attach", true
 		}
+		if segs[1] == "drives" && len(segs) == 4 && method == http.MethodPut && segs[3] == "snapshot-space" {
+			r.caps = []string{auth.CapDriveSnapshotAdmin}
+		}
 		return r
 	case "drive-snapshots":
 		if read {

@@ -94,6 +94,15 @@ func (s *VMService) CreateDriveSnapshot(ctx context.Context, p CreateDriveSnapsh
 	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
 		return nil, err
 	}
+	// The first snapshot starts charging the drive's snapshot space, which
+	// must fit the caller's storage quota.
+	quota, err := s.reserveFirstSnapshotSpace(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	if quota != nil {
+		defer quota.release()
+	}
 	return s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotManual, "", expires)
 }
 
@@ -127,6 +136,11 @@ func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name
 	}
 	if snap.NodeID == "" {
 		snap.NodeID = s.nodeID()
+	}
+	// The drive and all of its snapshots share one bounded snapshot group;
+	// the new snapshot joins it as it is created.
+	if err := s.joinSnapshotGroup(ctx, d); err != nil {
+		return nil, fmt.Errorf("snapshot space of drive %s: %w", d.Name, err)
 	}
 	// The data first: a crash before the record leaves an unlisted
 	// snapshot, never a record without data.

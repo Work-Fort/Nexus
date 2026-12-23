@@ -114,6 +114,11 @@ func (s *VMService) RollbackDriveSnapshot(ctx context.Context, id string) (*doma
 	if err := s.storage.SetVolumeQuota(ctx, d.Name, d.SizeBytes); err != nil {
 		return nil, nil, fmt.Errorf("limit rolled back drive %q (the rollback to snapshot %s is done): %w", d.Name, snap.ID, err)
 	}
+	// The new volume is outside the drive's snapshot group, which bounds
+	// the drive and its snapshots together (rule 10): put it back in.
+	if err := s.joinSnapshotGroup(ctx, d); err != nil {
+		return nil, nil, fmt.Errorf("snapshot space of rolled back drive %q (the rollback to snapshot %s is done): %w", d.Name, snap.ID, err)
+	}
 	s.syncDrive(ctx, d)
 	log.Info("drive rolled back", "drive", d.Name, "drive_id", d.ID, "snapshot", snap.ID, "snapshot_name", snap.Name,
 		"pre_rollback_snapshot", pre.ID, "principal", principalName(ctx))

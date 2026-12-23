@@ -550,6 +550,10 @@ type driveResponse struct {
 	Tier          string     `json:"tier" doc:"Storage tier: hot, cold, migrating_to_cold or migrating_to_hot"`
 	PinHot        bool       `json:"pin_hot" doc:"The drive is kept on the hot tier: idle tiering never moves it"`
 	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty" doc:"When the tier last changed"`
+
+	SnapshotCount      int    `json:"snapshot_count" doc:"Live drive snapshots of this drive"`
+	SnapshotSpaceBytes uint64 `json:"snapshot_space_bytes" doc:"How much the drive's snapshots may hold beyond its size: the largest of the matching schedules', else the drive's own setting, else its size"`
+	SnapshotSpaceFull  bool   `json:"snapshot_space_full,omitempty" doc:"The snapshot space is full: writes to the drive fail until an admin raises it or deletes snapshots"`
 }
 
 type driveAttachmentResponse struct {
@@ -746,6 +750,13 @@ func vmToResponse(svc *app.VMService, vm *domain.VM) vmResponse {
 	return r
 }
 
+// annotatedDriveResponse is driveToResponse with the drive's snapshot
+// summary filled in.
+func annotatedDriveResponse(ctx context.Context, svc *app.VMService, d *domain.Drive) driveResponse {
+	svc.AnnotateDriveSnapshots(ctx, d)
+	return driveToResponse(d)
+}
+
 func driveToResponse(d *domain.Drive) driveResponse {
 	r := driveResponse{
 		ID:        d.ID,
@@ -762,6 +773,14 @@ func driveToResponse(d *domain.Drive) driveResponse {
 		Tier:          string(d.EffectiveTier()),
 		PinHot:        d.PinHot,
 		TierUpdatedAt: d.TierUpdatedAt,
+	}
+	if sn := d.Snapshots; sn != nil {
+		r.SnapshotCount, r.SnapshotSpaceBytes, r.SnapshotSpaceFull = sn.Count, sn.SpaceBytes, sn.Full
+	} else {
+		r.SnapshotSpaceBytes = d.SnapshotSpaceBytes
+		if r.SnapshotSpaceBytes == 0 {
+			r.SnapshotSpaceBytes = d.SizeBytes
+		}
 	}
 	for _, a := range d.Attachments {
 		r.Attachments = append(r.Attachments, driveAttachmentResponse{VMID: a.VMID, ReadOnly: a.ReadOnly})
@@ -924,6 +943,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerDriveRoutes(api, svc)
 	registerDriveSnapshotRoutes(api, svc)
 	registerDriveSnapshotScheduleRoutes(api, svc)
+	registerDriveSnapshotSpaceRoutes(api, svc)
 	registerDeviceRoutes(api, svc)
 	registerTemplateRoutes(api, svc)
 	registerSnapshotRoutes(api, svc)
@@ -1604,7 +1624,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1618,6 +1638,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
+		svc.AnnotateDriveSnapshots(ctx, drives...)
 		resp := make([]driveResponse, len(drives))
 		for i, d := range drives {
 			resp[i] = driveToResponse(d)
@@ -1636,7 +1657,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1667,7 +1688,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1683,7 +1704,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1699,7 +1720,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

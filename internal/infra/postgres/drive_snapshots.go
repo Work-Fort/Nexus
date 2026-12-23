@@ -120,6 +120,27 @@ func (s *Store) updateDriveSnapshot(ctx context.Context, id, query string, args 
 	return nil
 }
 
+// UpdateDriveSnapshotExclusiveBytes records a live snapshot's measured
+// exclusive bytes. A missing or deleted snapshot is no error.
+func (s *Store) UpdateDriveSnapshotExclusiveBytes(ctx context.Context, id string, bytes uint64) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE drive_snapshots SET exclusive_bytes = $1 WHERE id = $2 AND deleted_at IS NULL`, int64(bytes), id); err != nil {
+		return fmt.Errorf("update drive snapshot %s: %w", id, err)
+	}
+	return nil
+}
+
+// SetDriveSnapshotSpace sets a drive's own snapshot space (0 = its size).
+func (s *Store) SetDriveSnapshotSpace(ctx context.Context, driveID string, bytes uint64) error {
+	return s.updateDrive(ctx, driveID, `UPDATE drives SET snapshot_space_bytes = $1 WHERE id = $2`, int64(bytes), driveID)
+}
+
+// SetDriveSnapshotQgroup records the level-1 qgroup holding a drive and its
+// snapshots.
+func (s *Store) SetDriveSnapshotQgroup(ctx context.Context, driveID, qgroup string) error {
+	return s.updateDrive(ctx, driveID, `UPDATE drives SET snapshot_qgroup = $1 WHERE id = $2`, qgroup, driveID)
+}
+
 // RemoveDriveSnapshotRecord deletes a drive snapshot record outright.
 func (s *Store) RemoveDriveSnapshotRecord(ctx context.Context, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM drive_snapshots WHERE id = $1`, id)

@@ -967,12 +967,14 @@ func (s *Store) loadDriveExtras(ctx context.Context, d *domain.Drive) error {
 	_ = s.db.QueryRowContext(ctx, `SELECT owner FROM drives WHERE id = ?`, d.ID).
 		Scan(&d.Owner)
 	var tier, tagsJSON string
-	var pinHot int64
+	var pinHot, snapSpace int64
 	var tierAt sql.NullString
-	if err := s.db.QueryRowContext(ctx, `SELECT tier, pin_hot, tier_updated_at, tags FROM drives WHERE id = ?`, d.ID).
-		Scan(&tier, &pinHot, &tierAt, &tagsJSON); err != nil {
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup FROM drives WHERE id = ?`, d.ID).
+		Scan(&tier, &pinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup); err != nil {
 		return fmt.Errorf("load drive tier and tags: %w", err)
 	}
+	d.SnapshotSpaceBytes = uint64(snapSpace)
 	var tags []string
 	if err := json.Unmarshal([]byte(tagsJSON), &tags); err != nil {
 		return fmt.Errorf("parse tags for drive %s: %w", d.ID, err)

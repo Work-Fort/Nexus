@@ -487,6 +487,10 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	case reqPath == "/v1/drive-snapshot-schedules" || strings.HasPrefix(reqPath, "/v1/drive-snapshot-schedules/"):
 		// Changing snapshot schedules is for snapshot admins only.
 		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
+	case method == http.MethodPut && strings.HasPrefix(reqPath, "/v1/drives/") && strings.HasSuffix(reqPath, "/snapshot-space"):
+		// A drive's snapshot space is for snapshot admins only. Drive names
+		// hold no slash, so the suffix is the action.
+		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
 	case reqPath == "/v1/drives" || strings.HasPrefix(reqPath, "/v1/drives/"):
 		return []string{"drive:create"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):

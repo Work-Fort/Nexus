@@ -27,6 +27,28 @@ type Drive struct {
 	PinHot bool `json:"pin_hot,omitempty"`
 	// TierUpdatedAt is when Tier last changed; nil if it never did.
 	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty"`
+	// SnapshotSpaceBytes is the drive's own snapshot space setting: how
+	// much its snapshots may hold beyond its size. 0 means the drive's size.
+	// Schedules that match the drive take precedence (see
+	// docs/drive-snapshots-design.md, rule 9).
+	SnapshotSpaceBytes uint64 `json:"snapshot_space_bytes,omitempty"`
+	// SnapshotQgroup is the level-1 qgroup that holds the drive and its
+	// snapshots, empty until the first snapshot (or with quotas off).
+	SnapshotQgroup string `json:"snapshot_qgroup,omitempty"`
+	// Snapshots summarises the drive's snapshots and their space. The
+	// service fills it in for responses; it is not stored.
+	Snapshots *DriveSnapshotSummary `json:"-"`
+}
+
+// DriveSnapshotSummary is what a drive response says about its snapshots.
+type DriveSnapshotSummary struct {
+	Count int
+	// SpaceBytes is the effective snapshot space: the largest of the
+	// matching schedules', else the drive's own setting, else its size.
+	SpaceBytes uint64
+	// Full reports that the drive's snapshot group is full, so writes to
+	// the drive fail until an admin raises the space or deletes snapshots.
+	Full bool
 }
 
 // DriveTier is the storage tier a drive's data lives on.
