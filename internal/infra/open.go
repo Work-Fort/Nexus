@@ -18,6 +18,7 @@ type Store interface {
 	domain.TemplateStore
 	domain.SnapshotStore
 	domain.DriveSnapshotStore
+	domain.DriveSnapshotScheduleStore
 	domain.VirtualNetworkStore
 	io.Closer
 }

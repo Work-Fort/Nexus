@@ -651,6 +651,10 @@ func (s *VMService) tryOffload(ctx context.Context, id string, now time.Time) (b
 	if last, ok := s.driveIdleSince(ctx, d); !ok || now.Sub(last) < s.tiering.cfg.IdleCooldown {
 		return false, nil
 	}
+	// A drive an enabled schedule matches keeps a hot copy of what it held.
+	if err := s.preOffloadSnapshotLocked(ctx, d); err != nil {
+		return false, err
+	}
 	if err := s.offloadLocked(ctx, d); err != nil {
 		return false, err
 	}

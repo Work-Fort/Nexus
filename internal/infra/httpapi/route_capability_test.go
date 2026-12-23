@@ -76,6 +76,12 @@ var routeCapabilities = map[string][]string{
 	"PATCH /v1/drive-snapshots/{id}":         {"drive:snapshot-admin", "node:admin"},
 	"DELETE /v1/drive-snapshots/{id}":        {"drive:snapshot-admin", "node:admin"},
 
+	"GET /v1/drive-snapshot-schedules":         {read},
+	"POST /v1/drive-snapshot-schedules":        {"drive:snapshot-admin", "node:admin"},
+	"GET /v1/drive-snapshot-schedules/{id}":    {read},
+	"PATCH /v1/drive-snapshot-schedules/{id}":  {"drive:snapshot-admin", "node:admin"},
+	"DELETE /v1/drive-snapshot-schedules/{id}": {"drive:snapshot-admin", "node:admin"},
+
 	"GET /v1/devices":              {read},
 	"POST /v1/devices":             {"device:attach"},
 	"GET /v1/devices/{id}":         {read},

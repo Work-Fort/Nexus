@@ -51,7 +51,7 @@ func newDriveSnapEnv(t *testing.T) driveSnapEnv {
 	fs := newFakeStorage()
 	now := snapClockStart
 	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
-		app.WithStorage(store, fs), app.WithDriveSnapshotStore(store),
+		app.WithStorage(store, fs), app.WithDriveSnapshotStore(store), app.WithDriveSnapshotScheduleStore(store),
 		app.WithStopClock(func() time.Time { return now }, func(time.Duration, func()) func() { return func() {} }))
 	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
 	return driveSnapEnv{svc: svc, store: store, fs: fs, now: &now}

@@ -83,6 +83,8 @@ const DriveSnapshotTombstoneTTL = 90 * 24 * time.Hour
 type DriveSnapshotFilter struct {
 	// DriveID limits the list to one drive's snapshots; empty lists all.
 	DriveID string
+	// ScheduleID limits the list to the snapshots one schedule took.
+	ScheduleID string
 	// Deleted lists tombstones instead of live snapshots.
 	Deleted bool
 }

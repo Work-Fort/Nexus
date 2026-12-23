@@ -554,6 +554,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithTemplateStore(store))
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
+	svcOpts = append(svcOpts, app.WithDriveSnapshotScheduleStore(store))
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 
 	var fw domain.FirewallEnforcer = nftables.NoopEnforcer{}
@@ -666,6 +667,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svc.StartHealthMonitor(monitorCtx)
 	svc.StartReaper(monitorCtx, 30*time.Second)
 	svc.StartDriveTiering(monitorCtx)
+	svc.StartDriveSnapshotSchedules(monitorCtx)
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc

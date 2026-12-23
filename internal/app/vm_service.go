@@ -128,6 +128,8 @@ type VMService struct {
 	templateStore  domain.TemplateStore
 	snapshotStore  domain.SnapshotStore
 	driveSnapshots domain.DriveSnapshotStore
+	driveSchedules domain.DriveSnapshotScheduleStore
+	scheduler      driveSchedulerState
 	netStore       domain.VirtualNetworkStore
 	firewall       domain.FirewallEnforcer
 	vpn            domain.VPNProvider

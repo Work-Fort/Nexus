@@ -86,6 +86,11 @@ func ParseRoute(method, path string) Route {
 			r.launchAll = true
 		}
 		return r
+	case "drive-snapshot-schedules":
+		if read {
+			return Route{}
+		}
+		return Route{kind: routeRemote, caps: []string{auth.CapDriveSnapshotAdmin}}
 	case "templates", "networks":
 		if read {
 			return Route{}
