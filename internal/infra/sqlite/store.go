@@ -148,7 +148,7 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		ScriptOverride:  scriptOverride,
 		Env:             envJSON,
 	}); err != nil {
-		return err
+		return mapUnique(err, "VM "+vm.Name)
 	}
 	if vm.Owner != "" || vm.Cores != 0 || vm.MemoryMiB != 0 || vm.IdleTimeoutSec != 0 || vm.MaxDurationSec != 0 || vm.StoppedTTLSec != 0 || vm.StopGraceSec != 0 || vm.RestartMaxTries != 0 || vm.RunsAs != "" || vm.HealthCheck != nil || vm.NestedContainers || len(vm.Shares) > 0 {
 		sharesJSON := ""
@@ -582,7 +582,7 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		MountPath: d.MountPath,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFormat),
 	}); err != nil {
-		return err
+		return mapUnique(err, "drive "+d.Name)
 	}
 	if d.Owner != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE drives SET owner = ? WHERE id = ?`, d.Owner, d.ID); err != nil {
@@ -603,6 +603,16 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// mapUnique turns a unique or primary-key violation from an insert into
+// domain.ErrAlreadyExists, as the PostgreSQL store does. Other errors (and
+// nil) pass through.
+func mapUnique(err error, what string) error {
+	if err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		return fmt.Errorf("%s: %w", what, domain.ErrAlreadyExists)
+	}
+	return err
 }
 
 // insertDriveAttachment adds one attachment row. A second writable
@@ -1109,7 +1119,7 @@ func vmFromRow(row Vm) (*domain.VM, error) {
 // --- domain.TemplateStore implementation ---
 
 func (s *Store) CreateTemplate(ctx context.Context, t *domain.Template) error {
-	return s.q.InsertTemplate(ctx, InsertTemplateParams{
+	err := s.q.InsertTemplate(ctx, InsertTemplateParams{
 		ID:        t.ID,
 		Name:      t.Name,
 		Distro:    t.Distro,
@@ -1117,6 +1127,7 @@ func (s *Store) CreateTemplate(ctx context.Context, t *domain.Template) error {
 		CreatedAt: t.CreatedAt.UTC().Format(timeFormat),
 		UpdatedAt: t.UpdatedAt.UTC().Format(timeFormat),
 	})
+	return mapUnique(err, "template "+t.Name)
 }
 
 func (s *Store) GetTemplate(ctx context.Context, id string) (*domain.Template, error) {
@@ -1223,12 +1234,13 @@ func templateFromRow(row Template) (*domain.Template, error) {
 // --- SnapshotStore ---
 
 func (s *Store) CreateSnapshot(ctx context.Context, snap *domain.Snapshot) error {
-	return s.q.InsertSnapshot(ctx, InsertSnapshotParams{
+	err := s.q.InsertSnapshot(ctx, InsertSnapshotParams{
 		ID:        snap.ID,
 		VmID:      snap.VMID,
 		Name:      snap.Name,
 		CreatedAt: snap.CreatedAt.UTC().Format(timeFormat),
 	})
+	return mapUnique(err, "snapshot "+snap.Name)
 }
 
 func (s *Store) GetSnapshot(ctx context.Context, id string) (*domain.Snapshot, error) {
