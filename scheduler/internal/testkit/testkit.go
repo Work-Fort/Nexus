@@ -4,6 +4,7 @@ package testkit
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -53,25 +55,68 @@ func MockServer() string {
 var (
 	portMu   sync.Mutex
 	usedPort = map[int]bool{}
+	// portLocks keeps the lock file of every port this process reserved open until it exits,
+	// so test processes running side by side (go test runs packages at once) don't share one.
+	portLocks []*os.File
 )
 
-// FreePort returns a free loopback port, avoiding reusing a port already handed out in this process.
+// portRange is where FreePort draws ports from: below the kernel's ephemeral range, so the
+// kernel never gives one of them to a client socket or a port-0 listener. A port from the
+// ephemeral range can be taken by any outgoing connection while the test's server is down
+// (before its first start, or between a stop and the next start), and a client socket on it,
+// even one in TIME_WAIT, makes the server's bind fail with "address already in use".
+func portRange() (lo, hi int) {
+	lo, hi = 20000, 32768
+	if b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
+		if f := strings.Fields(string(b)); len(f) == 2 {
+			if eph, err := strconv.Atoi(f[0]); err == nil && eph < hi {
+				hi = eph
+			}
+		}
+	}
+	return lo, hi
+}
+
+// reservePort reserves port for this process: no other FreePort in this process or in
+// another live test process hands it out, and it is free to listen on now.
+func reservePort(port int) bool {
+	portMu.Lock()
+	defer portMu.Unlock()
+	if usedPort[port] {
+		return false
+	}
+	dir := filepath.Join(os.TempDir(), "nexus-testkit-ports")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	f, err := os.OpenFile(filepath.Join(dir, strconv.Itoa(port)), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close() // another test process holds it
+		return false
+	}
+	usedPort[port] = true // held from here on, even if something else listens there now
+	portLocks = append(portLocks, f)
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// FreePort returns a free loopback port outside the kernel's ephemeral range (see
+// portRange), never handed out twice by this or another running test process.
 func FreePort(t testing.TB) int {
 	t.Helper()
-	for range 32 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := ln.Addr().(*net.TCPAddr).Port
-		_ = ln.Close()
-		portMu.Lock()
-		taken := usedPort[port]
-		if !taken {
-			usedPort[port] = true
-		}
-		portMu.Unlock()
-		if !taken {
+	lo, hi := portRange()
+	if hi-lo < 1000 {
+		t.Fatalf("no room for test ports below the ephemeral range (%d-%d)", lo, hi)
+	}
+	for range 256 {
+		if port := lo + rand.IntN(hi-lo); reservePort(port) {
 			return port
 		}
 	}

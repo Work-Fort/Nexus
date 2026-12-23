@@ -298,6 +298,12 @@ func TestAdminPolicy_RaftLeaderForwardAndReplication(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if won, err := rnLead.StartElection(ctx); err != nil || !won {
+		t.Fatalf("StartElection = (%v, %v)", won, err)
+	}
+	// Ticks start only once lead leads: the election needs none (StartElection waits for the
+	// vote replies itself), and ticks running before it let fol's own election timer fire
+	// first when this goroutine is delayed, making fol the leader.
 	go func() {
 		tk := time.NewTicker(40 * time.Millisecond)
 		defer tk.Stop()
@@ -311,9 +317,6 @@ func TestAdminPolicy_RaftLeaderForwardAndReplication(t *testing.T) {
 			}
 		}
 	}()
-	if won, err := rnLead.StartElection(ctx); err != nil || !won {
-		t.Fatalf("StartElection = (%v, %v)", won, err)
-	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		if _, addr, _ := rnFol.LeaderAddr(); addr == srvLead.URL || time.Now().After(deadline) {

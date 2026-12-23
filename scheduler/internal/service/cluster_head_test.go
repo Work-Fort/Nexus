@@ -583,15 +583,18 @@ func TestDynamicHeadAutoFollowsRaftLeadership(t *testing.T) {
 		t.Fatalf("expected standby auto-head to poll m1 up=true, got %+v", q.Cluster)
 	}
 
-	// Acquire Raft leadership: dynamic head activates and places the queued build.
+	// Acquire Raft leadership: dynamic head activates and places the queued build. The wait is
+	// the package's usual one (waitFor, 15 s) rather than a 3 s one of its own: it returns as
+	// soon as the job runs (about 160 ms in a full -race run of this package on 7 CPUs), and
+	// only bounds a failure. The head's path has no network or process start, but each of its
+	// steps goes through the runner's single SQLite connection, shared with the lanes' idle
+	// polls, the ledger, the cluster loop and this test's reads, and the pure-Go driver is many
+	// times slower under -race; 3 s was the shortest such cap in the package and the one that
+	// timed out in a full -race run.
 	e.svc.OnRaftLeadershipChange(true)
-	deadline := time.Now().Add(3 * time.Second)
-	for e.job("b").State != domain.JobRunning && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if e.job("b").State != domain.JobRunning {
-		t.Fatalf("dynamic head did not place job after OnRaftLeadershipChange(true); state=%s", e.job("b").State)
-	}
+	waitFor(t, "the dynamic head to place the job after OnRaftLeadershipChange(true)", func() bool {
+		return e.job("b").State == domain.JobRunning
+	})
 	cancel()
 	<-stopped
 }
