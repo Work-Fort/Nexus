@@ -50,7 +50,16 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	net.Register(rnA)
 	net.Register(rnB)
 
-	// Drive Raft ticks so replication completes across the 2-node cluster.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	won, err := rnA.StartElection(ctx)
+	if err != nil || !won {
+		t.Fatalf("node-a StartElection: won=%v err=%v", won, err)
+	}
+
+	// Drive Raft ticks so replication completes across the 2-node cluster. They start only
+	// once node-a leads: the in-memory transport runs the election synchronously, and ticks
+	// running before it let node-b's own election timer fire first and make node-b the leader.
 	tickCtx, cancelTicks := context.WithCancel(context.Background())
 	defer cancelTicks()
 	go func() {
@@ -68,13 +77,6 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 			}
 		}
 	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	won, err := rnA.StartElection(ctx)
-	if err != nil || !won {
-		t.Fatalf("node-a StartElection: won=%v err=%v", won, err)
-	}
 
 	svcA := newTestServicePhase62(t, func(d *Deps) { d.Raft = rnA })
 	svcB := newTestServicePhase62(t, func(d *Deps) { d.Raft = rnB })
