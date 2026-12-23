@@ -22,10 +22,21 @@ const preRollbackMinExpiry = 7 * 24 * time.Hour
 // the drive is attached to another VM while it waits for the VMs' locks.
 const rollbackLockTries = 3
 
-// driveScheduleMaxAge returns the longest max_age of the snapshot schedules
-// that match drive d. Schedules come with a later work item; until then none
-// does.
-func (s *VMService) driveScheduleMaxAge(context.Context, *domain.Drive) time.Duration { return 0 }
+// driveScheduleMaxAge returns the longest max_age of the enabled snapshot
+// schedules that match drive d, or 0 when none matches or the schedules
+// can't be read (the 7-day minimum still applies then).
+func (s *VMService) driveScheduleMaxAge(ctx context.Context, d *domain.Drive) time.Duration {
+	scheds, err := s.enabledSchedules(ctx, d)
+	if err != nil {
+		log.Warn("pre-rollback expiry: read snapshot schedules", "drive", d.Name, "err", err)
+		return 0
+	}
+	var longest time.Duration
+	for _, sc := range scheds {
+		longest = max(longest, sc.MaxAge)
+	}
+	return longest
+}
 
 // preRollbackExpiry is when a pre-rollback snapshot of d taken at now
 // expires: after max(7 days, the longest max_age of d's schedules).
@@ -90,7 +101,7 @@ func (s *VMService) RollbackDriveSnapshot(ctx context.Context, id string) (*doma
 		return nil, nil, err
 	}
 	expires := s.preRollbackExpiry(ctx, d, now)
-	pre, err := s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotPreRollback, &expires)
+	pre, err := s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotPreRollback, "", &expires)
 	if err != nil {
 		return nil, nil, fmt.Errorf("take the pre-rollback snapshot of drive %q: %w", d.Name, err)
 	}

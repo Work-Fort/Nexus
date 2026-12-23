@@ -4,6 +4,7 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -103,4 +104,44 @@ func (e *PolicyEngine) DriveSnapshotAdminAccess(p Principal) DriveAccess {
 		return AllDrives()
 	}
 	return DriveAccess{vms: e.VMGrantedAccess(p, CapDriveSnapshotAdmin)}
+}
+
+// CoversDriveSelector reports whether a covers every drive a snapshot
+// schedule selector names: drives with this owner, drives carrying one of
+// these tags, or every drive when all is set. Owner and tags must each lie
+// within the scope; a selector without them (all) needs an unscoped rule.
+// A selector naming one drive is checked with Allows on that drive instead.
+func (a DriveAccess) CoversDriveSelector(owner string, tags []string, all bool) bool {
+	if a.operator {
+		return true
+	}
+	if a.vms.all {
+		return true
+	}
+	owner = strings.TrimSpace(owner)
+	if all || (owner == "" && len(tags) == 0) {
+		return false
+	}
+	if owner != "" && owner != a.vms.subject {
+		return false
+	}
+	for _, tag := range tags {
+		if !a.vms.NamesTag(tag) {
+			return false
+		}
+	}
+	return true
+}
+
+// TouchesDriveSelector reports whether a schedule selector with this owner,
+// these tags or all set may cover some drive within a: the caller may then
+// read the schedule.
+func (a DriveAccess) TouchesDriveSelector(owner string, tags []string, all bool) bool {
+	if a.operator || a.vms.all || all {
+		return true
+	}
+	if owner = strings.TrimSpace(owner); owner != "" && owner == a.vms.subject {
+		return true
+	}
+	return slices.ContainsFunc(tags, a.vms.NamesTag)
 }

@@ -484,6 +484,9 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
 	case reqPath == "/v1/drive-snapshots" || strings.HasPrefix(reqPath, "/v1/drive-snapshots/"):
 		return []string{"drive:create"}, false
+	case reqPath == "/v1/drive-snapshot-schedules" || strings.HasPrefix(reqPath, "/v1/drive-snapshot-schedules/"):
+		// Changing snapshot schedules is for snapshot admins only.
+		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
 	case reqPath == "/v1/drives" || strings.HasPrefix(reqPath, "/v1/drives/"):
 		return []string{"drive:create"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):

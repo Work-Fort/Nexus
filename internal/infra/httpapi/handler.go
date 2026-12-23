@@ -923,6 +923,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerVMActivityRoutes(api, svc)
 	registerDriveRoutes(api, svc)
 	registerDriveSnapshotRoutes(api, svc)
+	registerDriveSnapshotScheduleRoutes(api, svc)
 	registerDeviceRoutes(api, svc)
 	registerTemplateRoutes(api, svc)
 	registerSnapshotRoutes(api, svc)
@@ -972,6 +973,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 		"/v1/drives/",
 		"/v1/drive-snapshots",
 		"/v1/drive-snapshots/",
+		"/v1/drive-snapshot-schedules",
+		"/v1/drive-snapshot-schedules/",
 		"/v1/devices",
 		"/v1/devices/",
 		"/v1/templates",

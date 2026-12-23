@@ -94,12 +94,13 @@ func (s *VMService) CreateDriveSnapshot(ctx context.Context, p CreateDriveSnapsh
 	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
 		return nil, err
 	}
-	return s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotManual, expires)
+	return s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotManual, "", expires)
 }
 
-// takeDriveSnapshot snapshots hot drive d and records it. The caller keeps
-// the drive hot (its tier lock, when tiering is configured).
-func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name string, kind domain.DriveSnapshotKind, expires *time.Time) (*domain.DriveSnapshot, error) {
+// takeDriveSnapshot snapshots hot drive d and records it, under scheduleID
+// if set. The caller keeps the drive hot (its tier lock, when tiering is
+// configured).
+func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name string, kind domain.DriveSnapshotKind, scheduleID string, expires *time.Time) (*domain.DriveSnapshot, error) {
 	existing, err := s.driveSnapshots.ListDriveSnapshots(ctx, domain.DriveSnapshotFilter{DriveID: d.ID})
 	if err != nil {
 		return nil, fmt.Errorf("list drive snapshots: %w", err)
@@ -110,18 +111,19 @@ func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name
 		}
 	}
 	snap := &domain.DriveSnapshot{
-		ID:        nxid.New(),
-		DriveID:   d.ID,
-		DriveName: d.Name,
-		NodeID:    d.NodeID,
-		Owner:     d.Owner,
-		Tags:      d.Tags,
-		SizeBytes: d.SizeBytes,
-		Name:      name,
-		Kind:      kind,
-		CreatedAt: s.snapshotNow(),
-		CreatedBy: principalName(ctx),
-		ExpiresAt: expires,
+		ID:         nxid.New(),
+		DriveID:    d.ID,
+		DriveName:  d.Name,
+		NodeID:     d.NodeID,
+		Owner:      d.Owner,
+		Tags:       d.Tags,
+		SizeBytes:  d.SizeBytes,
+		Name:       name,
+		Kind:       kind,
+		ScheduleID: scheduleID,
+		CreatedAt:  s.snapshotNow(),
+		CreatedBy:  snapshotActor(ctx),
+		ExpiresAt:  expires,
 	}
 	if snap.NodeID == "" {
 		snap.NodeID = s.nodeID()
@@ -138,7 +140,7 @@ func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name
 		return nil, fmt.Errorf("record drive snapshot: %w", err)
 	}
 	log.Info("drive snapshot created", "id", snap.ID, "drive", d.Name, "drive_id", d.ID, "name", snap.Name,
-		"kind", snap.Kind, "expires_at", snap.ExpiresAt, "principal", snap.CreatedBy)
+		"kind", snap.Kind, "schedule_id", snap.ScheduleID, "expires_at", snap.ExpiresAt, "principal", snap.CreatedBy)
 	return snap, nil
 }
 
@@ -427,18 +429,7 @@ func (s *VMService) DeleteDriveSnapshot(ctx context.Context, id string) error {
 	if err := s.checkLocalNode("drive snapshot "+snap.ID, snap.NodeID); err != nil {
 		return err
 	}
-	// The data first: deleting a missing snapshot is no error, so a retry
-	// after a failed tombstone completes.
-	if err := s.storage.DeleteDriveSnapshot(ctx, snap.DriveID, snap.ID); err != nil {
-		return fmt.Errorf("delete drive snapshot %s: %w", snap.ID, err)
-	}
-	by := principalName(ctx)
-	if err := s.driveSnapshots.TombstoneDriveSnapshot(ctx, snap.ID, s.snapshotNow(), by, domain.DriveSnapshotDeletedByAdmin); err != nil {
-		return fmt.Errorf("record drive snapshot %s deleted: %w", snap.ID, err)
-	}
-	log.Info("drive snapshot deleted", "id", snap.ID, "drive", snap.DriveName, "drive_id", snap.DriveID,
-		"name", snap.Name, "kind", snap.Kind, "reason", domain.DriveSnapshotDeletedByAdmin, "principal", by)
-	return nil
+	return s.removeDriveSnapshot(ctx, snap, principalName(ctx), domain.DriveSnapshotDeletedByAdmin)
 }
 
 // PurgeDriveSnapshotTombstones removes the records of snapshots deleted more
@@ -456,10 +447,6 @@ func (s *VMService) PurgeDriveSnapshotTombstones(ctx context.Context) (int, erro
 	}
 	return n, nil
 }
-
-// driveScheduled reports whether an enabled snapshot schedule matches drive
-// d. Schedules come with a later work item; until then none does.
-func (s *VMService) driveScheduled(context.Context, *domain.Drive) bool { return false }
 
 // preDeleteSnapshotLocked takes the pre-delete snapshot of drive d, which is
 // about to be deleted, if it has snapshots or a schedule matches it. A cold
@@ -486,7 +473,7 @@ func (s *VMService) preDeleteSnapshotLocked(ctx context.Context, d *domain.Drive
 		}
 	}
 	name := "pre-delete-" + s.snapshotNow().Format(driveSnapshotTimeFormat)
-	if _, err := s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotPreDelete, nil); err != nil {
+	if _, err := s.takeDriveSnapshot(ctx, d, name, domain.DriveSnapshotPreDelete, "", nil); err != nil {
 		return fmt.Errorf("take the pre-delete snapshot of drive %q: %w", d.Name, err)
 	}
 	return nil

@@ -264,6 +264,8 @@ var otherOps = []string{
 	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
 	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot", "rollback-drive-snapshot",
 	"update-drive-snapshot", "delete-drive-snapshot",
+	"list-drive-snapshot-schedules", "create-drive-snapshot-schedule", "get-drive-snapshot-schedule",
+	"update-drive-snapshot-schedule", "delete-drive-snapshot-schedule",
 	"create-device", "list-devices", "get-device", "delete-device",
 	"create-template", "list-templates", "get-template", "update-template", "delete-template",
 	"reset-network", "prometheus-targets", "reconcile-node",

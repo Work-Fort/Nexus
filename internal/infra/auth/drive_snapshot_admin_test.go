@@ -83,3 +83,72 @@ func TestDriveSnapshotAdminAccess(t *testing.T) {
 		t.Error("a snapshot admin may not DELETE a drive snapshot")
 	}
 }
+
+// A schedule change needs drive:snapshot-admin covering every drive its
+// selector names; a selector for every drive needs an unscoped rule
+// (docs/drive-snapshots-design.md, rule 4).
+func TestDriveScheduleSelectorAccess(t *testing.T) {
+	t.Parallel()
+	pe, err := ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["tagadmin"], "capabilities": ["drive:snapshot-admin"], "vm_scope": {"tags": ["state", "data"]}},
+		{"principals": ["selfadmin"], "capabilities": ["drive:snapshot-admin"], "vm_scope": {"owner": "self"}},
+		{"principals": ["wide"], "capabilities": ["drive:snapshot-admin"]},
+		{"principals": ["agent"], "capabilities": ["drive:create"], "vm_scope": {"owner": "self"}},
+		{"principals": ["root"], "capabilities": ["*"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := func(s string) Principal { return Principal{Subject: s, AuthMethod: "apikey"} }
+	type sel struct {
+		owner string
+		tags  []string
+		all   bool
+	}
+	cases := []struct {
+		who  string
+		sel  sel
+		want bool
+	}{
+		{"tagadmin", sel{tags: []string{"state"}}, true},
+		{"tagadmin", sel{tags: []string{"state", "data"}}, true},
+		{"tagadmin", sel{tags: []string{"state", "other"}}, false},
+		{"tagadmin", sel{owner: "alice"}, false},
+		{"tagadmin", sel{all: true}, false},
+		{"selfadmin", sel{owner: "selfadmin"}, true},
+		{"selfadmin", sel{owner: "alice"}, false},
+		{"selfadmin", sel{owner: "selfadmin", tags: []string{"state"}}, false},
+		{"wide", sel{all: true}, true},
+		{"wide", sel{owner: "alice", tags: []string{"x"}}, true},
+		{"root", sel{all: true}, true},
+		{"agent", sel{owner: "agent"}, false},
+	}
+	for _, c := range cases {
+		a := pe.DriveSnapshotAdminAccess(p(c.who))
+		if got := a.CoversDriveSelector(c.sel.owner, c.sel.tags, c.sel.all); got != c.want {
+			t.Errorf("%s covers %+v = %v, want %v", c.who, c.sel, got, c.want)
+		}
+	}
+
+	read := pe.DriveAccess(p("agent"), "drive:create")
+	if !read.TouchesDriveSelector("agent", nil, false) || !read.TouchesDriveSelector("", nil, true) {
+		t.Error("an agent can't read the schedules that cover its drives")
+	}
+	if read.TouchesDriveSelector("alice", []string{"state"}, false) {
+		t.Error("an agent reads another owner's schedule")
+	}
+
+	caps := func(method, path string) []string { c, _ := capabilitiesForHTTP(method, path); return c }
+	for _, m := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
+		path := "/v1/drive-snapshot-schedules/x"
+		if m == http.MethodPost {
+			path = "/v1/drive-snapshot-schedules"
+		}
+		if got := caps(m, path); !slices.Equal(got, []string{CapDriveSnapshotAdmin, "node:admin"}) {
+			t.Errorf("%s %s caps = %v", m, path, got)
+		}
+	}
+	if ok, _ := pe.Evaluate(p("agent"), http.MethodPost, "/v1/drive-snapshot-schedules"); ok {
+		t.Error("an agent may create a schedule")
+	}
+}

@@ -59,8 +59,12 @@ func (s *Store) ListDriveSnapshots(ctx context.Context, f domain.DriveSnapshotFi
 	}
 	var args []any
 	if f.DriveID != "" {
-		q += ` AND drive_id = $1`
 		args = append(args, f.DriveID)
+		q += fmt.Sprintf(` AND drive_id = $%d`, len(args))
+	}
+	if f.ScheduleID != "" {
+		args = append(args, f.ScheduleID)
+		q += fmt.Sprintf(` AND schedule_id = $%d`, len(args))
 	}
 	q += ` ORDER BY created_at DESC, id DESC`
 	rows, err := s.db.QueryContext(ctx, q, args...)
