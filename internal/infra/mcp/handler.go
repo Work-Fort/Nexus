@@ -148,6 +148,8 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
 		mcp.WithString("labels", mcp.Description("Free key=value labels as JSON object (e.g. {\"team\": \"build\"}); carried on the VM's events")),
+		mcp.WithString("project_id", mcp.Description("Opaque ID of the Hive project the VM belongs to (beside its owner)")),
+		mcp.WithString("endpoints", mcp.Description("Declared endpoints as a JSON array, e.g. [{\"name\": \"metrics\", \"port\": 9100, \"protocol\": \"http\", \"roles\": [\"metrics\"]}]")),
 		mcp.WithString("user", mcp.Description("Numeric UID:GID the container runs as, e.g. 1000:1000, instead of the image's USER")),
 		mcp.WithString("additional_gids", mcp.Description("Supplementary numeric group IDs as a JSON array (e.g. [44, 105])")),
 		mcp.WithBoolean("allow_root", mcp.Description("Allow the container to run as uid 0; without it a root image is refused. Needs allow_root_reason")),
@@ -220,6 +222,14 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 				return errResult(fmt.Errorf("labels must be a JSON object of strings: %w", err))
 			}
 			params.Labels = labels
+		}
+		params.ProjectID = mcp.ParseString(req, "project_id", "")
+		if epStr := mcp.ParseString(req, "endpoints", ""); epStr != "" {
+			var eps []domain.VMEndpoint
+			if err := json.Unmarshal([]byte(epStr), &eps); err != nil {
+				return errResult(fmt.Errorf("endpoints must be a JSON array of endpoints: %w", err))
+			}
+			params.Endpoints = eps
 		}
 
 		vm, err := svc.CreateVM(ctx, params)

@@ -339,6 +339,8 @@ var ClientOnly = map[string]string{
 	"GET /v1/health":                             probe,
 	"GET /v1/health/leader":                      probe,
 	"GET /v1/prometheus/targets":                 externalTool,
+	"GET /v1/sd/prometheus":                      externalTool,
+	"GET /v1/vms/{id}/endpoints/{name}/metrics":  notJSON + " (Prometheus metrics text, scraped by Prometheus)",
 }
 
 // Lookup returns the typed route registered as method and path.
