@@ -24,6 +24,12 @@ service's keys at the top level (environment: `NEXUS_` plus the key, such as
 `nexus daemon --help` for the VM service's flags. One user unit,
 `dist/nexus.service`, runs the daemon.
 
+### Checks as a cloud job
+
+`mise run ci:job` runs the checks that need no real machine (vet, lint, race unit
+tests with the PostgreSQL suites, the scheduler web checks) in the public
+`ghcr.io/work-fort/nexus-build` image. See `images/nexus-build/README.md`.
+
 ### Guides for agents
 
 The binary has short usage guides built in, for agents and people. They need no

@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# nexus-build: the image a cloud job runs Nexus's checks in (`mise run ci:job`).
+# It holds the toolchain mise.toml pins (Go, golangci-lint, Node, pnpm), gcc for
+# `go test -race`, a PostgreSQL server for `mise run postgres:with`, and the
+# Chromium build the scheduler web page's Playwright version expects, with its
+# system libraries. No source, no module cache, no secrets: the job brings the
+# checkout. Build context: the repository root. Tag: images/nexus-build/tag.
+#
+# A cloud job's steps inherit only PATH, HOME, LANG, TZ and the SSL_CERT_*
+# variables from the image, so everything is found through PATH and HOME:
+# mise's tools and shims, its settings, Go's caches and Playwright's browsers
+# all live under HOME=/home/builder.
+ARG BASE_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+
+FROM ${BASE_IMAGE}
+ARG TARGETARCH
+ARG MISE_VERSION=2026.12.6
+# sha256 from the release's SHASUMS256.txt (mise-v${MISE_VERSION}-linux-{x64,arm64}).
+ARG MISE_SHA256_AMD64=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
+ARG MISE_SHA256_ARM64=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
+# images/nexus-build/tag --playwright (the exact @playwright/test in scheduler/web/package.json)
+ARG PLAYWRIGHT_VERSION
+
+ENV HOME=/home/builder \
+    LANG=C.UTF-8 \
+    PATH=/home/builder/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# The postgresql package would create and start a cluster of its own; the
+# checks start a throwaway one instead (mise run postgres:with). The checkout
+# may belong to another user than the one running the checks; safe.directory
+# keeps git (and Go's VCS stamping) reading it.
+RUN set -eu; \
+    test -n "${PLAYWRIGHT_VERSION}" || { echo "pass --build-arg PLAYWRIGHT_VERSION=\$(images/nexus-build/tag --playwright)" >&2; exit 1; }; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends postgresql-common; \
+    sed -i 's/^#\?\s*create_main_cluster\s*=.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf; \
+    apt-get install -y --no-install-recommends \
+      ca-certificates curl git gcc libc6-dev make xz-utils zstd unzip jq procps postgresql; \
+    rm -rf /var/lib/apt/lists/*; \
+    useradd -m -u 1000 -s /bin/bash builder; \
+    git config --system --add safe.directory '*'
+
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) arch=x64; sum="${MISE_SHA256_AMD64}" ;; \
+      arm64) arch=arm64; sum="${MISE_SHA256_ARM64}" ;; \
+      *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 -o /usr/local/bin/mise \
+      "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${arch}"; \
+    echo "${sum}  /usr/local/bin/mise" | sha256sum -c -; \
+    chmod 0755 /usr/local/bin/mise
+
+# The global config trusts any checkout (the job's lands at a path not known in
+# advance) and carries the same tools as the repository's mise.toml, so the
+# shims also work outside the checkout.
+COPY images/nexus-build/mise-settings.toml /home/builder/.config/mise/config.toml
+COPY mise.toml /home/builder/.config/mise/conf.d/nexus.toml
+RUN set -eu; \
+    mise install; \
+    mise reshim; \
+    go version; golangci-lint version; node --version; pnpm --version
+
+# Playwright downloads the Chromium build its version expects into
+# ~/.cache/ms-playwright and installs Chromium's system libraries with apt.
+RUN set -eu; \
+    cd /tmp; \
+    apt-get update; \
+    npx -y "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium; \
+    rm -rf /var/lib/apt/lists/* /tmp/* "${HOME}/.npm"; \
+    chown -R builder:builder "${HOME}"
+
+# No USER: the job's checkout is unpacked by its init container, and the step
+# must be able to write it whoever owns it. Run with --user 1000 (builder) to
+# check as an unprivileged user; postgres:with runs the server as "postgres"
+# when it starts as root.
+WORKDIR /home/builder
+CMD ["bash"]

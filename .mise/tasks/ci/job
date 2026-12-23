@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="The checks a cloud job can run (nexus-build image): vet, lint, race unit tests with the PostgreSQL suites, and the scheduler web checks"
+#
+# Runs one step after another, never side by side, so the job's peak memory is
+# the peak of its largest step (see images/nexus-build/README.md for the
+# measured number). What needs a real machine stays in GitHub CI: the VM,
+# btrfs, quota and nftables end-to-end suites.
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}"
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "gofmt, go vet, golangci-lint"
+mise run check
+
+step "scheduler web: type-check"
+mise run scheduler:lint:web
+
+step "unit tests with -race, PostgreSQL store and drive-scope suites included"
+# A throwaway PostgreSQL makes the postgres:// suites run (REQUIRE_POSTGRES=1
+# turns a skip into a failure), unless the caller already points NEXUS_DB at one.
+if [[ "${NEXUS_DB:-}" == postgres://* ]]; then
+  REQUIRE_POSTGRES=1 go test -race -short -count=1 ./...
+else
+  mise run postgres:with -- go test -race -short -count=1 ./...
+fi
+
+step "scheduler web: build and Playwright walk-through"
+mise run scheduler:test:web
+
+echo
+echo "✓ ci:job passed"

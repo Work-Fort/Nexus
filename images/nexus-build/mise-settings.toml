@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+# Global mise settings in the nexus-build image (~/.config/mise/config.toml).
+[settings]
+# The job's checkout lands at a path not known when the image is built.
+trusted_config_paths = ["/"]
+# No prompts: nothing answers them in a job.
+yes = true

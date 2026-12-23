@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: Apache-2.0
+# Builds ghcr.io/work-fort/nexus-build:<content hash>, the image cloud jobs run
+# `mise run ci:job` in (images/nexus-build/README.md). The tag is a hash of what
+# the image is built from (images/nexus-build/tag), so a tag that is already
+# published is never rebuilt. Every run checks the image by running ci:job in
+# it, and records the job's peak memory in the run summary. Pull requests build
+# and check; pushes to master and manual runs also publish.
+name: nexus-build image
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - mise.toml
+      - mise.lock
+      - images/nexus-build/**
+      - scheduler/web/package.json
+      - .github/workflows/nexus-build-image.yaml
+  pull_request:
+    paths:
+      - mise.toml
+      - mise.lock
+      - images/nexus-build/**
+      - scheduler/web/package.json
+      - .mise/tasks/ci/job
+      - .mise/tasks/postgres/with
+      - .github/workflows/nexus-build-image.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/work-fort/nexus-build
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Tag
+        id: tag
+        run: |
+          echo "tag=$(images/nexus-build/tag)" >> "$GITHUB_OUTPUT"
+          echo "playwright=$(images/nexus-build/tag --playwright)" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Already published?
+        id: exists
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [ "$PUBLISH" = true ] && docker manifest inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$IMAGE:$TAG is already published; nothing to build" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.exists.outputs.exists != 'true'
+
+      # linux/amd64 only: the cloud pool runs amd64 tasks. The Containerfile
+      # also builds for linux/arm64 (TARGETARCH) if a pool ever needs it.
+      - name: Build
+        if: steps.exists.outputs.exists != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: images/nexus-build/Containerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          provenance: false
+          sbom: false
+          build-args: |
+            PLAYWRIGHT_VERSION=${{ steps.tag.outputs.playwright }}
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.tag.outputs.tag }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.description=nexus-build, the image cloud jobs run Nexus's checks in (mise run ci:job)
+
+      # The checkout is mounted at a path the image does not know, owned by the
+      # runner's user while the checks run as root: the same situation as a
+      # cloud job. The 8 GiB cap matches the default job size; memory.peak is
+      # the container's own cgroup.
+      - name: Run ci:job in the image
+        if: steps.exists.outputs.exists != 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          rc=0
+          docker run --rm --cpus 4 --memory 8g --memory-swap 8g \
+            -v "$PWD:/src/nexus" -v "$RUNNER_TEMP/out:/out" -w /src/nexus \
+            "$IMAGE:$TAG" \
+            bash -c 'rc=0; mise run ci:job || rc=$?; cat /sys/fs/cgroup/memory.peak > /out/memory.peak 2>/dev/null || true; exit $rc' || rc=$?
+          if [ -s "$RUNNER_TEMP/out/memory.peak" ]; then
+            peak=$(cat "$RUNNER_TEMP/out/memory.peak")
+            echo "ci:job peak memory in $IMAGE:$TAG: $((peak / 1048576)) MiB (4 CPUs, 8 GiB cap)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          exit $rc
+
+      - name: Push
+        if: env.PUBLISH == 'true' && steps.exists.outputs.exists != 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          echo "Published $IMAGE:$TAG" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check anonymous pull
+        if: env.PUBLISH == 'true' && steps.exists.outputs.exists != 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          repo="${IMAGE#ghcr.io/}"
+          token="$(curl -fsS "https://ghcr.io/token?scope=repository:${repo}:pull" | jq -r .token)" || token=""
+          if [ -n "$token" ] && curl -fsS -o /dev/null \
+              -H "Authorization: Bearer ${token}" \
+              -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json" \
+              "https://ghcr.io/v2/${repo}/manifests/${TAG}"; then
+            echo "anonymous pull works"
+          else
+            echo "::warning::${IMAGE} is not publicly pullable; set the package's visibility to public once in its package settings"
+          fi

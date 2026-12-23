@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Run a command beside a throwaway PostgreSQL (NEXUS_DB and REQUIRE_POSTGRES=1 exported), then remove it"
+#USAGE arg "<command>..." help="Command to run, e.g. mise run postgres:with -- go test ./internal/infra/postgres/..."
+#
+# The cluster lives in a temporary directory, listens on 127.0.0.1 on a free
+# port with trust authentication, and is stopped and deleted when the command
+# ends. initdb refuses to run as root, so under root the server runs as the
+# "postgres" user (created by the distribution's package, as in the nexus-build
+# image).
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: mise run postgres:with -- <command> [args...]" >&2
+  exit 2
+fi
+
+bindir=""
+if command -v pg_ctl >/dev/null 2>&1; then
+  bindir="$(dirname "$(command -v pg_ctl)")"
+else
+  # Debian and Ubuntu keep the server binaries off PATH.
+  for d in /usr/lib/postgresql/*/bin; do
+    [ -x "$d/pg_ctl" ] && bindir="$d"
+  done
+fi
+if [ -z "$bindir" ]; then
+  echo "postgres:with: no PostgreSQL server found (pg_ctl not on PATH or in /usr/lib/postgresql/*/bin)" >&2
+  exit 1
+fi
+
+as_pg=()
+if [ "$(id -u)" -eq 0 ]; then
+  if ! id postgres >/dev/null 2>&1; then
+    echo "postgres:with: running as root, but there is no postgres user to run the server as" >&2
+    exit 1
+  fi
+  as_pg=(runuser -u postgres --)
+fi
+
+port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])' 2>/dev/null || echo $((20000 + RANDOM % 20000)))"
+dir="$(mktemp -d "${TMPDIR:-/tmp}/nexus-pg.XXXXXX")"
+chmod 0755 "$dir"
+[ "${#as_pg[@]}" -eq 0 ] || chown postgres: "$dir"
+
+cleanup() {
+  "${as_pg[@]}" "$bindir/pg_ctl" -D "$dir/data" -m immediate stop >/dev/null 2>&1 || true
+  rm -rf "$dir"
+}
+trap cleanup EXIT
+
+"${as_pg[@]}" "$bindir/initdb" -D "$dir/data" -U nexus -A trust -E UTF8 --no-locale --no-sync >"$dir/initdb.log" 2>&1 ||
+  { cat "$dir/initdb.log" >&2; exit 1; }
+# fsync off: the data is thrown away, and the tests should not wait on disk.
+"${as_pg[@]}" "$bindir/pg_ctl" -D "$dir/data" -l "$dir/server.log" -w -t 60 \
+  -o "-c listen_addresses=127.0.0.1 -c port=$port -c unix_socket_directories=$dir -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=200" \
+  start >/dev/null || { cat "$dir/server.log" >&2; exit 1; }
+"${as_pg[@]}" "$bindir/createdb" -h 127.0.0.1 -p "$port" -U nexus nexus_test
+
+export NEXUS_DB="postgres://nexus@127.0.0.1:$port/nexus_test?sslmode=disable"
+export REQUIRE_POSTGRES=1
+echo "postgres:with: PostgreSQL $("$bindir/postgres" --version | awk '{print $NF}') on 127.0.0.1:$port"
+
+"$@"

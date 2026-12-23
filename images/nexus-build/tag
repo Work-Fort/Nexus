@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Prints the nexus-build image tag: a content hash of everything the image is
+# built from, so the image is rebuilt only when one of them changes.
+#   mise.toml, mise.lock (when there is one)   the toolchain
+#   images/nexus-build/Containerfile            the system packages and layout
+#   @playwright/test in scheduler/web/package.json   the Chromium build Playwright expects
+# With --playwright it prints that Playwright version instead (a build argument).
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+playwright="$(grep -o '"@playwright/test": *"[^"]*"' scheduler/web/package.json | sed 's/.*: *"\(.*\)"/\1/')"
+case "$playwright" in
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) echo "tag: @playwright/test must be pinned to an exact version in scheduler/web/package.json (found '$playwright')" >&2; exit 1 ;;
+esac
+if [ "${1:-}" = "--playwright" ]; then
+  echo "$playwright"
+  exit 0
+fi
+
+{
+  for f in mise.toml mise.lock images/nexus-build/Containerfile; do
+    [ -f "$f" ] || continue
+    printf '%s\0' "$f"
+    sha256sum <"$f" | cut -d' ' -f1
+  done
+  printf 'playwright\0%s\n' "$playwright"
+} | sha256sum | cut -c1-16
