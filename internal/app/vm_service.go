@@ -130,6 +130,8 @@ type VMService struct {
 	driveSnapshots domain.DriveSnapshotStore
 	driveSchedules domain.DriveSnapshotScheduleStore
 	scheduler      driveSchedulerState
+	// snapSpace is the last measurement of each local drive's snapshot group.
+	snapSpace      driveSnapshotSpaceState
 	netStore       domain.VirtualNetworkStore
 	firewall       domain.FirewallEnforcer
 	vpn            domain.VPNProvider
@@ -2160,6 +2162,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		s.storage.DeleteVolume(ctx, d.Name) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create drive: %w", err)
 	}
+	s.joinSnapshotGroupAtCreate(ctx, d)
 
 	s.syncDrive(ctx, d)
 	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes, "owner", d.Owner, "principal", principalName(ctx))
@@ -3373,7 +3376,13 @@ func (s *VMService) usedDriveBytesForOwner(ctx context.Context, owner string) (i
 			total += int64(d.SizeBytes)
 		}
 	}
-	return total, nil
+	// Snapshot space counts as declared bytes for as long as the drive or
+	// any of its snapshots exists.
+	snapBytes, err := s.snapshotSpaceBytesForOwner(ctx, owner, drives)
+	if err != nil {
+		return 0, err
+	}
+	return total + snapBytes, nil
 }
 
 func (s *VMService) touchActivity(vmID string) {

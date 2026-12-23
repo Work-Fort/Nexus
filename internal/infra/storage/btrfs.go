@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"os"
@@ -24,7 +25,8 @@ import (
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 )
 
-// BtrfsStorage implements domain.Storage using btrfs subvolumes.
+// BtrfsStorage implements domain.Storage using btrfs subvolumes, and
+// domain.DriveSnapshotSpace with the quota helper.
 type BtrfsStorage struct {
 	basePath    string
 	quotaHelper string // path to nexus-quota binary; empty = no enforcement
@@ -426,7 +428,7 @@ func (s *BtrfsStorage) driveSnapshotPath(driveID, snapID string) (string, error)
 
 // SnapshotDrive creates a read-only snapshot of the named volume at
 // basePath/.drive-snapshots/<driveID>/<snapID>.
-func (s *BtrfsStorage) SnapshotDrive(_ context.Context, volumeName, driveID, snapID string) error {
+func (s *BtrfsStorage) SnapshotDrive(ctx context.Context, volumeName, driveID, snapID string) error {
 	dest, err := s.driveSnapshotPath(driveID, snapID)
 	if err != nil {
 		return err
@@ -434,10 +436,135 @@ func (s *BtrfsStorage) SnapshotDrive(_ context.Context, volumeName, driveID, sna
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return fmt.Errorf("create drive snapshots dir: %w", err)
 	}
-	if err := btrfs.CreateSnapshot(filepath.Join(s.basePath, volumeName), dest, true); err != nil {
+	src := filepath.Join(s.basePath, volumeName)
+	group, ok := s.existingSnapshotGroup(driveID)
+	if !ok {
+		if err := btrfs.CreateSnapshot(src, dest, true); err != nil {
+			return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
+		}
+		return nil
+	}
+	// The snapshot joins the drive's snapshot group as it is created, which
+	// needs no rescan.
+	err = btrfs.CreateSnapshotInherit(src, dest, true, []uint64{group})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EACCES) {
+		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
+	}
+	// A kernel that keeps qgroup inheritance to CAP_SYS_ADMIN: snapshot,
+	// then let the helper put the snapshot into the group (with a rescan).
+	if err := btrfs.CreateSnapshot(src, dest, true); err != nil {
+		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
+	}
+	if err := s.runQuotaHelper(ctx, "group-assign", dest, btrfs.FormatQgroupID(group)); err != nil {
+		if derr := btrfs.DeleteSubvolume(dest); derr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the snapshot again: %w", derr))
+		}
 		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
 	}
 	return nil
+}
+
+// snapshotGroupID returns the level-1 qgroup that holds a drive and its
+// snapshots. It is derived from the drive's ID, so it stays the same when the
+// drive's volume is replaced (staged back, rolled back) and needs no lookup.
+func snapshotGroupID(driveID string) uint64 {
+	h := fnv.New64a()
+	h.Write([]byte(driveID)) //nolint:errcheck // hash writes never fail
+	id := h.Sum64() & (1<<48 - 1)
+	if id == 0 {
+		id = 1
+	}
+	return btrfs.QgroupID(1, id)
+}
+
+// existingSnapshotGroup returns the drive's snapshot group when quotas are
+// enforced and the group exists.
+func (s *BtrfsStorage) existingSnapshotGroup(driveID string) (uint64, bool) {
+	if s.quotaHelper == "" {
+		return 0, false
+	}
+	q := snapshotGroupID(driveID)
+	ok, err := btrfs.QgroupExists(s.basePath, q)
+	return q, err == nil && ok
+}
+
+// runQuotaHelper runs the quota helper with args.
+func (s *BtrfsStorage) runQuotaHelper(ctx context.Context, args ...string) error {
+	out, err := exec.CommandContext(ctx, s.quotaHelper, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nexus-quota %s: %w: %s", args[0], err, bytes.TrimSpace(out))
+	}
+	return nil
+}
+
+// EnsureSnapshotGroup creates the drive's snapshot group if it is missing,
+// limits its exclusive bytes to limitBytes and puts the drive's volume into
+// it. It returns "" without the quota helper: nothing is enforced then.
+func (s *BtrfsStorage) EnsureSnapshotGroup(ctx context.Context, volumeName, driveID string, limitBytes uint64) (string, error) {
+	if s.quotaHelper == "" {
+		return "", nil
+	}
+	if limitBytes == 0 {
+		return "", fmt.Errorf("snapshot group limit must be > 0: %w", domain.ErrValidation)
+	}
+	q := btrfs.FormatQgroupID(snapshotGroupID(driveID))
+	if err := s.runQuotaHelper(ctx, "group-ensure", s.basePath, q, strconv.FormatUint(limitBytes, 10)); err != nil {
+		return "", fmt.Errorf("snapshot group of drive %s: %w", driveID, err)
+	}
+	if err := s.runQuotaHelper(ctx, "group-assign", filepath.Join(s.basePath, volumeName), q); err != nil {
+		return "", fmt.Errorf("put drive %s into its snapshot group: %w", volumeName, err)
+	}
+	return q, nil
+}
+
+// LimitSnapshotGroup changes an existing snapshot group's limit.
+func (s *BtrfsStorage) LimitSnapshotGroup(ctx context.Context, qgroup string, limitBytes uint64) error {
+	if s.quotaHelper == "" {
+		return nil
+	}
+	if _, err := btrfs.ParseGroupQgroupID(qgroup); err != nil {
+		return fmt.Errorf("%v: %w", err, domain.ErrValidation)
+	}
+	if limitBytes == 0 {
+		return fmt.Errorf("snapshot group limit must be > 0: %w", domain.ErrValidation)
+	}
+	if err := s.runQuotaHelper(ctx, "group-ensure", s.basePath, qgroup, strconv.FormatUint(limitBytes, 10)); err != nil {
+		return fmt.Errorf("limit snapshot group %s: %w", qgroup, err)
+	}
+	return nil
+}
+
+// SnapshotUsage reads a snapshot group's exclusive bytes and limit.
+func (s *BtrfsStorage) SnapshotUsage(_ context.Context, qgroup string) (domain.SnapshotGroupUsage, error) {
+	q, err := btrfs.ParseGroupQgroupID(qgroup)
+	if err != nil {
+		return domain.SnapshotGroupUsage{}, fmt.Errorf("%v: %w", err, domain.ErrValidation)
+	}
+	u, err := btrfs.GetQgroupUsage(s.basePath, q)
+	if err != nil {
+		return domain.SnapshotGroupUsage{}, fmt.Errorf("snapshot group %s: %w", qgroup, err)
+	}
+	limit := u.MaxExclusive
+	if limit == ^uint64(0) {
+		limit = 0
+	}
+	return domain.SnapshotGroupUsage{UsedBytes: u.Exclusive, LimitBytes: limit}, nil
+}
+
+// DriveSnapshotExclusiveBytes measures the bytes only this snapshot holds.
+func (s *BtrfsStorage) DriveSnapshotExclusiveBytes(_ context.Context, driveID, snapID string) (uint64, error) {
+	path, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return 0, err
+	}
+	u, err := btrfs.GetQuotaUsage(path)
+	if err != nil {
+		return 0, fmt.Errorf("drive snapshot %s/%s: %w", driveID, snapID, err)
+	}
+	return u.Exclusive, nil
 }
 
 // DeleteDriveSnapshot removes a drive snapshot; a missing one is no error.
@@ -514,3 +641,5 @@ func (s *BtrfsStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID
 	}
 	return nil
 }
+
+var _ domain.DriveSnapshotSpace = (*BtrfsStorage)(nil)

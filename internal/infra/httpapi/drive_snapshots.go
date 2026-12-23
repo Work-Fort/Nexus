@@ -180,7 +180,7 @@ func registerDriveSnapshotRoutes(api huma.API, svc *app.VMService) {
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
-		return &DriveOutput{Body: driveToResponse(d)}, nil
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

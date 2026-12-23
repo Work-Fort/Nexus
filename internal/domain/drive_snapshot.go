@@ -112,7 +112,47 @@ type DriveSnapshotStore interface {
 	// RecordDriveDeleted copies the drive's name, owner and tags onto all
 	// of its snapshots, tombstones included, as the drive is deleted.
 	RecordDriveDeleted(ctx context.Context, driveID, driveName, owner string, tags []string) error
+	// UpdateDriveSnapshotExclusiveBytes records a live snapshot's measured
+	// exclusive bytes. A missing or deleted snapshot is no error.
+	UpdateDriveSnapshotExclusiveBytes(ctx context.Context, id string, bytes uint64) error
+	// SetDriveSnapshotSpace sets a drive's own snapshot space (0 = its
+	// size). ErrNotFound if there is no such drive.
+	SetDriveSnapshotSpace(ctx context.Context, driveID string, bytes uint64) error
+	// SetDriveSnapshotQgroup records the level-1 qgroup holding a drive and
+	// its snapshots. ErrNotFound if there is no such drive.
+	SetDriveSnapshotQgroup(ctx context.Context, driveID, qgroup string) error
 	// PurgeDriveSnapshotTombstones removes the records of snapshots deleted
 	// before cutoff, and returns how many it removed.
 	PurgeDriveSnapshotTombstones(ctx context.Context, cutoff time.Time) (int, error)
+}
+
+// SnapshotGroupUsage is what a drive's snapshot group holds and may hold.
+type SnapshotGroupUsage struct {
+	// UsedBytes is the group's exclusive bytes: the drive and its
+	// snapshots, with what they share counted once.
+	UsedBytes uint64
+	// LimitBytes is the group's exclusive limit; 0 means none.
+	LimitBytes uint64
+}
+
+// DriveSnapshotSpace is implemented by storage backends that can bound the
+// space a drive's snapshots use (btrfs with the quota helper): a level-1
+// qgroup holds the drive and all of its snapshots, and its exclusive bytes
+// are limited to the drive's size plus its snapshot space. Writes to the
+// drive fail once the group is full; no snapshot is ever deleted to make
+// room. Backends without it charge only the declared quota.
+type DriveSnapshotSpace interface {
+	// EnsureSnapshotGroup creates the drive's snapshot group if it is
+	// missing, sets its limit, and puts the drive's volume into it.
+	// Putting an existing volume in rescans the filesystem's quota numbers
+	// once, which can take a while. It returns the group's qgroup ID, or ""
+	// when quotas are off (nothing is enforced then).
+	EnsureSnapshotGroup(ctx context.Context, volumeName, driveID string, limitBytes uint64) (qgroup string, err error)
+	// LimitSnapshotGroup changes the limit of an existing snapshot group.
+	LimitSnapshotGroup(ctx context.Context, qgroup string, limitBytes uint64) error
+	// SnapshotUsage reports a snapshot group's usage and limit.
+	SnapshotUsage(ctx context.Context, qgroup string) (SnapshotGroupUsage, error)
+	// DriveSnapshotExclusiveBytes measures the bytes only this snapshot
+	// holds.
+	DriveSnapshotExclusiveBytes(ctx context.Context, driveID, snapID string) (uint64, error)
 }

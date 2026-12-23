@@ -757,9 +757,9 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels,
 	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup`
 
-const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags`
+const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags, d.snapshot_space_bytes, d.snapshot_qgroup`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -911,16 +911,17 @@ func (s *Store) scanDrive(ctx context.Context, query string, args ...any) (*doma
 
 func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var d domain.Drive
-	var sizeBytes int64
+	var sizeBytes, snapSpace int64
 	var createdAt time.Time
 
 	var tierAt sql.NullTime
 	var tagsJSON string
 
 	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt,
-		&d.Tier, &d.PinHot, &tierAt, &tagsJSON); err != nil {
+		&d.Tier, &d.PinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup); err != nil {
 		return nil, err
 	}
+	d.SnapshotSpaceBytes = uint64(snapSpace)
 	var tags []string
 	if err := json.Unmarshal([]byte(tagsJSON), &tags); err != nil {
 		return nil, fmt.Errorf("parse tags for drive %s: %w", d.ID, err)

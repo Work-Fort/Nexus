@@ -82,6 +82,19 @@ func TestDriveSnapshotAdminAccess(t *testing.T) {
 	if ok, _ := pe.Evaluate(p("backupbot"), http.MethodDelete, "/v1/drive-snapshots/x"); !ok {
 		t.Error("a snapshot admin may not DELETE a drive snapshot")
 	}
+	// A drive's snapshot space is for snapshot admins too.
+	if got := caps(http.MethodPut, "/v1/drives/x/snapshot-space"); !slices.Equal(got, []string{CapDriveSnapshotAdmin, "node:admin"}) {
+		t.Errorf("snapshot-space caps = %v", got)
+	}
+	if got := caps(http.MethodPut, "/v1/drives/x/pin-hot"); !slices.Equal(got, []string{"drive:create"}) {
+		t.Errorf("pin-hot caps = %v", got)
+	}
+	if ok, _ := pe.Evaluate(p("builder"), http.MethodPut, "/v1/drives/x/snapshot-space"); ok {
+		t.Error("an agent may set its drive's snapshot space")
+	}
+	if ok, _ := pe.Evaluate(p("backupbot"), http.MethodPut, "/v1/drives/x/snapshot-space"); !ok {
+		t.Error("a snapshot admin may not set a drive's snapshot space")
+	}
 }
 
 // A schedule change needs drive:snapshot-admin covering every drive its

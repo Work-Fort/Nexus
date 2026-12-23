@@ -10,9 +10,19 @@
 //	nexus-quota set-limit-subvol <btrfs-dir> <subvolid> <bytes>
 //	                                       — the same, naming the subvolume by ID
 //	nexus-quota clear-limit <path>         — remove quota limit
+//	nexus-quota group-ensure <btrfs-dir> <level-1 id> <bytes>
+//	                                       — create the qgroup (e.g. 1/123) if
+//	                                         missing and limit its exclusive bytes
+//	nexus-quota group-assign <path> <level-1 id>
+//	                                       — put the subvolume at path into the
+//	                                         qgroup; rescans (and waits) when the
+//	                                         kernel asks for it
+//	nexus-quota usage <path> [<qgroup id>] — print the subvolume's (or the
+//	                                         qgroup's) usage and limits as JSON
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -23,7 +33,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit> ...\n")
+		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|usage> ...\n")
 		os.Exit(1)
 	}
 
@@ -34,6 +44,12 @@ func main() {
 		setLimitSubvol()
 	case "clear-limit":
 		clearLimit()
+	case "group-ensure":
+		exitOn(groupEnsure(os.Args[2:]))
+	case "group-assign":
+		exitOn(groupAssign(os.Args[2:]))
+	case "usage":
+		exitOn(usage(os.Args[2:]))
 	default:
 		fmt.Fprintf(os.Stderr, "nexus-quota: unknown command %q\n", os.Args[1])
 		os.Exit(1)
@@ -139,4 +155,134 @@ func clearLimit() {
 		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// exitOn reports err and exits non-zero, or returns when it is nil.
+func exitOn(err error) {
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+// parseGroupArgs validates the arguments of group-ensure.
+func parseGroupArgs(args []string) (dir string, group, maxBytes uint64, err error) {
+	if len(args) != 3 {
+		return "", 0, 0, errors.New("usage: nexus-quota group-ensure <btrfs-dir> <level-1 id> <bytes>")
+	}
+	if group, err = btrfs.ParseGroupQgroupID(args[1]); err != nil {
+		return "", 0, 0, err
+	}
+	if maxBytes, err = strconv.ParseUint(args[2], 10, 64); err != nil {
+		return "", 0, 0, fmt.Errorf("invalid bytes %q: %w", args[2], err)
+	}
+	if maxBytes == 0 {
+		return "", 0, 0, errors.New("bytes must be > 0")
+	}
+	return args[0], group, maxBytes, nil
+}
+
+// groupEnsure creates a level-1 qgroup if it is missing and limits its
+// exclusive bytes. Re-running it with another limit changes the limit.
+func groupEnsure(args []string) error {
+	dir, group, maxBytes, err := parseGroupArgs(args)
+	if err != nil {
+		return err
+	}
+	ok, err := btrfs.IsBtrfs(dir)
+	if err == nil && !ok {
+		err = btrfs.ErrNotBtrfs
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", dir, err)
+	}
+	if err := btrfs.EnableQuota(dir); err != nil {
+		return fmt.Errorf("enable quota: %w", err)
+	}
+	if err := btrfs.CreateQgroup(dir, group); err != nil {
+		return err
+	}
+	return btrfs.SetQgroupExclusiveLimit(dir, group, maxBytes)
+}
+
+// parseAssignArgs validates the arguments of group-assign.
+func parseAssignArgs(args []string) (path string, group uint64, err error) {
+	if len(args) != 2 {
+		return "", 0, errors.New("usage: nexus-quota group-assign <path> <level-1 id>")
+	}
+	if group, err = btrfs.ParseGroupQgroupID(args[1]); err != nil {
+		return "", 0, err
+	}
+	return args[0], group, nil
+}
+
+// groupAssign puts the subvolume at path into a qgroup. Assigning a
+// subvolume that shares data (an existing drive) leaves the qgroup numbers
+// inconsistent; the helper then rescans and waits, so the limit holds again
+// when it returns. Already being a member is no error.
+func groupAssign(args []string) error {
+	path, group, err := parseAssignArgs(args)
+	if err != nil {
+		return err
+	}
+	ok, err := btrfs.IsSubvolume(path)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s is not a btrfs subvolume", path)
+	}
+	id, err := btrfs.SubvolumeID(path)
+	if err != nil {
+		return err
+	}
+	if err := btrfs.EnableQuota(path); err != nil {
+		return fmt.Errorf("enable quota: %w", err)
+	}
+	rescan, err := btrfs.AssignQgroup(path, btrfs.QgroupID(0, id), group)
+	if err != nil {
+		return err
+	}
+	if rescan {
+		return btrfs.RescanQuotaWait(path)
+	}
+	return nil
+}
+
+// usageJSON is what usage prints.
+type usageJSON struct {
+	Qgroup        string `json:"qgroup"`
+	Referenced    uint64 `json:"referenced"`
+	Exclusive     uint64 `json:"exclusive"`
+	MaxReferenced uint64 `json:"max_referenced"`
+	MaxExclusive  uint64 `json:"max_exclusive"`
+}
+
+// usage prints the usage and limits of the subvolume at path, or of the
+// named qgroup in path's filesystem. It reads sysfs and needs no capability.
+func usage(args []string) error {
+	if len(args) != 1 && len(args) != 2 {
+		return errors.New("usage: nexus-quota usage <path> [<qgroup id>]")
+	}
+	var q uint64
+	var err error
+	if len(args) == 2 {
+		if q, err = btrfs.ParseQgroupID(args[1]); err != nil {
+			return err
+		}
+	} else {
+		id, err := btrfs.SubvolumeID(args[0])
+		if err != nil {
+			return err
+		}
+		q = btrfs.QgroupID(0, id)
+	}
+	u, err := btrfs.GetQgroupUsage(args[0], q)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(usageJSON{
+		Qgroup: btrfs.FormatQgroupID(q), Referenced: u.Referenced, Exclusive: u.Exclusive,
+		MaxReferenced: u.MaxReferenced, MaxExclusive: u.MaxExclusive,
+	})
 }

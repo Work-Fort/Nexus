@@ -68,6 +68,7 @@ func RunAll(t *testing.T, newStore Factory) {
 		{"DriveSnapshotSchedules", testDriveSnapshotSchedules},
 		{"DriveSnapshotsOfSchedule", testDriveSnapshotsOfSchedule},
 		{"DriveSnapshotTombstones", testDriveSnapshotTombstones},
+		{"DriveSnapshotSpace", testDriveSnapshotSpace},
 		{"Templates", testTemplates},
 		{"Devices", testDevices},
 	}

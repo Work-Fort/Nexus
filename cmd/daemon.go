@@ -125,7 +125,10 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
 			},
 			RemoteDevices: vmRT.remoteDevices,
-			ExtraMetrics:  []prometheus.Collector{vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem))},
+			ExtraMetrics: []prometheus.Collector{
+				vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem)),
+				vmmetrics.NewSnapshotSpace(vmRT.svc),
+			},
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
@@ -620,6 +623,8 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		10*1024*1024,
 	))
 	healthChecks = append(healthChecks, shmCheck)
+	snapSpaceCheck := app.NewDriveSnapshotSpaceCheck(time.Minute)
+	healthChecks = append(healthChecks, snapSpaceCheck)
 	if kataKernelVersion != "" {
 		kataRuntime := config.GetString("runtime")
 		if !domain.IsKataRuntime(kataRuntime) {
@@ -637,6 +642,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
 	shmCheck.SetKataMemory(svc.RunningKataMemory)
+	snapSpaceCheck.SetSource(svc.DriveSnapshotSpaceStatuses)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 		vm, err := svc.GetVM(ctx, ref)
 		if err != nil {
@@ -668,6 +674,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svc.StartReaper(monitorCtx, 30*time.Second)
 	svc.StartDriveTiering(monitorCtx)
 	svc.StartDriveSnapshotSchedules(monitorCtx)
+	svc.StartDriveSnapshotSpace(monitorCtx, time.Minute)
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc

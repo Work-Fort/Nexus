@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+package app_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
+)
+
+// spaceStorage is fakeStorage with snapshot groups, as btrfs with the quota
+// helper has them.
+type spaceStorage struct {
+	*fakeStorage
+	groups    map[string]domain.SnapshotGroupUsage // by qgroup
+	members   map[string]string                    // volume -> qgroup
+	ensured   []string                             // "<volume> <limit>" per EnsureSnapshotGroup
+	exclusive map[string]uint64                    // snapshot ID -> measured bytes
+}
+
+func newSpaceStorage() *spaceStorage {
+	return &spaceStorage{fakeStorage: newFakeStorage(), groups: map[string]domain.SnapshotGroupUsage{},
+		members: map[string]string{}, exclusive: map[string]uint64{}}
+}
+
+func (s *spaceStorage) EnsureSnapshotGroup(_ context.Context, vol, driveID string, limit uint64) (string, error) {
+	q := "1/" + driveID
+	g := s.groups[q]
+	g.LimitBytes = limit
+	s.groups[q] = g
+	s.members[vol] = q
+	s.ensured = append(s.ensured, vol+" "+itoa(limit))
+	s.calls = append(s.calls, "EnsureSnapshotGroup:"+vol)
+	return q, nil
+}
+
+func (s *spaceStorage) LimitSnapshotGroup(_ context.Context, q string, limit uint64) error {
+	g, ok := s.groups[q]
+	if !ok {
+		return errors.New("no such group")
+	}
+	g.LimitBytes = limit
+	s.groups[q] = g
+	return nil
+}
+
+func (s *spaceStorage) SnapshotUsage(_ context.Context, q string) (domain.SnapshotGroupUsage, error) {
+	g, ok := s.groups[q]
+	if !ok {
+		return domain.SnapshotGroupUsage{}, errors.New("no such group")
+	}
+	return g, nil
+}
+
+func (s *spaceStorage) DriveSnapshotExclusiveBytes(_ context.Context, _, snapID string) (uint64, error) {
+	n, ok := s.exclusive[snapID]
+	if !ok {
+		return 0, errors.New("not measured")
+	}
+	return n, nil
+}
+
+func (s *spaceStorage) use(q string, used uint64) {
+	g := s.groups[q]
+	g.UsedBytes = used
+	s.groups[q] = g
+}
+
+func itoa(n uint64) string {
+	var b [20]byte
+	i := len(b)
+	for {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+		if n == 0 {
+			return string(b[i:])
+		}
+	}
+}
+
+// newSpaceEnv is newDriveSnapEnv with snapshot groups and, for "me", a 2 GiB
+// storage quota.
+func newSpaceEnv(t *testing.T) (driveSnapEnv, *spaceStorage) {
+	t.Helper()
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["me"], "capabilities": ["drive:create", "vm:launch"], "vm_scope": {"owner": "self"},
+		 "limits": {"max_storage_gib": 2}},
+		{"principals": ["backup"], "capabilities": ["drive:snapshot-admin"], "vm_scope": {"tags": ["state"]}},
+		{"principals": ["root"], "capabilities": ["*"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	sp := newSpaceStorage()
+	now := snapClockStart
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+		app.WithStorage(store, sp), app.WithDriveSnapshotStore(store), app.WithDriveSnapshotScheduleStore(store),
+		app.WithStopClock(func() time.Time { return now }, func(time.Duration, func()) func() { return func() {} }))
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	return driveSnapEnv{svc: svc, store: store, fs: sp.fakeStorage, now: &now}, sp
+}
+
+// The first snapshot puts the drive into its snapshot group, limited to its
+// size plus its snapshot space (by default its size), and records the group.
+func TestSnapshotSpaceGroupJoined(t *testing.T) {
+	e, sp := newSpaceEnv(t)
+	ctx := context.Background()
+	e.drive(t, "state", "me", "state")
+
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"}); err != nil {
+		t.Fatal(err)
+	}
+	if want := "state " + itoa(2<<20); len(sp.ensured) != 1 || sp.ensured[0] != want {
+		t.Fatalf("ensured = %q, want [%q]", sp.ensured, want)
+	}
+	d, _ := e.store.GetDrive(ctx, "id-state")
+	if d.SnapshotQgroup != "1/id-state" {
+		t.Fatalf("snapshot_qgroup = %q", d.SnapshotQgroup)
+	}
+	// The group is joined before the snapshot is taken, so it joins too.
+	if !strings.HasPrefix(e.fs.calls[len(e.fs.calls)-1], "SnapshotDrive:state->") {
+		t.Fatalf("calls = %v", e.fs.calls)
+	}
+}
+
+// Brand-new drives join their group when they are created, so their first
+// snapshot needs no rescan; the group is recorded with the first snapshot.
+func TestSnapshotSpaceNewDriveJoinsAtCreate(t *testing.T) {
+	e, sp := newSpaceEnv(t)
+	d, err := e.svc.CreateDrive(asCaller("me"), domain.CreateDriveParams{Name: "fresh", Size: "1Mi", MountPath: "/f"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.ensured) != 1 || sp.members["fresh"] != "1/"+d.ID {
+		t.Fatalf("ensured = %q, members = %v", sp.ensured, sp.members)
+	}
+	got, _ := e.store.GetDrive(context.Background(), d.ID)
+	if got.SnapshotQgroup != "" {
+		t.Fatalf("snapshot_qgroup recorded before the first snapshot: %q", got.SnapshotQgroup)
+	}
+}
+
+// The enabled schedules matching a drive set its snapshot space: the largest
+// of theirs, a schedule's 0 counting as the drive's size (rule 9).
+func TestSnapshotSpaceFollowsSchedules(t *testing.T) {
+	const mib = 1 << 20
+	e, sp := newSpaceEnv(t)
+	e.drive(t, "state", "me", "state")
+	e.drive(t, "other", "someone")
+
+	sized := hourly("sized")
+	sized.Tags = ptr([]string{"state"}) // 0: the drive's size
+	e.schedule(t, sized)
+	snap := func() string {
+		t.Helper()
+		if _, err := e.svc.CreateDriveSnapshot(asCaller("root"), app.CreateDriveSnapshotParams{DriveRef: "state"}); err != nil {
+			t.Fatal(err)
+		}
+		*e.now = e.now.Add(time.Second)
+		return sp.ensured[len(sp.ensured)-1]
+	}
+	if got, want := snap(), "state "+itoa(2*mib); got != want {
+		t.Fatalf("with a 0 schedule: ensured %q, want %q", got, want)
+	}
+
+	big := hourly("big")
+	big.Drive, big.SnapshotSpaceBytes = ptr("state"), ptr(uint64(3*mib))
+	e.schedule(t, big)
+	paused := hourly("paused")
+	paused.Drive, paused.SnapshotSpaceBytes, paused.Enabled = ptr("state"), ptr(uint64(9*mib)), ptr(false)
+	e.schedule(t, paused)
+	unrelated := hourly("unrelated")
+	unrelated.Drive, unrelated.SnapshotSpaceBytes = ptr("other"), ptr(uint64(7*mib))
+	e.schedule(t, unrelated)
+	if got, want := snap(), "state "+itoa(4*mib); got != want {
+		t.Fatalf("with a 3 MiB schedule: ensured %q, want %q", got, want)
+	}
+}
+
+// Rolling back replaces the drive's volume; the new one goes back into the
+// drive's snapshot group (rule 10).
+func TestSnapshotSpaceRollbackRejoinsGroup(t *testing.T) {
+	e, _ := newSpaceEnv(t)
+	e.drive(t, "state", "me", "state")
+	old, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state", Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mark := len(e.fs.calls)
+	_, pre, err := e.svc.RollbackDriveSnapshot(asCaller("me"), old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"EnsureSnapshotGroup:state",
+		"SnapshotDrive:state->id-state/" + pre.ID,
+		"RollbackFromDriveSnapshot:id-state/" + old.ID + "->state",
+		"SetVolumeQuota:state=1048576",
+		"EnsureSnapshotGroup:state",
+	}
+	if calls := e.callsFrom(mark); !slices.Equal(calls, want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+}
+
+// Snapshot space counts toward the owner's storage quota from the first
+// snapshot on, for as long as the drive or its snapshots exist.
+func TestSnapshotSpaceChargedToOwner(t *testing.T) {
+	e, _ := newSpaceEnv(t)
+	me, root := asCaller("me"), asCaller("root")
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "a", Size: "1Gi", MountPath: "/a"}); err != nil {
+		t.Fatal(err)
+	}
+	// An admin's setting applies even past the quota.
+	if _, err := e.svc.SetDriveSnapshotSpace(root, "a", 1536<<20); err != nil {
+		t.Fatal(err)
+	}
+	// 1 GiB + 1.5 GiB of snapshot space is over 2 GiB: the first snapshot
+	// doesn't fit the caller's quota, and nothing is left behind.
+	if _, err := e.svc.CreateDriveSnapshot(me, app.CreateDriveSnapshotParams{DriveRef: "a"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("over-quota first snapshot: err = %v, want ErrForbidden", err)
+	}
+	if n, _ := e.store.CountDriveSnapshots(context.Background(), mustDriveID(t, e, "a")); n != 0 {
+		t.Fatalf("%d snapshots after a refused one", n)
+	}
+
+	if _, err := e.svc.SetDriveSnapshotSpace(root, "a", 512<<20); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateDriveSnapshot(me, app.CreateDriveSnapshotParams{DriveRef: "a"}); err != nil {
+		t.Fatalf("first snapshot within quota: %v", err)
+	}
+	// 1 GiB + 512 MiB charged: a 1 GiB drive no longer fits, 512 MiB does.
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "b", Size: "1Gi", MountPath: "/b"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("drive past the snapshot charge: err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "b", Size: "512Mi", MountPath: "/b"}); err != nil {
+		t.Fatalf("drive within quota: %v", err)
+	}
+	// Further snapshots cost no more declared space.
+	if _, err := e.svc.CreateDriveSnapshot(me, app.CreateDriveSnapshotParams{DriveRef: "a", Name: "second"}); err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+
+	// The admin raises the space past the quota: it applies, and counts.
+	if _, err := e.svc.SetDriveSnapshotSpace(root, "a", 4<<30); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "c", Size: "1Mi", MountPath: "/c"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("drive past an admin's snapshot space: err = %v, want ErrForbidden", err)
+	}
+
+	// Once the drive is deleted its snapshots still count, at the drive's
+	// recorded size: 512 MiB (b) + 1 GiB (a's snapshots).
+	if err := e.svc.DeleteDrive(root, "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "c", Size: "512Mi", MountPath: "/c"}); err != nil {
+		t.Fatalf("drive within quota after the delete: %v", err)
+	}
+	if _, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "d", Size: "1Mi", MountPath: "/d"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("deleted drive's snapshots not charged: err = %v, want ErrForbidden", err)
+	}
+}
+
+func mustDriveID(t *testing.T, e driveSnapEnv, name string) string {
+	t.Helper()
+	d, err := e.store.GetDriveByName(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.ID
+}
+
+// Only drive:snapshot-admin covering the drive sets its snapshot space; a
+// drive that has a group gets the new limit at once.
+func TestSetDriveSnapshotSpace(t *testing.T) {
+	e, sp := newSpaceEnv(t)
+	e.drive(t, "state", "me", "state")
+	e.drive(t, "other", "me")
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := e.svc.SetDriveSnapshotSpace(asCaller("me"), "state", 4<<20); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("owner sets snapshot space: err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.SetDriveSnapshotSpace(asCaller("backup"), "other", 4<<20); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("snapshot admin outside its scope: err = %v, want ErrForbidden", err)
+	}
+	if _, err := e.svc.SetDriveSnapshotSpace(asCaller("backup"), "state", 1<<61); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("huge snapshot space: err = %v, want ErrValidation", err)
+	}
+	d, err := e.svc.SetDriveSnapshotSpace(asCaller("backup"), "state", 4<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.SnapshotSpaceBytes != 4<<20 || d.Snapshots == nil || d.Snapshots.SpaceBytes != 4<<20 || d.Snapshots.Count != 1 {
+		t.Fatalf("drive = %+v, summary = %+v", d, d.Snapshots)
+	}
+	if got := sp.groups["1/id-state"].LimitBytes; got != 5<<20 {
+		t.Fatalf("group limit = %d, want size + snapshot space = %d", got, 5<<20)
+	}
+	stored, _ := e.store.GetDrive(context.Background(), "id-state")
+	if stored.SnapshotSpaceBytes != 4<<20 {
+		t.Fatalf("stored snapshot space = %d", stored.SnapshotSpaceBytes)
+	}
+	// 0 goes back to the drive's size.
+	if d, err = e.svc.SetDriveSnapshotSpace(asCaller("root"), "state", 0); err != nil || d.Snapshots.SpaceBytes != 1<<20 {
+		t.Fatalf("reset: %+v, %v", d, err)
+	}
+}
+
+// The pass measures each group, reports full ones on the drive and as a
+// health warning, applies changed limits, and refreshes exclusive bytes. It
+// never deletes a snapshot.
+func TestRefreshDriveSnapshotSpace(t *testing.T) {
+	e, sp := newSpaceEnv(t)
+	ctx := context.Background()
+	e.drive(t, "state", "me", "state")
+	snap, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := app.NewDriveSnapshotSpaceCheck(time.Minute)
+	if r := check.Check(ctx); r.Status != app.StatusHealthy {
+		t.Fatalf("unbound check = %+v", r)
+	}
+	check.SetSource(e.svc.DriveSnapshotSpaceStatuses)
+
+	limit := uint64(2 << 20)
+	sp.use("1/id-state", limit/2)
+	sp.exclusive[snap.ID] = 12345
+	if err := e.svc.RefreshDriveSnapshotSpace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := e.svc.DriveSnapshotSpaceStatuses()
+	if len(st) != 1 || st[0].Drive != "state" || st[0].Owner != "me" || st[0].UsedBytes != limit/2 ||
+		st[0].LimitBytes != limit || st[0].Full || st[0].Ratio() != 0.5 {
+		t.Fatalf("statuses = %+v", st)
+	}
+	if got, _ := e.store.GetDriveSnapshot(ctx, snap.ID); got.ExclusiveBytes != 12345 {
+		t.Fatalf("exclusive_bytes = %d", got.ExclusiveBytes)
+	}
+	if r := check.Check(ctx); r.Status != app.StatusHealthy {
+		t.Fatalf("check = %+v", r)
+	}
+
+	// Full: reported on the drive and in health; the snapshot stays.
+	sp.use("1/id-state", limit)
+	if err := e.svc.RefreshDriveSnapshotSpace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := e.svc.GetDrive(ctx, "state")
+	e.svc.AnnotateDriveSnapshots(ctx, d)
+	if d.Snapshots == nil || !d.Snapshots.Full || d.Snapshots.Count != 1 {
+		t.Fatalf("summary = %+v", d.Snapshots)
+	}
+	if r := check.Check(ctx); r.Status != app.StatusDegraded || !strings.Contains(r.Message, "snapshot_space_full") || !strings.Contains(r.Message, "state") {
+		t.Fatalf("check = %+v", r)
+	}
+	if n, _ := e.store.CountDriveSnapshots(ctx, "id-state"); n != 1 {
+		t.Fatalf("%d snapshots left; a full group must not cost a snapshot", n)
+	}
+	for _, c := range e.fs.calls {
+		if strings.HasPrefix(c, "DeleteDriveSnapshot") {
+			t.Fatalf("snapshot deleted: %v", e.fs.calls)
+		}
+	}
+
+	// A changed snapshot space reaches the group at the next pass, and the
+	// group is no longer full.
+	if err := e.store.SetDriveSnapshotSpace(ctx, "id-state", 3<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.RefreshDriveSnapshotSpace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := sp.groups["1/id-state"].LimitBytes; got != 4<<20 {
+		t.Fatalf("group limit = %d, want %d", got, 4<<20)
+	}
+	if r := check.Check(ctx); r.Status != app.StatusHealthy {
+		t.Fatalf("check after raising the space = %+v", r)
+	}
+}
+
+// Without snapshot groups (quotas off, or a backend without them) snapshots
+// still work and only the declared charge applies.
+func TestSnapshotSpaceWithoutGroups(t *testing.T) {
+	e := newDriveSnapEnv(t)
+	ctx := context.Background()
+	e.drive(t, "state", "me", "state")
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-state"); d.SnapshotQgroup != "" {
+		t.Fatalf("snapshot_qgroup = %q without groups", d.SnapshotQgroup)
+	}
+	if err := e.svc.RefreshDriveSnapshotSpace(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.svc.DriveSnapshotSpaceStatuses(); len(st) != 0 {
+		t.Fatalf("statuses = %+v", st)
+	}
+	d, _ := e.svc.GetDrive(ctx, "state")
+	e.svc.AnnotateDriveSnapshots(ctx, d)
+	if d.Snapshots == nil || d.Snapshots.Count != 1 || d.Snapshots.SpaceBytes != 1<<20 || d.Snapshots.Full {
+		t.Fatalf("summary = %+v", d.Snapshots)
+	}
+}
