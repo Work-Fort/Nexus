@@ -68,11 +68,25 @@ func TestDriveSnapshotRoutes(t *testing.T) {
 	if rec := doRequest(h, "POST", "/v1/drive-snapshots/"+snap.ID+"/restore", map[string]any{"name": "state-copy"}); rec.Code != http.StatusCreated {
 		t.Fatalf("restore: %d %s", rec.Code, rec.Body)
 	}
+	rec = doRequest(h, "POST", "/v1/drive-snapshots/"+snap.ID+"/rollback", nil)
+	var rb struct {
+		Drive struct {
+			Name string `json:"name"`
+		} `json:"drive"`
+		Pre struct {
+			Kind      string  `json:"kind"`
+			ExpiresAt *string `json:"expires_at"`
+		} `json:"pre_rollback_snapshot"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &rb) != nil ||
+		rb.Drive.Name != "state" || rb.Pre.Kind != "pre-rollback" || rb.Pre.ExpiresAt == nil {
+		t.Fatalf("rollback: %d %s", rec.Code, rec.Body)
+	}
 	if rec := doRequest(h, "DELETE", "/v1/drives/state", nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete drive: %d %s", rec.Code, rec.Body)
 	}
 	rec = doRequest(h, "GET", "/v1/drive-snapshots?drive=state", nil)
-	if json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list) != 2 {
+	if json.Unmarshal(rec.Body.Bytes(), &list) != nil || len(list) != 3 {
 		t.Fatalf("after drive deletion: %d %s", rec.Code, rec.Body)
 	}
 	if rec := doRequest(h, "DELETE", "/v1/drive-snapshots/"+snap.ID, nil); rec.Code != http.StatusNoContent {

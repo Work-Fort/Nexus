@@ -18,11 +18,13 @@ import (
 )
 
 // The agent "me" may change its own drives; "backup" administers the
-// snapshots of drives tagged "state"; "root" holds "*".
+// snapshots of drives tagged "state"; "drives" may change every drive but
+// start no VM; "root" holds "*".
 const driveSnapshotPolicy = `{"nexus": [
 	{"principals": ["me"], "capabilities": ["drive:create", "vm:launch"], "vm_scope": {"owner": "self"}},
 	{"principals": ["reader"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["state"]}},
 	{"principals": ["backup"], "capabilities": ["drive:snapshot-admin"], "vm_scope": {"tags": ["state"]}},
+	{"principals": ["drives"], "capabilities": ["drive:create"]},
 	{"principals": ["root"], "capabilities": ["*"]}
 ]}`
 

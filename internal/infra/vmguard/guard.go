@@ -84,6 +84,10 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 		return authorizeRunsAs(r, c, peer, route, &Pass{})
 	}
 	access, _ := route.Access(c.Policy, c.Principal)
+	if route.launchAll && !c.Policy.VMLaunchAccess(c.Principal, "*").All() {
+		return nil, forbidden("this request also needs vm:launch for every VM the drive is attached to; " +
+			"without vm:launch for all VMs it must be sent to the host it is for")
+	}
 	if route.console && c.PathUnchecked {
 		access = c.Policy.VMGrantedAccess(c.Principal, route.caps...)
 	}

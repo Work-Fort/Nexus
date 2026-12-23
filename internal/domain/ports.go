@@ -591,6 +591,11 @@ type Storage interface {
 	// as the brand-new volume newVolumeName, which must not exist. The
 	// snapshot stays read-only.
 	CloneFromDriveSnapshot(ctx context.Context, driveID, snapID, newVolumeName string) error
+	// RollbackFromDriveSnapshot replaces the existing volume volumeName with
+	// a writable copy of a drive snapshot. The new copy is made before the
+	// old volume goes, so a failure to make it leaves the volume as it was.
+	// The snapshot stays read-only; the caller sets the volume's quota again.
+	RollbackFromDriveSnapshot(ctx context.Context, driveID, snapID, volumeName string) error
 }
 
 // ColdDriveStore keeps drives' send streams on a cold tier (for example a

@@ -34,6 +34,7 @@ func TestNoopStorageRefusesDriveSnapshots(t *testing.T) {
 		"snapshot": s.SnapshotDrive(ctx, "v", "d", "s"),
 		"delete":   s.DeleteDriveSnapshot(ctx, "d", "s"),
 		"clone":    s.CloneFromDriveSnapshot(ctx, "d", "s", "v"),
+		"rollback": s.RollbackFromDriveSnapshot(ctx, "d", "s", "v"),
 	} {
 		if !errors.Is(err, domain.ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", name, err)
@@ -82,4 +83,53 @@ func TestBtrfsDriveSnapshotLifecycle(t *testing.T) {
 		t.Fatalf("deleting a missing snapshot: %v", err)
 	}
 	_ = s.DeleteVolume(ctx, "back")
+}
+
+// On btrfs: a rollback replaces the volume's data with the snapshot's,
+// leaves the snapshot read-only and in place, and leaves no copy behind.
+func TestBtrfsRollbackFromDriveSnapshot(t *testing.T) {
+	dir := btrfsTestDir(t)
+	s, err := NewBtrfs(dir)
+	if err != nil {
+		t.Skipf("btrfs storage: %v", err)
+	}
+	ctx := context.Background()
+	if _, err := s.CreateVolume(ctx, "data", 0); err != nil {
+		t.Skipf("create volume (needs btrfs privileges): %v", err)
+	}
+	t.Cleanup(func() { _ = s.DeleteVolume(ctx, "data"); _ = s.DeleteDriveSnapshot(ctx, "drv", "snap") })
+	if err := os.WriteFile(filepath.Join(dir, "data", "f"), []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SnapshotDrive(ctx, "data", "drv", "snap"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data", "f"), []byte("v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RollbackFromDriveSnapshot(ctx, "drv", "snap", "data"); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "data", "f")); err != nil || string(b) != "v1" {
+		t.Fatalf("rolled back data = %q, %v", b, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "data", "g"), []byte("w"), 0o600); err != nil {
+		t.Fatalf("rolled back volume not writable: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, rollbackPrefix+"data")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("rollback copy left: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, DriveSnapshotsDir, "drv", "snap", "f")); err != nil || string(b) != "v1" {
+		t.Fatalf("snapshot after rollback = %q, %v", b, err)
+	}
+	// A missing volume or snapshot changes nothing.
+	if err := s.RollbackFromDriveSnapshot(ctx, "drv", "snap", "missing"); err == nil {
+		t.Fatal("rolled back a missing volume")
+	}
+	if err := s.RollbackFromDriveSnapshot(ctx, "drv", "nope", "data"); err == nil {
+		t.Fatal("rolled back to a missing snapshot")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "data", "f")); err != nil || string(b) != "v1" {
+		t.Fatalf("data after a failed rollback = %q, %v", b, err)
+	}
 }

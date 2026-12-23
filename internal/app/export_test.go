@@ -69,3 +69,6 @@ func (s *VMService) VMLocked(id string) bool {
 func (s *VMService) QueueVMReport(ctx context.Context, id string) {
 	s.enqueueOutbox(ctx, outboxVMKey+id)
 }
+
+// LockVM takes the start/stop lock of VM id, as start, stop and rollback do.
+func (s *VMService) LockVM(ctx context.Context, id string) (func(), error) { return s.lockVM(ctx, id) }

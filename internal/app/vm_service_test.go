@@ -1106,6 +1106,9 @@ func (m *mockStorage) CloneFromDriveSnapshot(_ context.Context, _, _, vol string
 	m.volumes[vol] = true
 	return nil
 }
+func (m *mockStorage) RollbackFromDriveSnapshot(context.Context, string, string, string) error {
+	return nil
+}
 func (m *mockStorage) CloneVolume(_ context.Context, _, _ string) error {
 	return nil
 }

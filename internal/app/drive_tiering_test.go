@@ -209,6 +209,20 @@ func (s *tierStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID,
 	s.vols[vol] = append([]byte(nil), data...)
 	return nil
 }
+func (s *tierStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, snapID, vol string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.vols[".drive-snapshots/"+driveID+"/"+snapID]
+	if !ok {
+		return fmt.Errorf("no drive snapshot %s/%s", driveID, snapID)
+	}
+	if _, ok := s.vols[vol]; !ok {
+		return fmt.Errorf("roll back %s: no such volume", vol)
+	}
+	s.vols[vol] = append([]byte(nil), data...)
+	s.log("rollback %s", vol)
+	return nil
+}
 func (s *tierStorage) SendVolumeSnapshot(context.Context, string, io.Writer) error {
 	return nil
 }

@@ -83,6 +83,17 @@ type RestoreDriveSnapshotInput struct {
 	}
 }
 
+// rollbackDriveSnapshotResponse is a rolled back drive and the snapshot of
+// the data it held before.
+type rollbackDriveSnapshotResponse struct {
+	Drive               driveResponse         `json:"drive" doc:"The rolled back drive"`
+	PreRollbackSnapshot driveSnapshotResponse `json:"pre_rollback_snapshot" doc:"Snapshot of the drive's data before the rollback"`
+}
+
+type RollbackDriveSnapshotOutput struct {
+	Body rollbackDriveSnapshotResponse
+}
+
 type UpdateDriveSnapshotInput struct {
 	ID   string `path:"id" doc:"Drive snapshot ID"`
 	Body struct {
@@ -170,6 +181,26 @@ func registerDriveSnapshotRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return &DriveOutput{Body: driveToResponse(d)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "rollback-drive-snapshot",
+		Method:      http.MethodPost,
+		Path:        "/v1/drive-snapshots/{id}/rollback",
+		Summary:     "Roll a drive back to one of its snapshots",
+		Description: "Replaces the drive's data with the snapshot's. The drive must exist, and every VM it is " +
+			"attached to must be stopped; they are locked meanwhile. A cold drive is staged back first. " +
+			"A pre-rollback snapshot of the current data is taken first, and newer snapshots stay. " +
+			"Needs drive:create on the drive and vm:launch on every VM it is attached to.",
+		Tags: []string{"Drive snapshots"},
+	}, func(ctx context.Context, input *DriveSnapshotPathInput) (*RollbackDriveSnapshotOutput, error) {
+		d, pre, err := svc.RollbackDriveSnapshot(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &RollbackDriveSnapshotOutput{Body: rollbackDriveSnapshotResponse{
+			Drive: driveToResponse(d), PreRollbackSnapshot: driveSnapshotToResponse(pre),
+		}}, nil
 	})
 
 	huma.Register(api, huma.Operation{
