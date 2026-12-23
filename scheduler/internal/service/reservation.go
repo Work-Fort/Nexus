@@ -300,21 +300,40 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 	if lane != domain.LaneMain {
 		return r.nextStartable(ctx, lane, key, rv)
 	}
+	// A lease is taken only through pendingLease, which applies the rules of leases (a cluster
+	// job's hold waits for the drain). A lease that arrives after pendingLease and
+	// clusterHoldOf looked can still be the queue's next job when nextStartable looks; it is
+	// not taken as an ordinary job: the lane looks once more, and pendingLease sees it.
+	for pass := 0; ; pass++ {
+		j, plain, err := r.nextMain(ctx, key, rv)
+		if err != nil || !plain || j.Spec.Lease == nil {
+			return j, err
+		}
+		if pass > 0 {
+			return nil, fmt.Errorf("a lease arrived while the lane looked: %w", domain.ErrNotFound)
+		}
+	}
+}
+
+// nextMain is nextAllowed for the main lane. plain is true when the job is the queue's next
+// one (nextStartable, firstReady), not one of the jobs and leases that go ahead of the queue.
+func (r *Runner) nextMain(ctx context.Context, key string, rv *domain.Reservation) (j *domain.Job, plain bool, err error) {
+	lane := domain.LaneMain
 	// a job whose worker is up on the peer (the peer's lane is held for it) takes the lane at
 	// this boundary, then a peer's lease, both ahead of the queue's jobs. The job goes before
 	// the lease: with both roles on both machines, a lease taken first would hold the lane the
 	// job needs while the job holds the other machine's lane for its own worker (README, "Both
 	// roles on both machines").
 	if j := r.heldClusterJob(ctx, key, rv); j != nil {
-		return j, nil // every member holds for it
+		return j, false, nil // every member holds for it
 	}
 	if r.wk != nil {
 		if j := r.grantedWorkerJob(ctx, key, rv); j != nil {
-			return j, nil
+			return j, false, nil
 		}
 	}
 	if j := r.pendingLease(ctx, key, rv); j != nil {
-		return j, nil
+		return j, false, nil
 	}
 	if r.policy().Cluster != nil && r.clusterHoldOf(ctx) != nil {
 		// a cluster job's hold waits for this machine to drain, or holds it: the main lane
@@ -322,17 +341,17 @@ func (r *Runner) nextAllowed(ctx context.Context, lane, key string, rv *domain.R
 		if j, err := r.nextStartable(ctx, lane, key, rv); err == nil {
 			r.holdBlocks(ctx, j)
 		}
-		return nil, fmt.Errorf("held for a cluster job: %w", domain.ErrNotFound)
+		return nil, false, fmt.Errorf("held for a cluster job: %w", domain.ErrNotFound)
 	}
-	j, err := r.nextStartable(ctx, lane, key, rv)
+	j, err = r.nextStartable(ctx, lane, key, rv)
 	if err == nil && ((j.Spec.Server.Worker != nil || j.Spec.ClusterJob) && needsWorker(j) || r.leaseDeferred(ctx, j)) {
 		j, err = r.firstReady(ctx, lane, key, rv) // a job waiting for its lease, or a lease that waits for this machine's own job, is passed over
 	}
 	if err == nil && r.mainHeld(ctx, j) {
 		// the next job waits for memory or for the builds to end; the jobs behind it wait too
-		return nil, fmt.Errorf("next pending job waits (%s): %w", r.holds.of(j.ID), domain.ErrNotFound)
+		return nil, true, fmt.Errorf("next pending job waits (%s): %w", r.holds.of(j.ID), domain.ErrNotFound)
 	}
-	return j, err
+	return j, true, err
 }
 
 // grantedWorkerJob returns the pending job whose lease was granted first, if the reservation
