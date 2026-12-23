@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -283,7 +284,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	}
 	defer func() {
 		if retErr != nil {
-			out.cut = true
+			out.cut.Store(true)
 		}
 		_ = zw.Close() // releases the encoder; a no-op after the close below
 	}()
@@ -335,14 +336,15 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	return zw.Close()
 }
 
-// cutWriter passes writes to w until cut, and then refuses them.
+// cutWriter passes writes to w until cut, and then refuses them. cut is atomic:
+// the zstd encoder writes from its own goroutine.
 type cutWriter struct {
 	w   io.Writer
-	cut bool
+	cut atomic.Bool
 }
 
 func (c *cutWriter) Write(p []byte) (int, error) {
-	if c.cut {
+	if c.cut.Load() {
 		return 0, io.ErrClosedPipe
 	}
 	return c.w.Write(p)

@@ -28,9 +28,12 @@ import (
 
 // slowBound is how long a request may take while another request waits on a slow machine
 // call. The slow call is held for slowCall, so a request that waits for it is far over.
+// snapshotBound is how long a status answered from the previous snapshot may take: far
+// under slowCall, with room for the race detector and a busy machine.
 const (
-	slowBound = time.Second
-	slowCall  = 5 * time.Second
+	slowBound     = time.Second
+	slowCall      = 5 * time.Second
+	snapshotBound = 500 * time.Millisecond
 )
 
 // gate stands for a machine call that takes slowCall: the call announces itself on entered,
@@ -296,7 +299,7 @@ func TestSlowMachineReadDoesNotDelayStatus(t *testing.T) {
 		got := level()
 		d := time.Since(start)
 		t.Logf("while the device read is held: GET /v1/queue %v, level %q", d, got)
-		if d > 50*time.Millisecond {
+		if d > snapshotBound {
 			t.Errorf("GET /v1/queue took %v while a machine read took 5 s", d)
 		}
 		if got != "auto" {
@@ -335,7 +338,7 @@ func TestSlowEngineHealthDoesNotDelayStatus(t *testing.T) {
 	queue := r.mustDo(t, "GET", "/v1/queue", "", 200)
 	add := r.mustDo(t, "POST", "/v1/jobs", plainJob("plain-hlth"), 201)
 	t.Logf("while the engine's health answer is held: GET /v1/queue %v, a plain add %v", queue, add)
-	if queue > 50*time.Millisecond || add > slowBound {
+	if queue > snapshotBound || add > slowBound {
 		t.Errorf("GET /v1/queue %v and an add %v while the engine's health was slow", queue, add)
 	}
 	r.hlth.open()

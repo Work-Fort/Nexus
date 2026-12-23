@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,15 +14,15 @@ import (
 // A write that was sent and not answered in time says it may have been applied, is not sent
 // again by itself, and has its own limit; a read keeps the shorter one.
 func TestWriteTimeoutIsUncertainAndNotRetried(t *testing.T) {
-	var posts, gets int
+	var posts, gets atomic.Int32
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
-			posts++
+			posts.Add(1)
 			<-release
 			return
 		}
-		gets++
+		gets.Add(1)
 		_, _ = w.Write([]byte("{}"))
 	}))
 	defer srv.Close()
@@ -34,11 +35,11 @@ func TestWriteTimeoutIsUncertainAndNotRetried(t *testing.T) {
 	if !errors.As(err, &u) || !strings.Contains(err.Error(), "may still have been applied") || !strings.Contains(err.Error(), "nexus status ID") {
 		t.Fatalf("a write with no answer: %v", err)
 	}
-	if posts != 1 {
-		t.Errorf("the write was sent %d times", posts)
+	if n := posts.Load(); n != 1 {
+		t.Errorf("the write was sent %d times", n)
 	}
-	if _, err := c.Do(context.Background(), http.MethodGet, "/v1/queue", nil); err != nil || gets != 1 {
-		t.Errorf("a read: %v (%d)", err, gets)
+	if _, err := c.Do(context.Background(), http.MethodGet, "/v1/queue", nil); err != nil || gets.Load() != 1 {
+		t.Errorf("a read: %v (%d)", err, gets.Load())
 	}
 }
 
