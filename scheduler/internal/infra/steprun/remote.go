@@ -124,9 +124,11 @@ func ParseCloudUnit(unit string) (pool, task string, step int, err error) {
 // cloud pool, through any rootdomain.WorkloadRuntime and a StagingStore
 // (design 7.6). One runner serves one pool.
 type RemoteRunner struct {
-	Pool    string
-	Runtime rootdomain.WorkloadRuntime
-	Store   rootdomain.StagingStore
+	Pool string
+	// Provider is the pool's provider (for example "aws-batch"), for job status.
+	Provider string
+	Runtime  rootdomain.WorkloadRuntime
+	Store    rootdomain.StagingStore
 	// Prefix is the pool's key prefix in the store; ClusterID completes a job's
 	// prefix <Prefix>/<ClusterID>/<task name>/.
 	Prefix      string

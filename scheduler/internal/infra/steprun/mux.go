@@ -108,6 +108,15 @@ func (m *Mux) RemoteFor(runtime string) *RemoteRunner {
 	return r
 }
 
+// CloudProvider returns the provider of the pool of a cloud runtime kind, "" when
+// this node does not broker the pool.
+func (m *Mux) CloudProvider(runtime string) string {
+	if r := m.RemoteFor(runtime); r != nil {
+		return r.Provider
+	}
+	return ""
+}
+
 // CloudTaskName returns the deterministic task name of jobID in the pool of a
 // cloud runtime kind, and false when this node does not broker the pool.
 func (m *Mux) CloudTaskName(runtime, jobID string) (string, bool) {

@@ -1310,6 +1310,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				}
 			}
 			job.Run.Build.CloudTask = cmd.Remote.TaskName
+			r.setRemote(job, cmd.Runtime, cmd.Remote.TaskName)
 			cmd.Name = domain.CloudStepUnit(rootdomain.RuntimeKind(cmd.Runtime).CloudPool(), cmd.Remote.TaskName, cmd.StepIndex)
 			cmd.StatusPath = filepath.Join(dir, rec.Name+".status.json")
 			rec.Unit, rec.StatusFile = cmd.Name, cmd.StatusPath
