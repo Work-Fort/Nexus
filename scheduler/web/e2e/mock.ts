@@ -40,7 +40,7 @@ interface MockVM {
 }
 
 // hostShell is a host page that loads the remote and runs mountScript (with mod in scope).
-function hostShell(meta: string, mountScript: string): string {
+function hostShell(meta: string, mountScript: string, beside = ""): string {
   return `<!doctype html>
 <html>
 <head>
@@ -59,6 +59,7 @@ function hostShell(meta: string, mountScript: string): string {
     <div class="shell-bar">WorkFort</div>
     <div class="shell-content" id="mount-root"></div>
   </div>
+  ${beside}
   <script type="module">
     const remote = await import("/ui/remoteEntry.js");
     await remote.init({});
@@ -69,6 +70,21 @@ function hostShell(meta: string, mountScript: string): string {
 </body>
 </html>`;
 }
+
+// Another app's elements, named like the ones app.css styles in Nexus (Voidable elements,
+// data-state, data-field, data-action, table rows). Nexus's styles must not reach them.
+const FOREIGN_APP = `<div id="foreign-app">
+    <input id="foreign-input" data-field="stalled" value="message" />
+    <void-button id="foreign-button" data-action="priority"><svg width="12" height="12" viewBox="0 0 12 12"></svg>Send</void-button>
+    <void-button id="foreign-menu" data-action="menu">Menu</void-button>
+    <void-button id="foreign-copy" data-action="copy"><svg width="12" height="12" viewBox="0 0 12 12"></svg></void-button>
+    <void-tabs id="foreign-tabs"><void-tabs-list id="foreign-tabs-list"><void-tabs-trigger value="a">A</void-tabs-trigger></void-tabs-list></void-tabs>
+    <void-textarea id="foreign-textarea"></void-textarea>
+    <div id="foreign-state" data-state="paused">paused</div>
+    <p id="foreign-field" data-field="error-detail">detail</p>
+    <button id="foreign-action" data-action="cancel">Cancel</button>
+    <table><tbody><tr draggable="true" class="ls-moved"><td data-field="outcome"><void-badge>ok</void-badge></td></tr></tbody></table>
+  </div>`;
 
 // startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
 // Drive snapshots and schedules the mock serves (shared by every server it starts; the
@@ -127,6 +143,21 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
             `const mountOpts = new URLSearchParams(location.search);
     const route = mountOpts.get("route") ?? undefined;
     mod.mount(document.getElementById("mount-root"), { fort: "default", ...(route ? { route } : {}) });`,
+          ),
+        );
+        return;
+      }
+
+      // A host with another app's elements beside the mount point: Nexus is loaded, and mounted
+      // only when the test calls window.mountNexus(), so the page can be looked at before and after.
+      if (path === "/host-foreign.html") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(
+          hostShell(
+            "",
+            `window.mountNexus = () => mod.mount(document.getElementById("mount-root"), { fort: "default", route: "/nexus#/states" });
+    window.unmountNexus = () => mod.unmount(document.getElementById("mount-root"));`,
+            FOREIGN_APP,
           ),
         );
         return;
