@@ -25,6 +25,8 @@ type fakeStorage struct {
 	snapshots map[string]string // snapshot -> source volume
 	calls     []string
 	failOn    string // method name to fail on, "" = none
+	// onRollback, when set, runs inside RollbackFromDriveSnapshot.
+	onRollback func()
 }
 
 func newFakeStorage() *fakeStorage {
@@ -114,6 +116,22 @@ func (s *fakeStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID,
 		return errors.New("clone target already exists")
 	}
 	s.volumes[vol] = true
+	return nil
+}
+func (s *fakeStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, snapID, vol string) error {
+	s.calls = append(s.calls, "RollbackFromDriveSnapshot:"+driveID+"/"+snapID+"->"+vol)
+	if s.onRollback != nil {
+		s.onRollback()
+	}
+	if s.failOn == "RollbackFromDriveSnapshot" {
+		return errors.New("synthetic failure")
+	}
+	if _, ok := s.snapshots[".drive-snapshots/"+driveID+"/"+snapID]; !ok {
+		return errors.New("drive snapshot not found")
+	}
+	if !s.volumes[vol] {
+		return errors.New("volume not found")
+	}
 	return nil
 }
 

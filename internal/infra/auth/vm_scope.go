@@ -272,6 +272,16 @@ func (e *PolicyEngine) VMExecAccess(p Principal, ref string) VMAccess {
 	return e.VMActionAccess(p, capVMExec)
 }
 
+// VMLaunchAccess returns the VMs that p may start, stop or change, for a
+// request that was admitted as something else (rolling back a drive attached
+// to them). ref is the VM as the request names it.
+func (e *PolicyEngine) VMLaunchAccess(p Principal, ref string) VMAccess {
+	if ok, _ := e.Evaluate(p, http.MethodPost, "/v1/vms/"+ref+"/start"); !ok {
+		return VMAccess{}
+	}
+	return e.VMActionAccess(p, capVMLaunch)
+}
+
 // VMSecretAccess returns the VMs whose environment and logs p may read.
 func (e *PolicyEngine) VMSecretAccess(p Principal) VMAccess {
 	return e.VMGrantedAccess(p, capVMLaunch, capVMExec)

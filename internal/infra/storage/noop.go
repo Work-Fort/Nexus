@@ -88,3 +88,7 @@ func (s *NoopStorage) DeleteDriveSnapshot(context.Context, string, string) error
 func (s *NoopStorage) CloneFromDriveSnapshot(context.Context, string, string, string) error {
 	return errDriveSnapshotsNeedBtrfs
 }
+
+func (s *NoopStorage) RollbackFromDriveSnapshot(context.Context, string, string, string) error {
+	return errDriveSnapshotsNeedBtrfs
+}

@@ -32,8 +32,13 @@ type Route struct {
 	ref  string
 	rest []string
 	// caps are the capabilities of which the caller needs one.
-	caps    []string
-	console bool
+	caps []string
+	// launchAll marks a request that also needs vm:launch, with no
+	// vm_scope, because it acts on VMs that the receiving host can't check
+	// for the caller (rolling a drive back changes the data of the VMs it
+	// is attached to).
+	launchAll bool
+	console   bool
 	// opaque responses are passed on unread: they carry no VM record.
 	opaque bool
 	// creates says where the settings of the VM that r creates are, if any.
@@ -74,6 +79,11 @@ func ParseRoute(method, path string) Route {
 		r := Route{kind: routeRemote, caps: []string{"drive:create"}}
 		if len(segs) > 2 && (method == http.MethodDelete || method == http.MethodPatch) {
 			r.caps = []string{auth.CapDriveSnapshotAdmin}
+		}
+		if len(segs) == 4 && segs[3] == "rollback" {
+			// Rolling a drive back also needs vm:launch on every VM it is
+			// attached to.
+			r.launchAll = true
 		}
 		return r
 	case "templates", "networks":

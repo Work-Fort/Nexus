@@ -262,7 +262,7 @@ var vmRoutes = []scopeRoute{
 var otherOps = []string{
 	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots",
 	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
-	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot",
+	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot", "rollback-drive-snapshot",
 	"update-drive-snapshot", "delete-drive-snapshot",
 	"create-device", "list-devices", "get-device", "delete-device",
 	"create-template", "list-templates", "get-template", "update-template", "delete-template",

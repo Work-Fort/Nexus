@@ -456,6 +456,48 @@ func (s *BtrfsStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID st
 	return nil
 }
 
+// rollbackPrefix names the writable copy a rollback makes beside the volume
+// it replaces. Volume names can't start with a dot, so it can't collide.
+const rollbackPrefix = ".rollback-"
+
+// RollbackFromDriveSnapshot replaces the existing volume volumeName with a
+// writable snapshot of a drive snapshot. The copy is made first, beside the
+// volume, so a failure to make it leaves the volume untouched; only then is
+// the old volume deleted and the copy renamed into its place.
+func (s *BtrfsStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, snapID, volumeName string) error {
+	snapPath, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return err
+	}
+	if volumeName == "" || filepath.Base(volumeName) != volumeName || strings.HasPrefix(volumeName, ".") {
+		return fmt.Errorf("volume name %q: %w", volumeName, domain.ErrValidation)
+	}
+	volPath := filepath.Join(s.basePath, volumeName)
+	if _, err := os.Lstat(volPath); err != nil {
+		return fmt.Errorf("roll back volume %s: %w", volumeName, err)
+	}
+	tmpPath := filepath.Join(s.basePath, rollbackPrefix+volumeName)
+	// A crash during an earlier rollback may have left its copy.
+	if _, err := os.Lstat(tmpPath); err == nil {
+		if err := btrfs.DeleteSubvolume(tmpPath); err != nil {
+			return fmt.Errorf("remove leftover rollback copy of %s: %w", volumeName, err)
+		}
+	}
+	if err := btrfs.CreateSnapshot(snapPath, tmpPath, false); err != nil {
+		return fmt.Errorf("copy drive snapshot %s/%s for rollback: %w", driveID, snapID, err)
+	}
+	if err := btrfs.DeleteSubvolume(volPath); err != nil {
+		if rmErr := btrfs.DeleteSubvolume(tmpPath); rmErr != nil {
+			return fmt.Errorf("delete volume %s for rollback: %w (and removing the copy: %v)", volumeName, err, rmErr)
+		}
+		return fmt.Errorf("delete volume %s for rollback: %w", volumeName, err)
+	}
+	if err := os.Rename(tmpPath, volPath); err != nil {
+		return fmt.Errorf("move rolled back copy into %s (it is kept at %s): %w", volumeName, tmpPath, err)
+	}
+	return nil
+}
+
 // CloneFromDriveSnapshot materialises a writable copy of a drive snapshot at
 // a brand-new volume path. Fails if the destination already exists.
 func (s *BtrfsStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID, newVolumeName string) error {

@@ -685,6 +685,15 @@ func (s *handlerFakeStorage) CloneFromDriveSnapshot(_ context.Context, driveID, 
 	s.volumes[vol] = true
 	return nil
 }
+func (s *handlerFakeStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, snapID, vol string) error {
+	if _, ok := s.snapshots[".drive-snapshots/"+driveID+"/"+snapID]; !ok {
+		return fmt.Errorf("drive snapshot not found")
+	}
+	if !s.volumes[vol] {
+		return fmt.Errorf("volume %s not found", vol)
+	}
+	return nil
+}
 func (s *handlerFakeStorage) CloneVolume(_ context.Context, snap, vol string) error {
 	if _, ok := s.snapshots[snap]; !ok {
 		return errors.New("snapshot not found")
