@@ -691,8 +691,8 @@ func toMCPDrive(d *domain.Drive) *domain.Drive {
 }
 
 // registerDriveTools registers drive_create, drive_list, drive_get,
-// drive_delete, drive_attach, drive_detach, drive_clone, drive_pin_hot and
-// drive_stage_hot tools.
+// drive_delete, drive_attach, drive_detach, drive_clone, drive_set_owner,
+// drive_pin_hot and drive_stage_hot tools.
 func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 	// drive_create
 	s.AddTool(mcp.NewTool("drive_create",
@@ -700,6 +700,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("name", mcp.Description("Drive name"), mcp.Required()),
 		mcp.WithString("size", mcp.Description("Size (e.g. 1G, 500Mi)"), mcp.Required()),
 		mcp.WithString("mount_path", mcp.Description("Mount path inside VM (e.g. /data)"), mcp.Required()),
+		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Drive tags; with the owner they decide which vm_scope covers the drive")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
 		if errRes != nil {
@@ -718,6 +719,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			Name:      name,
 			Size:      size,
 			MountPath: mountPath,
+			Tags:      req.GetStringSlice("tags", nil),
 		})
 		if err != nil {
 			return errResult(err)
@@ -769,6 +771,30 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			return errResult(err)
 		}
 		return mcp.NewToolResultText("deleted"), nil
+	})
+
+	// drive_set_owner
+	s.AddTool(mcp.NewTool("drive_set_owner",
+		mcp.WithDescription("Assign a drive's owner and replace its tags, which decide which vm_scope covers it. "+
+			"Operators only (a rule granting \"*\" or node:admin, the local host or a cluster peer). "+
+			"Usage: drive_set_owner(id: \"data\", owner: \"agent-a\")"),
+		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
+		mcp.WithString("owner", mcp.Description("New owning principal identity"), mcp.Required()),
+		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("New drive tags; replaces the current ones")),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		owner, errRes := requireString(req, "owner")
+		if errRes != nil {
+			return errRes, nil
+		}
+		drive, err := svc.SetDriveOwner(ctx, id, owner, req.GetStringSlice("tags", nil))
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(toMCPDrive(drive))
 	})
 
 	// drive_pin_hot
@@ -853,6 +879,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("mount_path", mcp.Description("Optional mount path; inherits from source when omitted")),
 		mcp.WithString("snapshot_name", mcp.Description("Optional intermediate snapshot name; if set, the snapshot is retained")),
 		mcp.WithBoolean("allow_live", mcp.Description("Clone a source attached read-write to a running VM (crash-consistent only)")),
+		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("The new drive's tags; the source's tags are not copied")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		src, errRes := requireString(req, "source_volume_ref")
 		if errRes != nil {
@@ -871,6 +898,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			MountPath:       mountPath,
 			SnapshotName:    snapName,
 			AllowLive:       mcp.ParseBoolean(req, "allow_live", false),
+			Tags:            req.GetStringSlice("tags", nil),
 		})
 		if err != nil {
 			return errResult(err)

@@ -63,6 +63,7 @@ var routeCapabilities = map[string][]string{
 	"GET /v1/drives/{id}":            {read},
 	"DELETE /v1/drives/{id}":         {"drive:create"},
 	"PUT /v1/drives/{id}/pin-hot":    {"drive:create"},
+	"PUT /v1/drives/{id}/owner":      {"drive:create"},
 	"POST /v1/drives/{id}/stage-hot": {"drive:create"},
 	"POST /v1/drives/{id}/attach":    {"drive:create"},
 	"POST /v1/drives/{id}/detach":    {"drive:create"},

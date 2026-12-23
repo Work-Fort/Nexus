@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+package auth
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// DriveAccess is the set of drives a caller may act on. A rule's vm_scope
+// covers a drive as it covers a VM, by the drive's owner and tags. A drive
+// without an owner belongs to the operator: only exempt callers reach it. The
+// zero value is no drive.
+type DriveAccess struct {
+	operator bool
+	vms      VMAccess
+}
+
+// AllDrives is access to every drive, unowned ones included.
+func AllDrives() DriveAccess { return DriveAccess{operator: true, vms: AllVMs()} }
+
+// Operator reports whether a covers every drive, unowned ones included.
+func (a DriveAccess) Operator() bool { return a.operator }
+
+// Allows reports whether a covers a drive with this owner and these tags.
+func (a DriveAccess) Allows(owner string, tags []string) bool {
+	if a.operator {
+		return true
+	}
+	if strings.TrimSpace(owner) == "" {
+		return false
+	}
+	return a.vms.Allows(owner, tags)
+}
+
+// isOperator reports whether no scope limits p for drives: the local host,
+// cluster peers, every caller when the policy has no nexus rules, and anyone a
+// rule grants "*" or node:admin.
+func (e *PolicyEngine) isOperator(p Principal) bool {
+	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.VMScope != nil }) {
+		return true
+	}
+	identities := e.expandIdentities(p)
+	for _, rule := range e.nexusRules {
+		if grantsAll(rule) && matchSrc(rule.Principals, identities) {
+			return true
+		}
+	}
+	return false
+}
+
+// DriveAccess returns the drives on which p may perform an action that needs
+// any of caps, once the request itself was admitted. A nil engine (no policy)
+// allows every drive.
+func (e *PolicyEngine) DriveAccess(p Principal, caps ...string) DriveAccess {
+	if e == nil || e.isOperator(p) {
+		return AllDrives()
+	}
+	return DriveAccess{vms: e.VMActionAccess(p, caps...)}
+}
+
+// IsDriveOperator reports whether p may assign drives' owners and tags.
+func (e *PolicyEngine) IsDriveOperator(p Principal) bool {
+	return e == nil || e.isOperator(p)
+}
+
+// CheckNewDrive reports whether p may create a drive with this owner and these
+// tags: it must lie within p's drive:create scope, and may carry a protected
+// tag only if that scope names the tag.
+func (e *PolicyEngine) CheckNewDrive(p Principal, owner string, tags []string) error {
+	if e == nil || e.isOperator(p) {
+		return nil
+	}
+	if strings.TrimSpace(owner) == "" {
+		return errors.New("a new drive needs an owner")
+	}
+	if !e.VMActionAccess(p, capDriveCreate).Allows(owner, tags) {
+		return errors.New("the new drive would be outside your vm_scope")
+	}
+	granted := e.VMGrantedAccess(p, capDriveCreate)
+	for _, tag := range tags {
+		if e.protectsTag(tag) && !granted.All() && !granted.NamesTag(tag) {
+			return fmt.Errorf("tag %q is protected by a vm_scope", tag)
+		}
+	}
+	return nil
+}
+
+const capDriveCreate = "drive:create"

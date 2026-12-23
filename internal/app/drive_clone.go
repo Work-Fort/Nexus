@@ -54,6 +54,8 @@ type CloneDriveParams struct {
 	// AllowLive permits cloning a source that is attached read-write to a
 	// running VM. See CloneDrive for the consistency this gives.
 	AllowLive bool // optional
+	// Tags are the new drive's tags. The source's tags are not copied.
+	Tags []string // optional
 }
 
 // CloneDrive creates a new drive that is a copy-on-write clone of an
@@ -87,6 +89,13 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err != nil {
 		return nil, err // store wraps with ErrNotFound
 	}
+	if err := s.authorizeDrive(ctx, src, driveChangeCaps...); err != nil {
+		return nil, err
+	}
+	tags, err := validateDriveTags(params.Tags)
+	if err != nil {
+		return nil, err
+	}
 	// Cloning reads the data of every VM the drive is attached to.
 	for _, a := range src.Attachments {
 		if err := s.authorizeAttached(ctx, a.VMID, capDriveCreate); err != nil {
@@ -110,6 +119,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	var admit func() error
 	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
 		admit = func() error { return s.enforceDrivePolicyQuotas(ctx, pe, principal, src.SizeBytes) }
+	}
+	if err := s.authorizeNewDrive(ctx, owner, tags); err != nil {
+		return nil, err
 	}
 	quota, err := s.reserveQuota(owner, quotaUsage{storage: int64(src.SizeBytes)}, admit)
 	if err != nil {
@@ -166,6 +178,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		ID:        nxid.New(),
 		NodeID:    s.nodeID(),
 		Owner:     owner,
+		Tags:      tags,
 		Name:      params.Name,
 		SizeBytes: src.SizeBytes,
 		MountPath: mountPath,

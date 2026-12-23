@@ -406,10 +406,10 @@ func (s *Store) CreateDrive(ctx context.Context, d *domain.Drive) error {
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after commit
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		`INSERT INTO drives (id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
 		d.ID, d.NodeID, d.Owner, d.Name, int64(d.SizeBytes), d.MountPath, d.CreatedAt.UTC(),
-		string(d.EffectiveTier()), d.PinHot, d.TierUpdatedAt); err != nil {
+		string(d.EffectiveTier()), d.PinHot, d.TierUpdatedAt, marshalDriveTags(d.Tags)); err != nil {
 		return mapUnique(err, "drive "+d.Name)
 	}
 	for _, a := range d.Attachments {
@@ -558,6 +558,20 @@ func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.Driv
 // UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
 func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error {
 	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = $1 WHERE id = $2`, pinHot, id)
+}
+
+// UpdateDriveOwner replaces the drive's owner and tags.
+func (s *Store) UpdateDriveOwner(ctx context.Context, id, owner string, tags []string) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET owner = $1, tags = $2 WHERE id = $3`, owner, marshalDriveTags(tags), id)
+}
+
+// marshalDriveTags encodes tags for the drives.tags column; nil is `[]`.
+func marshalDriveTags(tags []string) string {
+	if len(tags) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(tags) // a []string always marshals
+	return string(b)
 }
 
 // updateDrive runs an update of one drive row, returning domain.ErrNotFound
@@ -743,9 +757,9 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels,
 	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags`
 
-const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at`
+const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -901,10 +915,18 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var createdAt time.Time
 
 	var tierAt sql.NullTime
+	var tagsJSON string
 
 	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt,
-		&d.Tier, &d.PinHot, &tierAt); err != nil {
+		&d.Tier, &d.PinHot, &tierAt, &tagsJSON); err != nil {
 		return nil, err
+	}
+	var tags []string
+	if err := json.Unmarshal([]byte(tagsJSON), &tags); err != nil {
+		return nil, fmt.Errorf("parse tags for drive %s: %w", d.ID, err)
+	}
+	if len(tags) > 0 {
+		d.Tags = tags
 	}
 	if tierAt.Valid {
 		d.TierUpdatedAt = &tierAt.Time

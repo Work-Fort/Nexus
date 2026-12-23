@@ -48,6 +48,10 @@ func (s *VMService) CreateSnapshot(ctx context.Context, vmRef, name string) (*do
 	if err != nil {
 		return nil, err
 	}
+	// Snapshots copy every attached drive.
+	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
+		return nil, err
+	}
 	// Nothing may start the VM while its rootfs is snapshotted; a pending
 	// restart waits.
 	unlock, err := s.lockVM(ctx, vm.ID)
@@ -183,6 +187,10 @@ func (s *VMService) RestoreSnapshot(ctx context.Context, vmRef, snapRef string) 
 	if err != nil {
 		return err
 	}
+	// Restoring rolls back every attached drive.
+	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
+		return err
+	}
 	// Nothing may start the VM while its rootfs and drives are rolled back; a
 	// pending restart waits.
 	unlock, err := s.lockVM(ctx, vm.ID)
@@ -252,6 +260,10 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 
 	vm, err := s.resolveFor(ctx, vmRef, capVMLaunch)
 	if err != nil {
+		return nil, err
+	}
+	// The clone copies every attached drive.
+	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
 		return nil, err
 	}
 	snap, err := s.resolveSnapshot(ctx, vm.ID, snapRef)

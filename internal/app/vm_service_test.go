@@ -887,6 +887,15 @@ func (m *mockDriveStore) UpdateDrivePinHot(_ context.Context, id string, pin boo
 	return nil
 }
 
+func (m *mockDriveStore) UpdateDriveOwner(_ context.Context, id, owner string, tags []string) error {
+	d, ok := m.drives[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	d.Owner, d.Tags = owner, append([]string(nil), tags...)
+	return nil
+}
+
 // --- mock DeviceStore ---
 
 type mockDeviceStore struct {

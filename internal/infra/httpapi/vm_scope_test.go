@@ -156,7 +156,7 @@ func (n *scopeNode) addVM(t *testing.T, name, owner string, running bool, tags .
 		RootSize: 1 << 30, Env: map[string]string{"TOKEN": "hush"}})
 	must(err)
 	for _, d := range []string{"-on", "-off"} {
-		_, err = n.svc.CreateDrive(ctx, domain.CreateDriveParams{Name: name + d, Size: "1Mi", MountPath: "/m" + d})
+		_, err = n.svc.CreateDrive(ctx, domain.CreateDriveParams{Name: name + d, Size: "1Mi", MountPath: "/m" + d, Owner: owner, Tags: tags})
 		must(err)
 		_, err = n.svc.CreateDevice(ctx, domain.CreateDeviceParams{Name: name + "-dev" + d, HostPath: "vendor.example/npu=" + name + d})
 		must(err)
@@ -244,7 +244,7 @@ var vmRoutes = []scopeRoute{
 	{op: "clone-snapshot", method: "POST", path: "/v1/vms/V/snapshots/snap/clone", body: `{"name":"clone"}`, cloned: true},
 	{op: "attach-drive", method: "POST", path: "/v1/drives/V-off/attach", body: `{"vm_id":"V"}`, localOnly: true},
 	{op: "detach-drive", method: "POST", path: "/v1/drives/V-on/detach", localOnly: true},
-	{op: "clone-drive", method: "POST", path: "/v1/drives/clone", body: `{"source_volume_ref":"V-on","name":"copy"}`, localOnly: true},
+	{op: "clone-drive", method: "POST", path: "/v1/drives/clone", body: `{"source_volume_ref":"V-on","name":"copy","tags":["TAGS"]}`, localOnly: true},
 	{op: "attach-device", method: "POST", path: "/v1/devices/V-dev-off/attach", body: `{"vm_id":"V"}`, localOnly: true},
 	{op: "detach-device", method: "POST", path: "/v1/devices/V-dev-on/detach", localOnly: true},
 	{op: "", method: "GET", path: "/v1/vms/V/console", running: true, fails: true},
@@ -256,7 +256,7 @@ var vmRoutes = []scopeRoute{
 // and what does not act on one VM.
 var otherOps = []string{
 	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots",
-	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot",
+	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
 	"create-device", "list-devices", "get-device", "delete-device",
 	"create-template", "list-templates", "get-template", "update-template", "delete-template",
 	"reset-network", "prometheus-targets", "reconcile-node",
@@ -392,13 +392,13 @@ var mcpTools = map[string][]string{
 	"vm_env":              {`{"id":"V"}`, `{"id":"V","env":"{\"A\":\"b\"}"}`, `{"id":"V","replace":true}`},
 	"vm_export":           {`{"id":"V"}`},
 	"drive_attach":        {`{"id":"V-off","vm_id":"V"}`}, "drive_detach": {`{"id":"V-on"}`},
-	"drive_clone":   {`{"source_volume_ref":"V-on","name":"copy"}`},
+	"drive_clone":   {`{"source_volume_ref":"V-on","name":"copy","tags":["TAGS"]}`},
 	"device_attach": {`{"id":"V-dev-off","vm_id":"V"}`}, "device_detach": {`{"id":"V-dev-on"}`},
 	"snapshot_create": {`{"vm_id":"V","name":"new"}`}, "snapshot_delete": {`{"vm_id":"V","id":"snap"}`},
 	"snapshot_restore": {`{"vm_id":"V","id":"snap"}`}, "snapshot_clone": {`{"vm_id":"V","id":"snap","name":"clone"}`},
 
 	"vm_create": nil, "vm_list": nil, "vm_get": nil, "vm_import": nil, "snapshot_list": nil, "health": nil,
-	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_stage_hot": nil,
+	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
 	"device_create": nil, "device_list": nil, "device_get": nil, "device_delete": nil,
 	"template_create": nil, "template_list": nil, "template_get": nil, "template_update": nil, "template_delete": nil,
 	"network_list": nil, "network_get": nil, "network_create": nil, "network_update_policy": nil, "network_delete": nil, "vpn_status": nil,
@@ -469,7 +469,7 @@ func TestVMScopeOnEveryMCPTool(t *testing.T) {
 					outside := n.addVM(t, "outside", "someone", running, "web")
 					before := storedVM(t, n, outside.ID)
 					call := func(vm string) string {
-						return mcpCall(t, n, caller.as, "tools/call", `{"name":"`+tool+`","arguments":`+strings.ReplaceAll(args, "V", vm)+`}`)
+						return mcpCall(t, n, caller.as, "tools/call", `{"name":"`+tool+`","arguments":`+strings.ReplaceAll(strings.ReplaceAll(args, "TAGS", caller.tag), "V", vm)+`}`)
 					}
 					if out := call("outside"); !strings.Contains(out, refused) || strings.Contains(out, "hush") {
 						t.Errorf("out of scope: %s", out)

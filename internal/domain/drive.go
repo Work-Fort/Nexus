@@ -9,9 +9,12 @@ import "time"
 // VM writable. Attachments lists them, ordered by VM ID; it is empty when
 // the drive is detached.
 type Drive struct {
-	ID          string            `json:"id"`
-	NodeID      string            `json:"node_id,omitempty"`
-	Owner       string            `json:"owner,omitempty"`
+	ID     string `json:"id"`
+	NodeID string `json:"node_id,omitempty"`
+	Owner  string `json:"owner,omitempty"`
+	// Tags put the drive in the vm_scope of rules naming one of them, as tags
+	// do for VMs. Only an operator changes them once the drive exists.
+	Tags        []string          `json:"tags,omitempty"`
 	Name        string            `json:"name"`
 	SizeBytes   uint64            `json:"size_bytes"`
 	MountPath   string            `json:"mount_path"` // where it mounts inside the VM
@@ -113,4 +116,5 @@ type CreateDriveParams struct {
 	Name      string // unique name
 	Size      string // "1G", "500Mi", or raw bytes
 	MountPath string // e.g. "/data"
+	Tags      []string
 }
