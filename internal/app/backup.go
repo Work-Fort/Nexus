@@ -84,10 +84,11 @@ type ManifestDrive struct {
 	MountPath string `json:"mount_path"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
 	// Owner and Tags are the drive's own. A migration keeps them; a normal
-	// import gives the drive the importer as owner. Archives from before
-	// drives had tags carry neither.
+	// import gives the drive the importer as owner. Export always writes tags,
+	// [] for none, so a missing (nil) Tags marks an archive from before drives
+	// had tags.
 	Owner string   `json:"owner,omitempty"`
-	Tags  []string `json:"tags,omitempty"`
+	Tags  []string `json:"tags"`
 }
 
 type ManifestDevice struct {
@@ -250,7 +251,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 				MountPath: d.MountPath,
 				ReadOnly:  d.ReadOnlyFor(vm.ID),
 				Owner:     d.Owner,
-				Tags:      d.Tags,
+				Tags:      append([]string{}, d.Tags...), // never nil, see ManifestDrive
 			})
 		}
 	}

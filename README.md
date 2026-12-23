@@ -1197,7 +1197,7 @@ an owner.
   needs a scope that names it, as for new VMs. A clone doesn't copy the source's
   tags, so a scope by tag needs `--tag`.
 - **Drives without an owner** (made before drives had owners, or by the local host
-  without `--owner`) belong to the operator: the local host, cluster peers, `*`
+  without an owner) belong to the operator: the local host, cluster peers, `*`
   and `node:admin`. Everyone else gets 403 naming the fix. An operator assigns an
   owner and tags:
 

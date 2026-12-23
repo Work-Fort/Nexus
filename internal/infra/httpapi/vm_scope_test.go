@@ -108,12 +108,17 @@ type scopeNode struct {
 // host does its peers.
 func newScopeNode(t *testing.T, policy string, fwd httpapi.VMPeerResolver) *scopeNode {
 	t.Helper()
-	var store infra.Store
 	store, err := sqlite.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	return newScopeNodeOn(t, store, policy, fwd)
+}
+
+// newScopeNodeOn is newScopeNode on an open store, which the caller closes.
+func newScopeNodeOn(t *testing.T, store infra.Store, policy string, fwd httpapi.VMPeerResolver) *scopeNode {
+	t.Helper()
 	vols, err := storage.NewNoop(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
