@@ -361,3 +361,54 @@ func TestCloneDriveTags(t *testing.T) {
 		t.Errorf("clone: owner %q tags %v, want me and none", got.Owner, got.Tags)
 	}
 }
+
+// Every drive change logs who made it.
+func TestDriveChangesLogPrincipal(t *testing.T) {
+	e := newDriveScopeEnv(t)
+	logs := captureLogs(t)
+	me := asCaller("me")
+	steps := []struct {
+		msg string
+		run func() error
+	}{
+		{"drive created", func() error {
+			_, err := e.svc.CreateDrive(me, domain.CreateDriveParams{Name: "data", Size: "1M", MountPath: "/data"})
+			return err
+		}},
+		{"drive attached", func() error { return e.svc.AttachDriveWithOptions(me, "data", "box", app.AttachDriveOptions{}) }},
+		{"drive detached", func() error { return e.svc.DetachDriveFromVM(me, "data", "box") }},
+		{"drive cloned", func() error {
+			_, err := e.svc.CloneDrive(me, app.CloneDriveParams{SourceVolumeRef: "data", Name: "copy"})
+			return err
+		}},
+		{"drive pin_hot changed", func() error { _, err := e.svc.SetDrivePinHot(me, "data", true); return err }},
+		{"drive deleted", func() error { return e.svc.DeleteDrive(me, "copy") }},
+	}
+	for _, s := range steps {
+		if err := s.run(); err != nil {
+			t.Fatalf("%s: %v", s.msg, err)
+		}
+	}
+	if _, err := e.svc.SetDriveOwner(asCaller("root"), "data", "else", nil); err != nil {
+		t.Fatal(err)
+	}
+	out := logs.String()
+	for _, want := range []string{"drive created", "drive attached", "drive detached", "drive cloned",
+		"drive pin_hot changed", "drive deleted"} {
+		if !logLineHas(out, want, "principal=me") {
+			t.Errorf("no %q line with principal=me in:\n%s", want, out)
+		}
+	}
+	if !logLineHas(out, "drive owner assigned", "principal=root") {
+		t.Errorf("no owner assignment line with principal=root in:\n%s", out)
+	}
+}
+
+func logLineHas(out, msg, field string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, msg) && strings.Contains(line, field) {
+			return true
+		}
+	}
+	return false
+}

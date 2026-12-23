@@ -458,6 +458,10 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		discard()
 		return nil, err
 	}
+	for _, d := range clonedDrives {
+		log.Info("drive created", "id", d.ID, "name", d.Name, "vm", newVM.Name, "owner", d.Owner,
+			"source", "vm clone", "principal", principalName(ctx))
+	}
 	if err := s.holdNewVMOrUndo(ctx, newID); err != nil {
 		return nil, err
 	}

@@ -690,6 +690,12 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		cleanup()
 		return nil, err
 	}
+	if s.driveStore != nil {
+		for _, d := range manifest.Drives {
+			log.Info("drive created", "name", d.Name, "vm", vm.Name, "owner", driveOwners[d.Name],
+				"source", "import", "principal", principalName(ctx))
+		}
+	}
 	// The imported VM is this node's, held before anything can start it.
 	if err := s.holdNewVMOrUndo(ctx, vm.ID); err != nil {
 		return nil, err

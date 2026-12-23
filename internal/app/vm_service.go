@@ -2159,7 +2159,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	}
 
 	s.syncDrive(ctx, d)
-	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes)
+	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes, "owner", d.Owner, "principal", principalName(ctx))
 	return d, nil
 }
 
@@ -2230,7 +2230,7 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	}
 	s.syncDriveDeleted(ctx, d.ID)
 
-	log.Info("drive deleted", "id", d.ID, "name", d.Name)
+	log.Info("drive deleted", "id", d.ID, "name", d.Name, "principal", principalName(ctx))
 	return nil
 }
 
@@ -2305,7 +2305,7 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	}
 	s.syncDrive(ctx, s.reloadDrive(ctx, d))
 
-	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly)
+	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly, "principal", principalName(ctx))
 	return nil
 }
 
@@ -2392,7 +2392,7 @@ func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef strin
 	s.syncDrive(ctx, d)
 	s.noteDriveUsed(d.ID)
 
-	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments))
+	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments), "principal", principalName(ctx))
 	return nil
 }
 

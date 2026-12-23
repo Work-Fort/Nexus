@@ -202,7 +202,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 
 	log.Info("drive cloned",
 		"id", d.ID, "name", d.Name, "source", src.Name,
-		"snapshot_retained", retainSnapshot)
+		"snapshot_retained", retainSnapshot, "principal", principalName(ctx))
 	return d, nil
 }
 

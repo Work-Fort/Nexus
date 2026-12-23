@@ -899,7 +899,7 @@ func (s *VMService) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*
 	d = s.reloadDrive(ctx, d)
 	d.PinHot = pin
 	s.syncDrive(ctx, d)
-	log.Info("drive pin_hot changed", "drive", d.Name, "pin_hot", pin)
+	log.Info("drive pin_hot changed", "drive", d.Name, "pin_hot", pin, "principal", principalName(ctx))
 	return d, nil
 }
 

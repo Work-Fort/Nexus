@@ -132,6 +132,6 @@ func (s *VMService) SetDriveOwner(ctx context.Context, ref, owner string, tags [
 	d = s.reloadDrive(ctx, d)
 	d.Owner, d.Tags = owner, tags
 	s.syncDrive(ctx, d)
-	log.Info("drive owner assigned", "drive", d.Name, "owner", owner, "tags", tags)
+	log.Info("drive owner assigned", "drive", d.Name, "owner", owner, "tags", tags, "principal", principalName(ctx))
 	return d, nil
 }

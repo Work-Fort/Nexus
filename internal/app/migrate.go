@@ -270,6 +270,7 @@ func (s *VMService) deleteDetachedDrive(ctx context.Context, vmID string, d *dom
 		return fmt.Errorf("delete drive record %s: %w", cur.Name, err)
 	}
 	s.syncDriveDeleted(ctx, cur.ID)
+	log.Info("drive deleted", "id", cur.ID, "name", cur.Name, "with_vm", vmID, "principal", principalName(ctx))
 	return nil
 }
 

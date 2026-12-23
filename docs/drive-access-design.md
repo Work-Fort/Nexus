@@ -84,6 +84,10 @@ has no protection at all.
    `nexus drive set-owner <drive> <owner> [--tag t]...`, MCP `drive_set_owner`.
    Only exempt callers may call it (`*`, `node:admin`, local host). It replaces
    both owner and tags. The owner must not be empty.
+9. **Audit log.** Every drive change logs the caller as `principal` (`local`
+   for callers without one): create (also drives made by import and VM clone),
+   attach, detach, clone, delete (also drives removed with a deleted or
+   migrated VM), pin-hot and owner assignment.
 
 ## 4. Data and API shapes
 
