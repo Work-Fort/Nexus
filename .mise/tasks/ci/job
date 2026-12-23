@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="The checks a cloud job can run (nexus-build image): vet, lint, race unit tests with the PostgreSQL suites, and the scheduler web checks"
+#
+# Runs one step after another, never side by side, so the job's peak memory is
+# the peak of its largest step (see images/nexus-build/README.md for the
+# measured number). What needs a real machine stays in GitHub CI: the VM,
+# btrfs, quota and nftables end-to-end suites.
+#
+# The race detector slows the slowest packages to several minutes each, so the
+# per-package limit is 20m (go test's default of 10m is close).
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}"
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "gofmt, go vet, golangci-lint"
+mise run check
+
+step "scheduler web: type-check"
+mise run scheduler:lint:web
+
+step "unit tests with -race, PostgreSQL store and drive-scope suites included"
+# The scheduler's packages wait on real time, so, as in scheduler:test:unit, they
+# run two at a time (-p 2) after the rest: four race-instrumented packages at once
+# on 4 CPUs make their timing tests flaky.
+race_tests() {
+  # shellcheck disable=SC2046 # one argument per package
+  go test -race -short -count=1 -timeout 20m $(go list ./... | grep -v '^github.com/Work-Fort/Nexus/scheduler/')
+  go test -race -short -count=1 -timeout 20m -p 2 ./scheduler/...
+}
+# A throwaway PostgreSQL makes the postgres:// suites run (REQUIRE_POSTGRES=1
+# turns a skip into a failure), unless the caller already points NEXUS_DB at one.
+if [[ "${NEXUS_DB:-}" == postgres://* ]]; then
+  export REQUIRE_POSTGRES=1
+  race_tests
+else
+  export -f race_tests
+  mise run postgres:with -- bash -c 'set -euo pipefail; race_tests'
+fi
+
+step "scheduler web: build and Playwright walk-through"
+mise run scheduler:test:web
+
+echo
+echo "✓ ci:job passed"

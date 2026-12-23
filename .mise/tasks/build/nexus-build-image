@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Build the nexus-build image (the cloud job image for mise run ci:job) with podman, tagged by content hash"
+#USAGE arg "[image]" help="Image name without tag" default="localhost/nexus-build"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}"
+
+IMAGE="${usage_image:-localhost/nexus-build}"
+TAG="$(images/nexus-build/tag)"
+podman build \
+  --build-arg "PLAYWRIGHT_VERSION=$(images/nexus-build/tag --playwright)" \
+  -t "$IMAGE:$TAG" -f images/nexus-build/Containerfile .
+echo "✓ $IMAGE:$TAG built"
