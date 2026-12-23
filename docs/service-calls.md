@@ -9,12 +9,16 @@ services that call it, and how Nexus writes the answer today.
 
 The reading side adopts a type first. Nexus reads with the generated types:
 
-- **VM API requests** (`internal/infra/httpapi`): a huma middleware
-  (`typedBodies`) decodes the body of every route in `servicecalls.Typed` that
-  has a request type with `wire.Unmarshal`, so it accepts `int64` as a string
-  or a number, defaults left out, and `json_name` keys. It hands the handler
-  the snake_case JSON it has always read, so validation and errors don't
-  change. A body the type can't decode reaches the handler unchanged.
+- **VM and scheduler API requests** (`internal/infra/httpapi`,
+  `scheduler/internal/infra/httpapi`): a huma middleware
+  (`internal/infra/typedbody`) decodes the body of every route in
+  `servicecalls.Typed` that has a request type with `wire.Unmarshal`, so it
+  accepts `int64` as a string or a number, defaults left out, and `json_name`
+  keys. It hands the handler the snake_case JSON it has always read, so
+  validation and errors don't change. A body the type can't decode reaches the
+  handler unchanged. For a handler that reads the raw body (`POST /v1/jobs`,
+  `SubmitJobRequest`), keys the type doesn't know are kept, so the handler
+  still refuses unknown keys.
 - **Hive's permission check** (`internal/infra/remotedev`):
   `CheckAuthzResponse`.
 - **Combine's web bundle answers** (`scheduler/internal/infra/outputsink`):
@@ -25,9 +29,9 @@ The reading side adopts a type first. Nexus reads with the generated types:
 Answers move to the generated types only once their readers (Flow, Hive)
 read with them. Each route's `Writer` in `servicecalls.Typed` says how it is
 written today: `hand-built` routes still write hand-written structs with the
-same keys (the VM, drive, exec, heartbeat, image list, peer list and webhook
-replay answers); `wire` routes (`VmEvent`, `/ui/health`) already use the
-generated types.
+same keys (the VM, drive, exec, heartbeat, image list, peer list, webhook
+replay and job answers; a test decodes today's job answer into `Job`);
+`wire` routes (`VmEvent`, `/ui/health`) already use the generated types.
 
 ## The check
 
