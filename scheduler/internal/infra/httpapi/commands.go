@@ -3,10 +3,13 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
+
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/proto"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -17,52 +20,33 @@ import (
 // advertises as commands_path.
 const CommandsPath = "/v1/commands"
 
-// CommandManifest is the v1 slash-command manifest served at CommandsPath.
-type CommandManifest struct {
-	Version  int            `json:"version"`
-	Commands []CommandEntry `json:"commands"`
-}
-
-// CommandEntry is one declared slash command. Kind "markdown" fetches Endpoint and shows
-// its {title, body} answer; kind "navigate" opens Route in the service's page.
-type CommandEntry struct {
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	Endpoint    string `json:"endpoint,omitempty"`
-	Route       string `json:"route,omitempty"`
-	Description string `json:"description"`
-	Usage       string `json:"usage"`
-	RequiresArg bool   `json:"requires_arg"`
-	Shareable   bool   `json:"shareable"`
-}
-
-// CommandMarkdown is the answer of a "markdown" command's endpoint.
-type CommandMarkdown struct {
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Shareable bool   `json:"shareable"`
-}
-
-// commandManifest declares only names that do not collide with the shell's built-in
-// commands (job and vm keep their live autocomplete).
-func commandManifest() CommandManifest {
-	return CommandManifest{
+// commandManifest is the answer of CommandsPath: a workfort.common.v1.SlashCommandManifest.
+// It declares only names that do not collide with the shell's built-in commands (job and
+// vm keep their live autocomplete). Shareable is written explicitly, because an absent
+// value means true.
+func commandManifest() *commonv1.SlashCommandManifest {
+	return &commonv1.SlashCommandManifest{
 		Version: 1,
-		Commands: []CommandEntry{
+		Commands: []*commonv1.SlashCommand{
 			{
 				Name:        "cluster",
-				Kind:        "markdown",
-				Endpoint:    CommandsPath + "/cluster",
 				Description: "Show Nexus cluster, queue, and node status summary",
 				Usage:       "/cluster",
-				Shareable:   true,
+				Shareable:   proto.Bool(true),
+				Action: &commonv1.SlashCommandAction{
+					Kind:     "markdown",
+					Endpoint: CommandsPath + "/cluster",
+				},
 			},
 			{
 				Name:        "machines",
-				Kind:        "navigate",
-				Route:       "/machines",
 				Description: "Open Nexus machines and hardware overview",
 				Usage:       "/machines",
+				Shareable:   proto.Bool(false),
+				Action: &commonv1.SlashCommandAction{
+					Kind:  "navigate",
+					Route: "/machines",
+				},
 			},
 		},
 	}
@@ -72,17 +56,18 @@ func registerCommandRoutes(mux *http.ServeMux, svc *service.Service) {
 	mux.HandleFunc("GET "+CommandsPath, func(w http.ResponseWriter, _ *http.Request) {
 		writeCommandJSON(w, "no-cache", commandManifest())
 	})
+	// The cluster command's answer is a workfort.common.v1.SlashCommandAnswer.
 	mux.HandleFunc("GET "+CommandsPath+"/cluster", func(w http.ResponseWriter, r *http.Request) {
-		writeCommandJSON(w, "no-store", CommandMarkdown{
+		writeCommandJSON(w, "no-store", &commonv1.SlashCommandAnswer{
 			Title:     "Nexus Cluster Status",
-			Body:      clusterStatusMarkdown(r.Context(), svc),
-			Shareable: true,
+			Body:      proto.String(clusterStatusMarkdown(r.Context(), svc)),
+			Shareable: proto.Bool(true),
 		})
 	})
 }
 
-func writeCommandJSON(w http.ResponseWriter, cacheControl string, v any) {
-	body, err := json.Marshal(v)
+func writeCommandJSON(w http.ResponseWriter, cacheControl string, m proto.Message) {
+	body, err := wire.Marshal(m)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

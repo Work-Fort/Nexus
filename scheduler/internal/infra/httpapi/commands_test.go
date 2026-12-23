@@ -108,21 +108,38 @@ func TestCommandsManifestIsAValidV1Manifest(t *testing.T) {
 		case "job", "vm", "help", "me", "status":
 			t.Errorf("manifest declares reserved command %q", name)
 		}
+		for _, key := range []string{"kind", "endpoint", "route", "body"} {
+			if _, ok := c[key]; ok {
+				t.Errorf("%s carries the flat key %q", name, key)
+			}
+		}
+		action, ok := c["action"].(map[string]any)
+		if !ok {
+			t.Errorf("%s: action is not an object: %v", name, c["action"])
+			continue
+		}
 		for _, key := range []string{"endpoint", "route"} {
-			if p, ok := c[key].(string); ok && (!strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "..") || strings.Contains(p, "://")) {
+			if p, ok := action[key].(string); ok && (!strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "..") || strings.Contains(p, "://")) {
 				t.Errorf("%s %s %q is not a safe relative path", name, key, p)
 			}
+		}
+		if _, ok := c["shareable"].(bool); !ok {
+			t.Errorf("%s: shareable is not written explicitly", name)
 		}
 		byName[name] = c
 	}
 	cl := byName["cluster"]
-	if cl["kind"] != "markdown" || cl["endpoint"] != "/v1/commands/cluster" || cl["usage"] != "/cluster" || cl["requires_arg"] != false || cl["shareable"] != true ||
-		cl["description"] != "Show Nexus cluster, queue, and node status summary" {
+	clAction, _ := cl["action"].(map[string]any)
+	if cl["usage"] != "/cluster" || cl["requires_arg"] != nil || cl["shareable"] != true ||
+		cl["description"] != "Show Nexus cluster, queue, and node status summary" ||
+		len(clAction) != 2 || clAction["kind"] != "markdown" || clAction["endpoint"] != "/v1/commands/cluster" {
 		t.Errorf("cluster: %v", cl)
 	}
 	mc := byName["machines"]
-	if mc["kind"] != "navigate" || mc["route"] != "/machines" || mc["usage"] != "/machines" || mc["requires_arg"] != false || mc["shareable"] != false ||
-		mc["description"] != "Open Nexus machines and hardware overview" {
+	mcAction, _ := mc["action"].(map[string]any)
+	if mc["usage"] != "/machines" || mc["requires_arg"] != nil || mc["shareable"] != false ||
+		mc["description"] != "Open Nexus machines and hardware overview" ||
+		len(mcAction) != 2 || mcAction["kind"] != "navigate" || mcAction["route"] != "/machines" {
 		t.Errorf("machines: %v", mc)
 	}
 }
