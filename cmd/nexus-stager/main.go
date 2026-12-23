@@ -7,6 +7,8 @@
 //	nexus-stager run    main container: run the steps, upload status and outputs
 //
 // NEXUS_STAGE_ROOT overrides the shared volume path (default /nexus).
+// NEXUS_STAGE_OWNER ("<uid>" or "<uid>:<gid>") tells init the main container's
+// user, to hand the volume to; without it init leaves the volume usable by any user.
 package main
 
 import (
@@ -50,6 +52,7 @@ func run(args []string) int {
 		Out:     os.Stdout,
 		Self:    self,
 		Backoff: 2 * time.Second,
+		Owner:   os.Getenv(cloudstage.OwnerEnv),
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

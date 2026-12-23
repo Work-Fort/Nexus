@@ -575,6 +575,18 @@ have no `ENTRYPOINT`, or one that executes its arguments (a script
 ending in `exec "$@"`, as most official images' entrypoint scripts do).
 The pool check reports this limit as a note.
 
+**Image users.** The init container runs as root; the main container
+runs as the profile image's `USER` (or the spec's user). After staging,
+the init container hands `/nexus` to the main container's user. When
+the user is numeric (`<uid>` or `<uid>:<gid>`) the runner passes it as
+`NEXUS_STAGE_OWNER` and every entry is chowned to it, keeping the
+manifest 0600. Otherwise (a named `USER`, which the stager image cannot
+resolve, or a user Nexus does not know) the volume is opened to every
+user: its root, `work`, `artifacts` and the unpacked source become world
+writable and the manifest 0644. The volume is private to the task, and
+the main container already has the manifest URL in its environment, so
+this exposes no pre-signed URL.
+
 **Failures before the first step.** When the task ends without
 reporting a step, the provider's error and reason become the step's
 error detail and reason. When the main container never ran (no marker

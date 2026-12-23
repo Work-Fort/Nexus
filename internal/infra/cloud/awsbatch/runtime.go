@@ -406,6 +406,9 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 			LogConfiguration:     logCfg,
 			MountPoints:          mount,
 			ResourceRequirements: initShare.requirements(),
+			// The init container builds the shared volume and hands it to the
+			// main container's user, which needs root whatever the image's USER.
+			User: aws.String("0"),
 		}
 		task.Containers = []types.TaskContainerProperties{init, main}
 		task.Volumes = []types.Volume{{Name: aws.String(sharedVolume)}}
