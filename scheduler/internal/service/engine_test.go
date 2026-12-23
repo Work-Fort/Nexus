@@ -518,15 +518,39 @@ func TestEngineJobsStartFresh(t *testing.T) {
 
 // An engine that does not stop halts the runner: the baseline server is never started
 // beside it.
+//
+// The engine's health timeout is also how long its stop is waited for. The start keeps the
+// usual timeout, so a slow start of the mock server (a real Python process) never races it;
+// once the engine answers and the job runs, a reload shortens it to 700 ms, which bounds the
+// wait for a stop that never comes. That wait must time out for the test to pass, so a short
+// real-time bound only makes it quick, never flaky.
 func TestEngineThatDoesNotStopHaltsTheRunner(t *testing.T) {
 	t.Parallel()
 	e := engineEnv(t)
-	e.engineTimeout(700 * time.Millisecond)
-	e.add("stuck", eng1, 5)
+	hold := filepath.Join(t.TempDir(), "hold")
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.write("fail_engine_stop", "") // a stop does nothing (a start does not look at it)
+	// the server answers well after 700 ms, as a slow Python start does: the start must not care
+	e.write("engine_health_delay_ms", "1000")
+	e.add("stuck", eng1, 5, "--hold", hold)
 	stop := e.startRunner()
 	defer stop()
-	e.await("the engine to run", e.engineActive, stop)
-	e.write("fail_engine_stop", "")
+	// Running: the engine was installed and answered its health path.
+	e.await("the job to run on its engine", func() bool { return e.job("stuck").State == domain.JobRunning }, stop)
+	next := *e.svc.Policy()
+	next.Engines = map[string]*domain.EngineSettings{}
+	for name, set := range e.svc.Policy().Engines {
+		next.Engines[name] = set
+	}
+	short := *next.Engines[domain.EngineLlamaServer]
+	short.HealthTimeout = 700 * time.Millisecond
+	next.Engines[domain.EngineLlamaServer] = &short
+	e.svc.ReloadPolicy(&next)
+	if err := os.Remove(hold); err != nil {
+		t.Fatal(err)
+	}
 	e.waitState("stuck", domain.JobDone)
 	e.await("the halt", func() bool { return e.halted() == domain.CodeEngineStop }, stop)
 	stop()
