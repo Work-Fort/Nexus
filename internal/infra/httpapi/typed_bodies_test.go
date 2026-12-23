@@ -182,6 +182,10 @@ func TestTypedBodiesUnknownAndInvalid(t *testing.T) {
 	}
 }
 
+// schedulerRequests are typed request routes the scheduler API serves; its
+// own tests check them (scheduler/internal/infra/httpapi).
+var schedulerRequests = map[string]bool{"POST /v1/jobs": true}
+
 // Every field of each typed request is a key its handler reads, so no field a
 // caller sends is lost, and every typed request route is a huma operation
 // (the middleware only sees those).
@@ -190,7 +194,7 @@ func TestTypedRequestsMatchHandlerSchemas(t *testing.T) {
 	doc := api.OpenAPI()
 	reg := doc.Components.Schemas
 	for key, route := range servicecalls.Typed {
-		if route.Request == "" {
+		if route.Request == "" || schedulerRequests[key] {
 			continue
 		}
 		method, path, _ := strings.Cut(key, " ")

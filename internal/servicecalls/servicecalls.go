@@ -75,8 +75,13 @@ var Typed = map[string]Route{
 	"POST /v1/drives/{id}/attach": {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.AttachDriveRequest", Response: "workfort.nexus.v1.VmOperationStatus", Writer: WriterHandBuilt},
 	"POST /v1/drives/{id}/detach": {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.VmOperationStatus", Writer: WriterHandBuilt},
 	// Scheduler (Flow and Hive).
-	"GET /v1/images":                      {Callers: []string{hive}, Response: "workfort.nexus.v1.ListImagesResponse", Writer: WriterHandBuilt},
-	"GET /v1/peers":                       {Callers: []string{hive}, Response: "workfort.nexus.v1.ListPeersResponse", Writer: WriterHandBuilt},
+	"GET /v1/images": {Callers: []string{hive}, Response: "workfort.nexus.v1.ListImagesResponse", Writer: WriterHandBuilt},
+	"GET /v1/peers":  {Callers: []string{hive}, Response: "workfort.nexus.v1.ListPeersResponse", Writer: WriterHandBuilt},
+	// Jobs (Flow). The answer is today's hand-built job document; Flow reads
+	// it by hand (#nexus#1899). A test decodes it into workfort.nexus.v1.Job.
+	"POST /v1/jobs":                       {Callers: []string{flow}, Request: "workfort.nexus.v1.SubmitJobRequest", Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	"GET /v1/jobs/{id}":                   {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	"POST /v1/jobs/{id}/cancel":           {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
 	"POST /v1/admin/webhooks/{id}/replay": {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
 	"GET /ui/health":                      {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
 	"GET /v1/commands":                    {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
@@ -86,11 +91,7 @@ var Typed = map[string]Route{
 // Gaps are routes other services call that have no Proto type yet, with the
 // item that adds it. Remove an entry when its type lands and the route moves
 // to Typed.
-var Gaps = map[string]string{
-	"POST /v1/jobs":             "Flow submits jobs: the job document has no type yet (Proto wi_3d8164e5)",
-	"GET /v1/jobs/{id}":         "Flow reads a job back: the job document has no type yet (Proto wi_3d8164e5)",
-	"POST /v1/jobs/{id}/cancel": "Flow cancels a job; the answer is the job document (Proto wi_3d8164e5)",
-}
+var Gaps = map[string]string{}
 
 // Reasons a route needs no Proto type.
 const (

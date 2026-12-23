@@ -17,6 +17,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/typedbody"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/notify"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -27,6 +28,10 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	cfg := huma.DefaultConfig("nexus", version)
 	cfg.Info.Description = "Experiment queue for an inference test machine. There is no authentication: the API is open to anything that can reach the listen address."
 	api := humago.New(mux, cfg)
+	// Before the routes: huma takes the API's middlewares at registration.
+	// It decodes the bodies of the routes other services call (POST /v1/jobs)
+	// with their Proto types.
+	api.UseMiddleware(typedbody.Middleware(api))
 	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
 	mux.HandleFunc("GET /v1/health/leader", HandleLeaderHealth(svc, checker))
 	registerJobRoutes(api, svc)
