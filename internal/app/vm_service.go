@@ -1282,6 +1282,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	}
 	// A stop in progress finishes first (and announces itself), so cur is the
 	// state the delete itself takes the VM out of.
+	s.cancelRestart(vm.ID)
 	if err := s.overrideStop(ctx, vm.ID); err != nil {
 		return err
 	}
