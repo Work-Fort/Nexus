@@ -855,7 +855,7 @@ func TestScopedStreams(t *testing.T) {
 	asTagged := http.Header{"Authorization": {"Bearer " + auth.KeyPrefix + "tagged"}}
 	resp, _ := openStream(t, n.srv.URL+"/v1/vms/inside/logs?follow=true", asTagged)
 	logs := sseReader(t, resp.Body)
-	if ev := nextEvent(t, logs); ev.data != "a log line" {
+	if ev := nextEvent(t, logs); logLine(t, ev) != "a log line" {
 		t.Fatalf("first event = %+v", ev)
 	}
 	if _, err := n.svc.SetTags(context.Background(), vm.ID, []string{"web"}); err != nil {

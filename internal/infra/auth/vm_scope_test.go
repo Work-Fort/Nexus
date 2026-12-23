@@ -156,3 +156,26 @@ func TestVMScopeExemptions(t *testing.T) {
 		}
 	}
 }
+
+// vm:logs reads the logs of the VMs its rule covers, and grants nothing else.
+func TestVMLogsRight(t *testing.T) {
+	pe := mustPolicy(t, `{"nexus": [
+		{"principals": ["reader"], "capabilities": ["vm:logs"], "vm_scope": {"tags": ["web"]}},
+		{"principals": ["runner"], "capabilities": ["vm:exec"]}]}`)
+	reader := Principal{Subject: "reader", AuthMethod: "apikey"}
+	runner := Principal{Subject: "runner", AuthMethod: "apikey"}
+	if !pe.VMLogAccess(reader).Allows("x", []string{"web"}) || pe.VMLogAccess(reader).Allows("x", []string{"db"}) {
+		t.Error("vm:logs does not follow its vm_scope")
+	}
+	if pe.VMSecretAccess(reader).Allows("x", []string{"web"}) {
+		t.Error("vm:logs grants the environment")
+	}
+	for _, c := range []string{"vm:exec", "vm:launch", "vm:delete"} {
+		if pe.VMGrantedAccess(reader, c).Allows("x", []string{"web"}) {
+			t.Errorf("vm:logs grants %s", c)
+		}
+	}
+	if !pe.VMLogAccess(runner).All() || !pe.VMActionAccess(runner, "vm:exec").All() {
+		t.Error("vm:exec no longer reads logs or runs commands")
+	}
+}

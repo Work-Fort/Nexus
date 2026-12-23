@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 // DefaultVMLogMaxBytes caps a VM's active log file. One rotated backup of
@@ -196,6 +197,10 @@ type VMLogTail struct {
 	VM *domain.VM
 	// Lines are the last lines of the log, oldest first, without newlines.
 	Lines []string
+	// Records are the last records of the log, oldest first, from which Lines
+	// come. Records from the rotated backup have offset 0, so resuming from
+	// one sends the whole active file again.
+	Records []vmlog.Record
 	// Offset is the active log file's size when it was read; follow from here.
 	Offset int64
 	// NotCaptured is why the output of the VM's last start is not captured, or
@@ -213,7 +218,7 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if err != nil {
 		return nil, err
 	}
-	if err := s.CheckSecrets(ctx, vm); err != nil {
+	if err := s.CheckLogs(ctx, vm); err != nil {
 		return nil, err
 	}
 	p := s.vmLogPath(vm.ID)
@@ -224,32 +229,48 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if maxBytes <= 0 || maxBytes > MaxVMLogTailBytes {
 		maxBytes = MaxVMLogTailBytes
 	}
-	data, offset, err := readLogTail(p, maxBytes)
+	rotated, active, offset, err := readLogTailParts(p, maxBytes)
 	if err != nil {
 		return nil, err
 	}
-	return &VMLogTail{VM: vm, Lines: lastLines(data, n), Offset: offset,
-		NotCaptured: logNotCaptured(vm, p), Empty: len(data) == 0}, nil
+	recs := parseAll(rotated, 0)
+	for i := range recs {
+		recs[i].Offset = 0
+	}
+	recs = append(recs, parseAll(active, offset-int64(len(active)))...)
+	if n <= 0 {
+		recs = nil
+	} else if len(recs) > n {
+		recs = recs[len(recs)-n:]
+	}
+	lines := vmlog.Plain(recs)
+	if lines == nil {
+		lines = []string{}
+	}
+	return &VMLogTail{VM: vm, Lines: lines, Records: recs, Offset: offset,
+		NotCaptured: logNotCaptured(vm, p), Empty: len(rotated)+len(active) == 0}, nil
 }
 
-// readLogTail returns up to maxBytes from the end of path.1 followed by
-// path, and the size of path.
-func readLogTail(path string, maxBytes int64) ([]byte, int64, error) {
-	active, activeSize, err := readFileTail(path, maxBytes)
-	if err != nil {
-		return nil, 0, err
+// parseAll parses data, read from offset base, including a last line without a
+// line break.
+func parseAll(data []byte, base int64) []vmlog.Record {
+	recs, rest := vmlog.Parse(data, base)
+	if rest > 0 {
+		at := len(data) - rest
+		recs = append(recs, vmlog.ParseLine(data[at:], base+int64(at)))
 	}
-	if int64(len(active)) >= maxBytes {
-		return active, activeSize, nil
+	return recs
+}
+
+// readLogTailParts returns up to maxBytes from the end of path.1 and path
+// together, and the size of path.
+func readLogTailParts(path string, maxBytes int64) (rotated, active []byte, activeSize int64, err error) {
+	active, activeSize, err = readFileTail(path, maxBytes)
+	if err != nil || int64(len(active)) >= maxBytes {
+		return nil, active, activeSize, err
 	}
-	rotated, _, err := readFileTail(path+".1", maxBytes-int64(len(active)))
-	if err != nil {
-		return nil, 0, err
-	}
-	if len(rotated) > 0 && rotated[len(rotated)-1] != '\n' {
-		rotated = append(rotated, '\n')
-	}
-	return append(rotated, active...), activeSize, nil
+	rotated, _, err = readFileTail(path+".1", maxBytes-int64(len(active)))
+	return rotated, active, activeSize, err
 }
 
 // readFileTail reads up to max bytes from the end of path. A missing file is
@@ -285,23 +306,6 @@ func readFileTail(path string, max int64) ([]byte, int64, error) {
 		}
 	}
 	return buf, start + int64(nr), nil
-}
-
-// lastLines splits data into lines and returns the last n.
-func lastLines(data []byte, n int) []string {
-	data = bytes.TrimSuffix(data, []byte("\n"))
-	if len(data) == 0 || n <= 0 {
-		return []string{}
-	}
-	parts := bytes.Split(data, []byte("\n"))
-	if len(parts) > n {
-		parts = parts[len(parts)-n:]
-	}
-	out := make([]string, len(parts))
-	for i, p := range parts {
-		out[i] = string(bytes.TrimSuffix(p, []byte("\r")))
-	}
-	return out
 }
 
 // ReadVMLogFrom returns what was appended to VM id's active log since offset,

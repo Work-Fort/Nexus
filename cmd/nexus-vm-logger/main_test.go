@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 const testTimeout = 10 * time.Second
@@ -118,11 +120,52 @@ func waitForLog(t *testing.T, path, want string) {
 	t.Helper()
 	var got []byte
 	for deadline := time.Now().Add(testTimeout); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
-		if got, _ = os.ReadFile(path); string(got) == want {
+		if got, _ = os.ReadFile(path); plainText(got) == want {
 			return
 		}
 	}
 	t.Fatalf("log = %q, want %q", got, want)
+}
+
+// plainText returns a log as the text the VM wrote.
+func plainText(log []byte) string {
+	recs, _ := vmlog.Parse(log, 0)
+	var b strings.Builder
+	for _, r := range recs {
+		b.Write(r.Text)
+		if !r.Partial {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func TestRecordsStreamAndTime(t *testing.T) {
+	logPath, marker := logFiles(t, "old unframed\n")
+	s := startLogger(t, "log", logPath, "marker", marker)
+	before := time.Now()
+	s.write(t, s.stdout, "out\n")
+	waitForLog(t, logPath, "old unframed\nout\n")
+	s.write(t, s.stderr, "err")
+	waitForLog(t, logPath, "old unframed\nout\nerr")
+	s.closeOutput()
+	if err := s.wait(t); err != nil {
+		t.Errorf("logger: %v", err)
+	}
+	data, _ := os.ReadFile(logPath)
+	recs, rest := vmlog.Parse(data, 0)
+	if rest != 0 || len(recs) != 3 {
+		t.Fatalf("records = %+v, rest %d", recs, rest)
+	}
+	if recs[0].Stream != "" || !recs[0].Time.IsZero() {
+		t.Errorf("unframed line = %+v, want no stream or time", recs[0])
+	}
+	if recs[1].Stream != vmlog.Stdout || recs[1].Partial || recs[1].Time.Before(before.Add(-time.Second)) {
+		t.Errorf("stdout record = %+v", recs[1])
+	}
+	if recs[2].Stream != vmlog.Stderr || !recs[2].Partial || recs[2].Time.IsZero() {
+		t.Errorf("stderr record = %+v", recs[2])
+	}
 }
 
 func TestLogsBothStreamsUntilEOF(t *testing.T) {

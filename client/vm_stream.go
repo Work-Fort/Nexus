@@ -162,6 +162,22 @@ func (c *Client) VMLogs(ctx context.Context, ref string, opts VMLogsOptions, w i
 	}
 	return readSSE(resp.Body, func(event, data string) error {
 		if event == "log" {
+			// A VmLogEvent; older servers send the bare line.
+			var ev struct {
+				Line    *string `json:"line"`
+				Partial bool    `json:"partial"`
+			}
+			if json.Unmarshal([]byte(data), &ev) == nil && strings.HasPrefix(data, "{") {
+				line := ""
+				if ev.Line != nil {
+					line = *ev.Line
+				}
+				if ev.Partial {
+					_, err := io.WriteString(w, line)
+					return err
+				}
+				data = line
+			}
 			_, err := fmt.Fprintln(w, data)
 			return err
 		}

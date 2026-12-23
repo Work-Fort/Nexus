@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 type logNode struct {
@@ -70,7 +72,17 @@ func (n *logNode) appendLog(t *testing.T, vmID, data string) {
 	}
 }
 
-type sseEvent struct{ name, data string }
+type sseEvent struct{ name, data, id string }
+
+// logLine returns the line of a "log" event's VmLogEvent.
+func logLine(t *testing.T, ev sseEvent) string {
+	t.Helper()
+	var msg nexusv1.VmLogEvent
+	if err := wire.Unmarshal([]byte(ev.data), &msg); err != nil {
+		t.Fatalf("log event %+v: %v", ev, err)
+	}
+	return msg.GetLine()
+}
 
 // sseReader reads events from a streaming response in the background.
 func sseReader(t *testing.T, body io.Reader) <-chan sseEvent {
@@ -79,16 +91,18 @@ func sseReader(t *testing.T, body io.Reader) <-chan sseEvent {
 	go func() {
 		defer close(ch)
 		sc := bufio.NewScanner(body)
-		var name string
+		var name, id string
 		var data []string
 		for sc.Scan() {
 			line := sc.Text()
 			switch {
 			case line == "":
 				if len(data) > 0 {
-					ch <- sseEvent{name, strings.Join(data, "\n")}
+					ch <- sseEvent{name: name, data: strings.Join(data, "\n"), id: id}
 				}
-				name, data = "", nil
+				name, data, id = "", nil, ""
+			case strings.HasPrefix(line, "id: "):
+				id = strings.TrimPrefix(line, "id: ")
 			case strings.HasPrefix(line, "event: "):
 				name = strings.TrimPrefix(line, "event: ")
 			case strings.HasPrefix(line, "data: "):
@@ -169,15 +183,15 @@ func TestVMLogsEndpoint(t *testing.T) {
 		t.Fatalf("follow content type = %q", ct)
 	}
 	events := sseReader(t, resp.Body)
-	if ev := nextEvent(t, events); ev.name != "log" || ev.data != "three" {
+	if ev := nextEvent(t, events); ev.name != "log" || logLine(t, ev) != "three" {
 		t.Fatalf("first event = %+v", ev)
 	}
 	n.appendLog(t, vm.ID, "four\nfi")
-	if ev := nextEvent(t, events); ev.name != "log" || ev.data != "four" {
+	if ev := nextEvent(t, events); ev.name != "log" || logLine(t, ev) != "four" {
 		t.Fatalf("followed event = %+v", ev)
 	}
 	n.appendLog(t, vm.ID, "ve\n")
-	if ev := nextEvent(t, events); ev.data != "five" {
+	if ev := nextEvent(t, events); logLine(t, ev) != "five" {
 		t.Fatalf("partial line joined = %+v", ev)
 	}
 	if err := n.svc.StopVM(context.Background(), vm.ID); err != nil {
@@ -527,11 +541,11 @@ func TestVMLogsForwardedToPeer(t *testing.T) {
 	// Streaming survives the proxy: each line arrives while the stream is open.
 	sresp, _ := openStream(t, aSrv.URL+"/v1/vms/far-away/logs?tail=1&follow=true", nil)
 	events := sseReader(t, sresp.Body)
-	if ev := nextEvent(t, events); ev.data != "beta" {
+	if ev := nextEvent(t, events); logLine(t, ev) != "beta" {
 		t.Fatalf("first forwarded event = %+v", ev)
 	}
 	b.appendLog(t, vm.ID, "gamma\n")
-	if ev := nextEvent(t, events); ev.data != "gamma" {
+	if ev := nextEvent(t, events); logLine(t, ev) != "gamma" {
 		t.Fatalf("streamed forwarded event = %+v", ev)
 	}
 }
@@ -555,5 +569,124 @@ func TestVMEventProto(t *testing.T) {
 	bare, err := wire.Marshal(httpapi.VMEventProto(app.VMEvent{Type: "healthy", VMID: "vm2", Timestamp: "2026-12-17T10:00:00Z"}))
 	if err != nil || strings.Contains(string(bare), "exit_code") || strings.Contains(string(bare), "drain_deadline") || strings.Contains(string(bare), "tags") {
 		t.Fatalf("bare event = %s (%v)", bare, err)
+	}
+}
+
+// Framed records carry stream and time; old unframed lines don't. Each event's
+// SSE id is its offset, and resuming from one leaves no gap.
+func TestVMLogsTypedEventsAndResume(t *testing.T) {
+	fire := httpapi.FakeLogTickers(t)
+	n := newLogNode(t, "")
+	srv := httptest.NewServer(httpapi.NewHandler(n.svc, n.health))
+	t.Cleanup(srv.Close)
+	vm := n.runningVM(t, "typed", domain.CreateVMParams{})
+	at := time.Unix(1700000000, 0).UTC()
+	framed := vmlog.Frame(nil, vmlog.Stderr, at, []byte("framed\npart"))
+	n.appendLog(t, vm.ID, "old\n"+string(framed))
+
+	resp, _ := openStream(t, srv.URL+"/v1/vms/typed/logs?follow=true", nil)
+	events := sseReader(t, resp.Body)
+	decode := func(ev sseEvent) *nexusv1.VmLogEvent {
+		t.Helper()
+		var msg nexusv1.VmLogEvent
+		if err := wire.Unmarshal([]byte(ev.data), &msg); err != nil || ev.name != "log" {
+			t.Fatalf("event %+v: %v", ev, err)
+		}
+		if ev.id != strconv.FormatInt(msg.GetOffset(), 10) {
+			t.Errorf("event id %q, offset %d", ev.id, msg.GetOffset())
+		}
+		return &msg
+	}
+	old := decode(nextEvent(t, events))
+	if old.GetLine() != "old" || old.GetStream() != "" || old.GetTime() != nil || old.GetOffset() != 0 {
+		t.Errorf("old line = %v", old)
+	}
+	ev := decode(nextEvent(t, events))
+	if ev.GetLine() != "framed" || ev.GetStream() != "stderr" || !ev.GetTime().AsTime().Equal(at) || ev.GetPartial() || ev.GetOffset() != 4 {
+		t.Errorf("framed line = %v", ev)
+	}
+	part := decode(nextEvent(t, events))
+	if part.GetLine() != "part" || !part.GetPartial() {
+		t.Errorf("partial line = %v", part)
+	}
+
+	// Polls fire until the test ends: a follower makes its tickers after the
+	// response headers went out.
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				fire(250 * time.Millisecond)
+			}
+		}
+	}()
+	fire(15 * time.Second)
+	n.appendLog(t, vm.ID, string(vmlog.Frame(nil, vmlog.Stdout, at, []byte("later\n"))))
+	fire(250 * time.Millisecond)
+	later := decode(nextEvent(t, events))
+	if later.GetLine() != "later" || later.GetOffset() <= part.GetOffset() {
+		t.Errorf("later = %v", later)
+	}
+	resp.Body.Close()
+
+	// Resume from the partial line: it comes again, then everything after it.
+	for _, h := range []struct{ query, header string }{{"&offset=" + strconv.FormatInt(part.GetOffset(), 10), ""}, {"", strconv.FormatInt(part.GetOffset(), 10)}} {
+		var hdr http.Header
+		if h.header != "" {
+			hdr = http.Header{"Last-Event-ID": {h.header}}
+		}
+		resp, _ := openStream(t, srv.URL+"/v1/vms/typed/logs?follow=true"+h.query, hdr)
+		events := sseReader(t, resp.Body)
+		fire(250 * time.Millisecond)
+		if got := decode(nextEvent(t, events)); got.GetOffset() != part.GetOffset() || got.GetLine() != "part" {
+			t.Errorf("resumed first = %v", got)
+		}
+		if got := decode(nextEvent(t, events)); got.GetLine() != "later" {
+			t.Errorf("resumed second = %v", got)
+		}
+		resp.Body.Close()
+	}
+
+	// Plain text joins the parts of a line and is otherwise unchanged.
+	pr, err := http.Get(srv.URL + "/v1/vms/typed/logs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(pr.Body)
+	pr.Body.Close()
+	if string(body) != "old\nframed\npartlater\n" {
+		t.Errorf("plain = %q", body)
+	}
+}
+
+func TestVMLogsKeepaliveUnderFakeClock(t *testing.T) {
+	fire := httpapi.FakeLogTickers(t)
+	n := newLogNode(t, "")
+	srv := httptest.NewServer(httpapi.NewHandler(n.svc, n.health))
+	t.Cleanup(srv.Close)
+	quiet := n.runningVM(t, "quiet", domain.CreateVMParams{})
+	n.appendLog(t, quiet.ID, "")
+	resp, _ := openStream(t, srv.URL+"/v1/vms/quiet/logs?follow=true", nil)
+	defer resp.Body.Close()
+	lines := make(chan string, 16)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	fire(15 * time.Second)
+	select {
+	case l := <-lines:
+		if l != ": keepalive" {
+			t.Fatalf("first line = %q, want a keepalive", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no keepalive at the 15 s period")
 	}
 }

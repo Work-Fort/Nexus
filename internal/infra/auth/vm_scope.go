@@ -17,6 +17,8 @@ const (
 	capNodeAdmin = "node:admin"
 	capVMLaunch  = "vm:launch"
 	capVMExec    = "vm:exec"
+	// CapVMLogs allows reading a VM's main-process output and nothing else.
+	CapVMLogs = "vm:logs"
 
 	ownerSelf = "self"
 )
@@ -285,6 +287,13 @@ func (e *PolicyEngine) VMLaunchAccess(p Principal, ref string) VMAccess {
 // VMSecretAccess returns the VMs whose environment and logs p may read.
 func (e *PolicyEngine) VMSecretAccess(p Principal) VMAccess {
 	return e.VMGrantedAccess(p, capVMLaunch, capVMExec)
+}
+
+// VMLogAccess returns the VMs whose logs p may read: those it may launch or run
+// commands in, and those a vm:logs rule covers. vm:logs grants nothing else,
+// not even the VM's environment.
+func (e *PolicyEngine) VMLogAccess(p Principal) VMAccess {
+	return e.VMGrantedAccess(p, capVMLaunch, capVMExec, CapVMLogs)
 }
 
 // CheckNewVM reports whether p may create a VM with this owner and these tags:

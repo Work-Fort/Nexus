@@ -25,6 +25,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 const (
@@ -166,7 +167,17 @@ func startEventStream(w http.ResponseWriter) (*eventStream, bool) {
 // event writes one event. data may hold any bytes: CR and LF split it into
 // several data fields, which a client joins back with LF.
 func (s *eventStream) event(name string, data []byte) error {
+	return s.eventWithID("", name, data)
+}
+
+// eventWithID writes one event with an SSE id, if id is not empty.
+func (s *eventStream) eventWithID(id, name string, data []byte) error {
 	var b bytes.Buffer
+	if id != "" {
+		b.WriteString("id: ")
+		b.WriteString(id)
+		b.WriteByte('\n')
+	}
 	if name != "" {
 		b.WriteString("event: ")
 		b.WriteString(name)
@@ -199,8 +210,10 @@ const HeaderLogNotCaptured = "X-Nexus-Log-Not-Captured"
 
 // handleVMLogs serves GET /v1/vms/{id}/logs: the last ?tail= lines of the
 // VM's main-process output as text/plain, or with ?follow=true as SSE "log"
-// events, continuing with new output until the VM stops or is deleted or
-// the client goes away.
+// events, each a VmLogEvent in ProtoJSON with its offset as the SSE id,
+// continuing with new output until the VM stops or is deleted or the client
+// goes away. A follower resumes without a gap with ?offset= or Last-Event-ID:
+// the stream then starts at that event instead of the tail.
 //
 // When the output of the VM's last start is not being captured, the response is
 // 501 with the reason, so that it is not mistaken for a silent VM. If there is
@@ -219,6 +232,18 @@ func handleVMLogs(svc *app.VMService) http.HandlerFunc {
 			n = min(v, maxLogTail)
 		}
 		follow := truthy(q.Get("follow"))
+		resume := int64(-1)
+		if raw := strings.TrimSpace(q.Get("offset")); raw != "" || (follow && r.Header.Get("Last-Event-ID") != "") {
+			if raw == "" {
+				raw = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+			}
+			v, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || v < 0 {
+				writeProblem(w, http.StatusBadRequest, "offset must be a non-negative integer")
+				return
+			}
+			resume = v
+		}
 
 		tail, err := svc.TailVMLog(r.Context(), r.PathValue("id"), n, 0)
 		if err != nil {
@@ -245,80 +270,143 @@ func handleVMLogs(svc *app.VMService) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		for _, line := range tail.Lines {
-			if sse.event("log", []byte(line)) != nil {
-				return
+		lf := &logFollower{svc: svc, sse: sse, vm: tail.VM, offset: tail.Offset}
+		if resume >= 0 {
+			lf.offset = resume
+		} else {
+			for _, rec := range tail.Records {
+				if lf.send(rec) != nil {
+					return
+				}
 			}
 		}
-		followVMLog(r.Context(), svc, sse, tail.VM, tail.Offset)
+		lf.run(r.Context())
 	}
 }
 
-func followVMLog(ctx context.Context, svc *app.VMService, sse *eventStream, vm *domain.VM, offset int64) {
-	var partial []byte
-	emit := func(final bool) error {
-		data, next, err := svc.ReadVMLogFrom(vm.ID, offset, maxLogFollowRead)
-		if err != nil {
+// ticker is a time.Ticker, replaceable by tests.
+type ticker interface {
+	Chan() <-chan time.Time
+	Stop()
+}
+
+type realTicker struct{ *time.Ticker }
+
+func (t realTicker) Chan() <-chan time.Time { return t.C }
+
+// newTicker makes the follower's tickers; tests use a fake clock.
+var newTicker = func(d time.Duration) ticker { return realTicker{time.NewTicker(d)} }
+
+// logFollower streams a VM's new log records as SSE events.
+type logFollower struct {
+	svc *app.VMService
+	sse *eventStream
+	vm  *domain.VM
+	// offset is where the next read starts.
+	offset int64
+	// carry is a line not complete yet, read from carryAt.
+	carry   []byte
+	carryAt int64
+}
+
+// VMLogEventProto converts a log record of vmID to its Proto event.
+func VMLogEventProto(vmID string, rec vmlog.Record) *nexusv1.VmLogEvent {
+	ev := &nexusv1.VmLogEvent{
+		VmId:    vmID,
+		Line:    strings.ToValidUTF8(string(rec.Text), "\uFFFD"),
+		Partial: rec.Partial,
+		Stream:  rec.Stream,
+		Offset:  rec.Offset,
+	}
+	if !rec.Time.IsZero() {
+		ev.Time = timestamppb.New(rec.Time)
+	}
+	return ev
+}
+
+func (f *logFollower) send(rec vmlog.Record) error {
+	data, err := wire.Marshal(VMLogEventProto(f.vm.ID, rec))
+	if err != nil {
+		return err
+	}
+	return f.sse.eventWithID(strconv.FormatInt(rec.Offset, 10), "log", data)
+}
+
+// emit sends what was appended since the last read. final sends a last line
+// without a line break too.
+func (f *logFollower) emit(final bool) error {
+	data, next, err := f.svc.ReadVMLogFrom(f.vm.ID, f.offset, maxLogFollowRead)
+	if err != nil {
+		return err
+	}
+	start := next - int64(len(data))
+	if start != f.offset {
+		// The log was rotated: start over at its beginning.
+		f.carry = nil
+	}
+	f.offset = next
+	if len(f.carry) == 0 {
+		f.carryAt = start
+	}
+	buf := append(f.carry, data...)
+	recs, rest := vmlog.Parse(buf, f.carryAt)
+	for _, rec := range recs {
+		if err := f.send(rec); err != nil {
 			return err
 		}
-		offset = next
-		partial = append(partial, data...)
-		for {
-			i := bytes.IndexByte(partial, '\n')
-			if i < 0 {
-				break
-			}
-			if err := sse.event("log", bytes.TrimSuffix(partial[:i], []byte("\r"))); err != nil {
-				return err
-			}
-			partial = partial[i+1:]
-		}
-		if len(partial) > 0 && (final || int64(len(partial)) >= app.MaxVMLogTailBytes) {
-			if err := sse.event("log", partial); err != nil {
-				return err
-			}
-			partial = nil
-		}
-		return nil
 	}
-	end := func(reason string) {
-		emit(true)                       //nolint:errcheck
-		sse.event("end", []byte(reason)) //nolint:errcheck
+	f.carryAt += int64(len(buf) - rest)
+	f.carry = append([]byte(nil), buf[len(buf)-rest:]...)
+	if len(f.carry) > 0 && (final || int64(len(f.carry)) >= app.MaxVMLogTailBytes) {
+		rec := vmlog.ParseLine(f.carry, f.carryAt)
+		rec.Partial = rec.Partial || !final
+		if err := f.send(rec); err != nil {
+			return err
+		}
+		f.carryAt += int64(len(f.carry))
+		f.carry = nil
 	}
+	return nil
+}
 
-	if vm.State != domain.VMStateRunning {
-		end(string(vm.State))
+func (f *logFollower) run(ctx context.Context) {
+	end := func(reason string) {
+		f.emit(true)                       //nolint:errcheck
+		f.sse.event("end", []byte(reason)) //nolint:errcheck
+	}
+	if f.vm.State != domain.VMStateRunning {
+		end(string(f.vm.State))
 		return
 	}
-	poll := time.NewTicker(logFollowPoll)
+	poll := newTicker(logFollowPoll)
 	defer poll.Stop()
-	keep := time.NewTicker(sseKeepalive)
+	keep := newTicker(sseKeepalive)
 	defer keep.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-keep.C:
-			if sse.keepalive() != nil {
+		case <-keep.Chan():
+			if f.sse.keepalive() != nil {
 				return
 			}
-		case <-poll.C:
-			cur, err := svc.GetVM(ctx, vm.ID)
+		case <-poll.Chan():
+			cur, err := f.svc.GetVM(ctx, f.vm.ID)
 			if errors.Is(err, domain.ErrNotFound) {
-				sse.event("end", []byte("deleted")) //nolint:errcheck
+				f.sse.event("end", []byte("deleted")) //nolint:errcheck
 				return
 			}
-			if err == nil && svc.CheckSecrets(ctx, cur) != nil {
-				sse.event("end", []byte("forbidden")) //nolint:errcheck
+			if err == nil && f.svc.CheckLogs(ctx, cur) != nil {
+				f.sse.event("end", []byte("forbidden")) //nolint:errcheck
 				return
 			}
 			if err == nil && cur.State != domain.VMStateRunning {
 				end(string(cur.State))
 				return
 			}
-			if err := emit(false); err != nil {
+			if err := f.emit(false); err != nil {
 				if ctx.Err() == nil {
-					log.Debug("vm log follow ended", "vm", vm.ID, "err", err)
+					log.Debug("vm log follow ended", "vm", f.vm.ID, "err", err)
 				}
 				return
 			}

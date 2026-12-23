@@ -166,7 +166,7 @@ func ParseRoute(method, path string) Route {
 func (r Route) Access(pe *auth.PolicyEngine, p auth.Principal) (access auth.VMAccess, ok bool) {
 	switch {
 	case r.kind == routeLogs:
-		return pe.VMSecretAccess(p), true
+		return pe.VMLogAccess(p), true
 	case len(r.caps) > 0:
 		return pe.VMActionAccess(p, r.caps...), true
 	}
