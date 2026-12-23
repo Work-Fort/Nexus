@@ -16,6 +16,7 @@ import { markSaved } from "./busy";
 import { navigate, readOnly } from "./store";
 import { Empty, Icons, PageHead, Panel, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
+import { DriveSnapshotsPanel } from "./DriveSnapshots";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -44,7 +45,7 @@ const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConso
 const tabRoutes: Record<string, string> = { cluster: "#/cluster", vms: "#/vms", drives: "#/drives", nfs: "#/nfs" };
 function tabOfRoute(r: string): string {
   if (r === "#/vms" || r.startsWith("#/vms/")) return "vms";
-  if (r === "#/drives") return "drives";
+  if (r === "#/drives" || r.startsWith("#/drives/")) return "drives";
   if (r === "#/nfs") return "nfs";
   if (r === "#/cluster") return "cluster";
   return "";
@@ -118,6 +119,21 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const attachedVMName = (id: string) => (vms() ?? []).find((vm) => vm.id === id)?.name ?? id;
   const [cloneSource, setCloneSource] = createSignal<string | null>(null);
   const [cloneName, setCloneName] = createSignal("");
+  // The drive whose snapshots are shown (#/drives/<id> opens it).
+  const [snapDriveID, setSnapDriveID] = createSignal<string | null>(null);
+  const [canSnapshotAdmin, setCanSnapshotAdmin] = createSignal(false);
+  createEffect(
+    () => props.route ?? "",
+    (r) => {
+      if (r.startsWith("#/drives/")) setSnapDriveID(decodeURIComponent(r.slice("#/drives/".length)) || null);
+    },
+  );
+  const snapDrive = () => (drives() ?? []).find((d) => d.id === snapDriveID() || d.name === snapDriveID());
+  const toggleDriveSnapshots = (id: string) => {
+    const open = snapDriveID() !== id;
+    setSnapDriveID(open ? id : null);
+    navigate(open ? `#/drives/${encodeURIComponent(id)}` : "#/drives");
+  };
 
   let vmEndpointsMissing = false;
   const load = async () => {
@@ -193,11 +209,14 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
     if (authRes.status === "fulfilled") {
       setCanConsole(Boolean(authRes.value?.can_console));
+      setCanSnapshotAdmin(Boolean(authRes.value?.can_snapshot_admin));
     } else if (authRes.reason instanceof ApiError) {
       if (authRes.reason.status === 404 || authRes.reason.status === 501) {
         setCanConsole(true);
+        setCanSnapshotAdmin(true);
       } else if (authRes.reason.status === 401 || authRes.reason.status === 403) {
         setCanConsole(false);
+        setCanSnapshotAdmin(false);
       }
     }
 
@@ -962,6 +981,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                       <th>Size</th>
                       <th>Mount Path</th>
                       <th>Attached VMs</th>
+                      <th>Snapshots</th>
                       <th class="ls-write">Actions</th>
                     </tr>
                   </thead>
@@ -983,6 +1003,23 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                 )}
                               </For>
                             </Show>
+                          </td>
+                          <td class="ls-small" data-field="drive-snapshots">
+                            <div class="ls-actions-inline">
+                              <void-button
+                                size="sm"
+                                variant={snapDriveID() === d.id ? "filled" : undefined}
+                                aria-label={`Snapshots of ${d.name}`}
+                                ref={listen("void-click", () => toggleDriveSnapshots(d.id))}
+                              >
+                                {d.snapshot_count ?? 0}
+                              </void-button>
+                              <Show when={d.snapshot_space_full}>
+                                <void-badge size="sm" color="error" variant="outline" title="Snapshot space full: writes to the drive fail">
+                                  space full
+                                </void-badge>
+                              </Show>
+                            </div>
                           </td>
                           {/* the rows are made anew with each load, so the draft is marked here and not read from its fields */}
                           <td
@@ -1094,6 +1131,20 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               </void-table>
             </Show>
           </Panel>
+
+          <Show when={snapDrive()}>
+            {(d) => (
+              <DriveSnapshotsPanel
+                drive={d()}
+                canWrite={!readOnly()}
+                canAdmin={canSnapshotAdmin()}
+                busy={busyAction() !== null}
+                driveName={(id) => (drives() ?? []).find((x) => x.id === id)?.name ?? id}
+                run={runAction}
+                onClose={() => toggleDriveSnapshots(d().id)}
+              />
+            )}
+          </Show>
         </void-tabs-content>
 
         <void-tabs-content value="nfs">

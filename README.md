@@ -441,6 +441,15 @@ test without Podman.
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `PUT` | `/v1/drives/{id}/owner` | Assign a drive's owner and tags, operators only (see [Who may use a drive](#who-may-use-a-drive)) |
 | `PUT` | `/v1/drives/{id}/snapshot-space` | Set how much a drive's snapshots may hold, `drive:snapshot-admin` only (see [Drive snapshot space](#drive-snapshot-space)) |
+| `GET` | `/v1/drive-snapshots` | List drive snapshots (`?drive=`, `?deleted=true`), see [Drive snapshots](#drive-snapshots) |
+| `POST` | `/v1/drive-snapshots` | Take a drive snapshot: `{"drive", "name", "expires_in"}` |
+| `GET` | `/v1/drive-snapshots/{id}` | Get a drive snapshot |
+| `POST` | `/v1/drive-snapshots/{id}/restore` | Restore a drive snapshot as a new drive: `{"name", "mount_path", "owner", "tags"}` |
+| `POST` | `/v1/drive-snapshots/{id}/rollback` | Roll a drive back to a snapshot (its VMs stopped); takes a `pre-rollback` snapshot first |
+| `PATCH` | `/v1/drive-snapshots/{id}` | Change a snapshot's expiry: `{"expires_at": "<RFC 3339>"\|"never"}`, `drive:snapshot-admin` only |
+| `DELETE` | `/v1/drive-snapshots/{id}` | Delete a drive snapshot (its record stays 90 days), `drive:snapshot-admin` only |
+| `GET`, `POST` | `/v1/drive-snapshot-schedules` | List or create snapshot schedules (creating: `drive:snapshot-admin`) |
+| `GET`, `PATCH`, `DELETE` | `/v1/drive-snapshot-schedules/{id}` | Get, change, pause, resume or delete a schedule (`?snapshots=keep\|delete`); changes: `drive:snapshot-admin` |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
 ### Labels
@@ -892,6 +901,55 @@ Rolling back to an older Nexus after this upgrade shows shared drives as detache
 (the upgrade moves attachments to a new table and clears the old columns), so
 reattach them after a rollback.
 
+### Drive snapshots
+
+A drive snapshot is a read-only, crash-consistent btrfs snapshot of one drive,
+kept outside every VM. It can be taken while a running VM writes to the drive,
+and it **outlives the drive**: deleting the drive (or its VM) keeps its
+snapshots, which can still be restored as new drives. The full rules are in
+`docs/drive-snapshots-design.md`; how to protect agents' drives with schedules
+is in [the operator guide](docs/drive-snapshots-operator-guide.md).
+
+```sh
+nexus drive snapshot create data before-upgrade --expires-in 72h
+nexus drive snapshot list data                 # newest first; --deleted lists deleted ones' records
+nexus drive snapshot restore <id> data-copy    # a new drive; the source may be deleted
+nexus drive snapshot rollback <id>             # the drive's VMs must be stopped
+nexus drive snapshot expire <id> never         # snapshot admins
+nexus drive snapshot delete <id>               # snapshot admins
+
+nexus drive schedule create agent-state --tag agent-state --interval 1h --keep 48 --max-age 168h
+nexus drive schedule list
+nexus drive schedule pause agent-state         # resume, update, delete (--delete-snapshots)
+nexus drive snapshot-space data 20Gi           # snapshot admins
+```
+
+- Anyone who may change a drive (`drive:create` covering it) may snapshot it,
+  restore its snapshots as new drives and roll it back (with `vm:launch` on
+  each VM it is attached to). None of these loses data: a rollback first takes
+  a `pre-rollback` snapshot, and newer snapshots stay.
+- Deleting a snapshot, changing its expiry, managing schedules and setting
+  snapshot space need **`drive:snapshot-admin`** covering the drive. Only the
+  super-admin tier may grant it; `*` and `node:admin` imply it.
+- Schedules run at fixed UTC times: multiples of `--interval` (at least `15m`)
+  since the Unix epoch, plus `--offset`. Each keeps, per drive, its newest
+  `--keep` snapshots, and with `--max-age` also expires older ones (the newest
+  always stays). Manual, `pre-rollback`, `pre-offload` and `pre-delete`
+  snapshots never count towards `--keep`.
+- A drive that a schedule matches, or that has snapshots, gets a `pre-delete`
+  snapshot when it is deleted; only a snapshot admin removes it.
+  `nexus drive delete` says how many snapshots remain and until when.
+- Over MCP: `drive_snapshot_list`, `_get`, `_create`, `_restore`, `_rollback`,
+  `_expire`, `_delete`, `drive_snapshot_space`, and `drive_schedule_list`,
+  `_get`, `_create`, `_update`, `_pause`, `_resume`, `_delete`.
+- The web UI shows a drive's snapshots and the schedules covering it from the
+  Drives tab (`#/drives/<id>`); it offers the admin-only changes only to
+  callers who hold `drive:snapshot-admin` (`can_snapshot_admin` in
+  `GET /v1/auth/me`).
+- **The protection needs a policy with `nexus` rules.** Without a policy, or
+  with one that has no `nexus` rules, every caller is exempt and may delete
+  snapshots.
+
 ### Drive snapshot space
 
 A drive's snapshots (see `docs/drive-snapshots-design.md`) can't take more
@@ -1238,7 +1296,8 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
-| `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
+| `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
+| `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
 | `device:attach` | attach or detach a device |
 | `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
 

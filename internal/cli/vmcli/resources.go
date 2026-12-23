@@ -58,6 +58,10 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				fmt.Fprintf(w, "Owner:\t%s\nTags:\t%s\n", driveOwnerColumn(*d), strings.Join(d.Tags, ","))
 				vms, modes := driveAttachmentColumns(*d)
 				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nTier:\t%s\nCreated:\t%s\n", vms, modes, driveTierColumn(*d), d.CreatedAt)
+				fmt.Fprintf(w, "Snapshots:\t%d\nSnapshot Space:\t%s\n", d.SnapshotCount, formatBytes(d.SnapshotSpaceBytes))
+				if d.SnapshotSpaceFull {
+					fmt.Fprintln(w, "Warning:\tsnapshot space full: writes to the drive fail until an admin raises it or deletes snapshots")
+				}
 				flushTabWriter(w)
 				return nil
 			},
@@ -66,12 +70,24 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		&cobra.Command{
 			Use:   "delete <id>",
 			Short: "Delete a drive",
-			Args:  cobra.ExactArgs(1),
+			Long: "Delete a drive. Its drive snapshots are kept (they outlive the drive)\n" +
+				"and still hold their space until retention or an admin removes them; the\n" +
+				"command says how many remain and until when.",
+			Args: cobra.ExactArgs(1),
 			RunE: func(cmd *cobra.Command, args []string) error {
-				if err := rt.client().DeleteDrive(cmd.Context(), args[0]); err != nil {
+				c := rt.client()
+				// The ID still finds the snapshots once the name is free again.
+				driveID := args[0]
+				if d, err := c.GetDrive(cmd.Context(), args[0]); err == nil {
+					driveID = d.ID
+				}
+				if err := c.DeleteDrive(cmd.Context(), args[0]); err != nil {
 					return err
 				}
 				fmt.Println("Deleted")
+				if note := remainingSnapshotsNote(cmd.Context(), c, driveID); note != "" {
+					fmt.Println(note)
+				}
 				return nil
 			},
 		},
@@ -82,6 +98,9 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		newDriveSetOwnerCmd(rt),
 		newDriveStageHotCmd(rt),
 		newDriveColdInitCmd(),
+		newDriveSnapshotCmd(rt),
+		newDriveScheduleCmd(rt),
+		newDriveSnapshotSpaceCmd(rt),
 	)
 	return cmd
 }

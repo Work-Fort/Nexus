@@ -17,6 +17,9 @@ export interface MockState {
   lending: boolean;
   cordoned: boolean;
   unauthorized?: boolean;
+  // snapshotAdmin false: /v1/auth/me says the caller does not hold drive:snapshot-admin (absent:
+  // the page finds no /v1/auth/me and offers everything, as without a policy)
+  snapshotAdmin?: boolean;
   build?: string; // the build id of the page it serves (none: the page cannot tell builds apart)
 }
 
@@ -68,6 +71,20 @@ function hostShell(meta: string, mountScript: string): string {
 }
 
 // startMockServer serves the built page (dist), a host page that mounts it, and a fixed API.
+// Drive snapshots and schedules the mock serves (shared by every server it starts; the
+// specs only add and remove their own).
+const driveSnapshots: Record<string, any>[] = [
+  { id: "ds-4", drive_id: "drv-data", drive_name: "runner-data", size_bytes: 20 * 1024 ** 3, name: "agent-state-20261223T090000Z", kind: "scheduled", schedule_id: "sch-1", created_at: "2026-12-23T09:00:00Z", created_by: "daemon", expires_at: "2026-12-30T09:00:00Z", exclusive_bytes: 182 * 1024 ** 2 },
+  { id: "ds-3", drive_id: "drv-data", drive_name: "runner-data", size_bytes: 20 * 1024 ** 3, name: "pre-rollback-261222-174210", kind: "pre-rollback", created_at: "2026-12-22T17:42:10Z", created_by: "agent-a", expires_at: "2026-12-29T17:42:10Z", exclusive_bytes: 1.4 * 1024 ** 3 },
+  { id: "ds-2", drive_id: "drv-data", drive_name: "runner-data", size_bytes: 20 * 1024 ** 3, name: "before-upgrade", kind: "manual", created_at: "2026-12-22T16:05:00Z", created_by: "agent-a", exclusive_bytes: 640 * 1024 ** 2 },
+  { id: "ds-1", drive_id: "drv-data", drive_name: "runner-data", size_bytes: 20 * 1024 ** 3, name: "agent-state-20261222T090000Z", kind: "scheduled", schedule_id: "sch-1", created_at: "2026-12-22T09:00:00Z", created_by: "daemon", expires_at: "2026-12-29T09:00:00Z", exclusive_bytes: 96 * 1024 ** 2 },
+];
+const driveSchedules: Record<string, any>[] = [
+  { id: "sch-1", name: "agent-state", tags: ["agent-state"], interval: "24h0m0s", offset: "9h0m0s", keep: 7, max_age: "168h0m0s", snapshot_space_bytes: 20 * 1024 ** 3, enabled: true, created_by: "kaz", created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", last_run_at: "2026-12-23T09:00:00Z", next_run_at: "2026-12-24T09:00:00Z" },
+  { id: "sch-2", name: "weekly-all", all: true, interval: "168h0m0s", offset: "0s", keep: 4, snapshot_space_bytes: 0, enabled: false, created_by: "kaz", created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-21T10:00:00Z", last_error: "drive shared-tools: skipped: cold" },
+  { id: "sch-3", name: "other-agent", owner: "agent-b", interval: "1h0m0s", offset: "0s", keep: 24, snapshot_space_bytes: 0, enabled: true, created_by: "kaz", created_at: "2026-12-20T10:00:00Z", updated_at: "2026-12-20T10:00:00Z", next_run_at: "2026-12-23T11:00:00Z" },
+];
+
 export function startMockServer(state: MockState): Promise<{ url: string; close: () => Promise<void> }> {
   const buildMeta = () => (state.build ? `<meta name="nexus-ui-build" content="${state.build}" />` : "");
   const vms: MockVM[] = [
@@ -173,6 +190,64 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       }
 
       res.setHeader("Content-Type", "application/json");
+
+      if (path === "/v1/auth/me" && state.snapshotAdmin !== undefined) {
+        res.end(JSON.stringify({ authenticated: true, subject: "agent-a", can_console: true, is_admin: false, can_snapshot_admin: state.snapshotAdmin }));
+        return;
+      }
+
+      if (path === "/v1/drive-snapshots" && req.method === "GET") {
+        const drive = new URL(req.url ?? "", "http://x").searchParams.get("drive");
+        res.end(JSON.stringify(driveSnapshots.filter((s) => !drive || s.drive_id === drive || s.drive_name === drive)));
+        return;
+      }
+      if (path === "/v1/drive-snapshots" && req.method === "POST") {
+        let body = "";
+        req.on("data", (chunk) => (body += String(chunk)));
+        req.on("end", () => {
+          const parsed = JSON.parse(body || "{}") as { drive: string; name?: string };
+          const snap = {
+            id: `ds-${driveSnapshots.length + 1}`,
+            drive_id: parsed.drive,
+            drive_name: parsed.drive === "drv-data" ? "runner-data" : parsed.drive,
+            size_bytes: 20 * 1024 ** 3,
+            name: parsed.name || "manual-261223-101500",
+            kind: "manual",
+            created_at: "2026-12-23T10:15:00Z",
+            created_by: "agent-a",
+            exclusive_bytes: 0,
+          };
+          driveSnapshots.unshift(snap);
+          res.writeHead(201).end(JSON.stringify(snap));
+        });
+        return;
+      }
+      const snapMatch = /^\/v1\/drive-snapshots\/([^/]+)$/.exec(path);
+      if (snapMatch && req.method === "DELETE") {
+        const i = driveSnapshots.findIndex((s) => s.id === decodeURIComponent(snapMatch[1]));
+        if (i >= 0) driveSnapshots.splice(i, 1);
+        res.writeHead(204).end();
+        return;
+      }
+      if (path === "/v1/drive-snapshot-schedules" && req.method === "GET") {
+        res.end(JSON.stringify(driveSchedules));
+        return;
+      }
+      const schedMatch = /^\/v1\/drive-snapshot-schedules\/([^/]+)$/.exec(path);
+      if (schedMatch && req.method === "PATCH") {
+        let body = "";
+        req.on("data", (chunk) => (body += String(chunk)));
+        req.on("end", () => {
+          const sc = driveSchedules.find((x) => x.id === decodeURIComponent(schedMatch[1]));
+          if (!sc) {
+            res.writeHead(404).end(JSON.stringify({ detail: "schedule not found" }));
+            return;
+          }
+          Object.assign(sc, JSON.parse(body || "{}"));
+          res.end(JSON.stringify(sc));
+        });
+        return;
+      }
 
       if (path === "/v1/changes") {
         if (state.build) {
@@ -472,6 +547,9 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
               node_id: "primary-node",
               size_bytes: 4 * 1024 ** 3,
               mount_path: "/opt/tools",
+              snapshot_count: 1,
+              snapshot_space_bytes: 4 * 1024 ** 3,
+              snapshot_space_full: true,
               attachments: [
                 { vm_id: "vm-01", read_only: true },
                 { vm_id: "vm-02", read_only: false },
@@ -488,6 +566,10 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
               vm_id: "vm-01",
               attachments: [{ vm_id: "vm-01", read_only: false }],
               created_at: "2026-12-10T08:30:00Z",
+              owner: "agent-a",
+              tags: ["agent-state"],
+              snapshot_count: driveSnapshots.filter((s) => s.drive_id === "drv-data").length,
+              snapshot_space_bytes: 20 * 1024 ** 3,
             },
             {
               id: "drv-spare",

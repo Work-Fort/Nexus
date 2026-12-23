@@ -603,3 +603,72 @@ test("memory lending: Cluster & VMs in both states (reserved and lending) at 144
     }
   }
 });
+
+test("drive snapshots panel: snapshots, schedules and admin-only changes", async ({ browser }) => {
+  mkdirSync(shotsDir, { recursive: true });
+  const viewports = [
+    { name: "1440", width: 1440, height: 900 },
+    { name: "390", width: 390, height: 844 },
+  ];
+  for (const role of ["admin", "agent"] as const) {
+    const state: MockState = { lending: false, cordoned: false, snapshotAdmin: role === "admin" };
+    const srv = await startMockServer(state);
+    try {
+      for (const theme of ["light", "dark"] as const) {
+        for (const vp of viewports) {
+          const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
+          const page = await ctx.newPage();
+          await page.addInitScript((chosenTheme) => {
+            document.documentElement.setAttribute("data-theme", chosenTheme);
+            try {
+              localStorage.setItem("nexus-theme", chosenTheme);
+            } catch {
+              /* ignore */
+            }
+          }, theme);
+          await page.goto(`${srv.url}/ui/#/drives/drv-data`);
+          const panel = page.locator('[data-card="drive-snapshots"]');
+          await expect(panel).toContainText("Snapshots · runner-data");
+          await expect(panel.locator('[data-field="drive-snapshots-table"]')).toContainText("before-upgrade");
+          // the schedules covering the drive: by its tag and by "every drive", not another owner's
+          await expect(panel.locator('[data-field="drive-schedules-table"]')).toContainText("agent-state");
+          await expect(panel.locator('[data-field="drive-schedules-table"]')).toContainText("weekly-all");
+          await expect(panel.locator('[data-field="drive-schedules-table"]')).not.toContainText("other-agent");
+          await expect(page.locator('[data-field="drives-table"]')).toContainText("space full");
+          // anyone who may write takes, restores and rolls back; only snapshot admins change the rest
+          await expect(panel.locator('[data-field="take-drive-snapshot"]')).toBeVisible();
+          await expect(panel.locator('tr[data-snapshot="before-upgrade"]')).toContainText("Roll back");
+          const admin = role === "admin";
+          await expect(panel.getByText("New schedule")).toHaveCount(admin ? 1 : 0);
+          await expect(panel.locator('tr[data-snapshot="before-upgrade"]').getByText("Delete")).toHaveCount(admin ? 1 : 0);
+          await expect(panel.locator('tr[data-schedule="agent-state"]').getByText("Pause")).toHaveCount(admin ? 1 : 0);
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shotsDir, `drive-snapshots-${role}-${vp.name}-${theme}.png`), fullPage: true });
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+          await ctx.close();
+        }
+      }
+
+      // Take a snapshot through the form, and (admin) pause a schedule.
+      const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
+      const page = await ctx.newPage();
+      await page.goto(`${srv.url}/ui/#/drives/drv-data`);
+      const panel = page.locator('[data-card="drive-snapshots"]');
+      await panel.getByLabel("Snapshot name").fill(`e2e-${role}`);
+      await panel.locator('[data-field="take-drive-snapshot"] void-button[type="submit"]').click();
+      await expect(panel.locator('[data-field="drive-snapshots-table"]')).toContainText(`e2e-${role}`);
+      if (role === "admin") {
+        await panel.locator('tr[data-schedule="agent-state"]').getByText("Pause").click();
+        await expect(panel.locator('tr[data-schedule="agent-state"]')).toContainText("paused");
+        await panel.locator('tr[data-schedule="agent-state"]').getByText("Resume").click();
+        await expect(panel.locator('tr[data-schedule="agent-state"]')).not.toContainText("paused");
+        await panel.locator(`tr[data-snapshot="e2e-${role}"]`).getByText("Delete").click();
+        await panel.locator(`tr[data-snapshot="e2e-${role}"]`).getByText("Confirm delete").click();
+        await expect(panel.locator('[data-field="drive-snapshots-table"]')).not.toContainText(`e2e-${role}`);
+      }
+      await ctx.close();
+    } finally {
+      await srv.close();
+    }
+  }
+});
