@@ -136,6 +136,8 @@ nexus drive clone data data-copy                  # copy-on-write
 
 Cloning a drive that a running VM can write needs `--allow-live`, and the copy is only crash-consistent.
 
+A drive is authorized on its own owner and tags, attached or not: your policy's `vm_scope` must cover the drive (`owner: self` covers drives you own, `tags` covers drives with one of the tags) to see, attach (read-only too), detach, clone, delete, pin or stage it. New drives are yours; with a scope by tag, give them a tag your scope names (`nexus drive create data --tag agent ...`, `nexus drive clone data copy --tag agent`), since a clone doesn't copy tags. A drive with no owner is refused with 403 ("has no owner") until an operator assigns one with `nexus drive set-owner <drive> <owner> [--tag t]` (`PUT /v1/drives/{id}/owner`, MCP `drive_set_owner`); only `*`, `node:admin`, the local host or a cluster peer may do that.
+
 ## Host shares
 
 The operator lists host directories in the daemon's configuration; a VM can attach only those, by name:
