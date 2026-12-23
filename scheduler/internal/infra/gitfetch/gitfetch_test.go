@@ -73,3 +73,26 @@ func TestFetchRefusals(t *testing.T) {
 		t.Error("a cancelled fetch succeeded")
 	}
 }
+
+// A fetch leaves no git process behind: git's automatic maintenance (or "gc --auto" in older
+// git) detaches from the fetch and goes on writing under .git after Fetch has returned, so a
+// workspace removed right after a build was paused at the end of its fetch (a cluster job's
+// eviction) could fail on a lock file it creates. Fetch turns it off.
+func TestFetchStartsNoBackgroundMaintenance(t *testing.T) {
+	repo, _ := testkit.GitRepo(t)
+	trace := filepath.Join(t.TempDir(), "trace")
+	t.Setenv("GIT_TRACE", trace)
+	dir := filepath.Join(t.TempDir(), "ws")
+	if _, err := (Git{}).Fetch(context.Background(), domain.FetchRequest{Dir: dir, URL: repo, Ref: "main", AllowLocal: true}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "run_command:") && (strings.Contains(line, "maintenance") || strings.Contains(line, "gc --auto")) {
+			t.Errorf("the fetch started background maintenance: %s", line)
+		}
+	}
+}

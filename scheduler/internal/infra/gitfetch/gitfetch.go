@@ -61,10 +61,15 @@ func (g Git) Fetch(ctx context.Context, r domain.FetchRequest) (string, error) {
 	if r.AllowLocal {
 		protos = append(protos, "-c", "protocol.file.allow=always")
 	}
+	// No automatic maintenance: "git fetch" otherwise starts "git maintenance run --auto
+	// --detach" (or "gc --auto" in older git), which outlives the fetch and writes under .git
+	// (a lock file, packs) while the build goes on, is paused or has its workspace removed.
+	// A removal racing it fails, and a build's workspace is short-lived anyway.
+	quiet := []string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 	run := func(args ...string) (string, error) {
 		c, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		cmd := exec.CommandContext(c, exe, args...)
+		cmd := exec.CommandContext(c, exe, append(quiet[:len(quiet):len(quiet)], args...)...)
 		cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=/bin/false", "LC_ALL=C")
 		var out strings.Builder
 		cmd.Stdout = &out
