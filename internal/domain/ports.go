@@ -581,6 +581,16 @@ type Storage interface {
 	CloneVolume(ctx context.Context, snapshotName, newVolumeName string) error
 	DeleteVolumeSnapshot(ctx context.Context, snapshotName string) error
 	SendVolumeSnapshot(ctx context.Context, snapshotName string, w io.Writer) error
+	// SnapshotDrive takes a read-only snapshot of the drive's volume at
+	// <drives dir>/.drive-snapshots/<driveID>/<snapID>, a directory never
+	// mounted into a VM. Backends without snapshots fail with ErrValidation.
+	SnapshotDrive(ctx context.Context, volumeName, driveID, snapID string) error
+	// DeleteDriveSnapshot removes a drive snapshot. A missing one is no error.
+	DeleteDriveSnapshot(ctx context.Context, driveID, snapID string) error
+	// CloneFromDriveSnapshot materialises a writable copy of a drive snapshot
+	// as the brand-new volume newVolumeName, which must not exist. The
+	// snapshot stays read-only.
+	CloneFromDriveSnapshot(ctx context.Context, driveID, snapID, newVolumeName string) error
 }
 
 // ColdDriveStore keeps drives' send streams on a cold tier (for example a

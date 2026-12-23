@@ -73,3 +73,18 @@ func (s *NoopStorage) DeleteVolumeSnapshot(_ context.Context, _ string) error {
 func (s *NoopStorage) SendVolumeSnapshot(_ context.Context, _ string, _ io.Writer) error {
 	return domain.ErrSnapshotNotSupported
 }
+
+// errDriveSnapshotsNeedBtrfs refuses drive snapshots on noop storage.
+var errDriveSnapshotsNeedBtrfs = fmt.Errorf("drive snapshots need btrfs: %w", domain.ErrValidation)
+
+func (s *NoopStorage) SnapshotDrive(context.Context, string, string, string) error {
+	return errDriveSnapshotsNeedBtrfs
+}
+
+func (s *NoopStorage) DeleteDriveSnapshot(context.Context, string, string) error {
+	return errDriveSnapshotsNeedBtrfs
+}
+
+func (s *NoopStorage) CloneFromDriveSnapshot(context.Context, string, string, string) error {
+	return errDriveSnapshotsNeedBtrfs
+}

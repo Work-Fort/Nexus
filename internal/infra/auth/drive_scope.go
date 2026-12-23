@@ -87,3 +87,20 @@ func (e *PolicyEngine) CheckNewDrive(p Principal, owner string, tags []string) e
 }
 
 const capDriveCreate = "drive:create"
+
+// CapDriveSnapshotAdmin allows deleting drive snapshots, changing their
+// expiry, and managing snapshot schedules and snapshot space. It is a
+// protected capability: only the super-admin tier may put it into a rule
+// (CheckDelegatedPolicyChange). "*" and node:admin imply it.
+const CapDriveSnapshotAdmin = "drive:snapshot-admin"
+
+// DriveSnapshotAdminAccess returns the drives whose snapshots p may delete or
+// whose snapshot expiry p may change. Unlike DriveAccess it needs a rule that
+// actually grants drive:snapshot-admin: being admitted by an acl is not
+// enough. Operators (see isOperator) reach every drive.
+func (e *PolicyEngine) DriveSnapshotAdminAccess(p Principal) DriveAccess {
+	if e == nil || e.isOperator(p) {
+		return AllDrives()
+	}
+	return DriveAccess{vms: e.VMGrantedAccess(p, CapDriveSnapshotAdmin)}
+}

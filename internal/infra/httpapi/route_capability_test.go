@@ -68,6 +68,13 @@ var routeCapabilities = map[string][]string{
 	"POST /v1/drives/{id}/attach":    {"drive:create"},
 	"POST /v1/drives/{id}/detach":    {"drive:create"},
 
+	"GET /v1/drive-snapshots":               {read},
+	"POST /v1/drive-snapshots":              {"drive:create"},
+	"GET /v1/drive-snapshots/{id}":          {read},
+	"POST /v1/drive-snapshots/{id}/restore": {"drive:create"},
+	"PATCH /v1/drive-snapshots/{id}":        {"drive:snapshot-admin", "node:admin"},
+	"DELETE /v1/drive-snapshots/{id}":       {"drive:snapshot-admin", "node:admin"},
+
 	"GET /v1/devices":              {read},
 	"POST /v1/devices":             {"device:attach"},
 	"GET /v1/devices/{id}":         {read},
@@ -119,7 +126,7 @@ func grantingCapabilities(t *testing.T, method, path string) []string {
 	var granting []string
 	for _, c := range []string{
 		unrelated, "admin:keys", "build:submit", "device:attach", "drive:create",
-		"key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch",
+		"drive:snapshot-admin", "key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch",
 	} {
 		doc, err := json.Marshal(auth.PolicyDocument{Nexus: []auth.NexusPolicyRule{
 			{Principals: []string{"caller"}, Capabilities: []string{c}},
@@ -197,7 +204,7 @@ func wantScoped(pattern string, caps []string) []string {
 func scopedCapabilities(t *testing.T, method, path string) []string {
 	t.Helper()
 	var out []string
-	for _, c := range []string{"build:submit", "device:attach", "drive:create", "vm:delete", "vm:exec", "vm:launch"} {
+	for _, c := range []string{"build:submit", "device:attach", "drive:create", "drive:snapshot-admin", "vm:delete", "vm:exec", "vm:launch"} {
 		pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["caller"], "capabilities": ["` + c + `"], "vm_scope": {"tags": ["in"]}}]}`))
 		if err != nil {
 			t.Fatal(err)

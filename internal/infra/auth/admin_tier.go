@@ -178,8 +178,8 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //   - change a group whose name is protected (named by a super-admin rule or a bootstrap admin,
 //     or reachable from such a group), or
 //   - change the membership of any group a protected identity belongs to,
-//   - add, remove or change any rule granting host-share:attach, or change a group such a
-//     rule names (or a group reachable from it).
+//   - add, remove or change any rule granting host-share:attach or drive:snapshot-admin, or
+//     change a group such a rule names (or a group reachable from it).
 func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
 	if len(strings.TrimSpace(string(oldRaw))) == 0 {
 		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
@@ -200,8 +200,10 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 		return fmt.Errorf("super-admin rules (granting \"*\" or %s) changed: %w", CapPolicyAdmin, ErrDelegatedPolicyChange)
 	}
 
-	if a, b := shareAttachRules(oldDoc), shareAttachRules(newDoc); strings.Join(a, "\n") != strings.Join(b, "\n") {
-		return fmt.Errorf("rules granting %s changed: %w", CapHostShareAttach, ErrDelegatedPolicyChange)
+	for _, c := range protectedCapabilities {
+		if a, b := rulesGranting(oldDoc, c), rulesGranting(newDoc, c); strings.Join(a, "\n") != strings.Join(b, "\n") {
+			return fmt.Errorf("rules granting %s changed: %w", c, ErrDelegatedPolicyChange)
+		}
 	}
 
 	protected := map[string]bool{}
@@ -220,21 +222,37 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 		return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
 	}
 
-	// Who may attach restricted host shares is super-admin tier too, so the groups those
+	// Who holds a protected capability is super-admin tier too, so the groups those
 	// rules name may not change either.
-	sharers := map[string]bool{}
-	for _, doc := range []PolicyDocument{oldDoc, newDoc} {
-		for _, r := range doc.Nexus {
-			if !grantsSuper(r) && grantsShareAttach(r) {
-				addNames(sharers, r.Principals...)
+	for _, c := range protectedCapabilities {
+		holders := map[string]bool{}
+		for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+			for _, r := range doc.Nexus {
+				if !grantsSuper(r) && grantsCapability(r, c) {
+					addNames(holders, r.Principals...)
+				}
 			}
 		}
-	}
-	closeOverGroups(sharers, oldDoc, newDoc)
-	if g := changedGuardedGroup(sharers, false, oldDoc, newDoc); g != "" {
-		return fmt.Errorf("group %q grants %s (super-admin tier): %w", g, CapHostShareAttach, ErrDelegatedPolicyChange)
+		closeOverGroups(holders, oldDoc, newDoc)
+		if g := changedGuardedGroup(holders, false, oldDoc, newDoc); g != "" {
+			return fmt.Errorf("group %q grants %s (super-admin tier): %w", g, c, ErrDelegatedPolicyChange)
+		}
 	}
 	return nil
+}
+
+// protectedCapabilities are the capabilities, besides "*" and policy:admin, that only the
+// super-admin tier may grant.
+var protectedCapabilities = []string{CapHostShareAttach, CapDriveSnapshotAdmin}
+
+// grantsCapability reports whether rule grants capability c by name.
+func grantsCapability(rule NexusPolicyRule, c string) bool {
+	for _, have := range rule.Capabilities {
+		if strings.TrimSpace(have) == c {
+			return true
+		}
+	}
+	return false
 }
 
 func addNames(set map[string]bool, names ...string) {
@@ -307,11 +325,11 @@ func changedGuardedGroup(guarded map[string]bool, byMember bool, oldDoc, newDoc 
 	return ""
 }
 
-// shareAttachRules returns the canonical rules granting host-share:attach, sorted.
-func shareAttachRules(doc PolicyDocument) []string {
+// rulesGranting returns the canonical rules granting capability c by name, sorted.
+func rulesGranting(doc PolicyDocument, c string) []string {
 	var out []string
 	for _, r := range doc.Nexus {
-		if grantsShareAttach(r) {
+		if grantsCapability(r, c) {
 			out = append(out, canonicalJSON(r))
 		}
 	}

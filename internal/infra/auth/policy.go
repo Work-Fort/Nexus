@@ -478,6 +478,12 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):
 		return []string{"vm:launch"}, false
+	case strings.HasPrefix(reqPath, "/v1/drive-snapshots/") && (method == http.MethodDelete || method == http.MethodPatch):
+		// Deleting a drive snapshot or changing its expiry is for snapshot
+		// admins only; taking and restoring one is a drive change.
+		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
+	case reqPath == "/v1/drive-snapshots" || strings.HasPrefix(reqPath, "/v1/drive-snapshots/"):
+		return []string{"drive:create"}, false
 	case reqPath == "/v1/drives" || strings.HasPrefix(reqPath, "/v1/drives/"):
 		return []string{"drive:create"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
