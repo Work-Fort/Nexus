@@ -34,6 +34,10 @@ nexus skills list              # name and description, tab-separated; --json for
 nexus skills show nexus-vms    # print one as Markdown
 ```
 
+They are `nexus-cli` (connecting), `nexus-vms` (VMs, drives, shares, holds),
+`nexus-jobs` (jobs, builds, cloud pools, policy) and `nexus-cluster` (peers,
+Raft and the witness, node control, VM ownership, replication and tiering).
+
 ## Scheduler
 
 The scheduler is a job queue and multi-machine scheduler with memory claims,

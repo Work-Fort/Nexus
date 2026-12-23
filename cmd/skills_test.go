@@ -114,7 +114,7 @@ func TestSkillsShowUnknown(t *testing.T) {
 	if err == nil || out != "" {
 		t.Errorf("err = %v, stdout = %q; want a failure and no output", err, out)
 	}
-	if !strings.Contains(stderr, `unknown skill "nope" (available: nexus-cli, nexus-jobs, nexus-vms)`) {
+	if !strings.Contains(stderr, `unknown skill "nope" (available: nexus-cli, nexus-cluster, nexus-jobs, nexus-vms)`) {
 		t.Errorf("stderr = %q", stderr)
 	}
 }
@@ -191,5 +191,25 @@ func checkCommandLine(t *testing.T, skill, line string) {
 				t.Errorf("%s: %q: %s has no flag %s", skill, line, cmd.CommandPath(), name)
 			}
 		}
+	}
+}
+
+func TestSkillsShowCluster(t *testing.T) {
+	t.Parallel()
+	out, stderr, err := runOffline(t, "skills", "show", "nexus-cluster")
+	if err != nil {
+		t.Fatalf("skills show nexus-cluster: %v\n%s", err, stderr)
+	}
+	for _, want := range []string{"name: nexus-cluster", "nexus-witness", "nexus node lend", "GET /v1/cluster/consensus"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("nexus-cluster does not mention %q", want)
+		}
+	}
+	list, stderr, err := runOffline(t, "skills", "list")
+	if err != nil {
+		t.Fatalf("skills list: %v\n%s", err, stderr)
+	}
+	if !strings.Contains(list, "nexus-cluster\t") {
+		t.Errorf("skills list has no nexus-cluster:\n%s", list)
 	}
 }
