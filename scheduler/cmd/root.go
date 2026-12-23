@@ -36,6 +36,7 @@ const GroupID = "scheduler"
 type CLI struct {
 	version                                                       string
 	cfgPath, urlFlag, machineFlag, selectorFlag, idFlag, credFlag string
+	addrFlag                                                      string
 	tlsFlags                                                      rootconfig.ClientTLSOptions
 	timeoutFlag                                                   time.Duration
 	cfg                                                           *config.Config
@@ -239,6 +240,27 @@ func (c *CLI) clientCmd(cmd *cobra.Command) {
 	f.StringVar(&c.tlsFlags.CAFile, "ca-cert", "", "CA certificate PEM that signed the daemon's certificate (env "+rootconfig.EnvCACert+")")
 }
 
+// daemonAnnotation marks the commands that control the local daemon (nexus daemon stop,
+// restart and reload): they find the daemon the way the VM commands do.
+const daemonAnnotation = "nexus/daemon-control"
+
+// daemonCmd is clientCmd for a command that controls the daemon itself. Unless --url,
+// --machine, --selector or (without --addr) NEXUS_SCHEDULER__URL names a daemon, it finds the daemon exactly
+// like the VM commands: --addr, NEXUS_ADDR, the daemons list, then "listen" in the
+// configuration file (default 127.0.0.1:8377). It signs in the same way too: the client
+// certificate, key and CA (--client-cert/--client-key/--ca-cert or NEXUS_CLIENT_CERT,
+// NEXUS_CLIENT_KEY, NEXUS_CA_CERT) and the token (--credentials-file, --identity, ...).
+// scheduler.url is not used: it is where other machines reach this daemon, which may be a
+// mutual-TLS listener, while the VM commands go to the local listen address.
+func (c *CLI) daemonCmd(cmd *cobra.Command) {
+	c.clientCmd(cmd)
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[daemonAnnotation] = "true"
+	cmd.PersistentFlags().StringVar(&c.addrFlag, "addr", "", "the daemon's URL, as for the VM commands (default: NEXUS_ADDR, the daemons list, then listen in the configuration)")
+}
+
 // preRun loads the scheduler's configuration and machines.yaml and resolves the daemon a verb
 // talks to.
 func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
@@ -264,10 +286,16 @@ func (c *CLI) preRun(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if c.urlFlag == "" && c.machineFlag == "" && c.selectorFlag == "" && os.Getenv("NEXUS_SCHEDULER__URL") == "" && len(creds.DaemonURLs) > 0 {
+	named := c.urlFlag != "" || c.machineFlag != "" || c.selectorFlag != "" || os.Getenv("NEXUS_SCHEDULER__URL") != ""
+	urlFlag := c.urlFlag
+	daemonCtl := cmd.Annotations[daemonAnnotation] != ""
+	if daemonCtl && c.urlFlag == "" && c.machineFlag == "" && c.selectorFlag == "" && (c.addrFlag != "" || !named) {
+		// a daemon control command: find the daemon like the VM commands do
+		urlFlag = rootconfig.ResolveDaemonAddr(cmd.Context(), c.addrFlag, creds.DaemonURLs, c.ConfigPath(), "http://"+rootconfig.DefaultListenAddr)
+	} else if !named && len(creds.DaemonURLs) > 0 {
 		c.cfg.URL = rootconfig.SelectHealthyDaemon(cmd.Context(), creds.DaemonURLs, rootconfig.DefaultDaemonProbeTimeout)
 	}
-	if err := selectMachines(cmd, args, c.cfg, c.cfgPath, c.urlFlag, c.machineFlag, c.selectorFlag, &c.machines, &c.target, &c.fleet); err != nil {
+	if err := selectMachines(cmd, args, c.cfg, c.cfgPath, urlFlag, c.machineFlag, c.selectorFlag, &c.machines, &c.target, &c.fleet); err != nil {
 		return err
 	}
 	wt := c.timeoutFlag
@@ -312,7 +340,7 @@ func (c *CLI) DaemonStopCmd() *cobra.Command {
 			return nil
 		}}
 	stopCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop the running step and restore the baseline (the job is resumed by the next daemon)")
-	c.clientCmd(stopCmd)
+	c.daemonCmd(stopCmd)
 	return stopCmd
 }
 
@@ -336,7 +364,7 @@ func (c *CLI) DaemonReloadCmd() *cobra.Command {
 			}
 			return nil
 		}}
-	c.clientCmd(reloadCmd)
+	c.daemonCmd(reloadCmd)
 	return reloadCmd
 }
 
@@ -352,7 +380,7 @@ func (c *CLI) DaemonRestartCmd() *cobra.Command {
 			return nil
 		}}
 	restartCmd.Flags().BoolVar(&withJob, "with-job", false, "also stop any running step and restore the baseline before restarting")
-	c.clientCmd(restartCmd)
+	c.daemonCmd(restartCmd)
 	return restartCmd
 }
 

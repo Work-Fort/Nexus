@@ -132,18 +132,7 @@ func init() {
 				return err
 			}
 			vmRT.Token = creds.Token
-			if vmAddr != "" {
-				vmRT.Addr = vmAddr
-			} else if envAddr := os.Getenv("NEXUS_ADDR"); envAddr != "" {
-				vmRT.Addr = envAddr
-			} else if len(creds.DaemonURLs) > 0 {
-				vmRT.Addr = config.SelectHealthyDaemon(cmd.Context(), creds.DaemonURLs, config.DefaultDaemonProbeTimeout)
-			} else {
-				_ = config.LoadConfig(sched.ConfigPath())
-				if listen := config.GetString("listen"); listen != "" {
-					vmRT.Addr = "http://" + listen
-				}
-			}
+			vmRT.Addr = config.ResolveDaemonAddr(cmd.Context(), vmAddr, creds.DaemonURLs, sched.ConfigPath(), vmRT.Addr)
 			if vmTimeout != "" {
 				d, err := time.ParseDuration(vmTimeout)
 				if err != nil {

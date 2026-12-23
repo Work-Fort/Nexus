@@ -70,6 +70,31 @@ release that adds VM ownership records together, and don't roll back below it
 afterwards: see "Upgrading a cluster to ownership records" in
 [docs/vm-mobility-design.md](docs/vm-mobility-design.md).
 
+### Upgrading the daemon
+
+After installing a new version, restart the service with systemd:
+
+```sh
+systemctl --user restart nexus
+```
+
+`nexus daemon restart` isn't an upgrade step. It asks the running daemon to
+reload in place: the same process re-executes itself with its old arguments
+and environment, under the unit systemd already loaded, so updated database
+config, engines, tools and consensus take effect. `nexus daemon reload`
+re-reads the config file without restarting at all. Neither one swaps the
+binary the service runs or picks up a changed unit file; `systemctl --user
+restart nexus` does (run `systemctl --user daemon-reload` first if the unit
+file changed).
+
+`nexus daemon stop`, `restart` and `reload` find the daemon and sign in like
+the VM commands: `--addr`, `NEXUS_ADDR`, the `daemons` list, then `listen` in
+the configuration file, with the same client certificate, key, CA
+(`--client-cert`, `--client-key`, `--ca-cert` or `NEXUS_CLIENT_CERT`,
+`NEXUS_CLIENT_KEY`, `NEXUS_CA_CERT`) and token. `--url`, `--machine`, `-l` or
+`NEXUS_SCHEDULER__URL` still name a daemon explicitly; `scheduler.url` is not
+used for them.
+
 ### Snapshotter
 
 `snapshotter` picks the containerd snapshotter for new VMs' root filesystems.
