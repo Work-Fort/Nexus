@@ -124,6 +124,11 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps, r.console, r.opaque = routeAction, []string{"vm:exec"}, true, true
 	case is("logs") && read:
 		r.kind, r.opaque = routeLogs, true
+	case read && len(r.rest) >= 3 && slices.Contains(r.rest[:len(r.rest)-2], "endpoints") && r.rest[len(r.rest)-1] == "metrics":
+		// Scraping a metrics endpoint through Nexus: the metrics-only right,
+		// limited to the VMs in its scope. It leaves the VM as it is.
+		r.kind, r.caps, r.opaque = routeAction, []string{auth.CapVMMetrics}, true
+		return r
 	case read:
 		r.kind = routeRead
 	case is("exec"), is("exec", "stream"):

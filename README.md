@@ -483,6 +483,42 @@ nexus vm create web --label team=build --label example.org/item=42
   container, a clone, an export and import, and a migration keep them.
 - Unlike tags, labels play no part in policies or authorization.
 
+### Projects, endpoints and Prometheus discovery
+
+A VM can name the Hive project it belongs to (`project_id`, beside `owner`)
+and declare its network endpoints at create (`POST /v1/vms`):
+
+```json
+{"name": "api", "project_id": "prj_1",
+ "endpoints": [{"name": "metrics", "port": 9100, "protocol": "http", "roles": ["metrics"]},
+               {"name": "ui", "port": 8080, "protocol": "http", "roles": ["ui"]}]}
+```
+
+Endpoint names are unique DNS labels; ports are 1 to 65535 inside the VM;
+protocols are `http`, `https`, `tcp`, `tls` and `udp` (reserved). Roles are
+open lowercase strings and grant nothing. `path` (http and https only) is the
+path scraped for the role `metrics`, `/metrics` by default. Both fields are
+kept through clone, export/import and migration, and are shown on get, list
+and the VM event stream.
+
+`GET /v1/sd/prometheus` is Prometheus HTTP service discovery for the
+`metrics` endpoints of this node's running VMs. Each target is the address
+the request reached, with `__metrics_path__` set to
+`/v1/vms/{id}/endpoints/{name}/metrics` and the labels
+`__meta_nexus_project_id`, `__meta_nexus_vm_id`, `__meta_nexus_vm_name`,
+`__meta_nexus_endpoint_name`, `__meta_nexus_node_id` and
+`__meta_nexus_vm_label_<key>`. Nexus forwards each scrape to the VM (10 MB
+body limit, 10 s timeout). Both routes take the metrics-only right
+`vm:metrics` (or `node:admin`); the scrape route honours `vm_scope`.
+
+```yaml
+scrape_configs:
+  - job_name: nexus-vms
+    scheme: https
+    http_sd_configs:
+      - url: https://<node>:8443/v1/sd/prometheus
+```
+
 ### Container user and root
 
 A VM's container runs as the image's `USER`. A VM can name its own numeric user

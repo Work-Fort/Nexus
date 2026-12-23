@@ -573,6 +573,12 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateLabels(params.Labels); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateProjectID(params.ProjectID); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateEndpoints(params.Endpoints); err != nil {
+		return nil, err
+	}
 	cu, err := domain.ContainerUser{
 		User: params.User, AdditionalGIDs: params.AdditionalGIDs,
 		AllowRoot: params.AllowRoot, AllowRootReason: params.AllowRootReason,
@@ -710,6 +716,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Name:             params.Name,
 		Tags:             params.Tags,
 		Labels:           copyLabels(params.Labels),
+		ProjectID:        params.ProjectID,
+		Endpoints:        domain.CopyEndpoints(params.Endpoints),
 		User:             params.User,
 		AdditionalGIDs:   params.AdditionalGIDs,
 		AllowRoot:        params.AllowRoot,

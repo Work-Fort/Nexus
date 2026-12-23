@@ -27,6 +27,8 @@ var routeCapabilities = map[string][]string{
 	"PATCH /v1/vms/{id}":                         {"vm:launch"},
 	"DELETE /v1/vms/{id}":                        {"vm:delete"},
 	"GET /v1/vms/{id}/console":                   {"vm:exec"},
+	"GET /v1/vms/{id}/endpoints/{name}/metrics":  {"node:admin", "vm:metrics"},
+	"GET /v1/sd/prometheus":                      {"node:admin", "vm:metrics"},
 	"PUT /v1/vms/{id}/env":                       {"vm:launch"},
 	"PATCH /v1/vms/{id}/env":                     {"vm:launch"},
 	"PUT /v1/vms/{id}/shares":                    {"vm:launch"},
@@ -134,7 +136,7 @@ func grantingCapabilities(t *testing.T, method, path string) []string {
 	var granting []string
 	for _, c := range []string{
 		unrelated, "admin:keys", "build:submit", "device:attach", "drive:create",
-		"drive:snapshot-admin", "key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch",
+		"drive:snapshot-admin", "key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics",
 	} {
 		doc, err := json.Marshal(auth.PolicyDocument{Nexus: []auth.NexusPolicyRule{
 			{Principals: []string{"caller"}, Capabilities: []string{c}},
@@ -197,6 +199,9 @@ func wantScoped(pattern string, caps []string) []string {
 	if pattern == "GET /v1/vms/{id}/logs" {
 		return []string{"vm:exec", "vm:launch"} // open to any rule, but only for VMs of these
 	}
+	if pattern == "GET /v1/sd/prometheus" {
+		return nil // not a VM route, so no vm_scope applies
+	}
 	var out []string
 	for _, c := range caps {
 		if c != read && c != "node:admin" { // neither can have a scope
@@ -212,7 +217,7 @@ func wantScoped(pattern string, caps []string) []string {
 func scopedCapabilities(t *testing.T, method, path string) []string {
 	t.Helper()
 	var out []string
-	for _, c := range []string{"build:submit", "device:attach", "drive:create", "drive:snapshot-admin", "vm:delete", "vm:exec", "vm:launch"} {
+	for _, c := range []string{"build:submit", "device:attach", "drive:create", "drive:snapshot-admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics"} {
 		pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["caller"], "capabilities": ["` + c + `"], "vm_scope": {"tags": ["in"]}}]}`))
 		if err != nil {
 			t.Fatal(err)

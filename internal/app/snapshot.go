@@ -404,6 +404,8 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		Owner:            owner,
 		Name:             newName,
 		Labels:           copyLabels(vm.Labels),
+		ProjectID:        vm.ProjectID,
+		Endpoints:        domain.CopyEndpoints(vm.Endpoints),
 		User:             vm.User,
 		AdditionalGIDs:   slices.Clone(vm.AdditionalGIDs),
 		AllowRoot:        vm.AllowRoot,

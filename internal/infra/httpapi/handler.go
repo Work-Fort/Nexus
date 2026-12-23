@@ -34,6 +34,8 @@ type CreateVMInput struct {
 		Name             string              `json:"name" doc:"VM name"`
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
+		ProjectID        string              `json:"project_id,omitempty" doc:"Opaque ID of the Hive project the VM belongs to; stands beside owner and does not replace it"`
+		Endpoints        []domain.VMEndpoint `json:"endpoints,omitempty" doc:"Network endpoints the VM declares: name (unique, DNS label), port (1-65535, inside the VM), protocol (http, https, tcp, tls or udp; udp is reserved), roles (open lowercase strings such as metrics or ui; they grant nothing) and path (for the role metrics, default /metrics). A metrics endpoint of a running VM is listed by GET /v1/sd/prometheus and scraped through GET /v1/vms/{id}/endpoints/{name}/metrics"`
 		User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as, e.g. 1000:1000, instead of the image's USER; both parts required, no names"`
 		AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs for the container process (e.g. for device access); at most 64, duplicates dropped"`
 		AllowRoot        bool                `json:"allow_root,omitempty" doc:"Allow the container to run as uid 0 (no USER in the image, USER 0, or user 0:<gid>). Without it such a VM is refused with 403. Needs allow_root_reason, and allow_root in the caller's policy limits when a policy applies"`
@@ -520,6 +522,8 @@ type vmResponse struct {
 	Env              map[string]string   `json:"env,omitempty" doc:"Environment variables; absent when the caller may not read them"`
 	Secrets          []domain.SecretInfo `json:"secrets" doc:"The secret files of the VM's current or next run, at /run/nexus/secrets/<name>: name, mode, uid and gid, never the content"`
 	Labels           map[string]string   `json:"labels,omitempty" doc:"The VM's labels, set at create, plus the labels Nexus sets, which replace a VM label of the same key: nexus.secrets=missing when the VM was given secret files it no longer has (after a daemon restart, or a restart that dropped them). Not an authorization signal"`
+	ProjectID        string              `json:"project_id,omitempty" doc:"Opaque ID of the Hive project the VM belongs to"`
+	Endpoints        []domain.VMEndpoint `json:"endpoints,omitempty" doc:"Network endpoints the VM declares"`
 	Shares           []string            `json:"shares,omitempty" doc:"Host shares attached: <share> or <share>/<subpath>. Each is read-only unless the share is configured with read_only: false, in which case the VM can write to the host directory; share_mounts says which"`
 	ShareMounts      []domain.ShareMount `json:"share_mounts,omitempty" doc:"How each attached host share is mounted: the entry from shares, its path in the container, and whether the VM can write to it (writable) or only read it. The host path is never shown. Entries whose share this node no longer configures are left out"`
 	User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as; absent = the image's USER"`
@@ -717,6 +721,8 @@ func vmToResponse(svc *app.VMService, vm *domain.VM) vmResponse {
 		r.Secrets = []domain.SecretInfo{}
 	}
 	r.Labels = vm.AllLabels()
+	r.ProjectID = vm.ProjectID
+	r.Endpoints = vm.Endpoints
 	r.User = vm.User
 	r.AdditionalGIDs = vm.AdditionalGIDs
 	r.AllowRoot = vm.AllowRoot
@@ -961,6 +967,10 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	mux.HandleFunc("GET /v1/vms/{id}/logs", handleVMLogs(svc))
 	mux.HandleFunc("GET /v1/vms/events", handleVMEvents(svc, nil))
 
+	// Prometheus HTTP service discovery and metrics forwarding.
+	mux.HandleFunc("GET /v1/sd/prometheus", handlePrometheusSD(svc))
+	mux.HandleFunc("GET /v1/vms/{id}/endpoints/{name}/metrics", handleVMEndpointMetrics(svc))
+
 	// Health endpoint uses raw HandleFunc — huma doesn't support conditional
 	// status codes (200/218/503) from a single operation.
 	mux.HandleFunc("GET /health", handleHealth(health))
@@ -1100,6 +1110,8 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			Name:             input.Body.Name,
 			Tags:             input.Body.Tags,
 			Labels:           input.Body.Labels,
+			ProjectID:        input.Body.ProjectID,
+			Endpoints:        input.Body.Endpoints,
 			User:             input.Body.User,
 			AdditionalGIDs:   input.Body.AdditionalGIDs,
 			AllowRoot:        input.Body.AllowRoot,
