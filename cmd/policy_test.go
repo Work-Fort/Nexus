@@ -108,3 +108,45 @@ func TestPolicyCheckVMScope(t *testing.T) {
 		t.Error("an empty vm_scope passed the check")
 	}
 }
+
+func TestPolicyCheckLimitFlags(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	policyFile, testsFile := filepath.Join(dir, "p.hujson"), filepath.Join(dir, "t.hujson")
+	check := func(tests string) (string, error) {
+		t.Helper()
+		policy := `{"nexus": [
+			{"principals": ["svc"], "capabilities": ["vm:launch"], "limits": {"allow_root": true, "allow_do_not_reap": true}},
+			{"principals": ["bot"], "capabilities": ["vm:launch"], "limits": {"max_vms": 1}},
+		]}`
+		for f, data := range map[string]string{policyFile: policy, testsFile: tests} {
+			if err := os.WriteFile(f, []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var out bytes.Buffer
+		err := runPolicyCheck(policyFile, testsFile, &out)
+		return out.String(), err
+	}
+	out, err := check(`{"tests": [
+		{"name": "root granted", "username": "svc", "capability": "vm:launch", "allow_root": true, "expect": "allow"},
+		{"name": "root not granted", "username": "bot", "capability": "vm:launch", "allow_root": true, "expect": "deny"},
+		{"name": "root, no rule", "username": "nobody", "allow_root": true, "expect": "deny"},
+		{"name": "root false", "username": "bot", "capability": "vm:launch", "allow_root": false, "expect": "allow"},
+		{"name": "do-not-reap granted", "username": "svc", "allow_do_not_reap": true, "expect": "allow"},
+		{"name": "do-not-reap not granted", "username": "bot", "allow_do_not_reap": true, "expect": "deny"},
+	]}`)
+	if err != nil {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "ok: 6 policy test(s) passed") {
+		t.Errorf("unexpected output: %s", out)
+	}
+	if out, err := check(`{"tests": [{"username": "bot", "allow_root": true, "expect": "allow"}]}`); err == nil {
+		t.Errorf("allow_root without the limit passed: %s", out)
+	}
+	_, err = check(`{"tests": [{"username": "svc", "alow_root": true, "expect": "allow"}]}`)
+	if err == nil || !strings.Contains(err.Error(), "alow_root") {
+		t.Errorf("unknown field: got %v, want an error naming it", err)
+	}
+}

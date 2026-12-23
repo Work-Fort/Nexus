@@ -129,6 +129,9 @@ nexus policy check permissions.hujson tests.hujson
 {"tests": [{"username": "my-agent", "capability": "build:submit", "expect": "allow"}]}
 ```
 
+Test fields: `name`, `username`, `groups`, `capability` or `method` + `path`, `vm` (`owner`, `tags`), `vms`, `cores`,
+`memory_gib`, `storage_gib`, `gpu`, `allow_root`, `allow_do_not_reap`, `expect`. Unknown fields are errors.
+
 The daemon keeps numbered, immutable revisions in its database. A new one applies at once, on every node when
 consensus is on:
 
