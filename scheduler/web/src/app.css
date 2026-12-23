@@ -2588,3 +2588,48 @@ void-table.ls-scroll {
   flex-wrap: nowrap;
   white-space: nowrap;
 }
+
+/* ---------- row actions: inline on a wide screen, behind a toggle on a narrow one ---------- */
+
+.ls-rowactions-toggle {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .ls-rowactions-toggle {
+    display: inline-flex;
+  }
+
+  .ls-rowactions:not([data-open]) > .ls-rowactions-body {
+    display: none;
+  }
+
+  .ls-rowactions[data-open] > .ls-rowactions-body {
+    padding-top: var(--void-space-2);
+  }
+
+  /* in a table of cards the toggle sits at the card's top right, beside its title */
+  .ls-cards .ls-rowactions > .ls-rowactions-toggle {
+    position: absolute;
+    top: var(--void-space-2);
+    right: 0;
+  }
+
+  /* a card's title line: no label, the first line, room for the toggle at its right */
+  .ls-cards td.ls-card-title {
+    grid-row: 1;
+    padding-right: var(--void-space-16, 5rem);
+    font-weight: var(--void-weight-medium);
+  }
+
+  /* short facts sit two to a line */
+  .ls-cards td.ls-card-half {
+    grid-column: auto;
+  }
+
+  /* half a line has no room for the full label column: the label takes only its own width */
+  .ls-cards td.ls-card-half[data-label]:not(:empty) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: var(--void-space-2);
+  }
+}
