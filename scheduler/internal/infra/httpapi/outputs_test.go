@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,6 +40,9 @@ type outAPI struct {
 	store domain.Store
 	root  string
 	logs  *syncBuf
+	// connClosed gets one value each time the server closes a client connection; the server
+	// closes it only after the handler on it has returned.
+	connClosed chan struct{}
 }
 
 // newOutputsAPI serves the routes with outputs on or off. Job j1 has a step whose log and a
@@ -70,9 +74,19 @@ func newOutputsAPI(t *testing.T, serve bool, mutate func(*service.OutputsConfig)
 		service.Deps{Store: store, Machine: mach, Log: log, Outputs: results.Outputs{Root: root}})
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
-	srv := httptest.NewServer(httpapi.WithMiddleware(mux, log))
+	srv := httptest.NewUnstartedServer(httpapi.WithMiddleware(mux, log))
+	connClosed := make(chan struct{}, 256)
+	srv.Config.ConnState = func(_ net.Conn, st http.ConnState) {
+		if st == http.StateClosed {
+			select {
+			case connClosed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	srv.Start()
 	t.Cleanup(func() { srv.Close(); _ = store.Close() })
-	a := &outAPI{srv: srv, store: store, root: root, logs: logs}
+	a := &outAPI{srv: srv, store: store, root: root, logs: logs, connClosed: connClosed}
 
 	if code, _ := call(t, srv, "POST", "/v1/jobs", job); code != 201 {
 		t.Fatalf("submit %d", code)
@@ -355,18 +369,30 @@ func TestOutputsFollowerCap(t *testing.T) {
 	if resp, _ := a.get(t, "/v1/jobs/j1/steps/1/log"); resp.StatusCode != 200 {
 		t.Errorf("plain read: %d", resp.StatusCode)
 	}
-	_ = open[0].Body.Close() // the place is given back when a client leaves
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		resp, err := http.Get(a.srv.URL + "/v1/jobs/j1/steps/1/log?follow=1&tail=1")
-		if err == nil && resp.StatusCode == 200 {
-			_ = resp.Body.Close()
-			break
+	// The place is given back when a client leaves. The server closes the connection only
+	// after the follow's handler has returned, and the handler gives the place back before
+	// it returns, so once the connection is closed the next follower must be let in at once.
+	// (A retry loop with a 3 s bound failed here in a loaded full-suite run.)
+	for drained := false; !drained; {
+		select {
+		case <-a.connClosed:
+		default:
+			drained = true
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the place was not given back")
-		}
-		time.Sleep(50 * time.Millisecond)
+	}
+	_ = open[0].Body.Close() // closes the connection: the body was not read to its end
+	select {
+	case <-a.connClosed:
+	case <-time.After(30 * time.Second): // a hang guard only, not a timing claim
+		t.Fatal("the server did not end the follow whose client left")
+	}
+	resp, err := http.Get(a.srv.URL + "/v1/jobs/j1/steps/1/log?follow=1&tail=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("the place was not given back: %d", resp.StatusCode)
 	}
 	_ = open[1].Body.Close()
 }
