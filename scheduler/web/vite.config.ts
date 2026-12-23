@@ -1,6 +1,7 @@
 import { defineConfig } from "vite";
 import solid from "@solidjs/vite-plugin";
 import { federation } from "@module-federation/vite";
+import { scopeStylesheet } from "./scope-css";
 
 // The page is served by the daemon under /ui/ (standalone) and as a Module Federation remote
 // at /ui/remoteEntry.js (Scope host). These are two builds into one directory: "vite build" and
@@ -36,6 +37,9 @@ export default defineConfig(({ mode }) => ({
       },
     }),
   ],
+  // In a host, app.css applies only inside the element Nexus is mounted into (see scope-css.ts).
+  // The standalone page is the whole document, so its stylesheet stays as written.
+  css: { postcss: { plugins: mode === "remote" ? [scopeStylesheet(/[\\/]src[\\/]app\.css$/)] : [] } },
   build: {
     target: "esnext",
     outDir: "dist",
