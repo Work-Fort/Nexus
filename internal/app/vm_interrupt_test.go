@@ -251,13 +251,19 @@ func TestHoldEvents(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	var types []string
+	var holds []emitted
 	for _, g := range got {
 		types = append(types, g.typ)
+		if g.typ != app.WebhookVMStopped {
+			holds = append(holds, g)
+		}
 	}
-	want := []string{"vm.held", "vm.paused", "vm.resumed", "vm.released", "vm.paused", "vm.held", "vm.released"}
+	// The release without resume stops the VM, which also sends vm.stopped.
+	want := []string{"vm.held", "vm.paused", "vm.resumed", "vm.released", "vm.paused", "vm.held", "vm.stopped", "vm.released"}
 	if fmt.Sprint(types) != fmt.Sprint(want) {
 		t.Fatalf("events = %v, want %v", types, want)
 	}
+	got = holds
 	held := got[0].ev
 	md := held.GetMetadata().AsMap()
 	if held.GetVmId() != id || held.GetReason() != "harmful" || md["hold_id"] != "h1" || md["hold_generation"] != float64(1) || md["principal"] == "" {
