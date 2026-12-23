@@ -2,6 +2,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -26,6 +27,10 @@ type policyTestCase struct {
 	MemoryGiB  *int     `json:"memory_gib"`
 	StorageGiB *int     `json:"storage_gib"`
 	GPU        *bool    `json:"gpu"`
+	// AllowRoot and AllowDoNotReap ask whether the limits grant creating a
+	// VM with allow_root: true, or tagged do-not-reap / reserve-memory.
+	AllowRoot      *bool `json:"allow_root"`
+	AllowDoNotReap *bool `json:"allow_do_not_reap"`
 	// VM asks about an action on a VM with this owner and these tags. Without
 	// it, a capability limited by a vm_scope counts as granted.
 	VM     *policyTestVM `json:"vm"`
@@ -83,7 +88,9 @@ func runPolicyCheck(policyPath, testsPath string, out io.Writer) error {
 	var doc struct {
 		Tests []policyTestCase `json:"tests"`
 	}
-	if err := json.Unmarshal(std, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(std))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&doc); err != nil {
 		return fmt.Errorf("decode policy tests %q: %w", testsPath, err)
 	}
 	if len(doc.Tests) == 0 {
@@ -139,7 +146,8 @@ func evalPolicyTestCase(pe *auth.PolicyEngine, tc policyTestCase) (bool, string)
 		}
 	}
 
-	if tc.VMs != nil || tc.Cores != nil || tc.MemoryGiB != nil || tc.StorageGiB != nil || tc.GPU != nil {
+	if tc.VMs != nil || tc.Cores != nil || tc.MemoryGiB != nil || tc.StorageGiB != nil || tc.GPU != nil ||
+		tc.AllowRoot != nil || tc.AllowDoNotReap != nil {
 		lim, matched := pe.EffectiveLimits(p)
 		if !matched {
 			return false, "no matching nexus rule for resource limits"
@@ -158,6 +166,12 @@ func evalPolicyTestCase(pe *auth.PolicyEngine, tc policyTestCase) (bool, string)
 		}
 		if tc.GPU != nil && *tc.GPU && !lim.GPU {
 			return false, "gpu access denied by policy"
+		}
+		if tc.AllowRoot != nil && *tc.AllowRoot && !lim.AllowRoot {
+			return false, "allow_root not granted by policy limits"
+		}
+		if tc.AllowDoNotReap != nil && *tc.AllowDoNotReap && !lim.AllowDoNotReap {
+			return false, "allow_do_not_reap not granted by policy limits"
 		}
 	}
 	return true, "allowed"

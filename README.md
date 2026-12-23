@@ -1287,11 +1287,19 @@ nexus vm runs-as agent-vm --clear
 whether the capability is granted for some VM. A `job_scope` is not checked: a limited
 `build:submit` counts as granted.
 
+A test case has these fields: `name`, `username`, `groups`, and either
+`capability` or `method` + `path`; `vm` (`owner`, `tags`); the resource checks
+`vms`, `cores`, `memory_gib`, `storage_gib`, `gpu`, `allow_root` and
+`allow_do_not_reap`, checked against the principal's merged `limits` (no
+matching rule denies); and `expect` (`allow` or `deny`). An unknown field is an
+error.
+
 ```json5
 {
   "tests": [
     {"username": "agent-runner", "capability": "vm:exec", "vm": {"tags": ["agent"]}, "expect": "allow"},
-    {"username": "agent-runner", "method": "POST", "path": "/v1/vms/db/stop", "vm": {"owner": "someone", "tags": ["db"]}, "expect": "deny"}
+    {"username": "agent-runner", "method": "POST", "path": "/v1/vms/db/stop", "vm": {"owner": "someone", "tags": ["db"]}, "expect": "deny"},
+    {"username": "agent-runner", "capability": "vm:launch", "allow_root": true, "expect": "deny"}
   ]
 }
 ```
