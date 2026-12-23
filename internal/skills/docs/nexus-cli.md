@@ -29,6 +29,10 @@ nexus vm list
 nexus status
 ```
 
+`nexus daemon stop`, `restart` and `reload` are scheduler commands but find the daemon like the VM commands
+(`--addr`, `NEXUS_ADDR`, the `daemons` list, then `listen`), unless `--url`, `--machine`, `-l` or
+`NEXUS_SCHEDULER__URL` names one. They never use `scheduler.url`.
+
 `NEXUS_DAEMONS` (comma-separated URLs), or `daemon:` / `daemons:` in a client configuration file, works for both
 groups. With several URLs the CLI takes the first healthy one:
 

@@ -2269,6 +2269,8 @@ nexus pause-job ID [--now] [--yield]   pause the running job; it keeps its resul
 nexus resume-job ID          resume a paused job (or take back a pause that has not happened yet)
 nexus version                this program's build
 nexus daemon stop [--with-job]   stop the daemon; a running step is left for the next one unless --with-job
+nexus daemon restart [--with-job]   re-execute the daemon in place (not an upgrade: after installing a new version run systemctl --user restart nexus)
+nexus daemon reload          re-read the config file and apply engines, tools and peers.accept_workers_from live
 nexus status [ID]            the queue's state, or one job with step results and spans
 nexus logs JOB [STEP] [--tail N] [--follow] [--raw]   print a step's log (needs outputs.serve)
 nexus files JOB [PATH] [--tail N] [--offset N] [--bytes N] [--raw] [--decompress] [-o FILE]   list a results directory, or print a file (needs outputs.serve)
