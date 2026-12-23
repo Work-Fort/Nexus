@@ -527,6 +527,12 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 			Env:        []string{"NEXUS_STAGE_MANIFEST_URL=" + manifestURL},
 			SharedPath: "/nexus",
 		}
+		// The init container runs as root and builds the shared volume; the main
+		// container runs as spec.User or the image's USER. A numeric user is
+		// handed the volume; otherwise the stager opens it to any user.
+		if owner, ok := cloudstage.NumericOwner(spec.User); ok {
+			spec.Init.Env = append(spec.Init.Env, cloudstage.OwnerEnv+"="+owner)
+		}
 	}
 	return spec, nil
 }

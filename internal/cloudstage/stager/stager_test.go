@@ -8,13 +8,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
+	iofs "io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -391,5 +394,133 @@ func TestKilledStepGetsOOMHint(t *testing.T) {
 	}
 	if st, _ := f.status(t, 0); !st.OOMHint || st.TimedOut {
 		t.Fatalf("status %+v", st)
+	}
+}
+
+func modeOf(t *testing.T, p string) os.FileMode {
+	t.Helper()
+	fi, err := os.Lstat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Mode().Perm()
+}
+
+// Without a known owner the init container opens the task's volume to any
+// user: an image running as a named non-root USER can read the manifest and
+// write the workspace, the artifacts and the outputs archive.
+func TestInitWithoutOwnerOpensVolumeToAnyUser(t *testing.T) {
+	f := newFixture(t, sh("true"))
+	self := filepath.Join(t.TempDir(), "self")
+	_ = os.WriteFile(self, []byte("binary"), 0o755)
+	f.s.Self = self
+	if code := f.s.Init(context.Background(), f.store.url("manifest.json")); code != 0 {
+		t.Fatalf("init = %d: %s", code, f.out)
+	}
+	tarFile := filepath.Join(f.s.Root, "work", "hello.txt")
+	if err := os.Chmod(tarFile, 0o644); err != nil { // a non-executable source file
+		t.Fatal(err)
+	}
+	// Re-run the handover over the changed tree to see how a 0644 file comes out.
+	if err := f.s.handOver(nil); err != nil {
+		t.Fatal(err)
+	}
+	for rel, want := range map[string]os.FileMode{
+		".":                     0o777,
+		"manifest.json":         0o644,
+		"bin":                   0o755,
+		"bin/nexus-stager":      0o755,
+		"work":                  0o777,
+		"work/sub":              0o777,
+		"work/hello.txt":        0o666,
+		"work/sub/data.bin":     0o777, // executable in the archive
+		cloudstage.ArtifactsDir: 0o777,
+	} {
+		if got := modeOf(t, filepath.Join(f.s.Root, rel)); got != want {
+			t.Errorf("%s mode = %o, want %o", rel, got, want)
+		}
+	}
+}
+
+// With a numeric owner every entry of the volume is chowned to it and keeps
+// its tight mode.
+func TestInitWithOwnerChownsVolume(t *testing.T) {
+	f := newFixture(t, sh("true"))
+	f.s.Owner = "1001:1002"
+	got := map[string][2]int{}
+	f.s.chown = func(p string, uid, gid int) error {
+		rel, _ := filepath.Rel(f.s.Root, p)
+		got[rel] = [2]int{uid, gid}
+		return nil
+	}
+	if code := f.s.Init(context.Background(), f.store.url("manifest.json")); code != 0 {
+		t.Fatalf("init = %d: %s", code, f.out)
+	}
+	for _, rel := range []string{".", "manifest.json", "bin", "work", "work/hello.txt", "work/sub", "work/sub/data.bin", "artifacts"} {
+		if got[rel] != [2]int{1001, 1002} {
+			t.Errorf("%s chowned to %v, want 1001:1002", rel, got[rel])
+		}
+	}
+	if len(got) != 8 {
+		t.Errorf("chowned %d entries, want 8: %v", len(got), got)
+	}
+	for rel, want := range map[string]os.FileMode{"manifest.json": 0o600, "work": 0o755, "artifacts": 0o755} {
+		if m := modeOf(t, filepath.Join(f.s.Root, rel)); m != want {
+			t.Errorf("%s mode = %o, want %o", rel, m, want)
+		}
+	}
+}
+
+// The real chown, to the user running the test, leaves the tree owned by it.
+func TestInitWithOwnerRealChown(t *testing.T) {
+	f := newFixture(t, sh("echo x > made.out"))
+	f.s.Owner = fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())
+	ctx := context.Background()
+	if code := f.s.Init(ctx, f.store.url("manifest.json")); code != 0 {
+		t.Fatalf("init = %d: %s", code, f.out)
+	}
+	err := filepath.WalkDir(f.s.Root, func(p string, _ iofs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		st := fi.Sys().(*syscall.Stat_t)
+		if int(st.Uid) != os.Getuid() || int(st.Gid) != os.Getgid() {
+			t.Errorf("%s owned by %d:%d", p, st.Uid, st.Gid)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := f.s.Run(ctx); code != 0 {
+		t.Fatalf("run = %d: %s", code, f.out)
+	}
+}
+
+// The main container still reads the manifest when the deadline has passed,
+// so the handover happens then too.
+func TestInitPastDeadlineStillHandsOver(t *testing.T) {
+	f := newFixture(t, sh("true"))
+	f.s.Now = func() time.Time { return now.Add(2 * time.Hour) }
+	if code := f.s.Init(context.Background(), f.store.url("manifest.json")); code != 0 {
+		t.Fatalf("init = %d", code)
+	}
+	if m := modeOf(t, filepath.Join(f.s.Root, "manifest.json")); m != 0o644 {
+		t.Fatalf("manifest mode = %o", m)
+	}
+}
+
+func TestInitRefusesNamedOwner(t *testing.T) {
+	f := newFixture(t, sh("true"))
+	f.s.Owner = "builder"
+	if code := f.s.Init(context.Background(), f.store.url("manifest.json")); code != exitStagerError {
+		t.Fatalf("init = %d, want %d", code, exitStagerError)
+	}
+	if !strings.Contains(f.out.String(), cloudstage.OwnerEnv) {
+		t.Fatalf("log does not name %s: %s", cloudstage.OwnerEnv, f.out)
 	}
 }

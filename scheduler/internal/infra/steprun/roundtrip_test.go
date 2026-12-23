@@ -170,6 +170,8 @@ type roundTrip struct {
 	globs  []string
 	dest   string // the job's artifacts directory
 	stages string // the stager's shared volume (/nexus in a task)
+	// afterInit, when set, runs between the init and main containers.
+	afterInit func(spec rootdomain.WorkloadSpec)
 }
 
 func newRoundTrip(t *testing.T, put bool, secondStep string) *roundTrip {
@@ -259,9 +261,14 @@ func (rtp *roundTrip) runStager(spec rootdomain.WorkloadSpec) int {
 		t.Fatal(err)
 	}
 	var initLog bytes.Buffer
-	s := &stager.Stager{Root: rtp.stages, Client: rtp.store.srv.Client(), Now: time.Now, Out: &initLog, Self: self}
+	// Like cmd/nexus-stager, init takes the main container's user from its environment.
+	s := &stager.Stager{Root: rtp.stages, Client: rtp.store.srv.Client(), Now: time.Now, Out: &initLog, Self: self,
+		Owner: envValue(spec.Init.Env, cloudstage.OwnerEnv)}
 	if code := s.Init(ctx, manifestURL); code != 0 {
 		t.Fatalf("stager init exited %d:\n%s", code, initLog.String())
+	}
+	if rtp.afterInit != nil {
+		rtp.afterInit(spec)
 	}
 	// The main container runs the binary init copied into the shared volume.
 	bin := filepath.Join(rtp.stages, strings.TrimPrefix(spec.Command[0], cloudstage.DefaultRoot+"/"))
@@ -415,5 +422,75 @@ func TestCloudRoundTripSecondStepFails(t *testing.T) {
 	}
 	if got := readFile(t, rtp.command(1).LogPath); got != "failing now\n" {
 		t.Errorf("step 1 log = %q", got)
+	}
+}
+
+// usableByOthers fails unless a user who neither owns the volume nor shares its
+// group could do what the main container does: read the manifest, run the
+// stager binary, change the unpacked source, write the workspace and the
+// artifacts directory, and create the outputs archive in the volume's root.
+func usableByOthers(t *testing.T, root string) {
+	t.Helper()
+	need := func(rel string, bits os.FileMode) {
+		t.Helper()
+		fi, err := os.Stat(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm()&bits != bits {
+			t.Errorf("%s mode %o lacks %o for other users", rel, fi.Mode().Perm(), bits)
+		}
+	}
+	need(".", 0o007)
+	need(cloudstage.ManifestFile, 0o004)
+	need(cloudstage.BinDir, 0o005)
+	need(cloudstage.BinDir+"/"+cloudstage.StagerBinName, 0o005)
+	need(cloudstage.ArtifactsDir, 0o007)
+	err := filepath.WalkDir(filepath.Join(root, cloudstage.WorkDir), func(p string, e os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		if e.IsDir() {
+			need(rel, 0o007)
+		} else {
+			need(rel, 0o006)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A profile image whose USER is a non-root name (Nexus cannot know its uid, so
+// the init container gets no owner) still reads the manifest, changes its
+// source, writes the workspace and uploads its outputs.
+func TestCloudRoundTripNonRootImageUser(t *testing.T) {
+	rtp := newRoundTrip(t, false, `echo changed >> input.txt && mkdir -p out/deep && echo deep > out/deep/x && echo "tested $GREETING"`)
+	rtp.afterInit = func(spec rootdomain.WorkloadSpec) {
+		if v := envValue(spec.Init.Env, cloudstage.OwnerEnv); v != "" {
+			t.Fatalf("init got owner %q for an image whose user Nexus does not know", v)
+		}
+		usableByOthers(t, rtp.stages)
+	}
+	code, procs := rtp.run()
+	if code != 0 {
+		t.Fatalf("stager exited %d", code)
+	}
+	for i, p := range procs {
+		if p == nil || p.ExitCode() != 0 {
+			t.Fatalf("step %d = %v", i, p)
+		}
+	}
+	arts, err := rtp.collect()
+	if err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	if len(arts) != 1 || arts[0].Name != "hello.txt" {
+		t.Fatalf("artifacts = %+v", arts)
+	}
+	if got := readFile(t, filepath.Join(rtp.dest, "report.txt")); got != "report\n" {
+		t.Errorf("report.txt = %q", got)
 	}
 }

@@ -439,6 +439,9 @@ func TestDefinitionInputShape(t *testing.T) {
 	if len(tp.Containers) != 2 || len(tp.Volumes) != 1 {
 		t.Fatalf("containers %d volumes %d", len(tp.Containers), len(tp.Volumes))
 	}
+	if u := aws.ToString(tp.Containers[0].User); u != "0" {
+		t.Fatalf("init user = %q, want root", u)
+	}
 	main := tp.Containers[1]
 	if aws.ToString(main.DependsOn[0].ContainerName) != initContainer || aws.ToString(main.DependsOn[0].Condition) != "SUCCESS" {
 		t.Fatal("main must depend on init success")
@@ -448,6 +451,13 @@ func TestDefinitionInputShape(t *testing.T) {
 	}
 	if main.LogConfiguration.Options["awslogs-group"] != "lg" {
 		t.Fatal("log group")
+	}
+	if main.User != nil {
+		t.Fatalf("main user = %q, want the image's own", aws.ToString(main.User))
+	}
+	s.User = "1001:1001"
+	if u := aws.ToString(r.DefinitionInput(s).EcsProperties.TaskProperties[0].Containers[1].User); u != "1001:1001" {
+		t.Fatalf("main user = %q, want spec.User", u)
 	}
 }
 

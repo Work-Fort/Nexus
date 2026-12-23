@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,13 +33,17 @@ const (
 
 // Stager runs one cloud task. Root is the shared volume (/nexus in a task).
 type Stager struct {
-	Root     string
-	Client   *http.Client
-	Now      func() time.Time
-	Out      io.Writer // the task's log: markers and step output
-	Self     string    // path of this binary, copied by Init
-	Backoff  time.Duration
+	Root    string
+	Client  *http.Client
+	Now     func() time.Time
+	Out     io.Writer // the task's log: markers and step output
+	Self    string    // path of this binary, copied by Init
+	Backoff time.Duration
+	// Owner is the main container's numeric user ("<uid>" or "<uid>:<gid>",
+	// cloudstage.OwnerEnv). Empty means unknown; see handOver.
+	Owner    string
 	killWait time.Duration
+	chown    func(path string, uid, gid int) error // os.Lchown; tests replace it
 }
 
 func (s *Stager) path(p ...string) string { return filepath.Join(append([]string{s.Root}, p...)...) }
@@ -49,11 +54,21 @@ func (s *Stager) logf(format string, a ...any) {
 
 // Init is the init container: copy this binary into the volume, fetch and
 // keep the manifest, then (unless the start deadline has passed) download,
-// verify and unpack the source. It returns the process exit code.
+// verify and unpack the source, and finally hand the volume to the main
+// container's user. It returns the process exit code.
 func (s *Stager) Init(ctx context.Context, manifestURL string) int {
 	if manifestURL == "" {
 		s.logf("%s is not set", cloudstage.ManifestEnv)
 		return exitStagerError
+	}
+	var owner *cloudstage.Owner
+	if s.Owner != "" {
+		o, err := cloudstage.ParseOwner(s.Owner)
+		if err != nil {
+			s.logf("%s: %v", cloudstage.OwnerEnv, err)
+			return exitStagerError
+		}
+		owner = &o
 	}
 	for _, d := range []string{cloudstage.BinDir, cloudstage.WorkDir, cloudstage.ArtifactsDir} {
 		if err := os.MkdirAll(s.path(d), 0o755); err != nil {
@@ -89,14 +104,77 @@ func (s *Stager) Init(ctx context.Context, manifestURL string) int {
 		return exitStagerError
 	}
 	if m.Expired(s.Now()) {
+		// The main container still reads the manifest to learn it has nothing to run.
 		s.logf("start deadline %s has passed; not staging", m.StartDeadline.UTC().Format(time.RFC3339))
-		return 0
-	}
-	if err := s.fetchSource(ctx, m); err != nil {
+	} else if err := s.fetchSource(ctx, m); err != nil {
 		s.logf("source: %v", err)
 		return exitStagerError
 	}
+	if err := s.handOver(owner); err != nil {
+		s.logf("hand the volume to the main container's user: %v", err)
+		return exitStagerError
+	}
 	return 0
+}
+
+// handOver makes the volume usable by the main container, which may run as
+// any user while this init container runs as root.
+//
+// With a known owner every entry is chowned to it and keeps its tight mode
+// (manifest 0600, directories 0755).
+//
+// Without one (the image's USER is a name or is not known to Nexus) the
+// volume is opened to every user: the root, workspace and artifacts
+// directories and everything unpacked under them become world-writable, and
+// the manifest becomes 0644. The volume is private to the task: only this
+// task's two containers mount it, and the main container already holds the
+// manifest URL in its environment, so a readable manifest exposes no
+// pre-signed URL its processes could not fetch anyway.
+func (s *Stager) handOver(owner *cloudstage.Owner) error {
+	if owner != nil {
+		chown := s.chown
+		if chown == nil {
+			chown = os.Lchown
+		}
+		return filepath.WalkDir(s.Root, func(p string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			return chown(p, owner.UID, owner.GID)
+		})
+	}
+	if err := os.Chmod(s.Root, 0o777); err != nil {
+		return err
+	}
+	if err := os.Chmod(s.path(cloudstage.ManifestFile), 0o644); err != nil {
+		return err
+	}
+	for _, d := range []string{cloudstage.WorkDir, cloudstage.ArtifactsDir} {
+		err := filepath.WalkDir(s.path(d), func(p string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			switch {
+			case e.IsDir():
+				return os.Chmod(p, 0o777)
+			case e.Type().IsRegular():
+				info, err := e.Info()
+				if err != nil {
+					return err
+				}
+				mode := fs.FileMode(0o666)
+				if info.Mode()&0o111 != 0 {
+					mode = 0o777
+				}
+				return os.Chmod(p, mode)
+			}
+			return nil // the unpack writes no other kind of entry
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Stager) fetchSource(ctx context.Context, m *cloudstage.Manifest) error {
