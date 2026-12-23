@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 const (
@@ -318,7 +319,15 @@ func TestStartRunsRealLogger(t *testing.T) {
 	if err := cmd.Wait(); err != nil {
 		t.Errorf("logger: %v", err)
 	}
-	if b, err := os.ReadFile(logPath); string(b) != "hello\n" {
-		t.Errorf("log = %q, %v", b, err)
+	b, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	recs, rest := vmlog.Parse(b, 0)
+	if rest != 0 || len(recs) != 1 {
+		t.Fatalf("log = %q: %d records, %d bytes left", b, len(recs), rest)
+	}
+	if r := recs[0]; string(r.Text) != "hello" || r.Stream != vmlog.Stdout || r.Time.IsZero() || r.Partial {
+		t.Errorf("record = %+v (text %q), want stdout line hello with a time", r, r.Text)
 	}
 }
