@@ -59,6 +59,7 @@ func RunAll(t *testing.T, newStore Factory) {
 		{"VMExitCodes", testVMExitCodes},
 		{"DriveRoundTrip", testDriveRoundTrip},
 		{"DriveMultiAttach", testDriveMultiAttach},
+		{"DriveOwnerAndTags", testDriveOwnerAndTags},
 		{"DriveErrors", testDriveErrors},
 		{"Snapshots", testSnapshots},
 		{"Templates", testTemplates},
@@ -660,6 +661,67 @@ func testDriveRoundTrip(t *testing.T, s Store) {
 	if got.Tier != domain.DriveTierMigratingToCold || !timeEq(got.TierUpdatedAt, &tierAt) || !got.PinHot {
 		t.Fatalf("after tier update: %+v", got)
 	}
+}
+
+func testDriveOwnerAndTags(t *testing.T, s Store) {
+	ctx := context.Background()
+	must(t, s.Create(ctx, newVM("vm-1", "one")))
+	tagged := &domain.Drive{
+		ID: "drv-1", Owner: "owner-a", Tags: []string{"team-a", "ci"}, Name: "tagged",
+		SizeBytes: 1, MountPath: "/t", CreatedAt: now, Tier: domain.DriveTierHot,
+		Attachments: []domain.DriveAttachment{{VMID: "vm-1"}},
+	}
+	plain := &domain.Drive{
+		ID: "drv-2", Name: "plain", SizeBytes: 1, MountPath: "/p", CreatedAt: now, Tier: domain.DriveTierHot,
+	}
+	must(t, s.CreateDrive(ctx, tagged))
+	must(t, s.CreateDrive(ctx, plain))
+
+	// check compares both drives as read back through every lookup.
+	check := func(when string) {
+		t.Helper()
+		for _, want := range []*domain.Drive{tagged, plain} {
+			got, err := s.GetDrive(ctx, want.ID)
+			must(t, err)
+			wantDrive(t, when+": GetDrive "+want.ID, got, want)
+			got, err = s.ResolveDrive(ctx, want.Name)
+			must(t, err)
+			wantDrive(t, when+": ResolveDrive "+want.Name, got, want)
+		}
+		all, err := s.ListDrives(ctx)
+		must(t, err)
+		if len(all) != 2 {
+			t.Fatalf("%s: ListDrives = %d drives, want 2", when, len(all))
+		}
+		for _, got := range all {
+			want := plain
+			if got.ID == tagged.ID {
+				want = tagged
+			}
+			wantDrive(t, when+": ListDrives "+got.ID, got, want)
+		}
+		byVM, err := s.GetDrivesByVM(ctx, "vm-1")
+		must(t, err)
+		if len(byVM) != 1 {
+			t.Fatalf("%s: GetDrivesByVM = %d drives, want 1", when, len(byVM))
+		}
+		wantDrive(t, when+": GetDrivesByVM", byVM[0], tagged)
+	}
+	check("after create")
+
+	tagged.Owner, tagged.Tags = "owner-b", []string{"team-b"}
+	must(t, s.UpdateDriveOwner(ctx, tagged.ID, tagged.Owner, tagged.Tags))
+	plain.Owner, plain.Tags = "owner-c", []string{"team-c"}
+	must(t, s.UpdateDriveOwner(ctx, plain.ID, plain.Owner, plain.Tags))
+	check("after update")
+
+	// An empty tag list and nil both clear the tags, reading back as nil.
+	tagged.Tags, plain.Tags = nil, nil
+	must(t, s.UpdateDriveOwner(ctx, tagged.ID, tagged.Owner, []string{}))
+	must(t, s.UpdateDriveOwner(ctx, plain.ID, plain.Owner, nil))
+	check("after clearing tags")
+
+	wantErr(t, "UpdateDriveOwner missing", s.UpdateDriveOwner(ctx, "missing", "owner-a", nil), domain.ErrNotFound)
 }
 
 func attachments(t *testing.T, s Store, driveID string) []domain.DriveAttachment {

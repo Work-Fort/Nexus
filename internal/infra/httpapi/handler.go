@@ -233,10 +233,11 @@ type ExecVMInput struct {
 
 type CreateDriveInput struct {
 	Body struct {
-		Owner     string `json:"owner,omitempty" doc:"Owning principal identity"`
-		Name      string `json:"name" doc:"Drive name"`
-		Size      string `json:"size" doc:"Size (e.g. 1G, 500Mi)"`
-		MountPath string `json:"mount_path" doc:"Mount path inside VM"`
+		Owner     string   `json:"owner,omitempty" doc:"Owning principal identity"`
+		Name      string   `json:"name" doc:"Drive name"`
+		Size      string   `json:"size" doc:"Size (e.g. 1G, 500Mi)"`
+		MountPath string   `json:"mount_path" doc:"Mount path inside VM"`
+		Tags      []string `json:"tags,omitempty" doc:"Drive tags; with the owner they decide which vm_scope covers the drive"`
 	}
 }
 
@@ -254,11 +255,12 @@ type CreateDriveInput struct {
 //	                     Omitted = ephemeral, deleted after clone.
 type CloneDriveInput struct {
 	Body struct {
-		SourceVolumeRef string `json:"source_volume_ref" doc:"Source drive ID or name to clone from"`
-		Name            string `json:"name" doc:"New drive name"`
-		MountPath       string `json:"mount_path,omitempty" doc:"Optional mount path; inherits from source when omitted"`
-		SnapshotName    string `json:"snapshot_name,omitempty" doc:"Optional intermediate snapshot name; if set, the snapshot is retained"`
-		AllowLive       bool   `json:"allow_live,omitempty" doc:"Clone a source attached read-write to a running VM (crash-consistent only)"`
+		SourceVolumeRef string   `json:"source_volume_ref" doc:"Source drive ID or name to clone from"`
+		Name            string   `json:"name" doc:"New drive name"`
+		MountPath       string   `json:"mount_path,omitempty" doc:"Optional mount path; inherits from source when omitted"`
+		SnapshotName    string   `json:"snapshot_name,omitempty" doc:"Optional intermediate snapshot name; if set, the snapshot is retained"`
+		AllowLive       bool     `json:"allow_live,omitempty" doc:"Clone a source attached read-write to a running VM (crash-consistent only)"`
+		Tags            []string `json:"tags,omitempty" doc:"The new drive's tags; the source's tags are not copied"`
 	}
 }
 
@@ -276,6 +278,14 @@ type AttachDriveInput struct {
 	Body struct {
 		VMID     string `json:"vm_id" doc:"VM ID to attach to"`
 		ReadOnly bool   `json:"read_only,omitempty" doc:"Mount read-only for this attachment"`
+	}
+}
+
+type DriveOwnerInput struct {
+	ID   string `path:"id" doc:"Drive ID or name"`
+	Body struct {
+		Owner string   `json:"owner" doc:"New owning principal identity"`
+		Tags  []string `json:"tags,omitempty" doc:"New drive tags; replaces the current ones"`
 	}
 }
 
@@ -524,14 +534,15 @@ type vmResponse struct {
 }
 
 type driveResponse struct {
-	ID        string  `json:"id" doc:"Drive ID"`
-	NodeID    string  `json:"node_id,omitempty" doc:"Owning cluster node ID"`
-	Owner     string  `json:"owner,omitempty" doc:"Owning principal identity"`
-	Name      string  `json:"name" doc:"Drive name"`
-	SizeBytes uint64  `json:"size_bytes" doc:"Size in bytes"`
-	MountPath string  `json:"mount_path" doc:"Mount path"`
-	VMID      *string `json:"vm_id,omitempty" doc:"Attached VM ID, set only when the drive has exactly one attachment"`
-	ReadOnly  bool    `json:"read_only,omitempty" doc:"The only attachment is read-only, set only when the drive has exactly one attachment"`
+	ID        string   `json:"id" doc:"Drive ID"`
+	NodeID    string   `json:"node_id,omitempty" doc:"Owning cluster node ID"`
+	Owner     string   `json:"owner,omitempty" doc:"Owning principal identity; empty means only an operator may use the drive"`
+	Tags      []string `json:"tags,omitempty" doc:"Drive tags"`
+	Name      string   `json:"name" doc:"Drive name"`
+	SizeBytes uint64   `json:"size_bytes" doc:"Size in bytes"`
+	MountPath string   `json:"mount_path" doc:"Mount path"`
+	VMID      *string  `json:"vm_id,omitempty" doc:"Attached VM ID, set only when the drive has exactly one attachment"`
+	ReadOnly  bool     `json:"read_only,omitempty" doc:"The only attachment is read-only, set only when the drive has exactly one attachment"`
 
 	Attachments []driveAttachmentResponse `json:"attachments" doc:"Every VM the drive is attached to: any number read-only plus at most one writable"`
 	CreatedAt   string                    `json:"created_at" doc:"Creation timestamp"`
@@ -740,6 +751,7 @@ func driveToResponse(d *domain.Drive) driveResponse {
 		ID:        d.ID,
 		NodeID:    d.NodeID,
 		Owner:     d.Owner,
+		Tags:      d.Tags,
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
@@ -1581,6 +1593,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			Name:      input.Body.Name,
 			Size:      input.Body.Size,
 			MountPath: input.Body.MountPath,
+			Tags:      input.Body.Tags,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -1632,6 +1645,23 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return nil, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "set-drive-owner",
+		Method:      http.MethodPut,
+		Path:        "/v1/drives/{id}/owner",
+		Summary:     "Assign a drive's owner and tags",
+		Description: "Replaces the drive's owner and tags, which decide which vm_scope covers it. " +
+			"Only an operator may call it: a rule granting \"*\" or node:admin, the local host or a cluster peer. " +
+			"Drives without an owner are refused to everyone else until one is assigned.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, input *DriveOwnerInput) (*DriveOutput, error) {
+		d, err := svc.SetDriveOwner(ctx, input.ID, input.Body.Owner, input.Body.Tags)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &DriveOutput{Body: driveToResponse(d)}, nil
 	})
 
 	huma.Register(api, huma.Operation{
@@ -1724,6 +1754,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			MountPath:       input.Body.MountPath,
 			SnapshotName:    input.Body.SnapshotName,
 			AllowLive:       input.Body.AllowLive,
+			Tags:            input.Body.Tags,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)

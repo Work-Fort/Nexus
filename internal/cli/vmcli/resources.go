@@ -55,6 +55,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 				}
 				w := newTabWriter()
 				fmt.Fprintf(w, "ID:\t%s\nName:\t%s\nSize:\t%s\nMount Path:\t%s\n", d.ID, d.Name, formatBytes(d.SizeBytes), d.MountPath)
+				fmt.Fprintf(w, "Owner:\t%s\nTags:\t%s\n", driveOwnerColumn(*d), strings.Join(d.Tags, ","))
 				vms, modes := driveAttachmentColumns(*d)
 				fmt.Fprintf(w, "VM:\t%s\nMode:\t%s\nTier:\t%s\nCreated:\t%s\n", vms, modes, driveTierColumn(*d), d.CreatedAt)
 				flushTabWriter(w)
@@ -78,6 +79,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		newDriveCloneCmd(rt),
 		newDriveDetachCmd(rt),
 		newDrivePinHotCmd(rt),
+		newDriveSetOwnerCmd(rt),
 		newDriveStageHotCmd(rt),
 		newDriveColdInitCmd(),
 	)
@@ -637,4 +639,12 @@ func printEnv(env map[string]string) {
 	for _, k := range keys {
 		fmt.Printf("%s=%s\n", k, env[k])
 	}
+}
+
+// driveOwnerColumn shows a drive's owner, or that it has none.
+func driveOwnerColumn(d client.Drive) string {
+	if d.Owner == "" {
+		return "(none: operators only)"
+	}
+	return d.Owner
 }

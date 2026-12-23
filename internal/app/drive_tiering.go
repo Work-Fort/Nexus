@@ -882,6 +882,9 @@ func (s *VMService) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
+		return nil, err
+	}
 	for _, a := range d.Attachments {
 		if err := s.authorizeAttached(ctx, a.VMID, capDriveCreate); err != nil {
 			return nil, err
@@ -896,7 +899,7 @@ func (s *VMService) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*
 	d = s.reloadDrive(ctx, d)
 	d.PinHot = pin
 	s.syncDrive(ctx, d)
-	log.Info("drive pin_hot changed", "drive", d.Name, "pin_hot", pin)
+	log.Info("drive pin_hot changed", "drive", d.Name, "pin_hot", pin, "principal", principalName(ctx))
 	return d, nil
 }
 
@@ -908,6 +911,9 @@ func (s *VMService) StageDriveHot(ctx context.Context, ref string) (*domain.Driv
 	}
 	d, err := s.driveStore.ResolveDrive(ctx, ref)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return nil, err
 	}
 	for _, a := range d.Attachments {

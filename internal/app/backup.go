@@ -83,6 +83,12 @@ type ManifestDrive struct {
 	Size      string `json:"size"`
 	MountPath string `json:"mount_path"`
 	ReadOnly  bool   `json:"read_only,omitempty"`
+	// Owner and Tags are the drive's own. A migration keeps them; a normal
+	// import gives the drive the importer as owner. Export always writes tags,
+	// [] for none, so a missing (nil) Tags marks an archive from before drives
+	// had tags.
+	Owner string   `json:"owner,omitempty"`
+	Tags  []string `json:"tags"`
 }
 
 type ManifestDevice struct {
@@ -146,6 +152,10 @@ func (m *ExportManifest) Validate() error {
 func (s *VMService) ExportVM(ctx context.Context, ref string, includeDevices bool, w io.Writer) error {
 	vm, err := s.resolveFor(ctx, ref, capVMLaunch)
 	if err != nil {
+		return err
+	}
+	// The archive carries the data of every attached drive.
+	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
 		return err
 	}
 	// Nothing may start the VM while it is read; a pending restart waits. The
@@ -240,6 +250,8 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 				Size:      bytesize.Format(d.SizeBytes),
 				MountPath: d.MountPath,
 				ReadOnly:  d.ReadOnlyFor(vm.ID),
+				Owner:     d.Owner,
+				Tags:      append([]string{}, d.Tags...), // never nil, see ManifestDrive
 			})
 		}
 	}
@@ -518,6 +530,10 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			return nil, fmt.Errorf("drives are too large in total: %w", domain.ErrValidation)
 		}
 	}
+	driveOwners, driveTags, err := s.importedDriveOwners(ctx, principal, remote, owner, manifest)
+	if err != nil {
+		return nil, err
+	}
 
 	quota, limits, err := s.reserveVM(ctx, pe, principal, owner,
 		domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize, AllowRoot: cu.AllowRoot}, driveBytes)
@@ -653,7 +669,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			drive := &domain.Drive{
 				ID:          nxid.New(),
 				NodeID:      s.nodeID(),
-				Owner:       owner,
+				Owner:       driveOwners[d.Name],
+				Tags:        driveTags[d.Name],
 				Name:        d.Name,
 				SizeBytes:   driveSizes[d.Name],
 				MountPath:   d.MountPath,
@@ -672,6 +689,12 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		s.network.Teardown(ctx, vm.ID) //nolint:errcheck
 		cleanup()
 		return nil, err
+	}
+	if s.driveStore != nil {
+		for _, d := range manifest.Drives {
+			log.Info("drive created", "name", d.Name, "vm", vm.Name, "owner", driveOwners[d.Name],
+				"source", "import", "principal", principalName(ctx))
+		}
 	}
 	// The imported VM is this node's, held before anything can start it.
 	if err := s.holdNewVMOrUndo(ctx, vm.ID); err != nil {
@@ -962,6 +985,36 @@ func importedOwner(p auth.Principal, remote bool, manifestOwner string) string {
 		return manifestOwner
 	}
 	return p.Subject
+}
+
+// importedDriveOwners returns the owner and tags each archive drive gets. A
+// migration (from a cluster peer or the local host) keeps the drive's own
+// owner, falling back to the VM's. A normal import gives every drive vmOwner.
+// Drives keep their archived tags; archives from before drives had tags give
+// them the VM's. Each drive is checked like a new one.
+func (s *VMService) importedDriveOwners(ctx context.Context, p auth.Principal, remote bool, vmOwner string, manifest *ExportManifest) (map[string]string, map[string][]string, error) {
+	owners := make(map[string]string, len(manifest.Drives))
+	tags := make(map[string][]string, len(manifest.Drives))
+	keep := !remote || p.IsClusterPeer()
+	for _, d := range manifest.Drives {
+		owner := vmOwner
+		if keep && strings.TrimSpace(d.Owner) != "" {
+			owner = strings.TrimSpace(d.Owner)
+		}
+		t := d.Tags
+		if t == nil {
+			t = manifest.VM.Tags
+		}
+		t, err := validateDriveTags(t)
+		if err != nil {
+			return nil, nil, fmt.Errorf("drive %s: %w", d.Name, err)
+		}
+		if err := s.authorizeNewDrive(ctx, owner, t); err != nil {
+			return nil, nil, fmt.Errorf("drive %s: %w", d.Name, err)
+		}
+		owners[d.Name], tags[d.Name] = owner, t
+	}
+	return owners, tags, nil
 }
 
 // importedRunsAs is the runs_as an import keeps: only one that a migration sent,

@@ -414,6 +414,7 @@ test without Podman.
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
 | `POST` | `/v1/drives/{id}/attach` | Attach a drive to a stopped VM, optionally read-only (see [Sharing a drive between VMs](#sharing-a-drive-between-vms)) |
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
+| `PUT` | `/v1/drives/{id}/owner` | Assign a drive's owner and tags, operators only (see [Who may use a drive](#who-may-use-a-drive)) |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
 
 ### Labels
@@ -1154,7 +1155,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
-| `drive:create` | attach or detach a drive, clone a drive attached to a VM |
+| `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
 | `device:attach` | attach or detach a device |
 | `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
 
@@ -1175,6 +1176,47 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
   Only an identity with `vm:launch` from a rule without a scope may add it to or
   remove it from an existing VM. A scoped identity may create a VM with a
   protected tag only if its own `vm:launch` scope names that tag.
+
+#### Who may use a drive
+
+A drive is checked on its own owner and tags, whether or not it is attached, and
+also after its VM was deleted. A rule's `vm_scope` covers a drive exactly as it
+covers a VM: `"owner": "self"` covers drives the caller owns, `tags` covers drives
+with one of the tags, and a rule without a `vm_scope` covers every drive that has
+an owner.
+
+| Action | Capabilities whose scope must cover the drive |
+|--------|-----------------------------------------------|
+| get, list (others' drives are left out) | `drive:create`, `vm:launch` or `vm:exec` |
+| attach (read-only too), detach, clone, delete, pin-hot, stage-hot | `drive:create` |
+| export, snapshot, restore, clone a snapshot or migrate a VM: each attached drive | `drive:create` or `vm:launch` |
+
+- **New drives** are owned by the caller and may carry tags
+  (`nexus drive create data --tag agent ...`, `nexus drive clone src copy --tag agent`).
+  Owner and tags must be in the caller's `drive:create` scope, and a protected tag
+  needs a scope that names it, as for new VMs. A clone doesn't copy the source's
+  tags, so a scope by tag needs `--tag`.
+- **Drives without an owner** (made before drives had owners, or by the local host
+  without an owner) belong to the operator: the local host, cluster peers, `*`
+  and `node:admin`. Everyone else gets 403 naming the fix. An operator assigns an
+  owner and tags:
+
+  ```sh
+  nexus drive set-owner data agent-a --tag agent   # replaces owner and tags
+  ```
+
+  Over the API it is `PUT /v1/drives/{id}/owner` with `{"owner": ..., "tags": [...]}`,
+  over MCP `drive_set_owner`. Only operators may change a drive's owner or tags.
+- **Import** gives the drives the importer as owner, with the archive's drive tags
+  (or the VM's, for older archives). A **migration** keeps each drive's owner and
+  tags.
+- The local host, cluster peers and policies without `nexus` rules are not limited.
+
+> **Upgrading:** identities with a `vm_scope` lose access to drives outside it,
+> also detached drives that used to be reachable through no VM at all. Existing
+> drives without an owner are refused to every identity that isn't an operator
+> until one is assigned: list them as an operator (`nexus drive list --json`,
+> empty `owner`) and run `nexus drive set-owner` for each.
 
 #### Privileged VMs
 

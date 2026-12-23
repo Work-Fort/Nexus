@@ -2111,6 +2111,11 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		return nil, err
 	}
 
+	tags, err := validateDriveTags(params.Tags)
+	if err != nil {
+		return nil, err
+	}
+
 	owner := strings.TrimSpace(params.Owner)
 	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
 	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
@@ -2124,6 +2129,9 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		}
 		admit = func() error { return s.enforceDrivePolicyQuotas(ctx, pe, principal, sizeBytes) }
 	}
+	if err := s.authorizeNewDrive(ctx, owner, tags); err != nil {
+		return nil, err
+	}
 	quota, err := s.reserveQuota(owner, quotaUsage{storage: int64(sizeBytes)}, admit)
 	if err != nil {
 		return nil, err
@@ -2134,6 +2142,7 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		ID:        nxid.New(),
 		NodeID:    s.nodeID(),
 		Owner:     owner,
+		Tags:      tags,
 		Name:      params.Name,
 		SizeBytes: sizeBytes,
 		MountPath: params.MountPath,
@@ -2150,24 +2159,49 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	}
 
 	s.syncDrive(ctx, d)
-	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes)
+	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes, "owner", d.Owner, "principal", principalName(ctx))
 	return d, nil
 }
 
-// GetDrive retrieves a drive by ID or name.
+// GetDrive retrieves a drive by ID or name. The caller's vm_scope must cover
+// the drive.
 func (s *VMService) GetDrive(ctx context.Context, ref string) (*domain.Drive, error) {
-	return s.driveStore.ResolveDrive(ctx, ref)
+	d, err := s.driveStore.ResolveDrive(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.authorizeDrive(ctx, d, driveReadCaps...); err != nil {
+		return nil, err
+	}
+	return d, nil
 }
 
-// ListDrives returns all drives.
+// ListDrives returns the drives the caller's vm_scope covers.
 func (s *VMService) ListDrives(ctx context.Context) ([]*domain.Drive, error) {
-	return s.driveStore.ListDrives(ctx)
+	drives, err := s.driveStore.ListDrives(ctx)
+	if err != nil {
+		return nil, err
+	}
+	access := s.driveAccess(ctx, driveReadCaps...)
+	if access.Operator() {
+		return drives, nil
+	}
+	visible := drives[:0]
+	for _, d := range drives {
+		if access.Allows(d.Owner, d.Tags) {
+			visible = append(visible, d)
+		}
+	}
+	return visible, nil
 }
 
 // DeleteDrive removes a drive. Fails if the drive is attached to a VM.
 func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	d, err := s.driveStore.ResolveDrive(ctx, ref)
 	if err != nil {
+		return err
+	}
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return err
 	}
 	if d.Attached() {
@@ -2196,7 +2230,7 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	}
 	s.syncDriveDeleted(ctx, d.ID)
 
-	log.Info("drive deleted", "id", d.ID, "name", d.Name)
+	log.Info("drive deleted", "id", d.ID, "name", d.Name, "principal", principalName(ctx))
 	return nil
 }
 
@@ -2235,6 +2269,11 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	if err != nil {
 		return err
 	}
+	// The drive's own owner and tags decide, read-only included, whether or
+	// not it is attached anywhere.
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
+		return err
+	}
 	if _, ok := d.Attachment(vm.ID); ok {
 		return fmt.Errorf("drive %q is already attached to VM %s: %w", d.Name, vm.Name, domain.ErrValidation)
 	}
@@ -2266,7 +2305,7 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	}
 	s.syncDrive(ctx, s.reloadDrive(ctx, d))
 
-	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly)
+	log.Info("drive attached", "drive", d.Name, "vm", vm.Name, "read_only", opts.ReadOnly, "principal", principalName(ctx))
 	return nil
 }
 
@@ -2284,6 +2323,9 @@ func (s *VMService) DetachDrive(ctx context.Context, driveRef string) error {
 func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef string) error {
 	d, err := s.driveStore.ResolveDrive(ctx, driveRef)
 	if err != nil {
+		return err
+	}
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return err
 	}
 
@@ -2350,7 +2392,7 @@ func (s *VMService) DetachDriveFromVM(ctx context.Context, driveRef, vmRef strin
 	s.syncDrive(ctx, d)
 	s.noteDriveUsed(d.ID)
 
-	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments))
+	log.Info("drive detached", "drive", d.Name, "vm", vm.Name, "attachments", len(d.Attachments), "principal", principalName(ctx))
 	return nil
 }
 

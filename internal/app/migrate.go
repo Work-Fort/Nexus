@@ -55,6 +55,10 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	if err := s.authorizePrivileged(ctx, vm.Owner, vm.Tags, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
 		return nil, err
 	}
+	// Every attached drive moves with the VM.
+	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
+		return nil, err
+	}
 	ctx = authorized(ctx) // stopping, exporting and deleting are part of migrating
 	if vm.Draining() {
 		return nil, fmt.Errorf("VM %s is draining and can be migrated once it has stopped: %w", vm.Name, domain.ErrInvalidState)
@@ -266,6 +270,7 @@ func (s *VMService) deleteDetachedDrive(ctx context.Context, vmID string, d *dom
 		return fmt.Errorf("delete drive record %s: %w", cur.Name, err)
 	}
 	s.syncDriveDeleted(ctx, cur.ID)
+	log.Info("drive deleted", "id", cur.ID, "name", cur.Name, "with_vm", vmID, "principal", principalName(ctx))
 	return nil
 }
 

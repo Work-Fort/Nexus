@@ -12,11 +12,14 @@ import (
 
 // Drive represents a persistent data volume.
 type Drive struct {
-	ID        string `json:"id"`
-	Owner     string `json:"owner,omitempty"`
-	Name      string `json:"name"`
-	SizeBytes uint64 `json:"size_bytes"`
-	MountPath string `json:"mount_path"`
+	ID string `json:"id"`
+	// Owner and Tags decide which vm_scope covers the drive. A drive
+	// without an owner is the operator's until one is assigned.
+	Owner     string   `json:"owner,omitempty"`
+	Tags      []string `json:"tags,omitempty"`
+	Name      string   `json:"name"`
+	SizeBytes uint64   `json:"size_bytes"`
+	MountPath string   `json:"mount_path"`
 	// VMID and ReadOnly describe the only attachment; they are unset when
 	// the drive has none or several. Attachments lists every attachment.
 	VMID        *string           `json:"vm_id,omitempty"`
@@ -40,10 +43,11 @@ type DriveAttachment struct {
 
 // CreateDriveParams holds parameters for creating a drive.
 type CreateDriveParams struct {
-	Owner     string `json:"owner,omitempty"`
-	Name      string `json:"name"`
-	Size      string `json:"size"`
-	MountPath string `json:"mount_path"`
+	Owner     string   `json:"owner,omitempty"`
+	Name      string   `json:"name"`
+	Size      string   `json:"size"`
+	MountPath string   `json:"mount_path"`
+	Tags      []string `json:"tags,omitempty"`
 }
 
 // CreateDrive creates a new persistent data drive.
@@ -117,6 +121,25 @@ func (c *Client) StageDriveHot(ctx context.Context, ref string) (*Drive, error) 
 	return decodeJSON[Drive](resp)
 }
 
+// SetDriveOwner assigns a drive's owner and replaces its tags. Only an
+// operator may: a rule granting "*" or node:admin, the local host or a
+// cluster peer.
+func (c *Client) SetDriveOwner(ctx context.Context, ref, owner string, tags []string) (*Drive, error) {
+	body := struct {
+		Owner string   `json:"owner"`
+		Tags  []string `json:"tags,omitempty"`
+	}{owner, tags}
+	resp, err := c.put(ctx, "/v1/drives/"+url.PathEscape(ref)+"/owner", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Drive](resp)
+}
+
 // DeleteDrive deletes a drive by ID or name.
 func (c *Client) DeleteDrive(ctx context.Context, ref string) error {
 	resp, err := c.del(ctx, "/v1/drives/"+url.PathEscape(ref))
@@ -171,6 +194,8 @@ type CloneDriveParams struct {
 	// AllowLive clones a source attached read-write to a running VM. The
 	// result is only crash-consistent.
 	AllowLive bool `json:"allow_live,omitempty"`
+	// Tags are the new drive's tags; the source's are not copied.
+	Tags []string `json:"tags,omitempty"`
 }
 
 // CloneDrive creates a copy-on-write clone of an existing drive.

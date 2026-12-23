@@ -31,6 +31,7 @@ func newDriveCreateCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&params.Size, "size", "", "Drive size (e.g. 1G, 500M)")
 	cmd.Flags().StringVar(&params.MountPath, "mount-path", "", "Mount path inside VM")
+	cmd.Flags().StringArrayVar(&params.Tags, "tag", nil, "Drive tag (repeatable); with the owner, tags decide which vm_scope covers the drive")
 	_ = cmd.MarkFlagRequired("size")
 	_ = cmd.MarkFlagRequired("mount-path")
 	return cmd
@@ -87,6 +88,33 @@ func newDriveCloneCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.SnapshotName, "snapshot-name", "", "Keep the intermediate snapshot under this name")
 	cmd.Flags().BoolVar(&params.AllowLive, "allow-live", false,
 		"Clone a drive attached read-write to a running VM (crash-consistent only)")
+	cmd.Flags().StringArrayVar(&params.Tags, "tag", nil, "Tag for the new drive (repeatable); the source's tags are not copied")
+	return cmd
+}
+
+func newDriveSetOwnerCmd(rt *Runtime) *cobra.Command {
+	var tags []string
+	cmd := &cobra.Command{
+		Use:   "set-owner <drive> <owner>",
+		Short: "Assign a drive's owner and tags (operators only)",
+		Long: "Assign a drive's owner and replace its tags. The owner and tags decide\n" +
+			"which vm_scope covers the drive. Drives without an owner are refused to\n" +
+			"everyone but operators until one is assigned. Only an operator may run\n" +
+			"this: a rule granting \"*\" or node:admin, or the local host.",
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := rt.client().SetDriveOwner(cmd.Context(), args[0], args[1], tags)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			fmt.Printf("Drive %s is owned by %s\n", d.Name, d.Owner)
+			return nil
+		},
+	}
+	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Drive tag (repeatable); replaces the current tags")
 	return cmd
 }
 
