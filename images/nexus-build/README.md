@@ -53,10 +53,12 @@ One step after another, never side by side:
 
 1. `mise run check`: gofmt, `go vet`, `golangci-lint`.
 2. `mise run scheduler:lint:web`: type-check the scheduler web page.
-3. `go test -race -short -count=1 ./...` inside `mise run postgres:with`, so the PostgreSQL
-   store conformance and drive-scope suites run (`REQUIRE_POSTGRES=1` turns their skip
-   into a failure). When `NEXUS_DB` already names a `postgres://` database, that one is
-   used.
+3. `go test -race -short` inside `mise run postgres:with`, so the PostgreSQL store
+   conformance and drive-scope suites run (`REQUIRE_POSTGRES=1` turns their skip into a
+   failure). When `NEXUS_DB` already names a `postgres://` database, that one is used.
+   Everything but `scheduler/` runs first; the scheduler's packages, which wait on real
+   time, follow two at a time (`-p 2`, as in `scheduler:test:unit`). The per-package limit
+   is 20 minutes: under the race detector the slowest packages take 7–8 minutes on 4 CPUs.
 4. `mise run scheduler:test:web`: build, then the Playwright walk-through.
 
 The VM, btrfs, quota and nftables end-to-end suites need a real machine and stay in GitHub
@@ -69,4 +71,10 @@ command, then stops the server and deletes the directory.
 
 ## Size
 
-PEAK_PLACEHOLDER
+Measured on 2026-12-23 outside the image (4 CPUs via `taskset`, cold Go build cache,
+PostgreSQL 18, total RSS of the `ci:job` process tree sampled every 0.5 s): **peak 2.9 GiB**,
+reached in the race unit-test step (vet and lint stayed lower). That run stopped at the race
+step, so the Playwright step is not in that number yet. The 4 vCPU / 8 GiB default job size
+leaves more than 2x headroom. The `nexus-build image` workflow records the in-image peak
+(`memory.peak` of the container's cgroup, 4 CPUs, 8 GiB cap) in each run's summary;
+update this number from the first published run.
