@@ -610,7 +610,20 @@ func TestVMLogsTypedEventsAndResume(t *testing.T) {
 		t.Errorf("partial line = %v", part)
 	}
 
-	// Quiet: a keepalive comment at the 15 s period, and nothing else.
+	// Polls fire until the test ends: a follower makes its tickers after the
+	// response headers went out.
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+				fire(250 * time.Millisecond)
+			}
+		}
+	}()
 	fire(15 * time.Second)
 	n.appendLog(t, vm.ID, string(vmlog.Frame(nil, vmlog.Stdout, at, []byte("later\n"))))
 	fire(250 * time.Millisecond)
