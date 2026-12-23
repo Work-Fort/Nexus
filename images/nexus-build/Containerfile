@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # nexus-build: the image a cloud job runs Nexus's checks in (`mise run ci:job`).
 # It holds the toolchain mise.toml pins (Go, golangci-lint, Node, pnpm), gcc for
-# `go test -race`, a PostgreSQL server for `mise run postgres:with`, and the
+# `go test -race`, python3 (the scheduler tests' mock server and fake tools),
+# a PostgreSQL server for `mise run postgres:with`, and the
 # Chromium build the scheduler web page's Playwright version expects, with its
 # system libraries. No source, no module cache, no secrets: the job brings the
 # checkout. Build context: the repository root. Tag: images/nexus-build/tag.
@@ -35,7 +36,7 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends postgresql-common; \
     sed -i 's/^#\?\s*create_main_cluster\s*=.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl git gcc libc6-dev make xz-utils zstd unzip jq procps postgresql; \
+      ca-certificates curl git gcc libc6-dev make xz-utils zstd unzip jq procps python3 postgresql; \
     rm -rf /var/lib/apt/lists/*; \
     useradd -m -u 1000 -s /bin/bash builder; \
     git config --system --add safe.directory '*'
