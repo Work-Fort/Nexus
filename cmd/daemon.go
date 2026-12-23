@@ -553,6 +553,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithDeviceStore(store))
 	svcOpts = append(svcOpts, app.WithTemplateStore(store))
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))
+	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 
 	var fw domain.FirewallEnforcer = nftables.NoopEnforcer{}
@@ -649,6 +650,9 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	// Interrupted tier transitions are settled before any VM starts.
 	svc.PrepareDriveTiering(context.Background())
 	svc.RestoreVMs(context.Background())
+	if _, err := svc.PurgeDriveSnapshotTombstones(context.Background()); err != nil {
+		log.Warn("remove old drive snapshot tombstones", "err", err)
+	}
 
 	if dnsProcess != nil {
 		if err := dnsProcess.Start(context.Background()); err != nil {

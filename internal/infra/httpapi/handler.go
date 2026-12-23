@@ -922,6 +922,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerVMRoutes(api, svc)
 	registerVMActivityRoutes(api, svc)
 	registerDriveRoutes(api, svc)
+	registerDriveSnapshotRoutes(api, svc)
 	registerDeviceRoutes(api, svc)
 	registerTemplateRoutes(api, svc)
 	registerSnapshotRoutes(api, svc)
@@ -969,6 +970,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	for _, pat := range []string{
 		"/v1/drives",
 		"/v1/drives/",
+		"/v1/drive-snapshots",
+		"/v1/drive-snapshots/",
 		"/v1/devices",
 		"/v1/devices/",
 		"/v1/templates",

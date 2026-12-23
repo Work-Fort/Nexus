@@ -89,6 +89,33 @@ func (s *fakeStorage) DeleteVolumeSnapshot(_ context.Context, snap string) error
 	return nil
 }
 func (s *fakeStorage) SendVolumeSnapshot(context.Context, string, io.Writer) error { return nil }
+func (s *fakeStorage) SnapshotDrive(_ context.Context, vol, driveID, snapID string) error {
+	s.calls = append(s.calls, "SnapshotDrive:"+vol+"->"+driveID+"/"+snapID)
+	if s.failOn == "SnapshotDrive" {
+		return errors.New("synthetic failure")
+	}
+	if !s.volumes[vol] {
+		return errors.New("source volume not found")
+	}
+	s.snapshots[".drive-snapshots/"+driveID+"/"+snapID] = vol
+	return nil
+}
+func (s *fakeStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID string) error {
+	s.calls = append(s.calls, "DeleteDriveSnapshot:"+driveID+"/"+snapID)
+	delete(s.snapshots, ".drive-snapshots/"+driveID+"/"+snapID)
+	return nil
+}
+func (s *fakeStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID, vol string) error {
+	s.calls = append(s.calls, "CloneFromDriveSnapshot:"+driveID+"/"+snapID+"->"+vol)
+	if _, ok := s.snapshots[".drive-snapshots/"+driveID+"/"+snapID]; !ok {
+		return errors.New("drive snapshot not found")
+	}
+	if s.volumes[vol] {
+		return errors.New("clone target already exists")
+	}
+	s.volumes[vol] = true
+	return nil
+}
 
 // newCloneTestSvc builds a VMService backed by an in-memory sqlite
 // store (which implements domain.DriveStore) and the fakeStorage.

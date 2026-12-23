@@ -127,6 +127,7 @@ type VMService struct {
 	dns            domain.DNSManager
 	templateStore  domain.TemplateStore
 	snapshotStore  domain.SnapshotStore
+	driveSnapshots domain.DriveSnapshotStore
 	netStore       domain.VirtualNetworkStore
 	firewall       domain.FirewallEnforcer
 	vpn            domain.VPNProvider
@@ -2222,6 +2223,14 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 		}
 	}
 
+	// Its snapshots outlive it: a drive that has some, or that a schedule
+	// matches, gets a last one first.
+	if err := s.preDeleteSnapshotLocked(ctx, d); err != nil {
+		return err
+	}
+	if err := s.recordDriveDeleted(ctx, d); err != nil {
+		return err
+	}
 	if err := s.deleteDriveDataLocked(ctx, d); err != nil {
 		return err
 	}

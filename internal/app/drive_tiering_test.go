@@ -182,6 +182,33 @@ func (s *tierStorage) SnapshotVolume(context.Context, string, string) error { re
 func (s *tierStorage) RestoreVolume(context.Context, string, string) error  { return nil }
 func (s *tierStorage) CloneVolume(context.Context, string, string) error    { return nil }
 func (s *tierStorage) DeleteVolumeSnapshot(context.Context, string) error   { return nil }
+func (s *tierStorage) SnapshotDrive(_ context.Context, vol, driveID, snapID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.vols[vol]
+	if !ok {
+		return fmt.Errorf("snapshot drive: no volume %s", vol)
+	}
+	s.vols[".drive-snapshots/"+driveID+"/"+snapID] = append([]byte(nil), data...)
+	s.log("snapshot-drive %s", vol)
+	return nil
+}
+func (s *tierStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.vols, ".drive-snapshots/"+driveID+"/"+snapID)
+	return nil
+}
+func (s *tierStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID, vol string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, ok := s.vols[".drive-snapshots/"+driveID+"/"+snapID]
+	if !ok {
+		return fmt.Errorf("no drive snapshot %s/%s", driveID, snapID)
+	}
+	s.vols[vol] = append([]byte(nil), data...)
+	return nil
+}
 func (s *tierStorage) SendVolumeSnapshot(context.Context, string, io.Writer) error {
 	return nil
 }

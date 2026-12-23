@@ -67,6 +67,15 @@ func ParseRoute(method, path string) Route {
 			r.ref, r.attachment, r.attach, r.changes = segs[2], segs[1], segs[3] == "attach", true
 		}
 		return r
+	case "drive-snapshots":
+		if read {
+			return Route{}
+		}
+		r := Route{kind: routeRemote, caps: []string{"drive:create"}}
+		if len(segs) > 2 && (method == http.MethodDelete || method == http.MethodPatch) {
+			r.caps = []string{auth.CapDriveSnapshotAdmin}
+		}
+		return r
 	case "templates", "networks":
 		if read {
 			return Route{}

@@ -1100,6 +1100,12 @@ func (m *mockStorage) RestoreVolume(_ context.Context, _, _ string) error {
 	return nil
 }
 
+func (m *mockStorage) SnapshotDrive(context.Context, string, string, string) error { return nil }
+func (m *mockStorage) DeleteDriveSnapshot(context.Context, string, string) error   { return nil }
+func (m *mockStorage) CloneFromDriveSnapshot(_ context.Context, _, _, vol string) error {
+	m.volumes[vol] = true
+	return nil
+}
 func (m *mockStorage) CloneVolume(_ context.Context, _, _ string) error {
 	return nil
 }

@@ -26,6 +26,7 @@ type Store interface {
 	domain.VMStore
 	domain.DriveStore
 	domain.SnapshotStore
+	domain.DriveSnapshotStore
 	domain.TemplateStore
 	domain.DeviceStore
 }
@@ -62,6 +63,8 @@ func RunAll(t *testing.T, newStore Factory) {
 		{"DriveOwnerAndTags", testDriveOwnerAndTags},
 		{"DriveErrors", testDriveErrors},
 		{"Snapshots", testSnapshots},
+		{"DriveSnapshots", testDriveSnapshots},
+		{"DriveSnapshotTombstones", testDriveSnapshotTombstones},
 		{"Templates", testTemplates},
 		{"Devices", testDevices},
 	}

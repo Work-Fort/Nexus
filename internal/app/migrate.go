@@ -263,6 +263,10 @@ func (s *VMService) deleteDetachedDrive(ctx context.Context, vmID string, d *dom
 		log.Info("drive kept: another VM uses it", "drive", cur.Name, "attached", describeAttachments(cur))
 		return nil
 	}
+	// Its snapshots stay here (a migration takes no pre-delete snapshot).
+	if err := s.recordDriveDeleted(ctx, cur); err != nil {
+		return err
+	}
 	if err := s.deleteDriveDataLocked(ctx, cur); err != nil {
 		return fmt.Errorf("delete data of drive %s: %w", cur.Name, err)
 	}

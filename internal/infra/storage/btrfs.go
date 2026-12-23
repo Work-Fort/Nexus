@@ -408,3 +408,67 @@ func (s *BtrfsStorage) SendVolumeSnapshot(ctx context.Context, snapshotName stri
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
 	return s.sendStream(ctx, snapPath, w)
 }
+
+// DriveSnapshotsDir is the directory, under the drives directory, that holds
+// drive snapshots as <drive id>/<snapshot id>. It is never mounted into a VM.
+const DriveSnapshotsDir = ".drive-snapshots"
+
+// driveSnapshotPath returns where a drive snapshot lives, refusing IDs that
+// could leave the drive snapshots directory.
+func (s *BtrfsStorage) driveSnapshotPath(driveID, snapID string) (string, error) {
+	for _, id := range []string{driveID, snapID} {
+		if id == "" || filepath.Base(id) != id || strings.HasPrefix(id, ".") {
+			return "", fmt.Errorf("drive snapshot id %q: %w", id, domain.ErrValidation)
+		}
+	}
+	return filepath.Join(s.basePath, DriveSnapshotsDir, driveID, snapID), nil
+}
+
+// SnapshotDrive creates a read-only snapshot of the named volume at
+// basePath/.drive-snapshots/<driveID>/<snapID>.
+func (s *BtrfsStorage) SnapshotDrive(_ context.Context, volumeName, driveID, snapID string) error {
+	dest, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return fmt.Errorf("create drive snapshots dir: %w", err)
+	}
+	if err := btrfs.CreateSnapshot(filepath.Join(s.basePath, volumeName), dest, true); err != nil {
+		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
+	}
+	return nil
+}
+
+// DeleteDriveSnapshot removes a drive snapshot; a missing one is no error.
+func (s *BtrfsStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID string) error {
+	path, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := btrfs.DeleteSubvolume(path); err != nil {
+		return fmt.Errorf("delete drive snapshot %s/%s: %w", driveID, snapID, err)
+	}
+	os.Remove(filepath.Dir(path)) //nolint:errcheck // only succeeds once the drive has no snapshots left
+	return nil
+}
+
+// CloneFromDriveSnapshot materialises a writable copy of a drive snapshot at
+// a brand-new volume path. Fails if the destination already exists.
+func (s *BtrfsStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID, newVolumeName string) error {
+	snapPath, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return err
+	}
+	volPath := filepath.Join(s.basePath, newVolumeName)
+	if _, err := os.Lstat(volPath); err == nil {
+		return fmt.Errorf("clone target %s: %w", newVolumeName, os.ErrExist)
+	}
+	if err := btrfs.CreateSnapshot(snapPath, volPath, false); err != nil {
+		return fmt.Errorf("clone volume %s from drive snapshot %s/%s: %w", newVolumeName, driveID, snapID, err)
+	}
+	return nil
+}
