@@ -315,7 +315,7 @@ func TestClusterJobPreemption(t *testing.T) {
 				t.Errorf("m1's eviction: %q", ev)
 			}
 			if ws, _ := be.ws.List(); len(ws) != 0 {
-				t.Errorf("workspaces left under the hold: %+v", ws)
+				t.Errorf("workspaces left under the hold: %+v\nLOGS:\n%s", ws, be.logs.String())
 			}
 			_ = os.Remove(jobHold)
 			_ = os.Remove(buildHold)
