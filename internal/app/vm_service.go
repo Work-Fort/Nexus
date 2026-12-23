@@ -120,7 +120,7 @@ type MetricsConfig struct {
 type VMService struct {
 	// advertised is the operator-set host:port other machines reach this
 	// node at; empty when unset (see SetAdvertisedAddress).
-	advertised atomic.Pointer[string]
+	advertised     atomic.Pointer[string]
 	store          domain.VMStore
 	runtime        domain.Runtime
 	network        domain.Network
