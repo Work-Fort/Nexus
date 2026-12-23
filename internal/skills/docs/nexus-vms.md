@@ -29,6 +29,40 @@ nexus vm delete web
   processes, so deliver secrets as files on a drive instead.
 - `--runs-as NAME` names the identity inside the VM, which then can't stop, change or delete it.
 
+### Identity, labels and secrets
+
+```sh
+nexus vm create app --image docker.io/library/debian:stable --user 1000:1000 --additional-gid 44 --label team=a
+nexus vm create legacy --image docker.io/library/debian:stable --allow-root --allow-root-reason "needs to bind port 80"
+```
+
+- `--user` takes numeric `UID:GID` only (no names); `--additional-gid` adds supplementary groups (at most 64).
+- Running as uid 0 (no `USER` in the image, `USER 0`, or `--user 0:N`) is opt-in: `allow_root` with a reason, which is
+  kept and audited, and allowed by the caller's policy limits. Without it the daemon setting `vm-root-check` decides:
+  `warn` (default) logs it, `enforce` refuses with 403.
+- Labels are free `key=value` pairs set at create (at most 32), carried on the VM's events and webhooks. They mean
+  nothing to Nexus and are no authorization signal. Nexus adds `nexus.secrets=missing` when a VM lost its secret files.
+- Every VM gets `NEXUS_VM_ID` with its own ID in its environment.
+- `secret_files` in `POST /v1/vms` (or at start) put files at `/run/nexus/secrets/<name>` on a read-only `noswap` tmpfs.
+  They are held in the daemon's memory only, never stored or returned, and an explicit stop or delete wipes them.
+  Responses list `secrets` (name, mode, uid, gid) without content.
+
+### Holds and interrupts
+
+```sh
+nexus vm hold web --reason "investigating" --hold-id case-7   # nothing starts or resumes it
+nexus vm interrupt web --reason "investigating"               # hold, and pause it if running
+nexus vm release web --generation 1                           # an interrupted VM is stopped
+nexus vm release web --generation 1 --resume                  # thaw it and continue instead
+```
+
+- A held VM answers start and resume with 409 and `"check": "held"`; restart policies, health restarts and the reaper
+  leave it alone. Stop and delete still work. Holds survive daemon restarts.
+- VM output has `held`, `hold_generation`, `paused` and `hold` (`{held, generation, hold_id, reason, principal}`).
+  A release needs the current generation (409 with `"check": "hold_generation"` otherwise) unless `--force`.
+- Hold events carry the typed hold; release events add `release_outcome`: `stopped`, `resumed` or `released`.
+- `stop_hold: true` means the VM was stopped explicitly and stays stopped, whatever its restart policy, until started.
+
 ### Change an existing VM
 
 ```sh
@@ -244,7 +278,13 @@ The VM gets the address in `NEXUS_DEVICE_<KIND>`, here `NEXUS_DEVICE_ADB`. The l
   `reserve-memory` VMs, so `allocated + reserved` can be compared with `/dev/shm` times `max-kata-shm-ratio`),
   `nexus_vm_draining` (1 while a stop drains), `nexus_vm_health` and `nexus_vm_restarts_total`, among others.
 
+## In a cluster
+
+With consensus on, each VM is owned by one node. A node refuses to start a VM it doesn't hold (409, `"check": "fenced"`),
+migrated VMs keep their owner principal, and import and clone take a hold for the new VM. See the `nexus-cluster` skill.
+
 ## When a request is refused
 
 - 403: the policy doesn't grant your identity this action on this VM. See `nexus-jobs` for policies.
-- 409: the VM is in the wrong state, usually running or draining. Check `nexus vm get` first.
+- 409: the VM is in the wrong state, usually running or draining, or `check` names the condition (`held`, `fenced`,
+  `hold_generation`, `move_open`). Check `nexus vm get` first.

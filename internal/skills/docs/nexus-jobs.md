@@ -32,6 +32,23 @@ nexus artifacts JOB_ID --out ./dist         # download, each checked against its
     - The job's `owner` must be a typed owner: exactly `user:<oidc subject>` or `agent:<principal id>`, both parts non-empty. An unprefixed owner (`my-agent`) or another kind (`team:x`) is a 400 on submit that names this rule; it is sent to Combine as its typed `owner` (`UploadOwner`).
     - A caller whose `build:submit` comes from a `job_scope` rule doesn't choose the owner: it comes from its authenticated identity, `user:<subject>` for a person signed in by OIDC and `agent:<subject>` for a certificate or other principal. Leave `owner` out (or give exactly that value, or your bare subject); naming any other owner is a 403. A caller without a job scope (for example Flow) may name any owner in the typed form.
 
+## Cloud builds
+
+A profile with `runtime: cloud:<pool>` runs its steps as one task in a cloud pool instead of on a node. Pools live in
+the daemon's config store (`GET` and `PUT /v1/config/cloud_pools`); the provider today is AWS Batch. A node with pools
+gets the labels `cloud=true` and `cloud.pool.<name>=true`, so `place.selector` can route jobs to it.
+
+- A stager init container fetches the staged source; the main container runs the steps in the profile's image and
+  uploads results and artifacts. When the main container never ran, the init container's log is appended to the
+  step's log, and the provider's error becomes the step's error detail.
+- The image's `ENTRYPOINT` is kept (AWS Batch on ECS can't override it), so profile images need no `ENTRYPOINT`, or one
+  that ends in `exec "$@"`. The pool check reports this as a note.
+- The profile's `retries` rerun an attempt that ended with `cloud_interrupted` (the provider reclaimed it),
+  `cloud_capacity`, `cloud_staging` or `cloud_lost`, as a new task. Failed steps, timeouts, `claim_exceeded` and
+  image, secret, limit or credential errors are never retried. `nexus status JOB_ID` lists the attempts.
+- Step logs carry on where they were after a daemon restart.
+- Cloud tasks don't appear in the machine-hours ledger (`nexus usage`); cloud usage is kept apart.
+
 ## Jobs from a document
 
 ```sh

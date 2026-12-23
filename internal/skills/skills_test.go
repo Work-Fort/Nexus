@@ -24,7 +24,7 @@ func TestList(t *testing.T) {
 			t.Errorf("%s: file name differs from the skill's name", s.Name)
 		}
 	}
-	if want := []string{"nexus-cli", "nexus-jobs", "nexus-vms"}; !slices.Equal(names, want) {
+	if want := []string{"nexus-cli", "nexus-cluster", "nexus-jobs", "nexus-vms"}; !slices.Equal(names, want) {
 		t.Errorf("names = %v, want %v", names, want)
 	}
 }
