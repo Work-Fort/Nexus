@@ -2708,7 +2708,8 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
     await o.submit(jobDoc("out2", "baseline", 0, "--spans", "3", "--sleep", "0.2", "--hold", hold));
     await o.waitJob("out2", "running");
     const logFile = join(o.dir, "results", "out2", "01-fake-exp1.log");
-    for (let i = 0; i < 50 && !existsSync(logFile); i++) await page.waitForTimeout(100);
+    // wait for the log itself, not a fixed 5 s: on a slow machine the step may open it later
+    await expect.poll(() => existsSync(logFile), { timeout: 30_000 }).toBe(true);
     await go("#/job/out2");
     await expect(outputs.locator("[data-field='step-log']")).toBeVisible();
     await outputs.locator("[data-action='log-follow']").click();
