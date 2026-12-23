@@ -1474,14 +1474,16 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 		if req == nil {
 			if pause != nil || asked() {
 				pause = nil
+				// The queue stops showing the pause before the request file goes: whoever
+				// sees the file gone (the tool, a client) then also sees no pause pending.
+				sig.setPausing("", nil, 0)
 				if asked() {
+					rec.PauseAsked = nil
 					if err := r.spans.ClearPause(work, out); err != nil {
 						r.log.Warn("the pause request file could not be removed", "job", job.ID, "step", rec.Name)
 					}
-					rec.PauseAsked = nil
 					r.log.Info("pause withdrawn: the request file is removed", "job", job.ID, "step", rec.Name)
 				}
-				sig.setPausing("", nil, 0)
 			}
 			return ""
 		}
