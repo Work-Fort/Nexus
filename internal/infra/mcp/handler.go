@@ -40,6 +40,7 @@ func RegisterTools(s *server.MCPServer, svc *app.VMService, health *app.HealthSe
 	registerVMManagementTools(s, svc)
 	registerBackupTools(s, svc)
 	registerDriveTools(s, svc)
+	registerDriveSnapshotTools(s, svc)
 	registerDeviceTools(s, svc)
 	registerTemplateTools(s, svc)
 	registerSnapshotTools(s, svc)

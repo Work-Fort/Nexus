@@ -56,7 +56,9 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
       return raw;
     }
   };
-  const onCluster = () => route() === "#/cluster" || route() === "#/drives" || route() === "#/nfs" || isVMsRoute();
+  // #/drives/<id> opens the Drives tab with that drive's snapshots.
+  const onCluster = () =>
+    route() === "#/cluster" || route() === "#/drives" || route().startsWith("#/drives/") || route() === "#/nfs" || isVMsRoute();
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
   const onAppClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;

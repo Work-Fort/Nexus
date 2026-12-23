@@ -32,6 +32,14 @@ type Drive struct {
 	// PinHot keeps the drive on the hot tier.
 	PinHot        bool       `json:"pin_hot,omitempty"`
 	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty"`
+	// SnapshotCount is the number of live drive snapshots of this drive.
+	SnapshotCount int `json:"snapshot_count,omitempty"`
+	// SnapshotSpaceBytes is how much the drive's snapshots may hold beyond
+	// its size.
+	SnapshotSpaceBytes uint64 `json:"snapshot_space_bytes,omitempty"`
+	// SnapshotSpaceFull: writes to the drive fail until an admin raises the
+	// snapshot space or deletes snapshots.
+	SnapshotSpaceFull bool `json:"snapshot_space_full,omitempty"`
 }
 
 // DriveAttachment is one VM's attachment of a drive. A drive may be attached

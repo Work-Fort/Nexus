@@ -23,6 +23,11 @@ func AllDrives() DriveAccess { return DriveAccess{operator: true, vms: AllVMs()}
 // Operator reports whether a covers every drive, unowned ones included.
 func (a DriveAccess) Operator() bool { return a.operator }
 
+// Any reports whether a may cover some drive.
+func (a DriveAccess) Any() bool {
+	return a.operator || a.vms.all || a.vms.subject != "" || len(a.vms.tags) > 0
+}
+
 // Allows reports whether a covers a drive with this owner and these tags.
 func (a DriveAccess) Allows(owner string, tags []string) bool {
 	if a.operator {

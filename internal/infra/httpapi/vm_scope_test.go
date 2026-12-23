@@ -408,6 +408,11 @@ var mcpTools = map[string][]string{
 
 	"vm_create": nil, "vm_list": nil, "vm_get": nil, "vm_import": nil, "snapshot_list": nil, "health": nil,
 	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
+	// drive snapshots are checked on their drive's scope (internal/app tests)
+	"drive_snapshot_list": nil, "drive_snapshot_get": nil, "drive_snapshot_create": nil, "drive_snapshot_restore": nil,
+	"drive_snapshot_rollback": nil, "drive_snapshot_expire": nil, "drive_snapshot_delete": nil, "drive_snapshot_space": nil,
+	"drive_schedule_list": nil, "drive_schedule_get": nil, "drive_schedule_create": nil, "drive_schedule_update": nil,
+	"drive_schedule_pause": nil, "drive_schedule_resume": nil, "drive_schedule_delete": nil,
 	"device_create": nil, "device_list": nil, "device_get": nil, "device_delete": nil,
 	"template_create": nil, "template_list": nil, "template_get": nil, "template_update": nil, "template_delete": nil,
 	"network_list": nil, "network_get": nil, "network_create": nil, "network_update_policy": nil, "network_delete": nil, "vpn_status": nil,

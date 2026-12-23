@@ -15,6 +15,10 @@ type AuthMeResponse struct {
 	Email         string `json:"email,omitempty"`
 	CanConsole    bool   `json:"can_console"`
 	IsAdmin       bool   `json:"is_admin"`
+	// CanSnapshotAdmin: the caller holds drive:snapshot-admin for some
+	// drives, so the UI offers snapshot and schedule changes. The service
+	// still checks each drive's scope.
+	CanSnapshotAdmin bool `json:"can_snapshot_admin"`
 }
 
 // RegisterAuthInfo mounts GET /v1/auth/me so embedded and standalone UIs can
@@ -35,9 +39,12 @@ func RegisterAuthInfo(mux *http.ServeMux, policyFn func() *auth.PolicyEngine) {
 		if policy == nil {
 			resp.CanConsole = true
 			resp.IsAdmin = true
+			resp.CanSnapshotAdmin = true
 		} else if hasPrincipal {
 			resp.CanConsole, _ = policy.Evaluate(p, http.MethodGet, "/v1/vms/_/console")
 			resp.IsAdmin, _ = policy.Evaluate(p, http.MethodGet, "/v1/admin/keys")
+			admitted, _ := policy.Evaluate(p, http.MethodDelete, "/v1/drive-snapshots/_")
+			resp.CanSnapshotAdmin = admitted && policy.DriveSnapshotAdminAccess(p).Any()
 		}
 		writeJSON(w, http.StatusOK, resp)
 	})

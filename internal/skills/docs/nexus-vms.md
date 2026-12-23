@@ -1,6 +1,6 @@
 ---
 name: nexus-vms
-description: Create, run, stop, check and back up Nexus VMs, with drives, host shares, isolated networks, devices, health and metrics.
+description: Create, run, stop, check and back up Nexus VMs, with drives, drive snapshots, host shares, isolated networks, devices, health and metrics.
 ---
 
 # VMs
@@ -137,6 +137,29 @@ nexus drive clone data data-copy                  # copy-on-write
 Cloning a drive that a running VM can write needs `--allow-live`, and the copy is only crash-consistent.
 
 A drive is authorized on its own owner and tags, attached or not: your policy's `vm_scope` must cover the drive (`owner: self` covers drives you own, `tags` covers drives with one of the tags) to see, attach (read-only too), detach, clone, delete, pin or stage it. New drives are yours; with a scope by tag, give them a tag your scope names (`nexus drive create data --tag agent ...`, `nexus drive clone data copy --tag agent`), since a clone doesn't copy tags. A drive with no owner is refused with 403 ("has no owner") until an operator assigns one with `nexus drive set-owner <drive> <owner> [--tag t]` (`PUT /v1/drives/{id}/owner`, MCP `drive_set_owner`); only `*`, `node:admin`, the local host or a cluster peer may do that.
+
+### Drive snapshots
+
+A drive snapshot is a read-only copy of a drive kept outside every VM. You can take one while a running VM writes to
+the drive (it is crash-consistent), and it outlives the drive: deleting the drive keeps its snapshots.
+
+```sh
+nexus drive snapshot create data before-upgrade [--expires-in 72h]   # name defaults to manual-<time>
+nexus drive snapshot list data                                        # newest first, also a deleted drive's
+nexus drive snapshot restore <id> data-restored [--mount-path /data]  # a new drive; --mount-path once the source is deleted
+nexus drive snapshot rollback <id>                                    # stop the drive's VMs first
+nexus drive schedule list                                             # schedules you can see
+```
+
+- With `drive:create` on the drive you may take, restore and roll back (rollback also needs `vm:launch` on each VM the
+  drive is attached to). A rollback first saves the current data as a `pre-rollback` snapshot, so you can undo it.
+- You can't delete a snapshot, change its expiry, change schedules or snapshot space: those need
+  `drive:snapshot-admin`, which agents don't hold. Ask an operator.
+- MCP: `drive_snapshot_list`, `drive_snapshot_get`, `drive_snapshot_create`, `drive_snapshot_restore`,
+  `drive_snapshot_rollback`, `drive_schedule_list`, `drive_schedule_get` (and the admin tools `drive_snapshot_expire`,
+  `drive_snapshot_delete`, `drive_snapshot_space`, `drive_schedule_create|update|pause|resume|delete`).
+- Writes to a drive fail with "disk quota exceeded" when its snapshot space is full (`snapshot_space_full` on the
+  drive). No snapshot is deleted to make room; ask an operator to raise it.
 
 ## Host shares
 

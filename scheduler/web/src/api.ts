@@ -1226,6 +1226,83 @@ export interface DriveItem {
   /** Every VM the drive is attached to: any number read-only plus at most one writable. */
   attachments?: DriveAttachmentItem[];
   created_at: string;
+  owner?: string;
+  tags?: string[];
+  /** Live drive snapshots of this drive. */
+  snapshot_count?: number;
+  /** How much the drive's snapshots may hold beyond its size. */
+  snapshot_space_bytes?: number;
+  /** Writes to the drive fail until an admin raises the snapshot space or deletes snapshots. */
+  snapshot_space_full?: boolean;
+}
+
+/** A read-only snapshot of one drive; it outlives the drive. */
+export interface DriveSnapshotItem {
+  id: string;
+  drive_id: string;
+  drive_name: string;
+  drive_deleted?: boolean;
+  node_id?: string;
+  owner?: string;
+  tags?: string[];
+  size_bytes: number;
+  name: string;
+  /** manual, scheduled, pre-rollback, pre-offload or pre-delete */
+  kind: string;
+  schedule_id?: string;
+  created_at: string;
+  created_by: string;
+  /** Absent: never expires. */
+  expires_at?: string;
+  exclusive_bytes: number;
+  deleted_at?: string;
+  deleted_by?: string;
+  delete_reason?: string;
+}
+
+/** A snapshot schedule: fixed UTC run times, retention per drive. */
+export interface DriveScheduleItem {
+  id: string;
+  name: string;
+  drive_id?: string;
+  owner?: string;
+  tags?: string[];
+  all?: boolean;
+  interval: string;
+  offset: string;
+  keep: number;
+  max_age?: string;
+  /** 0 means the drive's size. */
+  snapshot_space_bytes: number;
+  enabled: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+  last_run_at?: string;
+  last_error?: string;
+  next_run_at?: string;
+}
+
+export interface DriveScheduleRequest {
+  name?: string;
+  drive?: string;
+  owner?: string;
+  tags?: string[];
+  all?: boolean;
+  interval?: string;
+  offset?: string;
+  keep?: number;
+  max_age?: string;
+  snapshot_space_bytes?: number;
+  enabled?: boolean;
+}
+
+/** Whether a schedule's selector covers a drive (by ID, owner, one of its tags, or every drive). */
+export function scheduleCoversDrive(sc: DriveScheduleItem, d: Pick<DriveItem, "id" | "owner" | "tags">): boolean {
+  if (sc.all) return true;
+  if (sc.drive_id) return sc.drive_id === d.id;
+  if (sc.owner && sc.owner === d.owner) return true;
+  return (sc.tags ?? []).some((t) => (d.tags ?? []).includes(t));
 }
 
 export interface DriveAttachmentItem {
@@ -1320,6 +1397,8 @@ export interface AuthMe {
   email?: string;
   can_console: boolean;
   is_admin: boolean;
+  /** The caller holds drive:snapshot-admin for some drives. */
+  can_snapshot_admin?: boolean;
 }
 
 export interface ClusterStateSnapshot {
@@ -1442,6 +1521,35 @@ export const api = {
     ),
   cloneDrive: (req: { source_volume_ref: string; name: string; mount_path?: string }) =>
     call<DriveItem>("POST", "/v1/drives/clone", JSON.stringify(req)),
+  driveSnapshots: (drive: string, deleted = false) =>
+    call<DriveSnapshotItem[]>(
+      "GET",
+      `/v1/drive-snapshots?drive=${encodeURIComponent(drive)}${deleted ? "&deleted=true" : ""}`,
+    ),
+  createDriveSnapshot: (req: { drive: string; name?: string; expires_in?: string }) =>
+    call<DriveSnapshotItem>("POST", "/v1/drive-snapshots", JSON.stringify(req)),
+  restoreDriveSnapshot: (id: string, req: { name: string; mount_path?: string }) =>
+    call<DriveItem>("POST", `/v1/drive-snapshots/${encodeURIComponent(id)}/restore`, JSON.stringify(req)),
+  rollbackDriveSnapshot: (id: string) =>
+    call<{ drive: DriveItem; pre_rollback_snapshot: DriveSnapshotItem }>(
+      "POST",
+      `/v1/drive-snapshots/${encodeURIComponent(id)}/rollback`,
+    ),
+  setDriveSnapshotExpiry: (id: string, expiresAt: string) =>
+    call<DriveSnapshotItem>("PATCH", `/v1/drive-snapshots/${encodeURIComponent(id)}`, JSON.stringify({ expires_at: expiresAt })),
+  deleteDriveSnapshot: (id: string) => call<unknown>("DELETE", `/v1/drive-snapshots/${encodeURIComponent(id)}`),
+  driveSchedules: () => call<DriveScheduleItem[]>("GET", "/v1/drive-snapshot-schedules"),
+  createDriveSchedule: (req: DriveScheduleRequest) =>
+    call<DriveScheduleItem>("POST", "/v1/drive-snapshot-schedules", JSON.stringify(req)),
+  updateDriveSchedule: (id: string, req: DriveScheduleRequest) =>
+    call<DriveScheduleItem>("PATCH", `/v1/drive-snapshot-schedules/${encodeURIComponent(id)}`, JSON.stringify(req)),
+  deleteDriveSchedule: (id: string, deleteSnapshots = false) =>
+    call<unknown>(
+      "DELETE",
+      `/v1/drive-snapshot-schedules/${encodeURIComponent(id)}?snapshots=${deleteSnapshots ? "delete" : "keep"}`,
+    ),
+  setDriveSnapshotSpace: (drive: string, bytes: number) =>
+    call<DriveItem>("PUT", `/v1/drives/${encodeURIComponent(drive)}/snapshot-space`, JSON.stringify({ bytes })),
   networks: () => call<VirtualNetworkItem[]>("GET", "/v1/networks"),
   createNetwork: (req: { name: string; cidr: string; bridge_name?: string; isolation?: string; vpn_expose?: boolean }) =>
     call<VirtualNetworkItem>("POST", "/v1/networks", JSON.stringify(req)),

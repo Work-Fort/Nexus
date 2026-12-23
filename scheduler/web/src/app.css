@@ -2581,3 +2581,10 @@ void-table.ls-scroll {
   padding-left: var(--void-space-3);
   font-weight: var(--void-weight-semibold);
 }
+
+/* ---------- drive snapshots: one line of actions per row (the table scrolls on narrow screens) ---------- */
+[data-field="drive-snapshots-table"] .ls-actions-inline,
+[data-field="drive-schedules-table"] .ls-actions-inline {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
