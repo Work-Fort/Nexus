@@ -82,8 +82,9 @@ func New(socketPath, namespace, snapshotter, quotaHelper string) (*Runtime, erro
 	}, nil
 }
 
-// SetVMLogger sets the program that logs Kata VMs' output, a path or a name to
-// look up in PATH. With "" their output is discarded.
+// SetVMLogger sets the program that logs VMs' output, a path or a name to
+// look up in PATH. With "" runc VMs' output is logged without each line's
+// stream and time, and Kata VMs' output is discarded.
 func (r *Runtime) SetVMLogger(name string) { r.vmLogger = name }
 
 // Close closes the underlying containerd client connection.

@@ -43,8 +43,9 @@ func TestTaskLog(t *testing.T) {
 	}{
 		{name: "no log path", runtime: runcRuntime, logger: logger},
 		{name: "kata, no log path", runtime: kataRuntime, logger: logger},
-		{name: "runc", logPath: logPath, runtime: runcRuntime, logger: logger, want: fileURI},
-		{name: "runc needs no logger", logPath: logPath, runtime: runcRuntime, want: fileURI},
+		{name: "runc", logPath: logPath, runtime: runcRuntime, logger: logger, want: "binary"},
+		{name: "runc, missing logger", logPath: logPath, runtime: runcRuntime, logger: logger + "x", want: fileURI},
+		{name: "runc, no logger", logPath: logPath, runtime: runcRuntime, want: fileURI},
 		{name: "kata", logPath: logPath, runtime: kataRuntime, logger: logger, want: "binary"},
 		{name: "kata, missing logger", logPath: logPath, runtime: kataRuntime, logger: logger + "x", wantNotCaptured: notCapturedNoLogger},
 		{name: "kata, no logger", logPath: logPath, runtime: kataRuntime, wantNotCaptured: notCapturedNoLogger},
@@ -168,7 +169,9 @@ func TestStartLogCapture(t *testing.T) {
 		want          string // reason reported
 		wantScheme    string
 	}{
-		{name: "runc", runtime: runcRuntime, wantScheme: "file"},
+		{name: "runc", runtime: runcRuntime, shim: loggingShim, wantScheme: "binary"},
+		{name: "runc ignores the logger", runtime: runcRuntime, want: notCapturedNoStart, wantScheme: "binary"},
+		{name: "runc, missing logger", runtime: runcRuntime, noLogger: true, wantScheme: "file"},
 		{name: "kata", runtime: kataRuntime, shim: loggingShim, wantScheme: "binary"},
 		// A marker left by an earlier start must not count.
 		{name: "kata ignores the logger", runtime: kataRuntime, want: notCapturedNoMarker, wantScheme: "binary"},
@@ -253,19 +256,26 @@ func TestFailedStartIsNotRepeated(t *testing.T) {
 	}
 }
 
-// The URI the daemon hands to the shim makes the real logger write the log.
+// The URI the daemon hands to the shim makes the real logger write the log,
+// with each line's stream and time, for runc and Kata VMs alike.
 func TestStartRunsRealLogger(t *testing.T) {
-	dir := t.TempDir()
-	logger := filepath.Join(dir, DefaultVMLogger)
+	logger := filepath.Join(t.TempDir(), DefaultVMLogger)
 	if out, err := exec.Command("go", "build", "-o", logger, "../../../cmd/nexus-vm-logger").CombinedOutput(); err != nil {
 		t.Fatalf("build logger: %v\n%s", err, out)
 	}
+	for _, runtime := range []string{runcRuntime, kataRuntime} {
+		t.Run(runtime, func(t *testing.T) { testStartRunsRealLogger(t, logger, runtime) })
+	}
+}
 
+func testStartRunsRealLogger(t *testing.T, logger, runtime string) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir) // no Kata shim to ask
 	e := newRecreateEnv(t)
 	e.runtime.SetVMLogger(logger)
-	e.containers.record.Runtime.Name = kataRuntime
+	e.containers.record.Runtime.Name = runtime
 	var cmd *exec.Cmd
-	// As Kata's shims do: the query becomes the arguments.
+	// As the shims do: the query becomes the arguments.
 	e.tasks.shim = func(call, stdout string) error {
 		if call != "start" {
 			return nil

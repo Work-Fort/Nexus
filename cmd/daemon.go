@@ -835,7 +835,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
 	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
 	cmd.Flags().Bool("secrets-allow-swap", false, "Allow secret files on kernels whose tmpfs has no noswap (before 6.4), where their pages may be swapped out")
-	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs Kata VMs' output (empty to discard it)")
+	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs VMs' output with each line's stream and time (empty: runc VMs' output is logged without them, Kata VMs' output is discarded)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
 	cmd.Flags().String("vpn-helper", "", "Override path to nexus-vpn-<provider> plugin binary")

@@ -23,13 +23,14 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-// DefaultVMLogger is the program that logs a Kata VM's output.
+// DefaultVMLogger is the program that logs a VM's output.
 const DefaultVMLogger = "nexus-vm-logger"
 
 const (
 	notCapturedNoLogger = "the VM logger program was not found"
 	notCapturedOldShim  = "the installed Kata Containers version cannot hand over output; Kata 4.0.0 or later is needed"
 	notCapturedNoMarker = "the VM logger did not start; Kata Containers older than 4.0.0 is a likely cause"
+	notCapturedNoStart  = "the VM logger did not start"
 	notCapturedSetup    = "the log file could not be prepared"
 )
 
@@ -45,6 +46,9 @@ type taskLog struct {
 	// marker is the file that shows that the output is captured, or "" if that
 	// needs no check.
 	marker string
+	// noMarker is why the output is not captured if the marker does not
+	// appear.
+	noMarker string
 	// notCaptured is why the output is discarded, or "".
 	notCaptured string
 }
@@ -56,21 +60,19 @@ type taskLog struct {
 // EPIPE or SIGPIPE). The log is always written with O_APPEND, so truncating it
 // to rotate it leaves no sparse hole.
 //
-// The runc shim writes the file itself (containerd's file:// scheme). Kata's
-// Rust shim has no support for that, so for Kata the shim runs the VM logger
-// (binary:// scheme), which both of Kata's shims support. Discarding the output
-// is decided before the start: a failed start is never repeated with another
-// IO, because the main process may already have run.
+// The shim runs the VM logger (containerd's binary:// scheme), which records
+// each line's stream and time. The runc shim and both of Kata's shims support
+// that. Without the logger, the runc shim writes the file itself (file://
+// scheme), so the output is still captured, only without stream and time;
+// Kata's Rust shim has no support for that, so a Kata VM's output is then
+// discarded. Discarding the output is decided before the start: a failed start
+// is never repeated with another IO, because the main process may already have
+// run.
 func (r *Runtime) taskLog(ctx context.Context, id, logPath, runtimeName string) (taskLog, error) {
 	if logPath == "" {
 		return taskLog{io: cio.NullIO}, nil
 	}
-	if !strings.Contains(strings.ToLower(runtimeName), "kata") {
-		if err := prepareLogFile(logPath); err != nil {
-			return taskLog{}, err
-		}
-		return taskLog{io: cio.LogFile(logPath)}, nil
-	}
+	kata := strings.Contains(strings.ToLower(runtimeName), "kata")
 
 	discard := func(reason string, keyvals ...any) (taskLog, error) {
 		log.Warn("vm output is not captured", append([]any{"id", id, "reason", reason}, keyvals...)...)
@@ -78,10 +80,19 @@ func (r *Runtime) taskLog(ctx context.Context, id, logPath, runtimeName string) 
 	}
 	logger, err := findLogger(r.vmLogger)
 	if err != nil {
-		return discard(notCapturedNoLogger, "err", err)
+		if kata {
+			return discard(notCapturedNoLogger, "err", err)
+		}
+		log.Debug("vm output is captured without stream and time", "id", id, "reason", notCapturedNoLogger, "err", err)
+		if err := prepareLogFile(logPath); err != nil {
+			return taskLog{}, err
+		}
+		return taskLog{io: cio.LogFile(logPath)}, nil
 	}
-	if version, ok := shimRunsLogger(ctx, runtimeName); !ok {
-		return discard(notCapturedOldShim, "shim", version)
+	if kata {
+		if version, ok := shimRunsLogger(ctx, runtimeName); !ok {
+			return discard(notCapturedOldShim, "shim", version)
+		}
 	}
 	marker := logPath + domain.LogMarkerSuffix
 	err = prepareLogFile(logPath)
@@ -92,12 +103,20 @@ func (r *Runtime) taskLog(ctx context.Context, id, logPath, runtimeName string) 
 		}
 	}
 	if err != nil {
+		if !kata {
+			return taskLog{}, err
+		}
 		return discard(notCapturedSetup, "err", err)
 	}
-	return taskLog{
-		io:     cio.BinaryIO(logger, map[string]string{"log": logPath, "marker": marker}),
-		marker: marker,
-	}, nil
+	tl := taskLog{
+		io:       cio.BinaryIO(logger, map[string]string{"log": logPath, "marker": marker}),
+		marker:   marker,
+		noMarker: notCapturedNoStart,
+	}
+	if kata {
+		tl.noMarker = notCapturedNoMarker
+	}
+	return tl, nil
 }
 
 // findLogger returns the absolute path of the VM logger: the shim has another
@@ -204,8 +223,8 @@ func (r *Runtime) startTask(ctx context.Context, c client.Container, logPath, ru
 		return "", fmt.Errorf("start task %s: %w", c.ID(), err)
 	}
 	if tl.marker != "" && !waitForFile(ctx, tl.marker, loggerMarkerWait) {
-		log.Warn("vm output is not captured", "id", c.ID(), "reason", notCapturedNoMarker)
-		return notCapturedNoMarker, nil
+		log.Warn("vm output is not captured", "id", c.ID(), "reason", tl.noMarker)
+		return tl.noMarker, nil
 	}
 	return tl.notCaptured, nil
 }

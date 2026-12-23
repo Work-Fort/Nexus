@@ -180,12 +180,18 @@ being captured while the daemon restarts. The daemon creates the file before the
 VM starts, because what writes to it runs as root, and rotates it by truncating
 it.
 
-- **runc**: the shim writes the file (containerd's `file://` log scheme).
-- **Kata**: the shim runs `nexus-vm-logger` (`binary://` scheme), because Kata's
-  Rust shim (`runtime-rs`) does not support `file://`. The daemon looks the
-  program up in its `PATH`, or where `vm-logger` in the config says, and passes
-  the shim its absolute path. It needs no capabilities. On a full disk it
-  discards output rather than block the VM.
+The shim runs `nexus-vm-logger` (containerd's `binary://` log scheme), which
+records each line with its stream (stdout or stderr) and the time it was
+received. The daemon looks the program up in its `PATH`, or where `vm-logger`
+in the config says, and passes the shim its absolute path. It needs no
+capabilities. On a full disk it discards output rather than block the VM.
+
+If the logger cannot be found:
+
+- **runc**: the shim writes the file itself (`file://` scheme). The output is
+  captured, but its lines have no stream or time.
+- **Kata**: the output is discarded, because Kata's Rust shim (`runtime-rs`)
+  does not support `file://`.
 
 | Kata shim | Output |
 |-----------|--------|
@@ -197,8 +203,9 @@ it.
 Older shims fail to start a VM with a `binary://` log, so the daemon asks the
 shim for its version (`containerd-shim-kata-v2 --version`) first, and discards
 the output if it is too old. If the shim cannot be found in the daemon's `PATH`,
-it is assumed to be recent enough. After the start, the daemon checks for a
-marker file that the logger creates (`<id>.log.capturing`).
+it is assumed to be recent enough. After the start, the daemon checks, for runc
+and Kata VMs alike, for a marker file that the logger creates
+(`<id>.log.capturing`).
 
 A VM also starts if its output cannot be captured. The daemon then logs a
 warning, and the endpoint answers **501** with the reason, with and without
