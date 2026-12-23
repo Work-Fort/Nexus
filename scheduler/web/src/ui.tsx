@@ -288,3 +288,25 @@ export function Diff(props: { text: string }) {
     </pre>
   );
 }
+
+// RowActions holds a row's controls. On a wide screen they sit inline, as before; on a narrow
+// one they fold behind a toggle, so a row stays one compact card and the controls open under it
+// when asked for. The open state is the caller's, so it survives rows that are made anew with
+// each load. Nothing in it knows about the table it sits in: it could move to @voidable/ui.
+export function RowActions(props: { label: string; open: boolean; onToggle: (open: boolean) => void; children: JSX.Element }) {
+  return (
+    <div class="ls-rowactions" data-open={props.open ? "true" : undefined}>
+      <void-button
+        class="ls-rowactions-toggle"
+        size="sm"
+        data-action="row-actions"
+        aria-label={props.label}
+        aria-expanded={props.open ? "true" : "false"}
+        ref={listen("void-click", () => props.onToggle(!props.open))}
+      >
+        {props.open ? "Close" : "Actions"}
+      </void-button>
+      <div class="ls-rowactions-body">{props.children}</div>
+    </div>
+  );
+}

@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { navigate, readOnly } from "./store";
-import { Empty, Icons, PageHead, Panel, listen } from "./ui";
+import { Empty, Icons, PageHead, Panel, RowActions, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
 
@@ -76,6 +76,8 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [nfs, setNfs] = createSignal<NFSMountStatus[] | null>(null);
   const [vms, setVms] = createSignal<VMItem[] | null>(null);
   const [drives, setDrives] = createSignal<DriveItem[] | null>(null);
+  // which drives have their actions open on a narrow screen, by drive id: the rows are made anew with each load
+  const [openDriveActions, setOpenDriveActions] = createSignal<Record<string, boolean>>({});
   const [networks, setNetworks] = createSignal<VirtualNetworkItem[]>([]);
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [canConsole, setCanConsole] = createSignal(false);
@@ -972,7 +974,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               when={(drives() ?? []).length > 0}
               fallback={<p class="ls-muted ls-pad">No persistent drives configured on this node.</p>}
             >
-              <void-table class="ls-table ls-scroll" data-field="drives-table">
+              <void-table class="ls-table ls-scroll ls-cards" data-field="drives-table">
                 <table>
                   <thead>
                     <tr>
@@ -989,22 +991,24 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     <For each={drives() ?? []}>
                       {(d) => (
                         <tr>
-                          <td class="ls-mono">{d.name}</td>
-                          <td class="ls-mono ls-small">{d.node_id || "local"}</td>
-                          <td class="ls-mono ls-small">{formatGiB(d.size_bytes)}</td>
-                          <td class="ls-mono ls-small">{d.mount_path}</td>
-                          <td class="ls-mono ls-small" data-field="drive-attachments">
+                          <td class="ls-mono ls-card-title">{d.name}</td>
+                          <td class="ls-mono ls-small ls-card-half" data-label="Node">{d.node_id || "local"}</td>
+                          <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d.size_bytes)}</td>
+                          <td class="ls-mono ls-small" data-label="Mount path">{d.mount_path}</td>
+                          <td class="ls-mono ls-small" data-label="Attached" data-field="drive-attachments">
                             <Show when={driveAttachments(d).length > 0} fallback="unattached">
-                              <For each={driveAttachments(d)}>
-                                {(a) => (
-                                  <div>
-                                    {attachedVMName(a.vm_id)} <span class="ls-muted">{a.read_only ? "ro" : "rw"}</span>
-                                  </div>
-                                )}
-                              </For>
+                              <div>
+                                <For each={driveAttachments(d)}>
+                                  {(a) => (
+                                    <div>
+                                      {attachedVMName(a.vm_id)} <span class="ls-muted">{a.read_only ? "ro" : "rw"}</span>
+                                    </div>
+                                  )}
+                                </For>
+                              </div>
                             </Show>
                           </td>
-                          <td class="ls-small" data-field="drive-snapshots">
+                          <td class="ls-small" data-label="Snapshots" data-field="drive-snapshots">
                             <div class="ls-actions-inline">
                               <void-button
                                 size="sm"
@@ -1023,105 +1027,111 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                           </td>
                           {/* the rows are made anew with each load, so the draft is marked here and not read from its fields */}
                           <td
-                            class="ls-write"
+                            class="ls-write ls-rowactions-cell"
                             data-busy-ignore
                             data-unsaved={
                               attachTargets()[d.id] || attachReadOnly()[d.id] !== undefined || (cloneSource() === d.id && cloneName() !== `${d.name}-clone`) ? "true" : undefined
                             }
                           >
-                            <div class="ls-actions-inline">
-                              <select
-                                aria-label={`Attach ${d.name} to VM`}
-                                value={attachTargets()[d.id] ?? ""}
-                                onChange={(e) => setAttachTargets({ ...attachTargets(), [d.id]: e.currentTarget.value })}
-                              >
-                                <option value="">Attach to VM…</option>
-                                <For each={(vms() ?? []).filter((vm) => !driveAttachments(d).some((a) => a.vm_id === vm.id))}>
-                                  {(vm) => <option value={vm.id}>{vm.name}</option>}
-                                </For>
-                              </select>
-                              <label class="ls-small">
-                                <input
-                                  type="checkbox"
-                                  aria-label={`Attach ${d.name} read-only`}
-                                  checked={attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only)}
-                                  onChange={(e) => setAttachReadOnly({ ...attachReadOnly(), [d.id]: e.currentTarget.checked })}
-                                />{" "}
-                                read-only
-                              </label>
-                              <void-button
-                                size="sm"
-                                disabled={!attachTargets()[d.id] || busyAction() !== null}
-                                ref={listen("void-click", () =>
-                                  void runAction(`Attach ${d.name}`, async () => {
-                                    const ro = attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only);
-                                    await api.attachDrive(d.id, attachTargets()[d.id], ro);
-                                    setAttachTargets({ ...attachTargets(), [d.id]: "" });
-                                    const { [d.id]: _, ...rest } = attachReadOnly();
-                                    setAttachReadOnly(rest);
-                                  })
-                                )}
-                              >
-                                Attach
-                              </void-button>
-                              <For each={driveAttachments(d)}>
-                                {(a) => (
-                                  <void-button
-                                    size="sm"
-                                    disabled={busyAction() !== null}
-                                    ref={listen("void-click", () =>
-                                      void runAction(`Detach ${d.name} from ${attachedVMName(a.vm_id)}`, () => api.detachDrive(d.id, a.vm_id))
-                                    )}
-                                  >
-                                    {driveAttachments(d).length > 1 ? `Detach ${attachedVMName(a.vm_id)}` : "Detach"}
-                                  </void-button>
-                                )}
-                              </For>
-                              <Show
-                                when={cloneSource() === d.id}
-                                fallback={
-                                  <void-button
-                                    size="sm"
-                                    disabled={busyAction() !== null}
-                                    ref={listen("void-click", () => {
-                                      setCloneSource(d.id);
-                                      setCloneName(`${d.name}-clone`);
-                                    })}
-                                  >
-                                    Clone
-                                  </void-button>
-                                }
-                              >
-                                <input
-                                  type="text"
-                                  value={cloneName()}
-                                  onInput={(e) => setCloneName(e.currentTarget.value)}
-                                />
+                            <RowActions
+                              label={`Actions for ${d.name}`}
+                              open={!!openDriveActions()[d.id]}
+                              onToggle={(open) => setOpenDriveActions({ ...openDriveActions(), [d.id]: open })}
+                            >
+                              <div class="ls-actions-inline">
+                                <select
+                                  aria-label={`Attach ${d.name} to VM`}
+                                  value={attachTargets()[d.id] ?? ""}
+                                  onChange={(e) => setAttachTargets({ ...attachTargets(), [d.id]: e.currentTarget.value })}
+                                >
+                                  <option value="">Attach to VM…</option>
+                                  <For each={(vms() ?? []).filter((vm) => !driveAttachments(d).some((a) => a.vm_id === vm.id))}>
+                                    {(vm) => <option value={vm.id}>{vm.name}</option>}
+                                  </For>
+                                </select>
+                                <label class="ls-small">
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`Attach ${d.name} read-only`}
+                                    checked={attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only)}
+                                    onChange={(e) => setAttachReadOnly({ ...attachReadOnly(), [d.id]: e.currentTarget.checked })}
+                                  />{" "}
+                                  read-only
+                                </label>
                                 <void-button
                                   size="sm"
-                                  variant="filled"
-                                  disabled={!cloneName().trim() || busyAction() !== null}
+                                  disabled={!attachTargets()[d.id] || busyAction() !== null}
                                   ref={listen("void-click", () =>
-                                    void runAction(`Clone ${d.name}`, async () => {
-                                      await api.cloneDrive({
-                                        source_volume_ref: d.id,
-                                        name: cloneName().trim(),
-                                      });
-                                      setCloneSource(null);
+                                    void runAction(`Attach ${d.name}`, async () => {
+                                      const ro = attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only);
+                                      await api.attachDrive(d.id, attachTargets()[d.id], ro);
+                                      setAttachTargets({ ...attachTargets(), [d.id]: "" });
+                                      const { [d.id]: _, ...rest } = attachReadOnly();
+                                      setAttachReadOnly(rest);
                                     })
                                   )}
                                 >
-                                  Save clone
+                                  Attach
                                 </void-button>
-                              </Show>
-                              <void-button
-                                size="sm"
-                                disabled={driveAttachments(d).length > 0 || busyAction() !== null}
-                                ref={listen("void-click", () => void runAction(`Delete ${d.name}`, () => api.deleteDrive(d.id)))}
-                              >
-                                Delete
-                              </void-button>
-                            </div>
+                                <For each={driveAttachments(d)}>
+                                  {(a) => (
+                                    <void-button
+                                      size="sm"
+                                      disabled={busyAction() !== null}
+                                      ref={listen("void-click", () =>
+                                        void runAction(`Detach ${d.name} from ${attachedVMName(a.vm_id)}`, () => api.detachDrive(d.id, a.vm_id))
+                                      )}
+                                    >
+                                      {driveAttachments(d).length > 1 ? `Detach ${attachedVMName(a.vm_id)}` : "Detach"}
+                                    </void-button>
+                                  )}
+                                </For>
+                                <Show
+                                  when={cloneSource() === d.id}
+                                  fallback={
+                                    <void-button
+                                      size="sm"
+                                      disabled={busyAction() !== null}
+                                      ref={listen("void-click", () => {
+                                        setCloneSource(d.id);
+                                        setCloneName(`${d.name}-clone`);
+                                      })}
+                                    >
+                                      Clone
+                                    </void-button>
+                                  }
+                                >
+                                  <input
+                                    type="text"
+                                    value={cloneName()}
+                                    onInput={(e) => setCloneName(e.currentTarget.value)}
+                                  />
+                                  <void-button
+                                    size="sm"
+                                    variant="filled"
+                                    disabled={!cloneName().trim() || busyAction() !== null}
+                                    ref={listen("void-click", () =>
+                                      void runAction(`Clone ${d.name}`, async () => {
+                                        await api.cloneDrive({
+                                          source_volume_ref: d.id,
+                                          name: cloneName().trim(),
+                                        });
+                                        setCloneSource(null);
+                                      })
+                                    )}
+                                  >
+                                    Save clone
+                                  </void-button>
+                                </Show>
+                                <void-button
+                                  size="sm"
+                                  disabled={driveAttachments(d).length > 0 || busyAction() !== null}
+                                  ref={listen("void-click", () => void runAction(`Delete ${d.name}`, () => api.deleteDrive(d.id)))}
+                                >
+                                  Delete
+                                </void-button>
+                              </div>
+                            </RowActions>
                           </td>
                         </tr>
                       )}

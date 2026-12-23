@@ -217,6 +217,29 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
         await page.goto(`${srv.url}/ui/#/cluster`);
         await page.locator('void-tabs-trigger[value="drives"]').click();
         const shared = page.locator("void-tabs-content[value='drives'] tr", { hasText: "shared-tools" });
+        const single = page.locator("void-tabs-content[value='drives'] tr", { hasText: "runner-data" });
+        const spare = page.locator("void-tabs-content[value='drives'] tr", { hasText: "spare" });
+        const narrow = vp.width < 761;
+        if (narrow) {
+          // on a phone each drive is a compact card: its actions stay folded until asked for
+          await expect(shared.locator("[data-field='drive-attachments']")).toBeVisible();
+          // the snapshot count and a full snapshot space stay on the card
+          await expect(shared.locator("[data-field='drive-snapshots']")).toContainText("space full");
+          await page.waitForTimeout(300);
+          await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}-compact.png`), fullPage: true });
+          // a drive is a few lines tall: one per fact, one per attached VM, and the snapshot count (a small button, a taller line)
+          for (const [row, lines] of [[shared, 6], [single, 4], [spare, 4]] as const) {
+            await expect(row.locator("select")).toBeHidden();
+            expect((await row.boundingBox())!.height).toBeLessThan(lines * 24 + 36 + 30);
+          }
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+          for (const row of [shared, single, spare]) {
+            await row.locator("[data-action='row-actions']").click();
+            await expect(row.locator("[data-action='row-actions']")).toHaveAttribute("aria-expanded", "true");
+          }
+        } else {
+          await expect(shared.locator("[data-action='row-actions']")).toBeHidden();
+        }
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("ci-runner-alpha ro");
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("dev-sandbox rw");
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("vm-gone ro");
@@ -225,22 +248,15 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
         // the attached VMs are not offered again, and a drive with a writer attaches read-only
         await expect(shared.locator("select option")).toHaveCount(1);
         await expect(shared.locator("input[type='checkbox']")).toBeChecked();
-        const single = page.locator("void-tabs-content[value='drives'] tr", { hasText: "runner-data" });
         await expect(single.locator("void-button", { hasText: /^Detach$/ })).toBeVisible();
-        const spare = page.locator("void-tabs-content[value='drives'] tr", { hasText: "spare" });
         await expect(spare.locator("[data-field='drive-attachments']")).toHaveText("unattached");
         await expect(spare.locator("input[type='checkbox']")).not.toBeChecked();
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}.png`), fullPage: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-        if (vp.width < 1000) {
-          // the table scrolls sideways on a phone: show its actions too
-          await page.locator("[data-field='drives-table']").evaluate((el) => {
-            for (const n of [el, ...el.querySelectorAll("*")]) if (n.scrollWidth > n.clientWidth + 1) n.scrollLeft = n.scrollWidth;
-          });
-          await page.waitForTimeout(200);
-          await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}-actions.png`), fullPage: true });
-        }
+        // the snapshot count opens the drive's snapshot panel, on a card as in the table
+        await single.locator("[data-field='drive-snapshots'] void-button").click();
+        await expect(page.locator('[data-card="drive-snapshots"]')).toContainText("Snapshots · runner-data");
         await ctx.close();
       }
     }
