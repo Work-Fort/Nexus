@@ -100,6 +100,38 @@ func TestDriveSnapshotRollback(t *testing.T) {
 	}
 }
 
+// A pre-rollback snapshot is kept for the longest max_age of the enabled
+// schedules matching the drive when that is more than 7 days (rule 8).
+func TestDriveSnapshotRollbackExpiryFollowsSchedules(t *testing.T) {
+	e := newDriveSnapEnv(t)
+	e.drive(t, "state", "me", "state")
+	e.drive(t, "other", "someone")
+	short := hourly("short")
+	short.Drive, short.MaxAge = ptr("state"), ptr(48*time.Hour)
+	e.schedule(t, short)
+	long := hourly("long")
+	long.Tags, long.MaxAge = ptr([]string{"state"}), ptr(30*24*time.Hour)
+	e.schedule(t, long)
+	paused := hourly("paused")
+	paused.Drive, paused.MaxAge, paused.Enabled = ptr("state"), ptr(90*24*time.Hour), ptr(false)
+	e.schedule(t, paused)
+	unrelated := hourly("unrelated")
+	unrelated.Drive, unrelated.MaxAge = ptr("other"), ptr(60*24*time.Hour)
+	e.schedule(t, unrelated)
+
+	old, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state", Name: "old"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, pre, err := e.svc.RollbackDriveSnapshot(asCaller("me"), old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := e.now.Add(30 * 24 * time.Hour); pre.ExpiresAt == nil || !pre.ExpiresAt.Equal(want) {
+		t.Fatalf("pre-rollback expiry = %v, want %v", pre.ExpiresAt, want)
+	}
+}
+
 // Every VM the drive is attached to must be stopped; nothing changes
 // otherwise.
 func TestDriveSnapshotRollbackNeedsStoppedVMs(t *testing.T) {

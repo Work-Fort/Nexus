@@ -100,6 +100,13 @@ func (s *VMService) applyDriveSnapshotScheduleParams(ctx context.Context, sc *do
 	if err := nxid.ValidateName(sc.Name); err != nil {
 		return fmt.Errorf("invalid schedule name %q: %v: %w", sc.Name, err, domain.ErrValidation)
 	}
+	if len(sc.Name) > maxDriveScheduleNameLen {
+		return fmt.Errorf("invalid schedule name %q: at most %d characters, so its snapshot names (<schedule>-<UTC timestamp>) stay valid: %w",
+			sc.Name, maxDriveScheduleNameLen, domain.ErrValidation)
+	}
+	if err := nxid.ValidateName(scheduledSnapshotName(sc.Name, time.Time{})); err != nil {
+		return fmt.Errorf("invalid schedule name %q: its snapshot names would be invalid: %v: %w", sc.Name, err, domain.ErrValidation)
+	}
 	if p.setsSelector() {
 		sc.DriveID, sc.Owner, sc.Tags, sc.AllDrives = "", "", nil, false
 		selectors := 0
@@ -414,6 +421,15 @@ func (s *VMService) removeDriveSnapshot(ctx context.Context, snap *domain.DriveS
 	return nil
 }
 
+// maxDriveScheduleNameLen is the longest schedule name whose snapshot names
+// (<schedule>-<UTC timestamp>) still pass nxid.ValidateName's 24 characters.
+const maxDriveScheduleNameLen = 24 - 1 - len(driveSnapshotTimeFormat)
+
+// scheduledSnapshotName is the name of the snapshot schedule name takes at t.
+func scheduledSnapshotName(name string, t time.Time) string {
+	return name + "-" + t.UTC().Format(driveSnapshotTimeFormat)
+}
+
 // enabledSchedules returns the enabled schedules matching drive d, by name.
 func (s *VMService) enabledSchedules(ctx context.Context, d *domain.Drive) ([]*domain.DriveSnapshotSchedule, error) {
 	if s.driveSchedules == nil {
@@ -539,7 +555,7 @@ func (s *VMService) RunDriveSnapshotSchedules(ctx context.Context, now time.Time
 // the next run time.
 func (s *VMService) runDriveSnapshotSchedule(ctx context.Context, sc *domain.DriveSnapshotSchedule, drives []*domain.Drive, now time.Time, pass *DriveSchedulerPass) {
 	pass.Runs++
-	name := sc.Name + "-" + now.Format(driveSnapshotTimeFormat)
+	name := scheduledSnapshotName(sc.Name, now)
 	var problems []string
 	for _, d := range drives {
 		if !sc.Matches(d) {

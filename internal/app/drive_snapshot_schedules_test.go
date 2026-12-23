@@ -13,6 +13,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 func ptr[T any](v T) *T { return &v }
@@ -145,6 +146,7 @@ func TestDriveScheduleValidation(t *testing.T) {
 		"keep 0":         func(p *app.DriveSnapshotScheduleParams) { p.All, p.Keep = ptr(true), ptr(0) },
 		"keep 1001":      func(p *app.DriveSnapshotScheduleParams) { p.All, p.Keep = ptr(true), ptr(1001) },
 		"bad name":       func(p *app.DriveSnapshotScheduleParams) { p.All, p.Name = ptr(true), ptr("Bad Name") },
+		"long name":      func(p *app.DriveSnapshotScheduleParams) { p.All, p.Name = ptr(true), ptr("abcdefghijk") },
 		"part seconds":   func(p *app.DriveSnapshotScheduleParams) { p.All, p.MaxAge = ptr(true), ptr(1500*time.Millisecond) },
 	} {
 		p := hourly("x")
@@ -157,6 +159,30 @@ func TestDriveScheduleValidation(t *testing.T) {
 	p.Drive = ptr("missing")
 	if _, err := e.svc.CreateDriveSnapshotSchedule(asCaller("root"), p); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("missing drive: err = %v", err)
+	}
+}
+
+// A schedule name of the maximum length (10) still gives snapshot names that
+// pass the 24-character name rule, and renaming to a longer one is refused.
+func TestDriveScheduleMaxNameLength(t *testing.T) {
+	e := newDriveSnapEnv(t)
+	e.drive(t, "state", "me", "state")
+	p := hourly("abcdefghij")
+	p.All = ptr(true)
+	e.schedule(t, p)
+	if got := e.pass(t, snapClockStart.Add(time.Hour)); got.Runs != 1 || got.Taken != 1 {
+		t.Fatalf("run: %+v", got)
+	}
+	names := e.snapNames(t, "state")
+	if len(names) != 1 || names[0] != "abcdefghij-261223-040000" {
+		t.Fatalf("snapshots = %v", names)
+	}
+	if err := nxid.ValidateName(names[0]); err != nil {
+		t.Fatalf("scheduled snapshot name %q invalid: %v", names[0], err)
+	}
+	if _, err := e.svc.UpdateDriveSnapshotSchedule(asCaller("root"), "abcdefghij",
+		app.DriveSnapshotScheduleParams{Name: ptr("abcdefghijk")}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("rename to 11 characters: err = %v", err)
 	}
 }
 
