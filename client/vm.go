@@ -103,18 +103,22 @@ type VM struct {
 	Secrets []SecretInfo `json:"secrets,omitempty"`
 	// Labels are the VM's labels, set at create, plus the labels Nexus sets:
 	// nexus.secrets=missing when the VM was given secret files it no longer has.
-	Labels           map[string]string `json:"labels,omitempty"`
-	User             string            `json:"user,omitempty"`
-	AdditionalGIDs   []uint32          `json:"additional_gids,omitempty"`
-	AllowRoot        bool              `json:"allow_root,omitempty"`
-	AllowRootReason  string            `json:"allow_root_reason,omitempty"`
-	Init             bool              `json:"init"`
-	NestedContainers bool              `json:"nested_containers"`
-	TemplateID       string            `json:"template_id,omitempty"`
-	ScriptOverride   string            `json:"script_override,omitempty"`
-	CreatedAt        string            `json:"created_at"`
-	StartedAt        *string           `json:"started_at,omitempty"`
-	StoppedAt        *string           `json:"stopped_at,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
+	// ProjectID is the Hive project the VM belongs to; Endpoints are the
+	// network endpoints it declares.
+	ProjectID        string       `json:"project_id,omitempty"`
+	Endpoints        []VMEndpoint `json:"endpoints,omitempty"`
+	User             string       `json:"user,omitempty"`
+	AdditionalGIDs   []uint32     `json:"additional_gids,omitempty"`
+	AllowRoot        bool         `json:"allow_root,omitempty"`
+	AllowRootReason  string       `json:"allow_root_reason,omitempty"`
+	Init             bool         `json:"init"`
+	NestedContainers bool         `json:"nested_containers"`
+	TemplateID       string       `json:"template_id,omitempty"`
+	ScriptOverride   string       `json:"script_override,omitempty"`
+	CreatedAt        string       `json:"created_at"`
+	StartedAt        *string      `json:"started_at,omitempty"`
+	StoppedAt        *string      `json:"stopped_at,omitempty"`
 }
 
 // CreateVMParams holds parameters for creating a VM.
@@ -123,6 +127,8 @@ type CreateVMParams struct {
 	Name             string            `json:"name"`
 	Tags             []string          `json:"tags,omitempty"`
 	Labels           map[string]string `json:"labels,omitempty"`
+	ProjectID        string            `json:"project_id,omitempty"`
+	Endpoints        []VMEndpoint      `json:"endpoints,omitempty"`
 	User             string            `json:"user,omitempty"`
 	AdditionalGIDs   []uint32          `json:"additional_gids,omitempty"`
 	AllowRoot        bool              `json:"allow_root,omitempty"`
@@ -749,4 +755,15 @@ func (v *VM) MemoryLimitMiB() int {
 		return v.MemoryMiB
 	}
 	return v.MemoryGiB * 1024
+}
+
+// VMEndpoint is a network endpoint a VM declares: a port something inside the
+// VM listens on. A "metrics" endpoint of a running VM is listed by
+// GET /v1/sd/prometheus and scraped through Nexus.
+type VMEndpoint struct {
+	Name     string   `json:"name"`
+	Port     int      `json:"port"`
+	Protocol string   `json:"protocol"` // http, https, tcp, tls or udp
+	Roles    []string `json:"roles,omitempty"`
+	Path     string   `json:"path,omitempty"` // for the role metrics; default /metrics
 }

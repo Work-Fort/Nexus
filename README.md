@@ -483,6 +483,42 @@ nexus vm create web --label team=build --label example.org/item=42
   container, a clone, an export and import, and a migration keep them.
 - Unlike tags, labels play no part in policies or authorization.
 
+### Projects, endpoints and Prometheus discovery
+
+A VM can name the Hive project it belongs to (`project_id`, beside `owner`)
+and declare its network endpoints at create (`POST /v1/vms`):
+
+```json
+{"name": "api", "project_id": "prj_1",
+ "endpoints": [{"name": "metrics", "port": 9100, "protocol": "http", "roles": ["metrics"]},
+               {"name": "ui", "port": 8080, "protocol": "http", "roles": ["ui"]}]}
+```
+
+Endpoint names are unique DNS labels; ports are 1 to 65535 inside the VM;
+protocols are `http`, `https`, `tcp`, `tls` and `udp` (reserved). Roles are
+open lowercase strings and grant nothing. `path` (http and https only) is the
+path scraped for the role `metrics`, `/metrics` by default. Both fields are
+kept through clone, export/import and migration, and are shown on get, list
+and the VM event stream.
+
+`GET /v1/sd/prometheus` is Prometheus HTTP service discovery for the
+`metrics` endpoints of this node's running VMs. Each target is the address
+the request reached, with `__metrics_path__` set to
+`/v1/vms/{id}/endpoints/{name}/metrics` and the labels
+`__meta_nexus_project_id`, `__meta_nexus_vm_id`, `__meta_nexus_vm_name`,
+`__meta_nexus_endpoint_name`, `__meta_nexus_node_id` and
+`__meta_nexus_vm_label_<key>`. Nexus forwards each scrape to the VM (10 MB
+body limit, 10 s timeout). Both routes take the metrics-only right
+`vm:metrics` (or `node:admin`); the scrape route honours `vm_scope`.
+
+```yaml
+scrape_configs:
+  - job_name: nexus-vms
+    scheme: https
+    http_sd_configs:
+      - url: https://<node>:8443/v1/sd/prometheus
+```
+
 ### Container user and root
 
 A VM's container runs as the image's `USER`. A VM can name its own numeric user
@@ -1072,13 +1108,18 @@ The VM lifecycle goes to the same webhook subscriptions as `vm.created`,
 Webhooks like the hold events, and with the VM's [labels](#labels) as the
 webhook labels, so `label_filter` works the same way. The data is a
 `workfort.nexus.v1.VmEvent` with the VM's id, name, node, owner, `runs_as`,
-`state` after the operation, `tags` and `labels`.
+`state` after the operation, `tags`, `labels`, `project_id` and `endpoints`
+(hold events carry `project_id` and `endpoints` too).
 
 - An event is sent only after the operation succeeded; a failed operation
   sends none. Sending never blocks or fails the operation: an error is logged.
-- `vm.stopped` is sent when a stop Nexus made finishes (an API stop, the stop
-  of a health restart or before a migration). A VM that exits on its own sends
-  none; see `GET /v1/vms/events` for exits.
+- `vm.stopped` is sent once for every change from running to stopped: a stop
+  Nexus made (an API stop, the stop of a health restart or before a
+  migration), the main process exiting on its own, a crash or out-of-memory
+  kill (with `exit_code`), fencing, a daemon shutdown that stops its VMs, and
+  deleting a running VM (by a user or the reaper; `vm.stopped` comes before
+  `vm.deleted`). A restart (by the restart policy, a health restart or at
+  daemon start) sends `vm.started` again.
 - A move (migration or eviction) sends `vm.moved` from the node that runs the
   VM afterwards, with that node in `node_id`. The source node sends no
   `vm.deleted` for it. Any other import sends `vm.created`.

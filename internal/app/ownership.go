@@ -741,5 +741,6 @@ func (s *VMService) fenceForReconcile(ctx context.Context, id string, epoch uint
 		return err
 	}
 	s.releaseRemoteDevices(ctx, id)
+	s.emitStoppedByID(ctx, id)
 	return nil
 }

@@ -157,6 +157,9 @@ func (s *VMService) handleExit(ctx context.Context, id string, ev vmExit) {
 	}
 	s.secretsAfterExit(ctx, vm, false)
 	s.syncVM(ctx, vm)
+	if recorded {
+		s.emitStopped(ctx, vm)
+	}
 	log.Info("vm exited", "id", id, "name", vm.Name, "exit_code", code, "reason", reason, "detail", detail)
 
 	if vm.RestartPolicy != domain.RestartPolicyAlways || vm.StopHold || vm.Held {
@@ -419,6 +422,9 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 		if !p.recorded {
 			// Mark as stopped so state is honest.
 			p.recorded = s.store.UpdateState(ctx, id, domain.VMStateStopped, time.Now().UTC()) == nil
+			if p.recorded {
+				s.emitStoppedByID(ctx, id)
+			}
 		}
 		return err
 	}
@@ -440,6 +446,7 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	s.armHealth(vm)
 	s.touchActivity(id)
 	s.syncVM(ctx, vm)
+	s.emitLifecycleEvent(ctx, WebhookVMStarted, vm)
 	log.Info("vm restarted", "id", id, "name", vm.Name, "exit_code", p.exitCode, "strategy", vm.RestartStrategy)
 	return nil
 }

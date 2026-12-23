@@ -218,3 +218,138 @@ func TestLifecycleWebhookMovedFromDestination(t *testing.T) {
 		t.Errorf("import sent %v, want [vm.created]", got)
 	}
 }
+
+// A VM with a project and endpoints sends them on every lifecycle and hold
+// event.
+func TestLifecycleWebhooksCarryProjectAndEndpoints(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	rec := &lifecycleRecorder{}
+	e.svc.SetWebhookEmitter(rec.emit)
+
+	eps := []domain.VMEndpoint{
+		{Name: "web", Port: 8080, Protocol: "http"},
+		{Name: "metrics", Port: 9100, Protocol: "http", Roles: []string{domain.EndpointRoleMetrics}, Path: "/m"},
+	}
+	id := e.run(domain.CreateVMParams{Name: "box", ProjectID: "proj-1", Endpoints: eps})
+	if _, err := e.svc.HoldVM(ctx, id, app.HoldOptions{Reason: "look"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ReleaseVM(ctx, id, app.ReleaseOptions{Generation: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteVM(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+
+	seen := map[string]bool{}
+	for _, g := range rec.got {
+		seen[g.typ] = true
+		ev := g.ev
+		if ev.GetProjectId() != "proj-1" {
+			t.Errorf("%s: project_id %q", g.typ, ev.GetProjectId())
+		}
+		got := ev.GetEndpoints()
+		if len(got) != 2 || got[0].GetName() != "web" || got[0].GetPort() != 8080 || got[0].GetProtocol() != "http" ||
+			got[1].GetName() != "metrics" || fmt.Sprint(got[1].GetRoles()) != "[metrics]" || got[1].GetPath() != "/m" {
+			t.Errorf("%s: endpoints %v", g.typ, got)
+		}
+	}
+	for _, typ := range []string{app.WebhookVMCreated, app.WebhookVMStarted, app.WebhookVMHeld, app.WebhookVMReleased, app.WebhookVMStopped, app.WebhookVMDeleted} {
+		if !seen[typ] {
+			t.Errorf("no %s sent; got %v", typ, rec.types())
+		}
+	}
+}
+
+func (r *lifecycleRecorder) count(typ string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, g := range r.got {
+		if g.typ == typ {
+			n++
+		}
+	}
+	return n
+}
+
+// A VM whose main process exits on its own sends exactly one vm.stopped, with
+// its exit code.
+func TestLifecycleWebhookStoppedOnOwnExit(t *testing.T) {
+	e := newCrashEnv(t)
+	rec := &lifecycleRecorder{}
+	e.svc.SetWebhookEmitter(rec.emit)
+	id := e.run(domain.CreateVMParams{Name: "box", Labels: map[string]string{"example.item": "wi_x"}})
+
+	e.crash(id)
+	if n := rec.count(app.WebhookVMStopped); n != 1 {
+		t.Fatalf("vm.stopped sent %d times, want 1: %v", n, rec.types())
+	}
+	for _, g := range rec.got {
+		if g.typ != app.WebhookVMStopped {
+			continue
+		}
+		if g.ev.GetState() != string(domain.VMStateStopped) || g.labels["example.item"] != "wi_x" || g.ev.ExitCode == nil {
+			t.Errorf("vm.stopped: state %q labels %v exit code %v", g.ev.GetState(), g.labels, g.ev.ExitCode)
+		}
+	}
+	// The exit seen again (a late event) is not a second transition.
+	e.deliver(id)
+	eventually(t, "exit to be handled", e.svc.ExitsHandled)
+	if n := rec.count(app.WebhookVMStopped); n != 1 {
+		t.Errorf("vm.stopped sent %d times after a repeated exit, want 1", n)
+	}
+}
+
+// A stop Nexus started, whose exit the crash monitor also sees, sends one
+// vm.stopped.
+func TestLifecycleWebhookStoppedOnceForAPIStop(t *testing.T) {
+	ctx := context.Background()
+	e := newCrashEnv(t)
+	rec := &lifecycleRecorder{}
+	e.svc.SetWebhookEmitter(rec.emit)
+	id := e.run(domain.CreateVMParams{Name: "box"})
+
+	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.deliver(id)
+	eventually(t, "exit to be handled", e.svc.ExitsHandled)
+	if n := rec.count(app.WebhookVMStopped); n != 1 {
+		t.Errorf("vm.stopped sent %d times, want 1: %v", n, rec.types())
+	}
+}
+
+// Deleting a running VM (as the reaper does) sends vm.stopped, then
+// vm.deleted.
+func TestLifecycleWebhookDeleteRunningSendsStopped(t *testing.T) {
+	ctx := context.Background()
+	e := newStopEnv(t)
+	id := e.run(domain.CreateVMParams{Name: "box"})
+	rec := &lifecycleRecorder{}
+	e.svc.SetWebhookEmitter(rec.emit)
+	if err := e.svc.DeleteVM(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{app.WebhookVMStopped, app.WebhookVMDeleted}
+	if got := rec.types(); fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("events = %v, want %v", got, want)
+	}
+}
+
+// A VM its restart policy brings back after an exit sends vm.stopped, then
+// vm.started.
+func TestLifecycleWebhookRestartAfterExit(t *testing.T) {
+	e := newCrashEnv(t)
+	rec := &lifecycleRecorder{}
+	id := e.runAlways("box", domain.RestartStrategyImmediate)
+	e.svc.SetWebhookEmitter(rec.emit)
+	e.crash(id)
+	eventually(t, "restart", func() bool { return e.get(id).State == domain.VMStateRunning && e.starts(id) >= 2 })
+	want := []string{app.WebhookVMStopped, app.WebhookVMStarted}
+	eventually(t, "events", func() bool { return fmt.Sprint(rec.types()) == fmt.Sprint(want) })
+}

@@ -290,6 +290,8 @@ func vmWebhookMessage(ev VMEvent, vm *domain.VM, at time.Time) *nexusv1.VmEvent 
 		Timestamp: timestamppb.New(at),
 		Tags:      ev.Tags,
 		Labels:    ev.Labels,
+		ProjectId: vm.ProjectID,
+		Endpoints: VMEndpointsProto(vm.Endpoints),
 	}
 	if ev.ExitCode != nil {
 		c := int32(*ev.ExitCode)
@@ -317,6 +319,28 @@ func (s *VMService) emitLifecycleEvent(ctx context.Context, typ string, vm *doma
 		ev.NodeID = s.nodeID()
 	}
 	s.sendWebhook(ctx, typ, at, ev.Labels, vmWebhookMessage(ev, vm, at))
+}
+
+// emitStopped sends vm.stopped for a VM that went from running to stopped,
+// however it got there: a stop through the API, its main process exiting on
+// its own, a crash, an out-of-memory kill, fencing, a daemon shutdown or a
+// delete. Each path calls it once per transition; the crash monitor ignores
+// exits of VMs the API is stopping, so a stop is not announced twice.
+func (s *VMService) emitStopped(ctx context.Context, vm *domain.VM) {
+	s.emitLifecycleEvent(ctx, WebhookVMStopped, vm)
+}
+
+// emitStoppedByID is emitStopped for VM id, read from the store.
+func (s *VMService) emitStoppedByID(ctx context.Context, id string) {
+	if s.webhookEmitter() == nil {
+		return
+	}
+	vm, err := s.store.Get(ctx, id)
+	if err != nil {
+		log.Debug("vm.stopped: load vm", "id", id, "err", err)
+		return
+	}
+	s.emitStopped(ctx, vm)
 }
 
 // HoldVM keeps a VM as it is: until ReleaseVM, nothing starts or resumes it,

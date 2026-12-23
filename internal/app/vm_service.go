@@ -573,6 +573,12 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateLabels(params.Labels); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateProjectID(params.ProjectID); err != nil {
+		return nil, err
+	}
+	if err := domain.ValidateEndpoints(params.Endpoints); err != nil {
+		return nil, err
+	}
 	cu, err := domain.ContainerUser{
 		User: params.User, AdditionalGIDs: params.AdditionalGIDs,
 		AllowRoot: params.AllowRoot, AllowRootReason: params.AllowRootReason,
@@ -710,6 +716,8 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Name:             params.Name,
 		Tags:             params.Tags,
 		Labels:           copyLabels(params.Labels),
+		ProjectID:        params.ProjectID,
+		Endpoints:        domain.CopyEndpoints(params.Endpoints),
 		User:             params.User,
 		AdditionalGIDs:   params.AdditionalGIDs,
 		AllowRoot:        params.AllowRoot,
@@ -1272,8 +1280,23 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 	if err := s.checkDeletable(ctx, vm.ID); err != nil {
 		return err
 	}
+	// A stop in progress finishes first (and announces itself), so cur is the
+	// state the delete itself takes the VM out of.
+	if err := s.overrideStop(ctx, vm.ID); err != nil {
+		return err
+	}
+	cur, err := s.store.Get(ctx, vm.ID)
+	if err != nil {
+		return err
+	}
 	if err := s.deleteVMLocked(ctx, vm.ID); err != nil {
 		return err
+	}
+	if cur.State == domain.VMStateRunning {
+		// A running VM deleted (by a user or the reaper) stops first.
+		stopped := *cur
+		stopped.State = domain.VMStateStopped
+		s.emitStopped(ctx, &stopped)
 	}
 	s.emitLifecycleEvent(ctx, WebhookVMDeleted, vm)
 	return nil

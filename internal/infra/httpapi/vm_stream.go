@@ -491,7 +491,9 @@ func VMEventProto(ev app.VMEvent) *nexusv1.VmEvent {
 		Tags:   ev.Tags,
 		Labels: ev.Labels,
 
-		Metadata: exitDetailMetadata(ev.ExitDetail),
+		Metadata:  exitDetailMetadata(ev.ExitDetail),
+		ProjectId: ev.ProjectID,
+		Endpoints: app.VMEndpointsProto(ev.Endpoints),
 	}
 	if ev.ExitCode != nil {
 		m.ExitCode = proto.Int32(int32(*ev.ExitCode)) //nolint:gosec // a process exit code
