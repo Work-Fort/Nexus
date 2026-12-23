@@ -143,7 +143,7 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	}
 	if !access.Allows(vm.Owner, vm.Tags) {
 		if route.kind == routeLogs {
-			return nil, forbidden("reading a VM's logs needs vm:launch or vm:exec for that VM")
+			return nil, forbidden("reading a VM's logs needs vm:logs, vm:launch or vm:exec for that VM")
 		}
 		return nil, forbidden(fmt.Sprintf("VM is outside the vm_scope of your %s permission", strings.Join(route.caps, " or ")))
 	}

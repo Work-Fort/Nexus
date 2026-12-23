@@ -161,6 +161,16 @@ func (s *VMService) CheckSecrets(ctx context.Context, vm *domain.VM) error {
 	return nil
 }
 
+// CheckLogs reports whether the caller may read vm's logs: with vm:logs, or
+// with what lets it read the VM's environment.
+func (s *VMService) CheckLogs(ctx context.Context, vm *domain.VM) error {
+	p, pe := s.CallerPolicy(ctx)
+	if !pe.VMLogAccess(p).Allows(vm.Owner, vm.Tags) {
+		return fmt.Errorf("reading a VM's logs needs %s, %s or %s for that VM: %w", auth.CapVMLogs, capVMLaunch, capVMExec, domain.ErrForbidden)
+	}
+	return nil
+}
+
 // VMEnv returns a VM's environment variables.
 func (s *VMService) VMEnv(ctx context.Context, ref string) (map[string]string, error) {
 	vm, err := s.store.Resolve(ctx, ref)

@@ -308,7 +308,7 @@ func followVMLog(ctx context.Context, svc *app.VMService, sse *eventStream, vm *
 				sse.event("end", []byte("deleted")) //nolint:errcheck
 				return
 			}
-			if err == nil && svc.CheckSecrets(ctx, cur) != nil {
+			if err == nil && svc.CheckLogs(ctx, cur) != nil {
 				sse.event("end", []byte("forbidden")) //nolint:errcheck
 				return
 			}

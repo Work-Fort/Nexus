@@ -213,7 +213,7 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if err != nil {
 		return nil, err
 	}
-	if err := s.CheckSecrets(ctx, vm); err != nil {
+	if err := s.CheckLogs(ctx, vm); err != nil {
 		return nil, err
 	}
 	p := s.vmLogPath(vm.ID)
