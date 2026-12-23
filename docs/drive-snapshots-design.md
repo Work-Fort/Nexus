@@ -1,6 +1,7 @@
 # Drive snapshots: scheduled, read-only, and out of the VM's reach
 
-Status: **proposed design**, waiting for approval (work item: scheduled
+Status: **approved design** (@workfort, with the two additions in rules 3 and
+9; work item: scheduled
 read-only drive snapshots that the drive's own VM can't delete). It builds on
 [drive-access-design.md](drive-access-design.md), which decides who may use a
 drive. This document comes first, before the code.
@@ -63,6 +64,16 @@ VM's own Nexus identity.
    owner and tags as they were when the drive was deleted, and they expire only
    by retention (rule 8). That is the whole point: if the agent deletes its
    drive, the backup is still there.
+
+   **`pre-delete` snapshot.** Before a drive that an enabled schedule matches,
+   or that already has snapshots, is deleted (directly or with its VM), the
+   daemon takes a `pre-delete` snapshot of it. It never expires by schedule or
+   retention; only `drive:snapshot-admin` removes it. So a deletion nobody
+   notices until after retention still leaves one copy, and a deleted drive
+   keeps at most one such snapshot, charged to the owner's quota like any
+   other. A migration moves the drive and takes none. Drives no schedule
+   matches and that have no snapshots (for example short-lived worker drives)
+   get none either.
 4. **Who may do what.** A snapshot is authorized like its drive (the drive's
    current owner and tags; for a deleted drive, the recorded ones), using the
    drive-access rules: `vm_scope` covers it, unowned drives belong to the
@@ -110,7 +121,7 @@ VM's own Nexus identity.
    next run time and recorded on the schedule (`last_run_at`, `last_error`)
    and in the log.
 8. **Expiry is done only by the daemon, and only by retention.** Manual,
-   `pre-rollback` and `pre-offload` snapshots don't count towards any
+   `pre-rollback`, `pre-offload` and `pre-delete` snapshots don't count towards any
    schedule's `keep`. So no caller can push scheduled snapshots out of the
    window by taking many snapshots of its own. Manual snapshots never expire
    unless an admin gives them an expiry, and a caller may give its own manual
@@ -134,6 +145,11 @@ VM's own Nexus identity.
      The daemon reports `snapshot_space_full` on the drive (drive response, a
      health warning, the log), and an admin raises the space or deletes
      snapshots.
+   - **Early warning.** Each drive's snapshot group usage is exported as a
+     metric (`nexus_drive_snapshot_space_used_ratio{drive,owner,node}`, used
+     bytes over `size + snapshot space`), and the operator docs ship an alert,
+     `NexusDriveSnapshotSpaceHigh`, at 0.8 for 15 minutes, routed to the
+     operator, so the space is raised before the drive stops taking writes.
    - The owner's storage quota counts each drive's snapshot space as
      declared bytes, alongside the drive's size, for as long as the drive or
      any of its snapshots exists. A manual snapshot of a drive that has no
@@ -193,7 +209,7 @@ SQLite migration `035`, PostgreSQL `024`:
   `tags` (JSON; the drive's at creation, updated when the drive is deleted),
   `size_bytes` (the drive's at creation), `name` (unique per drive among the
   live ones; schedule runs are named `<schedule>-<UTC timestamp>`), `kind`
-  (`manual`, `scheduled`, `pre-rollback`, `pre-offload`), `schedule_id`
+  (`manual`, `scheduled`, `pre-rollback`, `pre-offload`, `pre-delete`), `schedule_id`
   (nullable), `created_at`, `created_by`, `expires_at` (nullable),
   `exclusive_bytes`, `deleted_at`, `deleted_by`, `delete_reason`.
 - `drive_snapshot_schedules`: `id`, `name` (unique), `drive_id`, `owner`,
@@ -259,28 +275,25 @@ the drive page. Changing them is offered only to callers who hold
 
 1. Store, domain and migrations; storage port and `nexus-quota` group
    commands; manual create, list, get and restore as a new drive; snapshots
-   survive drive deletion. Includes the `drive:snapshot-admin` capability,
+   survive drive deletion, with the `pre-delete` snapshot. Includes the `drive:snapshot-admin` capability,
    its super-admin protection, the route ACL and audit tombstones.
 2. Rollback, with the `pre-rollback` snapshot and VM locking.
 3. Schedules and retention: schedule CRUD, the daemon's run and expiry loop,
    catch-up after downtime, and `pre-offload` snapshots with cold tiering.
 4. Snapshot space: level-1 qgroups, the declared quota charge,
-   `snapshot_space_full`, and usage refresh.
+   `snapshot_space_full`, usage refresh, the
+   `nexus_drive_snapshot_space_used_ratio` metric and the
+   `NexusDriveSnapshotSpaceHigh` alert (80%).
 5. CLI, MCP, web UI (Playwright screenshots at 1440x900 and 390x844, light
    and dark), and operator docs.
 6. Later, after drive replication for VM drives exists: replicate snapshots
    (rule 12). Also later: move snapshots to the cold tier, and carry
    snapshots along with a migration.
 
-## 8. Questions for approval
+## 8. Decisions (@workfort, #nexus#1697)
 
-- **Protected capability.** Should `drive:snapshot-admin` be grantable only by
-  the super-admin tier, as proposed, or also by delegated admins? Proposed:
-  super-admin only, because a delegated `key:admin` identity could otherwise
-  give itself the power to delete backups.
-- **Full snapshot space.** When the snapshot space is full, should writes
-  fail (proposed), or should scheduled runs stop while the oldest snapshots
-  are kept? Proposed: writes fail. Stopping runs would let a hostile VM pause
-  its own backups by filling the space.
-- **Drive deletion.** Should snapshots of a deleted drive keep expiring by
-  their schedule (proposed), or be kept until an admin removes them?
+- `drive:snapshot-admin` is grantable by the super-admin tier only.
+- When snapshot space is full, writes to the drive fail, with an alert at 80%
+  first (rule 9).
+- Snapshots of a deleted drive keep expiring by their schedule, and a
+  `pre-delete` snapshot that never expires by schedule is kept (rule 3).
