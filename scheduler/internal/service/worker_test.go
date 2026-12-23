@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -231,11 +232,14 @@ func TestHeadJobWithAWorkerFullLifecycle(t *testing.T) {
 
 // A busy peripheral: the lease queues, the head job shows that it waits for the peripheral's
 // lane, and the head's own lane stays free for another job meanwhile. The job runs once the
-// peripheral's job is over.
+// peripheral's job is over. The peripheral's job is held on a file, not by sleeping, so it is
+// still running for as long as the test needs it, however slow the machine is.
 func TestWorkerLeaseQueuesBehindABusyPeripheral(t *testing.T) {
 	t.Parallel()
 	p := newPair(t)
-	p.periph.add("busy", ram16, 5, "--spans", "5", "--sleep", "1")
+	busyHold := holdFile(t, "busy")
+	defer os.Remove(busyHold) // a failed test must not leave the tool held: stop waits for the runner
+	p.periph.add("busy", ram16, 5, "--spans", "1", "--hold", busyHold)
 	stopP, stopH := p.periph.startRunner(), p.head.startRunner()
 	defer stopP()
 	defer stopH()
@@ -250,6 +254,9 @@ func TestWorkerLeaseQueuesBehindABusyPeripheral(t *testing.T) {
 	w := p.worker("hj")
 	if w.State != domain.WorkerWaiting || !strings.Contains(w.Position, "after its current job") {
 		t.Errorf("the job says %+v", w)
+	}
+	if err := os.Remove(busyHold); err != nil {
+		t.Fatal(err)
 	}
 	p.head.waitState("hj", domain.JobDone)
 	if !p.periph.job("busy").FinishedAt.Before(*p.leaseOf("hj").StartedAt) {
