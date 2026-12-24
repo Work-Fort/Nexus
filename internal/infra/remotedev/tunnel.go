@@ -531,8 +531,14 @@ func (s *stream) pumpToTCP() {
 		case <-s.done:
 			return
 		case b := <-s.out:
+			// Count before writing: the TCP peer can read the bytes and
+			// close its socket before Write returns, and the close path
+			// logs the counter.
+			s.fromDevice.Add(int64(len(b)))
 			n, err := s.tcp.Write(b)
-			s.fromDevice.Add(int64(n))
+			if n != len(b) {
+				s.fromDevice.Add(int64(n - len(b)))
+			}
 			if err != nil {
 				s.close("connection closed", sideTCP, true)
 				return
@@ -546,11 +552,15 @@ func (s *stream) pumpFromTCP() {
 	for {
 		n, err := s.tcp.Read(buf)
 		if n > 0 {
+			// Count before sending: the client can receive the frame and
+			// answer with stream_close before sendBinary returns, and the
+			// close path logs the counter.
+			s.toDevice.Add(int64(n))
 			if werr := s.t.sendBinary(s.id, buf[:n]); werr != nil {
+				s.toDevice.Add(-int64(n))
 				s.close("tunnel write failed", sideBridge, false)
 				return
 			}
-			s.toDevice.Add(int64(n))
 		}
 		if err != nil {
 			s.close("connection closed", sideTCP, true)
