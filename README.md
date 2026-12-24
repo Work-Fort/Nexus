@@ -1119,7 +1119,9 @@ VMs page, and the MCP server has `vm_interrupt`, `vm_pause`, `vm_resume`,
 The VM lifecycle goes to the same webhook subscriptions as `vm.created`,
 `vm.started`, `vm.stopped`, `vm.deleted` and `vm.moved`, signed per Standard
 Webhooks like the hold events, and with the VM's [labels](#labels) as the
-webhook labels, so `label_filter` works the same way. The data is a
+webhook labels, so `label_filter` works the same way. Subscriptions can select
+them with `events` (`--event vm.created`); a subscription without `events`
+receives every type, the lifecycle events included. The data is a
 `workfort.nexus.v1.VmEvent` with the VM's id, name, node, owner, `runs_as`,
 `state` after the operation, `tags`, `labels`, `project_id` and `endpoints`
 (hold events carry `project_id` and `endpoints` too).

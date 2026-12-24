@@ -916,7 +916,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		}
 	}
 	log.Info("vm created", "id", vm.ID, "name", vm.Name, "tags", vm.Tags, "ip", vm.IP)
-	s.emitLifecycleEvent(ctx, WebhookVMCreated, vm)
+	s.emitLifecycleEvent(ctx, domain.EventVMCreated, vm)
 	return s.visible(ctx, vm), nil
 }
 
@@ -1086,7 +1086,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	s.syncVM(ctx, vm)
 
 	log.Info("vm started", "id", vm.ID)
-	s.emitLifecycleEvent(ctx, WebhookVMStarted, vm)
+	s.emitLifecycleEvent(ctx, domain.EventVMStarted, vm)
 
 	// Start node_exporter for VMs without init (init VMs use supervised service).
 	if !vm.Init {
@@ -1302,7 +1302,7 @@ func (s *VMService) DeleteVM(ctx context.Context, ref string) error {
 		stopped.State = domain.VMStateStopped
 		s.emitStopped(ctx, &stopped)
 	}
-	s.emitLifecycleEvent(ctx, WebhookVMDeleted, vm)
+	s.emitLifecycleEvent(ctx, domain.EventVMDeleted, vm)
 	return nil
 }
 

@@ -628,9 +628,13 @@ nexus admin webhooks rm wh_0123456789abcdef
 - `--url`: an `http://` or `https://` URL. Requests time out after 10 s and never follow a
   redirect (a 3xx is a failed attempt).
 - `--label k[=v]` (repeatable): only the jobs whose labels match every selector; none: every job.
-  The VM events (`vm.held`, `vm.released`, `vm.paused`, `vm.resumed`) carry the VM's labels,
-  set when it is created, so the same selectors pick VMs.
-- `--event TYPE` (repeatable): only these event types; none: all of them.
+  The VM events carry the VM's labels, set when it is created, so the same selectors pick VMs.
+- `--event TYPE` (repeatable): only these event types; none: every type, the VM events
+  included. The types are the job events `job.submitted`, `job.started`, `job.step_finished`,
+  `job.artifacts_ready` and `job.finished`, the VM lifecycle events `vm.created`, `vm.started`,
+  `vm.stopped`, `vm.deleted` and `vm.moved`, and the VM hold events `vm.held`, `vm.released`,
+  `vm.paused` and `vm.resumed`. A subscription that only wants job events lists them, so it
+  gets no VM event.
 - `--secret-file F`: the signing secret, `whsec_` and the base64 of 24 to 64 bytes. Without it a
   secret is generated and shown once (or written to `--secret-out F`, mode 0600).
 - `--owner SUBJECT`: a principal subject (an API key's or a certificate's) that may replay this

@@ -254,7 +254,7 @@ func TestHoldEvents(t *testing.T) {
 	var holds []emitted
 	for _, g := range got {
 		types = append(types, g.typ)
-		if g.typ != app.WebhookVMStopped {
+		if g.typ != domain.EventVMStopped {
 			holds = append(holds, g)
 		}
 	}

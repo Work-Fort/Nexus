@@ -253,7 +253,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.noteStarted(vm.ID)
 				s.noteAutoStartSecrets(vm)
 				s.syncVM(ctx, vm)
-				s.emitLifecycleEvent(ctx, WebhookVMStarted, vm)
+				s.emitLifecycleEvent(ctx, domain.EventVMStarted, vm)
 				restored++
 				log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)
 
