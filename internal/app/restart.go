@@ -284,6 +284,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			log.Warn("restore: reconcile firewall", "err", err)
 		}
 	}
+	s.reconcilePublishedLogged(ctx, "boot recovery")
 
 	if reconnected > 0 || restored > 0 || cleaned > 0 {
 		log.Info("boot recovery complete", "reconnected", reconnected, "restored", restored, "cleaned", cleaned)
@@ -378,6 +379,7 @@ func (s *VMService) migrateNetworks(ctx context.Context, vms []*domain.VM, skipI
 			log.Warn("migrate: reconcile firewall", "err", err)
 		}
 	}
+	s.reconcilePublishedLogged(ctx, "network migration")
 
 	// Save the new config hash now that migration is complete.
 	if err := s.network.SaveConfigHash(); err != nil {

@@ -20,6 +20,7 @@ type Store interface {
 	domain.DriveSnapshotStore
 	domain.DriveSnapshotScheduleStore
 	domain.VirtualNetworkStore
+	domain.PublishStore
 	io.Closer
 }
 

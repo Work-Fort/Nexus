@@ -13,8 +13,9 @@ import (
 )
 
 // VMEndpointsProto returns eps as workfort.nexus.v1.VmEndpoint messages, nil
-// for none. Address stays empty: these endpoints are not published on a host
-// port; a "metrics" endpoint is reached through Nexus.
+// for none. Address is the published "<advertised address>:<host port>", empty
+// while the endpoint is not published (a "metrics"-only endpoint is reached
+// through Nexus).
 func VMEndpointsProto(eps []domain.VMEndpoint) []*nexusv1.VmEndpoint {
 	if len(eps) == 0 {
 		return nil
@@ -27,6 +28,7 @@ func VMEndpointsProto(eps []domain.VMEndpoint) []*nexusv1.VmEndpoint {
 			Protocol: e.Protocol,
 			Roles:    append([]string(nil), e.Roles...),
 			Path:     e.Path,
+			Address:  e.Address,
 		})
 	}
 	return out

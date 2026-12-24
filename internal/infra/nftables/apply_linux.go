@@ -101,7 +101,7 @@ func isPermErr(err error) bool {
 // planMessageCount is the number of netlink messages a non-empty plan queues:
 // add/delete/add table, up to four chains, and one message per rule.
 func planMessageCount(plan *RulePlan) int {
-	return 3 + 4 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.OutputRules) + len(plan.PostroutingRules)
+	return 3 + 5 + len(plan.InputRules) + len(plan.ForwardRules) + len(plan.OutputRules) + len(plan.PostroutingRules) + len(plan.PreroutingRules)
 }
 
 // ApplyNetlink atomically replaces the `inet nexus` table and applies plan via netlink.
@@ -114,11 +114,11 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		return fmt.Errorf("nil rule plan")
 	}
 
-	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.OutputRules) == 0 && len(plan.PostroutingRules) == 0
+	empty := len(plan.InputRules) == 0 && len(plan.ForwardRules) == 0 && len(plan.OutputRules) == 0 && len(plan.PostroutingRules) == 0 && len(plan.PreroutingRules) == 0
 
 	// Compile everything before touching the kernel: a compile error must
 	// leave the live table untouched.
-	var inExprs, fwdExprs, outExprs, natExprs []compiledExprs
+	var inExprs, fwdExprs, outExprs, natExprs, preExprs []compiledExprs
 	if !empty {
 		var err error
 		if inExprs, err = compileAll("input", plan.InputRules); err != nil {
@@ -131,6 +131,9 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 			return err
 		}
 		if natExprs, err = compileAll("postrouting", plan.PostroutingRules); err != nil {
+			return err
+		}
+		if preExprs, err = compileAll("prerouting", plan.PreroutingRules); err != nil {
 			return err
 		}
 	}
@@ -202,6 +205,20 @@ func applyNetlink(plan *RulePlan, extraOpts ...nftables.ConnOption) error {
 		Priority: nftables.ChainPriorityNATSource,
 		Policy:   &acceptPolicy,
 	})
+
+	// Published ports: DNAT for allowed sources only, in the same
+	// transaction as their input drop and forward accept rules.
+	if len(preExprs) > 0 {
+		preChain := conn.AddChain(&nftables.Chain{
+			Name:     "prerouting",
+			Table:    tbl,
+			Type:     nftables.ChainTypeNAT,
+			Hooknum:  nftables.ChainHookPrerouting,
+			Priority: nftables.ChainPriorityNATDest,
+			Policy:   &acceptPolicy,
+		})
+		addRules(conn, tbl, preChain, preExprs)
+	}
 
 	addRules(conn, tbl, fwdChain, fwdExprs)
 	addRules(conn, tbl, natChain, natExprs)
@@ -344,6 +361,16 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 		)
 	}
 
+	if cr.CtDNAT {
+		mask := make([]byte, 4)
+		binary.LittleEndian.PutUint32(mask, ipsDstNAT)
+		out = append(out,
+			&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
+			&expr.Bitwise{SourceRegister: 1, DestRegister: 1, Len: 4, Mask: mask, Xor: []byte{0, 0, 0, 0}},
+			&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: []byte{0, 0, 0, 0}},
+		)
+	}
+
 	if cr.InIface != "" {
 		out = append(out,
 			&expr.Meta{Key: expr.MetaKeyIIFNAME, Register: 1},
@@ -445,6 +472,21 @@ func compileExprs(cr CompiledRule) ([]expr.Any, error) {
 		out = append(out, &expr.Verdict{Kind: expr.VerdictDrop})
 	case VerdictMasquerade:
 		out = append(out, &expr.Masq{})
+	case VerdictDNAT:
+		to, err := netip.ParseAddr(cr.ToAddr)
+		if err != nil || cr.ToPort < 1 || cr.ToPort > 65535 {
+			return nil, fmt.Errorf("dnat needs an address and a port, got %q:%d", cr.ToAddr, cr.ToPort)
+		}
+		to = to.Unmap()
+		fam := uint32(unix.NFPROTO_IPV4)
+		if to.Is6() {
+			fam = unix.NFPROTO_IPV6
+		}
+		out = append(out,
+			&expr.Immediate{Register: 1, Data: to.AsSlice()},
+			&expr.Immediate{Register: 2, Data: portBE(cr.ToPort)},
+			&expr.NAT{Type: expr.NATTypeDestNAT, Family: fam, RegAddrMin: 1, RegProtoMin: 2, Specified: true},
+		)
 	default:
 		return nil, fmt.Errorf("unsupported verdict %q", cr.Verdict)
 	}
@@ -533,6 +575,9 @@ func matchIPv4Prefix(offset uint32, raw string) ([]expr.Any, error) {
 		},
 	}, nil
 }
+
+// ipsDstNAT is the conntrack status bit IPS_DST_NAT.
+const ipsDstNAT = 1 << 5
 
 func ifnameBytes(name string) []byte {
 	b := make([]byte, 16)

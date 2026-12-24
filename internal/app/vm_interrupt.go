@@ -291,7 +291,7 @@ func vmWebhookMessage(ev VMEvent, vm *domain.VM, at time.Time) *nexusv1.VmEvent 
 		Tags:      ev.Tags,
 		Labels:    ev.Labels,
 		ProjectId: vm.ProjectID,
-		Endpoints: VMEndpointsProto(vm.Endpoints),
+		Endpoints: VMEndpointsProto(ev.Endpoints),
 	}
 	if ev.ExitCode != nil {
 		c := int32(*ev.ExitCode)

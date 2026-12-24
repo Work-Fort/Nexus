@@ -137,6 +137,8 @@ type VMService struct {
 	snapSpace      driveSnapshotSpaceState
 	netStore       domain.VirtualNetworkStore
 	firewall       domain.FirewallEnforcer
+	publishStore   domain.PublishStore
+	publish        publishState
 	vpn            domain.VPNProvider
 	remoteDevices  domain.RemoteDeviceManager
 	config         VMServiceConfig
@@ -720,7 +722,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		Tags:             params.Tags,
 		Labels:           copyLabels(params.Labels),
 		ProjectID:        params.ProjectID,
-		Endpoints:        domain.CopyEndpoints(params.Endpoints),
+		Endpoints:        domain.StripEndpointAddresses(params.Endpoints),
 		User:             params.User,
 		AdditionalGIDs:   params.AdditionalGIDs,
 		AllowRoot:        params.AllowRoot,
@@ -915,6 +917,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 			log.Warn("firewall reconcile after create failed", "vm", vm.ID, "err", err)
 		}
 	}
+	s.reconcilePublishedLogged(ctx, "create")
 	log.Info("vm created", "id", vm.ID, "name", vm.Name, "tags", vm.Tags, "ip", vm.IP)
 	s.emitLifecycleEvent(ctx, WebhookVMCreated, vm)
 	return s.visible(ctx, vm), nil
@@ -1260,6 +1263,7 @@ func (s *VMService) refreshNetworkForStart(ctx context.Context, vm *domain.VM) e
 				log.Warn("firewall reconcile after network rebuild failed", "vm", vm.ID, "err", err)
 			}
 		}
+		s.reconcilePublishedLogged(ctx, "address change")
 		s.syncVM(ctx, vm)
 	}
 	return nil
@@ -1389,6 +1393,7 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 			log.Warn("firewall reconcile after delete failed", "vm", vm.ID, "err", err)
 		}
 	}
+	s.reconcilePublishedLogged(ctx, "delete")
 
 	log.Info("vm deleted", "id", vm.ID)
 	return nil

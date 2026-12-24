@@ -118,6 +118,11 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		// Prometheus discovery (and VM endpoint addresses) name the
 		// operator-set advertise_address, never a guessed one.
 		vmRT.svc.SetAdvertisedAddress(sched.AdvertisedTarget())
+		// Published endpoint addresses use the advertised address: reconcile
+		// once it is known (boot recovery may have run before it was set).
+		if err := vmRT.svc.ReconcilePublished(ctx); err != nil {
+			log.Warn("reconcile published endpoints at start failed", "err", err)
+		}
 
 		var peerRT http.RoundTripper
 		var policyFn func() *auth.PolicyEngine
@@ -562,6 +567,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotScheduleStore(store))
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
+	svcOpts = append(svcOpts, app.WithPublishStore(store))
 
 	var fw domain.FirewallEnforcer = nftables.NoopEnforcer{}
 	// On a node with a cloud account the metadata block goes in here, on the

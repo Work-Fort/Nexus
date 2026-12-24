@@ -42,6 +42,10 @@ type VMEndpoint struct {
 	// Path is the HTTP path to scrape for the role "metrics"; empty means
 	// DefaultMetricsPath.
 	Path string `json:"path,omitempty"`
+	// Address is "<node advertised address>:<host port>" while the endpoint
+	// is published on a host port, else empty. Nexus sets it on output and
+	// never stores or reads it from a request.
+	Address string `json:"address,omitempty"`
 }
 
 // HasRole reports whether e declares role.
@@ -124,6 +128,16 @@ func CopyEndpoints(eps []VMEndpoint) []VMEndpoint {
 	for i, e := range eps {
 		e.Roles = slices.Clone(e.Roles)
 		out[i] = e
+	}
+	return out
+}
+
+// StripEndpointAddresses returns a copy of eps with every Address cleared,
+// for storing endpoints from a request.
+func StripEndpointAddresses(eps []VMEndpoint) []VMEndpoint {
+	out := CopyEndpoints(eps)
+	for i := range out {
+		out[i].Address = ""
 	}
 	return out
 }

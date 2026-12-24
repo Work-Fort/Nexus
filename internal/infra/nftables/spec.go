@@ -22,6 +22,7 @@ const (
 	VerdictAccept     Verdict = "accept"
 	VerdictDrop       Verdict = "drop"
 	VerdictMasquerade Verdict = "masquerade"
+	VerdictDNAT       Verdict = "dnat"
 )
 
 // PolicySpec is the JSON payload passed between nexus and nexus-nft.
@@ -40,6 +41,13 @@ type PolicySpec struct {
 	// from the MetadataBlock addresses in the output hook, which covers
 	// host-netns workloads the forward hook never sees. Never the daemon's own.
 	MetadataBlockCgroups []CgroupMatch `json:"metadata_block_cgroups,omitempty"`
+	// PublishRules are VM endpoints published on host ports: traffic to
+	// BindAddr:HostPort from an allowed source is DNATed to VMIP:VMPort;
+	// every other source is dropped there (deny by default).
+	PublishRules []domain.PublishRule `json:"publish_rules,omitempty"`
+	// PublishAllowedSources are the source addresses or CIDRs that may reach a
+	// published port. A family with no entry reaches none.
+	PublishAllowedSources []string `json:"publish_allowed_sources,omitempty"`
 }
 
 // CgroupMatch is a resolved cgroup v2 match: Path below the cgroup root, Level
@@ -197,7 +205,7 @@ type NetworkPolicy struct {
 
 // CompiledRule represents a single ordered rule within an inet nexus chain.
 type CompiledRule struct {
-	Chain       string  `json:"chain"` // "input", "forward", "output", or "postrouting"
+	Chain       string  `json:"chain"` // "input", "forward", "output", "prerouting" or "postrouting"
 	Comment     string  `json:"comment,omitempty"`
 	Established bool    `json:"established,omitempty"`
 	InIface     string  `json:"in_iface,omitempty"`
@@ -212,6 +220,11 @@ type CompiledRule struct {
 	// CgroupID, when set, matches the sending socket's cgroup v2 at CgroupLevel.
 	CgroupLevel uint32 `json:"cgroup_level,omitempty"`
 	CgroupID    uint64 `json:"cgroup_id,omitempty"`
+	// CtDNAT matches connections whose destination was DNATed.
+	CtDNAT bool `json:"ct_dnat,omitempty"`
+	// ToAddr and ToPort are the destination of a VerdictDNAT rule.
+	ToAddr string `json:"to_addr,omitempty"`
+	ToPort int    `json:"to_port,omitempty"`
 }
 
 // RulePlan is the deterministic, validated set of nftables rules for `inet nexus`.
@@ -220,6 +233,7 @@ type RulePlan struct {
 	ForwardRules     []CompiledRule `json:"forward_rules"`
 	OutputRules      []CompiledRule `json:"output_rules,omitempty"`
 	PostroutingRules []CompiledRule `json:"postrouting_rules"`
+	PreroutingRules  []CompiledRule `json:"prerouting_rules,omitempty"`
 }
 
 var sandboxBlockedCIDRs = []string{
@@ -303,6 +317,13 @@ func BuildPlan(spec PolicySpec) (*RulePlan, error) {
 		return nil, err
 	}
 	plan.InputRules = append(plan.InputRules, deviceRules...)
+	pub, err := publishRules(spec.PublishRules, spec.PublishAllowedSources)
+	if err != nil {
+		return nil, err
+	}
+	plan.InputRules = append(pub.input, plan.InputRules...)
+	plan.ForwardRules = append(plan.ForwardRules, pub.forward...)
+	plan.PreroutingRules = pub.prerouting
 	if len(nets) == 0 {
 		return plan, nil
 	}
