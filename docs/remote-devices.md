@@ -139,7 +139,17 @@ Nexus pings every 15 s and drops a connection that sends nothing for 45 s.
 Dropping a connection unregisters its devices, revokes their leases, closes
 their streams and listeners, and removes their firewall rules.
 
-**Control frames (text, JSON):**
+**Control frames (text, JSON):** each frame is a message of Proto's
+`workfort/nexus/v1/remote_device_tunnel.proto` (`RegisterRemoteDevicesFrame`,
+`RemoteDeviceStreamReadyFrame`, `RemoteDeviceStreamCloseFrame`,
+`RemoteDevicesRegisteredFrame`, `RemoteDeviceLeaseUpdatedFrame`,
+`RemoteDeviceStreamOpenFrame`, `RemoteDeviceTunnelErrorFrame`), encoded with
+Proto's wire helpers. Nexus writes snake_case field names and leaves out
+fields at their default value: an ended lease has no `lease`, an empty
+`registered` has no `devices`, and `busy`, `local_id` and `reason` are left
+out when empty. It accepts snake_case or lowerCamelCase names from clients and
+ignores unknown fields. Clients must treat a missing field as its default
+(Scope `v0.85.3` and later do).
 
 | Sender | Frame | Meaning |
 |---|---|---|
@@ -147,7 +157,7 @@ their streams and listeners, and removes their firewall rules.
 | Client | `{"type":"stream_ready","stream_id":N}` | The client is ready for the stream (for ADB: it claimed and reset the USB interface). |
 | Either | `{"type":"stream_close","stream_id":N,"reason":"..."}` | Closes a stream. A client that can't open the device because another process holds it sends `"reason":"busy"`. |
 | Nexus | `{"type":"registered","devices":[{"id","kind","serial","local_id"}]}` | Answers `register`. |
-| Nexus | `{"type":"lease_updated","device_id":"rdev_...","lease":{...}\|null}` | A lease was granted (`lease` set) or ended (`lease` is `null`). |
+| Nexus | `{"type":"lease_updated","device_id":"rdev_...","lease":{...}}` | A lease was granted or changed (`lease` set) or ended (`lease` left out; older Nexus versions sent `null`). |
 | Nexus | `{"type":"stream_open","stream_id":N,"device_id":"rdev_..."}` | A TCP connection arrived at the device's lease listener. |
 | Nexus | `{"type":"error","code":"...","message":"..."}` | Reports an error. |
 

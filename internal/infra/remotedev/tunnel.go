@@ -15,6 +15,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/protobuf/proto"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
@@ -57,38 +61,47 @@ type RegisteredDevice struct {
 	Busy bool `json:"busy,omitempty"`
 }
 
-// controlMsg is the union of every control frame.
-type controlMsg struct {
-	Type     string             `json:"type"`
-	Devices  []RegisteredDevice `json:"devices,omitempty"`
-	StreamID uint32             `json:"stream_id,omitempty"`
-	Reason   string             `json:"reason,omitempty"`
+// The control frames are the workfort.nexus.v1 remote device tunnel messages,
+// decoded and encoded with Proto's wire helpers: snake_case names on output,
+// snake_case or lowerCamelCase accepted on input, unknown fields ignored, and
+// fields at their default value (an ended lease, an empty device list, a
+// false busy) left out.
+
+// frameType is the type field every control frame starts with; it selects
+// the message a frame decodes into.
+type frameType struct {
+	Type string `json:"type"`
 }
 
-type registeredEntry struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Serial  string `json:"serial"`
-	LocalID string `json:"local_id,omitempty"`
+// registeredDevices is the device list of a register frame.
+func registeredDevices(f *nexusv1.RegisterRemoteDevicesFrame) []RegisteredDevice {
+	out := make([]RegisteredDevice, 0, len(f.GetDevices()))
+	for _, d := range f.GetDevices() {
+		out = append(out, RegisteredDevice{Kind: d.GetKind(), Serial: d.GetSerial(), Label: d.GetLabel(), LocalID: d.GetLocalId(), Busy: d.GetBusy()})
+	}
+	return out
 }
 
-type leaseUpdatedMsg struct {
-	Type     string                    `json:"type"`
-	DeviceID string                    `json:"device_id"`
-	Lease    *domain.RemoteDeviceLease `json:"lease"`
+// rfc3339 formats t as RFC 3339 in UTC; the zero time is empty.
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
-type streamMsg struct {
-	Type     string `json:"type"`
-	StreamID uint32 `json:"stream_id"`
-	DeviceID string `json:"device_id,omitempty"`
-	Reason   string `json:"reason,omitempty"`
-}
-
-type errorMsg struct {
-	Type    string `json:"type"`
-	Code    string `json:"code"`
-	Message string `json:"message"`
+// LeaseProto is l as its workfort.nexus.v1.RemoteDeviceLease message, as sent
+// in lease_updated frames and answered by the lease endpoints.
+func LeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLease {
+	m := &nexusv1.RemoteDeviceLease{LeaseId: l.LeaseID, DeviceId: l.DeviceID, Lessee: l.Lessee, VmId: l.VMID, JobId: l.JobID,
+		LeasedAt: rfc3339(l.LeasedAt), Endpoint: l.Endpoint, LentBy: l.LentBy}
+	if l.ExpiresAt != nil {
+		m.ExpiresAt = rfc3339(*l.ExpiresAt)
+	}
+	if c := l.LastStreamClose; c != nil {
+		m.LastStreamClose = &nexusv1.RemoteDeviceStreamClose{Reason: c.Reason, Side: c.Side, ClosedAt: rfc3339(c.ClosedAt)}
+	}
+	return m
 }
 
 // tunnel is one connected client.
@@ -208,29 +221,51 @@ func (t *tunnel) readLoop() {
 }
 
 func (t *tunnel) handleControl(data []byte) {
-	var msg controlMsg
-	if err := json.Unmarshal(data, &msg); err != nil {
+	var head frameType
+	if err := json.Unmarshal(data, &head); err != nil {
 		t.sendError("bad_message", "control frames are JSON objects")
 		return
 	}
-	switch msg.Type {
+	switch head.Type {
 	case msgRegister:
-		t.register(msg.Devices)
+		var f nexusv1.RegisterRemoteDevicesFrame
+		if !t.decode(data, &f) {
+			return
+		}
+		t.register(registeredDevices(&f))
 	case msgStreamReady:
-		if s := t.stream(msg.StreamID); s != nil {
+		var f nexusv1.RemoteDeviceStreamReadyFrame
+		if !t.decode(data, &f) {
+			return
+		}
+		if s := t.stream(f.GetStreamId()); s != nil {
 			s.markReady()
 		}
 	case msgStreamClose:
-		if s := t.stream(msg.StreamID); s != nil {
-			reason := msg.Reason
+		var f nexusv1.RemoteDeviceStreamCloseFrame
+		if !t.decode(data, &f) {
+			return
+		}
+		if s := t.stream(f.GetStreamId()); s != nil {
+			reason := f.GetReason()
 			if reason == "" {
 				reason = "closed by client"
 			}
 			s.close(reason, sideClient, false)
 		}
 	default:
-		t.sendError("unknown_type", "unknown control frame type "+msg.Type)
+		t.sendError("unknown_type", "unknown control frame type "+head.Type)
 	}
+}
+
+// decode decodes a control frame into m, answering bad_message if it doesn't
+// fit.
+func (t *tunnel) decode(data []byte, m proto.Message) bool {
+	if err := wire.Unmarshal(data, m); err != nil {
+		t.sendError("bad_message", "control frames are JSON objects")
+		return false
+	}
+	return true
 }
 
 func (t *tunnel) stream(id uint32) *stream {
@@ -294,7 +329,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 			ended = append(ended, d.lease)
 		}
 	}
-	reply := make([]registeredEntry, 0, len(order))
+	reply := make([]*nexusv1.RegisteredRemoteDevice, 0, len(order))
 	for _, k := range order {
 		rd := want[k]
 		d, ok := t.devices[k]
@@ -315,27 +350,29 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 			m.devices[d.id] = d
 		}
 		d.label, d.localID, d.busy = rd.Label, rd.LocalID, rd.Busy
-		reply = append(reply, registeredEntry{ID: d.id, Kind: d.kind, Serial: d.serial, LocalID: d.localID})
+		reply = append(reply, &nexusv1.RegisteredRemoteDevice{Id: d.id, Kind: d.kind, Serial: d.serial, LocalId: d.localID})
 	}
 	m.mu.Unlock()
 
 	for _, l := range ended {
 		m.release(l, "device unregistered")
 	}
-	t.sendJSON(struct {
-		Type    string            `json:"type"`
-		Devices []registeredEntry `json:"devices"`
-	}{msgRegistered, reply})
+	_ = t.send(&nexusv1.RemoteDevicesRegisteredFrame{Type: msgRegistered, Devices: reply})
 }
 
-func (t *tunnel) sendJSON(v any) error {
+// send writes m as a text control frame.
+func (t *tunnel) send(m proto.Message) error {
 	if t == nil {
 		return errors.New("no tunnel")
+	}
+	b, err := wire.Marshal(m)
+	if err != nil {
+		return err
 	}
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 	_ = t.ws.SetWriteDeadline(time.Now().Add(t.m.opts.WriteTimeout))
-	return t.ws.WriteJSON(v)
+	return t.ws.WriteMessage(websocket.TextMessage, b)
 }
 
 func (t *tunnel) sendBinary(streamID uint32, payload []byte) error {
@@ -349,14 +386,18 @@ func (t *tunnel) sendBinary(streamID uint32, payload []byte) error {
 }
 
 func (t *tunnel) sendError(code, message string) {
-	_ = t.sendJSON(errorMsg{Type: msgError, Code: code, Message: message})
+	_ = t.send(&nexusv1.RemoteDeviceTunnelErrorFrame{Type: msgError, Code: code, Message: message})
 }
 
 func (t *tunnel) sendLeaseUpdated(deviceID string, l *domain.RemoteDeviceLease) {
 	if t == nil {
 		return
 	}
-	_ = t.sendJSON(leaseUpdatedMsg{Type: msgLeaseUpdated, DeviceID: deviceID, Lease: l})
+	f := &nexusv1.RemoteDeviceLeaseUpdatedFrame{Type: msgLeaseUpdated, DeviceId: deviceID}
+	if l != nil {
+		f.Lease = LeaseProto(*l)
+	}
+	_ = t.send(f)
 }
 
 // stream is one TCP connection to a lease's listener, carried over the
@@ -447,7 +488,7 @@ func (s *stream) close(reason, side string, notify bool) {
 		}
 		m.mu.Unlock()
 		if notify {
-			_ = s.t.sendJSON(streamMsg{Type: msgStreamClose, StreamID: s.id, Reason: reason})
+			_ = s.t.send(&nexusv1.RemoteDeviceStreamCloseFrame{Type: msgStreamClose, StreamId: s.id, Reason: reason})
 		}
 	})
 }
@@ -505,7 +546,7 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	devID := l.dev.id
 	m.mu.Unlock()
 
-	if err := t.sendJSON(streamMsg{Type: msgStreamOpen, StreamID: s.id, DeviceID: devID}); err != nil {
+	if err := t.send(&nexusv1.RemoteDeviceStreamOpenFrame{Type: msgStreamOpen, StreamId: s.id, DeviceId: devID}); err != nil {
 		s.close("tunnel write failed", sideBridge, false)
 		return
 	}

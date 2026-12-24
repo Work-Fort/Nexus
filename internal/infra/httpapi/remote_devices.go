@@ -38,15 +38,7 @@ func rfc3339(t time.Time) string {
 // RemoteDeviceLeaseProto is l as its workfort.nexus.v1.RemoteDeviceLease
 // message, the answer of POST and PATCH /v1/remote-devices/{id}/lease.
 func RemoteDeviceLeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLease {
-	m := &nexusv1.RemoteDeviceLease{LeaseId: l.LeaseID, DeviceId: l.DeviceID, Lessee: l.Lessee, VmId: l.VMID, JobId: l.JobID,
-		LeasedAt: rfc3339(l.LeasedAt), Endpoint: l.Endpoint, LentBy: l.LentBy}
-	if l.ExpiresAt != nil {
-		m.ExpiresAt = rfc3339(*l.ExpiresAt)
-	}
-	if c := l.LastStreamClose; c != nil {
-		m.LastStreamClose = &nexusv1.RemoteDeviceStreamClose{Reason: c.Reason, Side: c.Side, ClosedAt: rfc3339(c.ClosedAt)}
-	}
-	return m
+	return remotedev.LeaseProto(l)
 }
 
 // RemoteDeviceListProto is devices as the workfort.nexus.v1.RemoteDeviceList

@@ -126,6 +126,8 @@ type client struct {
 	wmu  sync.Mutex
 	text chan map[string]any
 	bin  chan []byte
+	// raw receives every text frame as sent, while it has room.
+	raw  chan []byte
 	done chan struct{}
 }
 
@@ -136,7 +138,7 @@ func (e *testEnv) dial(owner string) *client {
 	if err != nil {
 		e.t.Fatalf("dial: %v", err)
 	}
-	c := &client{t: e.t, ws: ws, text: make(chan map[string]any, 64), bin: make(chan []byte, 64), done: make(chan struct{})}
+	c := &client{t: e.t, ws: ws, text: make(chan map[string]any, 64), raw: make(chan []byte, 64), bin: make(chan []byte, 64), done: make(chan struct{})}
 	go func() {
 		defer close(c.done)
 		for {
@@ -147,6 +149,10 @@ func (e *testEnv) dial(owner string) *client {
 			if typ == websocket.TextMessage {
 				var m map[string]any
 				_ = json.Unmarshal(data, &m)
+				select {
+				case c.raw <- data:
+				default:
+				}
 				c.text <- m
 			} else {
 				c.bin <- data
@@ -207,6 +213,14 @@ func (c *client) register(devs ...RegisteredDevice) []registeredEntry {
 	var out []registeredEntry
 	_ = json.Unmarshal(raw, &out)
 	return out
+}
+
+// registeredEntry is one device of a registered frame.
+type registeredEntry struct {
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Serial  string `json:"serial"`
+	LocalID string `json:"local_id,omitempty"`
 }
 
 func adb(serial string) RegisteredDevice {
