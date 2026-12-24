@@ -502,14 +502,27 @@ kept through clone, export/import and migration, and are shown on get, list
 and the VM event stream.
 
 `GET /v1/sd/prometheus` is Prometheus HTTP service discovery for the
-`metrics` endpoints of this node's running VMs. Each target is the address
-the request reached, with `__metrics_path__` set to
+`metrics` endpoints of this node's running VMs. Each target is the node's
+advertised address: `scheduler.advertise_address` (a host name or IP address
+the operator sets; Nexus never guesses it) with the port of the first
+`mtls_listen` address, or of the first `listen` address without one. When
+`advertise_address` is unset, the target is the address the request reached.
+Targets carry `__metrics_path__` set to
 `/v1/vms/{id}/endpoints/{name}/metrics` and the labels
 `__meta_nexus_project_id`, `__meta_nexus_vm_id`, `__meta_nexus_vm_name`,
 `__meta_nexus_endpoint_name`, `__meta_nexus_node_id` and
 `__meta_nexus_vm_label_<key>`. Nexus forwards each scrape to the VM (10 MB
 body limit, 10 s timeout). Both routes take the metrics-only right
-`vm:metrics` (or `node:admin`); the scrape route honours `vm_scope`.
+`vm:metrics` (or `node:admin`). Both honour `vm_scope`: discovery lists only
+the VMs the caller's `vm:metrics` rules cover (`node:admin` sees all), so a
+scoped scraper is never handed a target that answers 403.
+
+```yaml
+# Nexus config
+scheduler:
+  mtls_listen: ["0.0.0.0:8443"]
+  advertise_address: node-a.example.net
+```
 
 ```yaml
 scrape_configs:

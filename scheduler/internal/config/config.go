@@ -362,10 +362,16 @@ type Config struct {
 	// HTTP Listen addresses, serving the same API with auth.mtls's certificates. Needs
 	// auth.mtls enabled. Empty keeps the previous behaviour: when auth.mtls is enabled,
 	// every Listen address serves TLS.
-	MTLSListen []string      `koanf:"mtls_listen"`
-	ListenWait time.Duration `koanf:"listen_wait"`
-	URL        string        `koanf:"url"` // where clients reach the daemon
-	Server     struct {
+	MTLSListen []string `koanf:"mtls_listen"`
+	// AdvertiseAddress is the host name or IP address other machines reach this node at,
+	// such as the address a Prometheus server scrapes. The operator sets it; Nexus never
+	// guesses it. It holds no port: the port is the first mtls_listen address's (or the
+	// first listen address's without one). Empty: callers fall back to the address a
+	// request reached.
+	AdvertiseAddress string        `koanf:"advertise_address"`
+	ListenWait       time.Duration `koanf:"listen_wait"`
+	URL              string        `koanf:"url"` // where clients reach the daemon
+	Server           struct {
 		BaseURL       string        `koanf:"base_url"`
 		HealthPath    string        `koanf:"health_path"`
 		HealthTimeout time.Duration `koanf:"health_timeout"`
@@ -2026,6 +2032,42 @@ func (c *Config) ValidateListen() error {
 			return fmt.Errorf("config: listen and mtls_listen name %s twice", a)
 		}
 		seen[a] = true
+	}
+	return c.validateAdvertiseAddress()
+}
+
+// AdvertisedTarget returns advertise_address joined with the port of the first mtls_listen
+// address, or of the first listen address when there is no mtls_listen. It is empty when
+// advertise_address is unset.
+func (c *Config) AdvertisedTarget() string {
+	host := strings.Trim(strings.TrimSpace(c.AdvertiseAddress), "[]")
+	if host == "" {
+		return ""
+	}
+	addr := c.PrimaryListen()
+	if len(c.MTLSListen) > 0 {
+		addr = c.MTLSListen[0]
+	}
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return ""
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// validateAdvertiseAddress checks that advertise_address, when set, is a host name or an IP
+// address, without a port.
+func (c *Config) validateAdvertiseAddress() error {
+	a := strings.TrimSpace(c.AdvertiseAddress)
+	if a == "" {
+		return nil
+	}
+	h := strings.Trim(a, "[]")
+	if net.ParseIP(h) != nil {
+		return nil
+	}
+	if strings.ContainsAny(h, ":/[] \t") {
+		return fmt.Errorf("config: advertise_address %q must be a host name or IP address without a port", a)
 	}
 	return nil
 }

@@ -401,6 +401,15 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 // cloud account: the metadata block must then be installed before any workload starts.
 func (c *CLI) IsCloudBroker() bool { return c.cfg.IsCloudBroker() }
 
+// AdvertisedTarget returns the configuration's advertise_address with the port of its first
+// mtls_listen (or listen) address, after UseMTLSFlags; empty when advertise_address is unset.
+func (c *CLI) AdvertisedTarget() string {
+	if c.cfg == nil {
+		return ""
+	}
+	return c.cfg.AdvertisedTarget()
+}
+
 // CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
 // must hold before anything starts.
 func (c *CLI) CheckDaemon() error {

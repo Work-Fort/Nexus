@@ -115,6 +115,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			return fmt.Errorf("vm service: %w (vm-enabled: false runs the scheduler without it)", err)
 		}
 		defer vmRT.close()
+		// Prometheus discovery (and VM endpoint addresses) name the
+		// operator-set advertise_address, never a guessed one.
+		vmRT.svc.SetAdvertisedAddress(sched.AdvertisedTarget())
 
 		var peerRT http.RoundTripper
 		var policyFn func() *auth.PolicyEngine
