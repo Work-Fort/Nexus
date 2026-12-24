@@ -1424,6 +1424,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, host shares, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
+| `vm:read` | list and get VMs (`GET /v1/vms`, `GET /v1/vms/{id}`), endpoints included; read-only, see [below](#who-can-read-a-vms-environment-and-logs) |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
 | `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
 | `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
@@ -1519,6 +1520,12 @@ needs only `vm:launch`.
 > VMs with a `template`, which used to be ignored without `init`.
 
 #### Who can read a VM's environment and logs
+
+`vm:read` is the read-only right for listing VMs: it allows `GET /v1/vms` and
+`GET /v1/vms/{id}` (with `project_id` and `endpoints`) and nothing else: no
+create, start, stop, delete, exec, console, logs or endpoint metrics. Grant it to
+read-only callers such as endpoint registries instead of `vm:launch`. Any other
+`nexus` capability also allows these reads, as before.
 
 Every identity that may read VMs sees their names and state. `env` is left out,
 and `GET /v1/vms/{id}/logs` returns 403, unless a `nexus` rule grants the caller

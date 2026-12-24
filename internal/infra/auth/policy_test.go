@@ -265,3 +265,39 @@ func TestEffectiveLimits_AllowRoot(t *testing.T) {
 		t.Errorf("no policy: limits = %+v, want allow_root", lim)
 	}
 }
+
+func TestVMReadIsReadOnly(t *testing.T) {
+	t.Parallel()
+	pe, err := ParsePolicy([]byte(`{"nexus": [{"principals": ["registry"], "capabilities": ["` + CapVMRead + `"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{Subject: "registry", AuthMethod: "apikey"}
+	for _, tc := range []struct {
+		method, path string
+		want         bool
+	}{
+		{"GET", "/v1/vms", true},
+		{"HEAD", "/v1/vms", true},
+		{"GET", "/v1/vms/vm-1", true},
+		{"POST", "/v1/vms", false},
+		{"POST", "/v1/vms/vm-1/start", false},
+		{"POST", "/v1/vms/vm-1/exec", false},
+		{"POST", "/v1/vms/vm-1/exec/stream", false},
+		{"GET", "/v1/vms/vm-1/console", false},
+		{"DELETE", "/v1/vms/vm-1", false},
+		{"GET", "/v1/vms/vm-1/endpoints/web/metrics", false},
+		{"GET", "/v1/sd/prometheus", false},
+	} {
+		if ok, why := pe.Evaluate(p, tc.method, tc.path); ok != tc.want {
+			t.Errorf("vm:read %s %s = %v (%s), want %v", tc.method, tc.path, ok, why, tc.want)
+		}
+	}
+	// vm:read gives no access to env or logs.
+	if a := pe.VMSecretAccess(p); a.All() || a.Allows("registry", nil) {
+		t.Error("vm:read granted env access")
+	}
+	if a := pe.VMLogAccess(p); a.All() || a.Allows("registry", nil) {
+		t.Error("vm:read granted env/logs access")
+	}
+}

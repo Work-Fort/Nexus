@@ -466,6 +466,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		if vmRest != reqPath && strings.HasSuffix(vmRest, "/console") {
 			return []string{"vm:exec"}, false
 		}
+		// Every other read: any nexus rule with a capability, CapVMRead
+		// being the explicit read-only one.
 		return nil, true
 	}
 	isVMPost := method == http.MethodPost && vmRest != reqPath
@@ -634,6 +636,14 @@ func matchPath(pattern, reqPath string) bool {
 // scraping VMs' metrics endpoints through Nexus
 // (GET /v1/vms/{id}/endpoints/{name}/metrics), and nothing else.
 const CapVMMetrics = "vm:metrics"
+
+// CapVMRead is the read-only right for listing and reading VMs
+// (GET /v1/vms, GET /v1/vms/{id}), endpoints included. It gives no write,
+// exec, console, logs or endpoint-metrics access, and env stays hidden unless
+// the caller also has vm:launch or vm:exec for the VM. Any nexus rule with at
+// least one capability may read VMs too; vm:read names that right explicitly
+// for read-only callers such as endpoint registries.
+const CapVMRead = "vm:read"
 
 // isEndpointMetricsPath reports whether vmRest ("{id}/...") is
 // "{id}/endpoints/{name}/metrics". The path is decoded, so the VM or endpoint
