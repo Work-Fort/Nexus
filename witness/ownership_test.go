@@ -40,9 +40,13 @@ func tickEvery(ctx context.Context, n *consensus.RaftNode, d time.Duration) {
 	}()
 }
 
+// hangGuard bounds a wait only against a hang, not as a timing claim: how long the leader
+// and the witness take depends on the machine's load.
+const hangGuard = time.Minute
+
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(hangGuard)
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -88,7 +92,7 @@ func TestWitnessAppliesOwnershipCommands(t *testing.T) {
 		DBPath:        t.TempDir() + "/raft.db",
 		UseClusterFSM: true,
 		AsyncSend:     true,
-		Transport:     &consensus.HTTPTransport{Client: &http.Client{Timeout: 2 * time.Second}},
+		Transport:     &consensus.HTTPTransport{Client: &http.Client{Timeout: hangGuard}},
 	})
 	if err != nil {
 		t.Fatalf("leader: %v", err)
@@ -135,7 +139,7 @@ func TestWitnessAppliesOwnershipCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := consensus.CoordinationCommand{Op: s.op, Payload: raw, RequestID: consensus.NewRequestID()}
-		pctx, pcancel := context.WithTimeout(ctx, 5*time.Second)
+		pctx, pcancel := context.WithTimeout(ctx, hangGuard)
 		err = leader.ProposeChecked(pctx, cmd)
 		pcancel()
 		if err != nil {

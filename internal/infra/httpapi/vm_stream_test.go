@@ -680,13 +680,21 @@ func TestVMLogsKeepaliveUnderFakeClock(t *testing.T) {
 		}
 		close(lines)
 	}()
-	fire(15 * time.Second)
-	select {
-	case l := <-lines:
-		if l != ": keepalive" {
-			t.Fatalf("first line = %q, want a keepalive", l)
+	// The follower makes its tickers after the response headers went out, so a
+	// single tick fired now can come before its keepalive ticker exists. Fire
+	// until the keepalive arrives; the deadline is a hang guard only.
+	hang := time.After(time.Minute)
+	for {
+		fire(15 * time.Second)
+		select {
+		case l := <-lines:
+			if l != ": keepalive" {
+				t.Fatalf("first line = %q, want a keepalive", l)
+			}
+			return
+		case <-time.After(5 * time.Millisecond):
+		case <-hang:
+			t.Fatal("no keepalive at the 15 s period")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no keepalive at the 15 s period")
 	}
 }

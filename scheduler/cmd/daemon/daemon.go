@@ -265,7 +265,9 @@ func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
 	return &workspace.Root{Dir: b.WorkspaceRoot, IsRAMFunc: isRAM}
 }
 
-func bindTCP(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
+// bindTCP binds the daemon's listen addresses. A test replaces it to hand
+// over a listener it already holds, so no other test can take the port.
+var bindTCP = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
 
 // dedicatedMTLSConfig is base for an mtls_listen address. That listener exists
 // for client certificates, so it requires one even where

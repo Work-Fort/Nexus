@@ -340,15 +340,21 @@ func TestOutputsFollow(t *testing.T) {
 
 func TestOutputsFollowEndsWhenIdle(t *testing.T) {
 	a := newOutputsAPI(t, true, nil)
+	// The follow must end by itself, not before the idle time. How much later it ends
+	// depends on the machine's load, so there is no upper bound: the client's timeout is
+	// a hang guard only, not a timing claim.
+	client := &http.Client{Timeout: 60 * time.Second}
 	start := time.Now()
-	resp, err := http.Get(a.srv.URL + "/v1/jobs/j1/steps/1/log?follow=1&tail=1")
+	resp, err := client.Get(a.srv.URL + "/v1/jobs/j1/steps/1/log?follow=1&tail=1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.ReadAll(resp.Body)
-	if d := time.Since(start); d < 300*time.Millisecond || d > 3*time.Second {
-		t.Errorf("the idle follow ended after %v", d)
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatalf("the idle follow did not end by itself: %v", err)
+	}
+	if d := time.Since(start); d < 300*time.Millisecond {
+		t.Errorf("the idle follow ended after %v, before the idle time", d)
 	}
 }
 

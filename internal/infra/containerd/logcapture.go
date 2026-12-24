@@ -159,6 +159,16 @@ func shimRunsLogger(ctx context.Context, runtimeName string) (version string, ok
 	return version, ok
 }
 
+// runShimVersion runs "<shim> --version" and returns its output. Tests
+// replace it, so they don't depend on the timeout.
+var runShimVersion = func(ctx context.Context, shim string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, shimVersionTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, shim, "--version")
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
+
 // shimVersion returns what the shim of runtimeName prints for --version. It is
 // looked up in the daemon's PATH, not containerd's.
 func shimVersion(ctx context.Context, runtimeName string) (string, error) {
@@ -171,11 +181,7 @@ func shimVersion(ctx context.Context, runtimeName string) (string, error) {
 		}
 		shim = "containerd-shim-" + strings.Join(parts[len(parts)-2:], "-")
 	}
-	ctx, cancel := context.WithTimeout(ctx, shimVersionTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, shim, "--version")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := runShimVersion(ctx, shim)
 	if err != nil {
 		return "", fmt.Errorf("%s --version: %w", shim, err)
 	}
