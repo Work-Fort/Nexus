@@ -572,6 +572,12 @@ the status. Nexus reconciles the ports at start and after a VM is created,
 deleted, migrated or gets a new address, so no port points at an old address.
 A port DNATs only when the VM has an address of the publish address's family.
 
+A published host port is reachable only from the allowed sources, but other
+VMs on the same Nexus network can reach the VM's port directly
+(`<VM IP>:<port>`) unless the network isolates VMs from each other. So an app
+that trusts identity headers set by the proxy in front of it runs on a network
+with `strict` or `sandbox` isolation, or alone on its own network.
+
 ### Container user and root
 
 A VM's container runs as the image's `USER`. A VM can name its own numeric user
