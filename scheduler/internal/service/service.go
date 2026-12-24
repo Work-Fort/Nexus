@@ -97,6 +97,9 @@ type Config struct {
 	// PublicURL: the base of the links in job events (links.api, links.web); empty: the
 	// links are relative.
 	PublicURL string
+	// CloudBroker: this node holds a cloud account; the runner refuses to start an engine
+	// a cloud broker refuses (EngineSettings.CloudBrokerRefusal).
+	CloudBroker bool
 	// EventRetry: how often a lifecycle job event that could not be queued is tried again.
 	// 0: every 30 s.
 	EventRetry time.Duration

@@ -63,11 +63,12 @@ func HasCloudBrokerTaint(taints []Taint) bool {
 }
 
 // CloudBrokerAdmits reports whether work is admitted on node with respect to
-// TaintCloudBroker: host-network work (hostNetwork true) is refused on a tainted node
-// regardless of tolerations; everything else is admitted.
+// TaintCloudBroker: host-network work (hostNetwork true: host-network jobs, engines a
+// cloud broker refuses, RDMA gang ranks) is refused on a tainted node regardless of
+// tolerations; everything else is admitted.
 func CloudBrokerAdmits(node NodeScheduleState, hostNetwork bool) (bool, string) {
 	if hostNetwork && HasCloudBrokerTaint(node.Taints) {
-		return false, "host-network work refused on a cloud broker (" + TaintCloudBroker.Key + ")"
+		return false, "host-network or shared-netns work refused on a cloud broker (" + TaintCloudBroker.Key + ")"
 	}
 	return true, ""
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -127,5 +128,26 @@ func (r *Runner) jobClaim(spec *domain.JobSpec) *domain.JobClaim {
 	case c.Lane == domain.LaneMain:
 		c.Pool, c.GiB = "models", r.specClaim(spec)
 	}
+	c.HostNetwork = r.brokerRefused(spec) != nil
 	return c
+}
+
+// brokerRefused returns why a job of spec must never be placed on, nor started on, a
+// cloud broker, or nil: its engine is one EngineSettings.CloudBrokerRefusal refuses, or
+// its build profile uses network: host.
+func (r *Runner) brokerRefused(spec *domain.JobSpec) error {
+	if spec == nil {
+		return nil
+	}
+	if spec.Server.Engine != "" && !spec.Server.Stopped {
+		if err := r.policy().Engine(spec.Server.Engine).CloudBrokerRefusal(spec.Server.Engine); err != nil {
+			return err
+		}
+	}
+	if p := r.buildProfile(&domain.Job{Spec: *spec}); p != nil {
+		if err := rootdomain.CheckHostNetworkAllowed(true, strings.EqualFold(strings.TrimSpace(p.Network), "host"), "build profile", spec.Build.Profile); err != nil {
+			return err
+		}
+	}
+	return nil
 }

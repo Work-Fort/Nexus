@@ -1650,6 +1650,21 @@ when a restart left a step without a result. With `runner.step_launch: container
 same keys give the container the devices, the claim as its limit and, for `network: none`, a
 network namespace of its own with only loopback up.
 
+### Cloud broker nodes
+
+A node with `cloud.accounts` brokers cloud pools and carries the `cloud-broker` taint, which no
+toleration matches. Such a node can sit in a cluster whose shared engine and build-profile
+definitions include host-network ones (RDMA engines, say): `config check` and start accept those
+definitions, and those engines never run on the broker. Placement never picks a broker for an
+engine that uses the host network, joins another network namespace (`container:`, `ns:`, `--pod`),
+or sits on any network other than `pasta`, `slirp4netns` or `none` (bridge and named networks,
+macvlan and ipvlan included), nor for an RDMA gang rank: the job goes to another node, or waits
+with the reason `host-network or shared-netns work refused on a cloud broker`. Should such an
+engine reach the broker anyway, it is not started and the job fails with `engine_cloud_broker`;
+host-network workloads are refused at launch as well. The broker node itself can't run RDMA:
+`rdma.enabled` on it is refused, as is a head engine that pins (`worker.peer`) a worker engine
+the broker can't isolate to the broker.
+
 ### Cloud profiles and `retries`
 
 A profile with `runtime: cloud:<pool>` runs its steps as one task in the pool's provider

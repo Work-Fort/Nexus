@@ -960,6 +960,22 @@ func (e *EngineSettings) NetworkModes() []string {
 	return out
 }
 
+// CloudBrokerRefusal returns why the engine must never be placed on, nor started
+// on, a node with a cloud account (a cloud broker), or nil when it may run there:
+// it uses the host network, joins another network namespace (JoinsOtherNetNS), or
+// is on a network other than pasta, slirp4netns or none (CheckCloudBrokerNetwork).
+// A named network is never pasta, slirp4netns or none, so a macvlan or ipvlan
+// network is refused here too. name names the engine in the error.
+func (e *EngineSettings) CloudBrokerRefusal(name string) error {
+	if e == nil {
+		return nil
+	}
+	if err := rootdomain.CheckHostNetworkAllowed(true, e.UsesHostNetwork() || e.JoinsOtherNetNS(), "engine", name); err != nil {
+		return err
+	}
+	return e.CheckCloudBrokerNetwork(name)
+}
+
 // ErrEngineNetworkOnCloudNode marks an engine network refused on a node with a
 // cloud account.
 var ErrEngineNetworkOnCloudNode = errors.New("engine network not allowed on a node with a cloud account")

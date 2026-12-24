@@ -63,8 +63,10 @@ type JobClaim struct {
 	KeptWorkspace bool         `json:"kept_workspace,omitempty"`
 	Retries       int          `json:"retries,omitempty"`
 	Tolerations   []Toleration `json:"tolerations,omitempty"`
-	// HostNetwork: the job needs the host network; a machine carrying TaintCloudBroker
-	// never takes it.
+	// HostNetwork: the job needs the host network, or its engine is one a cloud broker
+	// refuses (EngineSettings.CloudBrokerRefusal: host network, another netns, a network
+	// other than pasta, slirp4netns or none); a machine carrying TaintCloudBroker never
+	// takes it.
 	HostNetwork bool `json:"host_network,omitempty"`
 }
 
