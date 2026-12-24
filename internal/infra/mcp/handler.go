@@ -435,6 +435,8 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithDescription("Update a VM's image, stop grace period, runs_as or root filesystem size, one per call. Usage: vm_patch(id: \"myvm\", image: \"nginx:latest\") or vm_patch(id: \"myvm\", root_size: \"2G\")"),
 		mcp.WithString("id", mcp.Description("VM ID or name"), mcp.Required()),
 		mcp.WithString("image", mcp.Description("New OCI image (requires stopped VM)")),
+		mcp.WithBoolean("allow_root", mcp.Description("With image: true lets the new container run as uid 0 (needs allow_root_reason), false clears the VM's allow_root and its reason; omitted keeps both")),
+		mcp.WithString("allow_root_reason", mcp.Description("With image and allow_root: true: why the VM must run as root")),
 		mcp.WithNumber("stop_grace_sec", mcp.Description("Seconds the VM has to exit after its stop signal before it is killed (0 = default of 10, max 3600)")),
 		mcp.WithString("runs_as", mcp.Description("Identity that runs inside the VM, which may then not stop, change or delete it; empty clears it. Applies at once, also to a running VM. That identity can't change it")),
 		mcp.WithString("root_size", mcp.Description("New root size (e.g. 2G) — must be larger than current")),
@@ -445,7 +447,13 @@ func registerVMManagementTools(s *server.MCPServer, svc *app.VMService) {
 		}
 
 		if imageStr := mcp.ParseString(req, "image", ""); imageStr != "" {
-			vm, err := svc.UpdateImage(ctx, id, imageStr)
+			var opts app.UpdateImageOptions
+			if raw, ok := req.GetArguments()["allow_root"]; ok && raw != nil {
+				allow := mcp.ParseBoolean(req, "allow_root", false)
+				opts.AllowRoot = &allow
+			}
+			opts.AllowRootReason = mcp.ParseString(req, "allow_root_reason", "")
+			vm, err := svc.UpdateImageWithOptions(ctx, id, imageStr, opts)
 			if err != nil {
 				return errResult(err)
 			}

@@ -1752,8 +1752,53 @@ const replaceTimeout = time.Minute
 // The new image is pulled and checked first; if that fails, nothing changes.
 // It cancels a pending crash restart: the VM stays stopped until it is started.
 func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*domain.VM, error) {
+	return s.UpdateImageWithOptions(ctx, ref, newImage, UpdateImageOptions{})
+}
+
+// UpdateImageOptions are the optional settings of an image update.
+type UpdateImageOptions struct {
+	// AllowRoot changes the VM's allow_root opt-in: nil keeps it and its
+	// reason, true sets it (AllowRootReason must then be non-blank), false
+	// clears it and its reason.
+	AllowRoot *bool
+	// AllowRootReason is the reason for AllowRoot true; it must be empty
+	// otherwise.
+	AllowRootReason string
+}
+
+// nextRoot returns the allow_root opt-in and reason the VM has after the
+// update, given its current ones.
+func (o UpdateImageOptions) nextRoot(allowRoot bool, reason string) (bool, string, error) {
+	r := strings.TrimSpace(o.AllowRootReason)
+	switch {
+	case o.AllowRoot == nil:
+		if r != "" {
+			return false, "", fmt.Errorf("allow_root_reason is set but allow_root is not; set allow_root: true to run as root: %w", domain.ErrValidation)
+		}
+		return allowRoot, reason, nil
+	case *o.AllowRoot:
+		if r == "" {
+			return false, "", fmt.Errorf("allow_root needs a non-empty allow_root_reason: %w", domain.ErrValidation)
+		}
+		return true, r, nil
+	default:
+		if r != "" {
+			return false, "", fmt.Errorf("allow_root_reason is set but allow_root is false; set allow_root: true to run as root: %w", domain.ErrValidation)
+		}
+		return false, "", nil
+	}
+}
+
+// UpdateImageWithOptions is UpdateImage that can also change the VM's
+// allow_root opt-in. The new opt-in is checked against the caller's policy
+// and applies to the check of the new image; it is stored with the image, so
+// a refused update changes nothing.
+func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage string, opts UpdateImageOptions) (*domain.VM, error) {
 	if newImage == "" {
 		return nil, fmt.Errorf("image is required: %w", domain.ErrValidation)
+	}
+	if _, _, err := opts.nextRoot(false, ""); err != nil {
+		return nil, err
 	}
 
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
@@ -1786,6 +1831,33 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 
 	if err := s.checkVMHostShares(vm); err != nil {
 		return nil, err
+	}
+
+	// The opt-in the VM has after the update, and whether the caller's policy
+	// grants it.
+	nextAllowRoot, nextAllowRootReason, err := opts.nextRoot(vm.AllowRoot, vm.AllowRootReason)
+	if err != nil {
+		return nil, err
+	}
+	principal, _, pe := s.policyCaller(ctx)
+	var limits auth.NexusPolicyLimits
+	if pe != nil {
+		limits, _ = pe.EffectiveLimits(principal)
+		// Under vm-root-check: warn the container logs this instead (see
+		// rootPolicyDenied), as on create.
+		if opts.AllowRoot != nil && *opts.AllowRoot && !limits.AllowRoot && s.rootCheck() == domain.RootCheckEnforce {
+			return nil, fmt.Errorf("policy does not allow allow_root for %q: %w", principal.Subject, domain.ErrForbidden)
+		}
+	}
+	// The container is checked and created as the VM is after the update.
+	// Under vm-root-check: enforce an opt-in the caller's policy does not
+	// grant doesn't count, so a root image is refused while a non-root one
+	// still runs; under warn the container logs it (see rootPolicyDenied).
+	policyDenied := rootPolicyDenied(pe, nextAllowRoot, limits)
+	next := *vm
+	next.AllowRoot, next.AllowRootReason = nextAllowRoot, nextAllowRootReason
+	if policyDenied && s.rootCheck() == domain.RootCheckEnforce {
+		next.AllowRoot, next.AllowRootReason = false, ""
 	}
 
 	// Build create opts from existing VM config (same as CreateVM).
@@ -1875,7 +1947,7 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 		}
 	}
 
-	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), vm, false)...)
+	createOpts = append(createOpts, s.containerUserOpts(next.ContainerUser(), &next, policyDenied)...)
 
 	// Everything that can fail on the new image happens before the old container
 	// is deleted, so that a failure leaves the VM as it was.
@@ -1909,14 +1981,15 @@ func (s *VMService) UpdateImage(ctx context.Context, ref, newImage string) (*dom
 	if err := s.runtime.Create(ctx, vm.ID, newImage, vm.Runtime, createOpts...); err != nil {
 		return nil, fmt.Errorf("%w: create container with new image: %w (%s)", domain.ErrRuntimeFailed, err, s.restoreOldImage(ctx, vm))
 	}
-	if err := s.store.UpdateImage(ctx, vm.ID, newImage, templateID); err != nil {
+	if err := s.store.UpdateImageAndRoot(ctx, vm.ID, newImage, templateID, nextAllowRoot, nextAllowRootReason); err != nil {
 		return nil, fmt.Errorf("store update image: %w", err)
 	}
 	s.cancelRestart(vm.ID)
 
 	vm.Image = newImage
 	vm.TemplateID = templateID
-	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage)
+	vm.AllowRoot, vm.AllowRootReason = nextAllowRoot, nextAllowRootReason
+	log.Info("image updated", "id", vm.ID, "name", vm.Name, "image", newImage, "allow_root", nextAllowRoot)
 	return s.visible(ctx, vm), nil
 }
 

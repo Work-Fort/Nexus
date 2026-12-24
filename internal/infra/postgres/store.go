@@ -366,6 +366,12 @@ func (s *Store) UpdateImage(ctx context.Context, id, image, templateID string) e
 	return err
 }
 
+func (s *Store) UpdateImageAndRoot(ctx context.Context, id, image, templateID string, allowRoot bool, allowRootReason string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE vms SET image = $1, template_id = $2, allow_root = $3, allow_root_reason = $4 WHERE id = $5",
+		image, sql.NullString{String: templateID, Valid: templateID != ""}, allowRoot, allowRootReason, id)
+	return err
+}
+
 func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = $1, memory_mib = $2, memory_gib = $3 WHERE id = $4`, cores, memoryMiB, domain.MiBToGiBCeil(memoryMiB), id)
 	return err
