@@ -640,7 +640,9 @@ const CapVMMetrics = "vm:metrics"
 // CapVMRead is the read-only right for listing and reading VMs
 // (GET /v1/vms, GET /v1/vms/{id}), endpoints included. It gives no write,
 // exec, console, logs or endpoint-metrics access, and env stays hidden unless
-// the caller also has vm:launch or vm:exec for the VM. Any nexus rule with at
+// the caller also has vm:launch or vm:exec for the VM. Like any nexus
+// capability it also passes the HTTP check for other read-only GETs (not admin
+// paths), where each handler's own scope rules apply. Any nexus rule with at
 // least one capability may read VMs too; vm:read names that right explicitly
 // for read-only callers such as endpoint registries.
 const CapVMRead = "vm:read"

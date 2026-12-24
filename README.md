@@ -1522,10 +1522,14 @@ needs only `vm:launch`.
 #### Who can read a VM's environment and logs
 
 `vm:read` is the read-only right for listing VMs: it allows `GET /v1/vms` and
-`GET /v1/vms/{id}` (with `project_id` and `endpoints`) and nothing else: no
-create, start, stop, delete, exec, console, logs or endpoint metrics. Grant it to
-read-only callers such as endpoint registries instead of `vm:launch`. Any other
-`nexus` capability also allows these reads, as before.
+`GET /v1/vms/{id}` (with `project_id` and `endpoints`). It grants no writes
+(create, start, stop, delete), exec, console, logs, `env` or endpoint metrics.
+Like any `nexus` capability, it also passes the HTTP check for the other
+read-only `GET` requests (drives, templates, networks, node and cluster status
+and so on, but not admin paths); each handler's own scope rules then decide what
+the caller sees. Grant it to read-only callers such as endpoint registries
+instead of `vm:launch`. Any other `nexus` capability also allows the VM reads,
+as before.
 
 Every identity that may read VMs sees their names and state. `env` is left out,
 and `GET /v1/vms/{id}/logs` returns 403, unless a `nexus` rule grants the caller
