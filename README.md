@@ -673,6 +673,25 @@ nexus vm create box --init --allow-root --allow-root-reason "runs systemd"
   container (drive, device or share changes) doesn't check root again, so VMs
   created before the check keep working; changing their image, cloning or
   importing them needs the opt-in (under `enforce`).
+- An image update can change the opt-in in the same step, for example to move
+  a VM onto an image that runs as root:
+
+  ```bash
+  nexus vm update-image box my-image:2 --allow-root --allow-root-reason "runs systemd"
+  nexus vm update-image box my-image:3 --no-allow-root
+  ```
+
+  ```json
+  PUT /v1/vms/box/image
+  {"image": "my-image:2", "allow_root": true, "allow_root_reason": "runs systemd"}
+  ```
+
+  Omitting `allow_root` keeps the VM's opt-in and reason; `false` clears both.
+  A reason with `allow_root` omitted or `false` answers `400`. Setting it
+  needs the policy limit as on create. Under `enforce`, a caller whose policy
+  doesn't grant `allow_root` also can't move a VM that has the opt-in onto a
+  root image (`403`). The new opt-in is stored only once the new container is
+  in place: a refused update leaves the VM as it was.
 
 #### Enforcing the root check
 
