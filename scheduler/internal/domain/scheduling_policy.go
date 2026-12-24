@@ -53,7 +53,10 @@ type ScheduleRequest struct {
 	Tolerations []Toleration `json:"tolerations,omitempty"`
 	// HostNetwork: the job needs the host network (or is an RDMA gang rank); it is never
 	// placed on a node carrying TaintCloudBroker.
-	HostNetwork bool      `json:"host_network,omitempty"`
+	HostNetwork bool `json:"host_network,omitempty"`
+	// Cloud: the job runs in a cloud pool (cloud:<pool>), so a node without local
+	// workloads (TaintNoLocalWorkloads) may still take it.
+	Cloud       bool      `json:"cloud,omitempty"`
 	SubmittedAt time.Time `json:"submitted_at,omitempty"`
 	Priority    int       `json:"priority,omitempty"`
 }
@@ -104,6 +107,9 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 		}
 		admitted, penalty, _, _ := EvaluateTaints(n.Schedule, req.Tolerations)
 		if ok, _ := CloudBrokerAdmits(n.Schedule, req.HostNetwork); !ok {
+			admitted = false
+		}
+		if ok, _ := LocalWorkloadsAdmits(n.Schedule, req.Cloud); !ok {
 			admitted = false
 		}
 		if !admitted || n.ExclusiveJob != "" {

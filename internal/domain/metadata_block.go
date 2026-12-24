@@ -26,6 +26,10 @@ type MetadataAddressDeclarer interface {
 	MetadataAddresses() []string
 }
 
+// ErrLocalWorkloadsDisabled refuses a local workload on a node that runs none
+// (scheduler.local_workloads: false, a broker-only node).
+var ErrLocalWorkloadsDisabled = errors.New("this node runs no local workloads (scheduler.local_workloads: false); only cloud steps are brokered from it")
+
 // ErrHostNetworkOnCloudNode is returned when a host-network workload would run on a
 // node with a cloud account: no firewall rule can separate it from the daemon, so it
 // could reach the instance metadata service.

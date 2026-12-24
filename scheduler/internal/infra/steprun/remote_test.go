@@ -1064,3 +1064,26 @@ func TestRemoteLogDrainOutlivesTheTask(t *testing.T) {
 		t.Fatalf("log = %q", b)
 	}
 }
+
+func TestMuxNoLocalRefusesLocalSteps(t *testing.T) {
+	f := newRemoteFixture(t)
+	base := &stubRunner{}
+	m := &Mux{Base: base, Remote: map[string]*RemoteRunner{testPool: f.r}, NoLocal: true}
+	ctx := context.Background()
+	for _, rt := range []string{"", "podman", "containerd"} {
+		if _, err := m.Start(ctx, domain.StepCommand{Argv: []string{"true"}, Runtime: rt}); !errors.Is(err, rootdomain.ErrLocalWorkloadsDisabled) {
+			t.Fatalf("local step (%q) on a node without local workloads: %v", rt, err)
+		}
+	}
+	if len(base.started) != 0 {
+		t.Fatalf("base started = %d", len(base.started))
+	}
+	p, err := m.Start(ctx, f.command(t, 0))
+	if err != nil {
+		t.Fatalf("cloud step: %v", err)
+	}
+	defer p.Stop(ctx)
+	if len(f.rt.Submissions()) != 1 {
+		t.Fatalf("cloud submissions = %d", len(f.rt.Submissions()))
+	}
+}

@@ -798,7 +798,17 @@ type RuntimeRouter struct {
 	// cloudBroker is set on a node with a cloud account: host-network workloads
 	// are refused there (ErrHostNetworkOnCloudNode).
 	cloudBroker bool
+	// noLocal is set on a node that runs no local workloads (scheduler.local_workloads:
+	// false): Run refuses every workload but cloud kinds (ErrLocalWorkloadsDisabled).
+	noLocal bool
 }
+
+// SetLocalWorkloads says whether this node runs local workloads. With false, Run
+// refuses every workload whose runtime is not a cloud kind.
+func (r *RuntimeRouter) SetLocalWorkloads(on bool) { r.noLocal = !on }
+
+// LocalWorkloads reports whether this node runs local workloads (the default).
+func (r *RuntimeRouter) LocalWorkloads() bool { return r == nil || !r.noLocal }
 
 // SetCloudBroker marks this node as having a cloud account, so Run refuses
 // host-network workloads, which could reach the instance metadata service.
@@ -836,6 +846,9 @@ func (r *RuntimeRouter) Run(ctx context.Context, spec WorkloadSpec) (WorkloadHan
 	}
 	if err := spec.Validate(); err != nil {
 		return nil, err
+	}
+	if r.noLocal && !spec.Runtime.IsCloud() {
+		return nil, fmt.Errorf("workload %q (runtime %s): %w: %w", spec.ID, spec.Runtime, ErrLocalWorkloadsDisabled, ErrValidation)
 	}
 	if err := CheckHostNetworkAllowed(r.cloudBroker, spec.Network.UsesHostNetwork(), "workload", spec.ID); err != nil {
 		return nil, err

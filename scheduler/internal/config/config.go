@@ -355,6 +355,12 @@ type Config struct {
 	// Enabled: "nexus daemon" runs the scheduler. Off by default: an empty section is not a
 	// configuration the scheduler can run with (server.base_url and others are required).
 	Enabled bool `koanf:"enabled"`
+	// LocalWorkloads: this node runs local workloads (VMs, engines, builds, step tools,
+	// service containers). Default true. false makes a broker-only node: placement never
+	// selects it for local work (domain.TaintNoLocalWorkloads), the runtime router refuses
+	// every local launch, and on a cloud broker the metadata block (and so the VM service)
+	// is not required. Cloud steps (cloud:<pool>) are still brokered from it. Restart-required.
+	LocalWorkloads *bool `koanf:"local_workloads"`
 	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
 	// primary address (url defaults from it); every address serves the same API.
 	Listen []string `koanf:"listen"`
@@ -2086,6 +2092,14 @@ func (c *Config) Validate(path string) error {
 	if err := c.ValidateListen(); err != nil {
 		return err
 	}
+	if !c.AllowsLocalWorkloads() {
+		switch {
+		case c.Baseline.Manage != nil && *c.Baseline.Manage:
+			return errors.New("config: baseline.manage is true but scheduler.local_workloads is false: a node without local workloads runs no model server")
+		case c.RDMA != nil && c.RDMA.Enabled:
+			return errors.New("config: rdma.enabled is true but scheduler.local_workloads is false: a node without local workloads runs no RDMA gang ranks")
+		}
+	}
 	switch {
 	case c.Server.BaseURL == "" && !c.NoModelServer():
 		return missing("server.base_url", path)
@@ -2533,10 +2547,19 @@ func (c *Config) ResolvedPaths() map[string]string {
 // NoModelServer reports whether the machine runs no model server at all: baseline.manage is
 // false and no engine is configured. Such a machine (storage, builds, a cluster member that only
 // takes builds and holds) needs no server block, unit hash or tool.
-func (c *Config) NoModelServer() bool { return !c.ManagesBaseline() && len(c.Engines) == 0 }
+// A node without local workloads (local_workloads: false) never runs one.
+func (c *Config) NoModelServer() bool {
+	return !c.AllowsLocalWorkloads() || (!c.ManagesBaseline() && len(c.Engines) == 0)
+}
 
 // ManagesBaseline reports whether the daemon owns the baseline server and its unit.
-func (c *Config) ManagesBaseline() bool { return c.Baseline.Manage == nil || *c.Baseline.Manage }
+// Unset, it is true unless the node runs no local workloads (local_workloads: false).
+func (c *Config) ManagesBaseline() bool {
+	if c.Baseline.Manage == nil {
+		return c.AllowsLocalWorkloads()
+	}
+	return *c.Baseline.Manage
+}
 
 // AdoptsUnlabeled reports whether containers without an instance label may be this daemon's.
 func (c *Config) AdoptsUnlabeled() bool {

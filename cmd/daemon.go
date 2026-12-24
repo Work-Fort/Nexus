@@ -101,6 +101,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			return err
 		}
 	}
+	if schedOn && vmOn && !sched.AllowsLocalWorkloads() {
+		return errors.New("scheduler.local_workloads is false, so this node runs no VMs: set vm-enabled: false")
+	}
 
 	// SIGHUP reloads the scheduler's config (the scheduler handles it); it never ends the daemon
 	signal.Ignore(syscall.SIGHUP)

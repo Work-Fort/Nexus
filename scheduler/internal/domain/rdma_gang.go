@@ -356,6 +356,9 @@ func (g RDMAGangSpec) CheckCloudBrokerPlacement(schedules map[string]NodeSchedul
 		if admit, why := CloudBrokerAdmits(n, true); !admit {
 			return fmt.Errorf("rdma gang %q rank %d on %q: %s: %w: %w", g.ID, r.Rank, r.Machine, why, rootdomain.ErrHostNetworkOnCloudNode, rootdomain.ErrValidation)
 		}
+		if admit, why := LocalWorkloadsAdmits(n, false); !admit {
+			return fmt.Errorf("rdma gang %q rank %d on %q: %s: %w: %w", g.ID, r.Rank, r.Machine, why, rootdomain.ErrLocalWorkloadsDisabled, rootdomain.ErrValidation)
+		}
 	}
 	return nil
 }

@@ -129,7 +129,18 @@ func (r *Runner) jobClaim(spec *domain.JobSpec) *domain.JobClaim {
 		c.Pool, c.GiB = "models", r.specClaim(spec)
 	}
 	c.HostNetwork = r.brokerRefused(spec) != nil
+	// a job is cloud only when nothing in it runs locally: a server engine it starts runs
+	// on the machine whatever its build profile
+	if p := r.buildProfile(&domain.Job{Spec: *spec}); p != nil && !runsLocalEngine(spec) {
+		c.Cloud = rootdomain.RuntimeKind(p.Runtime).IsCloud()
+	}
 	return c
+}
+
+// runsLocalEngine reports whether a job of spec starts a server engine on the machine
+// it is placed on.
+func runsLocalEngine(spec *domain.JobSpec) bool {
+	return spec != nil && spec.Server.Engine != "" && !spec.Server.Stopped
 }
 
 // brokerRefused returns why a job of spec must never be placed on, nor started on, a

@@ -76,6 +76,50 @@ release that adds VM ownership records together, and don't roll back below it
 afterwards: see "Upgrading a cluster to ownership records" in
 [docs/vm-mobility-design.md](docs/vm-mobility-design.md).
 
+### Broker-only node
+
+A cloud broker (a node with `cloud.accounts`) can run on a small always-on
+machine that runs no workloads of its own: it only brokers the cloud pools of
+its accounts (`cloud:<pool>` steps). Set `scheduler.local_workloads: false`:
+
+```yaml
+vm-enabled: false
+scheduler:
+  enabled: true
+  local_workloads: false
+  cloud:
+    accounts:
+      main: {provider: aws, region: <region>, credentials_file: <path>}
+  cluster:
+    consensus:
+      enabled: true
+      node_id: broker
+      role: non_voter          # any role works
+      # peers or join: as on the other nodes
+```
+
+With `local_workloads: false` the node runs no VMs, engines, builds, step tools
+or service containers:
+
+- it carries the `no-local-workloads` taint, which no toleration matches:
+  placement never picks it for local work (a job waits with the reason
+  `local work refused on a node without local workloads`), only for cloud jobs;
+- every local launch on it is refused (the runtime router and the step runner
+  return `this node runs no local workloads`), so a job submitted to it
+  directly fails rather than running there;
+- it manages no model server unless told to (`baseline.manage` defaults to
+  false; `baseline.manage: true` and `rdma.enabled: true` are refused), so no
+  `server` block, unit hash or tools are needed; shared engine and build-profile
+  definitions are accepted and never run on it;
+- as a cloud broker it needs no metadata block (nothing local could reach the
+  instance metadata service), so it starts without the VM service and
+  `config check` reports the block as not required.
+
+`vm-enabled: true` together with `local_workloads: false` is refused. On the
+host the node needs only the `nexus` binary: no containerd, CNI plugins, btrfs,
+Kata or the `nexus-nft` helper. A broker that allows local workloads
+(the default) still needs the VM service and its metadata block.
+
 ### Upgrading the daemon
 
 After installing a new version, restart the service with systemd:

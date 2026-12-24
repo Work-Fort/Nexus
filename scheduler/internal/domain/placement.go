@@ -157,6 +157,10 @@ func rate(i int, v *ClaimsView, mode PlaceMode) PlaceChoice {
 			admitted = false
 			taintReason = strings.Trim(taintReason+"; "+why, "; ")
 		}
+		if ok, why := LocalWorkloadsAdmits(*v.Schedule, j.Cloud); !ok {
+			admitted = false
+			taintReason = strings.Trim(taintReason+"; "+why, "; ")
+		}
 		s.penalty = penalty
 		if !admitted && taintReason != "" {
 			waits = append(waits, taintReason)

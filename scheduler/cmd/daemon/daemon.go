@@ -146,12 +146,23 @@ func watchMetadataBlock(ctx context.Context, ensure func(ctx context.Context) (b
 // applyCloudBroker enforces the cloud-broker guards before any workload starts:
 // configured host-network workloads are refused, the metadata block is
 // installed, and router refuses host-network workloads from then on.
+//
+// On a node with scheduler.local_workloads: false (a broker-only node) router refuses
+// every local workload, and a broker needs neither the metadata block nor the network
+// checks: nothing local runs that could reach the metadata service.
 func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, router *rootdomain.RuntimeRouter) error {
+	if !cfg.AllowsLocalWorkloads() {
+		router.SetLocalWorkloads(false)
+	}
 	if !opts.CloudBroker && !cfg.IsCloudBroker() {
 		return nil
 	}
 	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
 		return err
+	}
+	if !cfg.AllowsLocalWorkloads() {
+		router.SetCloudBroker(true)
+		return nil
 	}
 	if err := checkBrokerNetworks(ctx); err != nil {
 		return err
@@ -510,7 +521,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err := applyCloudBroker(ctx, opts, cfg, router); err != nil {
 		return err
 	}
-	if (opts.CloudBroker || cfg.IsCloudBroker()) && opts.MetadataBlockEnsure != nil {
+	if (opts.CloudBroker || cfg.IsCloudBroker()) && cfg.AllowsLocalWorkloads() && opts.MetadataBlockEnsure != nil {
 		go watchMetadataBlock(ctx, opts.MetadataBlockEnsure, MetadataBlockCheckInterval, log)
 	}
 	if launch == "container" {
@@ -524,7 +535,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// runner; a pool without one keeps its jobs pending as cloud_pool_not_brokered, with
 	// the reason logged once, and every local step goes to the base runner.
 	cloudFactory := cloudbackend.New(cfg, log)
-	cloudSteps := &steprun.Mux{Base: steps, Remote: steprun.RemoteRunners(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID)}
+	cloudSteps := &steprun.Mux{Base: steps, Remote: steprun.RemoteRunners(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID), NoLocal: !cfg.AllowsLocalWorkloads()}
 	defer cloudSteps.Close()
 	steps = cloudSteps
 
@@ -699,8 +710,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Outputs:       outputsConfig(cfg),
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
-		PublicURL:   strings.TrimRight(cfg.PublicURL, "/"),
-		CloudBroker: opts.CloudBroker || cfg.IsCloudBroker(),
+		PublicURL:        strings.TrimRight(cfg.PublicURL, "/"),
+		CloudBroker:      opts.CloudBroker || cfg.IsCloudBroker(),
+		NoLocalWorkloads: !cfg.AllowsLocalWorkloads(),
 	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,

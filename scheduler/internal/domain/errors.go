@@ -113,6 +113,10 @@ const (
 	// broker cannot isolate (EngineSettings.CloudBrokerRefusal), and this node is a cloud
 	// broker. The job fails; the queue goes on.
 	CodeEngineCloudBroker = "engine_cloud_broker"
+	// CodeEngineNoLocalWorkloads: the job (or a lease's worker) needs an engine started on
+	// this node, and this node runs no local workloads (scheduler.local_workloads: false).
+	// The job fails; the queue goes on.
+	CodeEngineNoLocalWorkloads = "engine_no_local_workloads"
 )
 
 // mainLaneHalts are the halt codes that concern only the main lane: the model server's
