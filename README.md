@@ -169,8 +169,8 @@ them: it logs the helpers as "not found" and disables the features they back
 (quotas, DNS, nft forwarding), and VM networking fails with "permission
 denied". Add the user as above, log in again, and restart `nexus.service`.
 
-`nexus-vm-logger`, which records the output of Kata VMs, is not one of them: the
-Kata shim runs it, and it needs neither capabilities nor the group.
+`nexus-vm-logger`, which records the output of VMs, is not one of them: the
+containerd shim runs it, and it needs neither capabilities nor the group.
 
 ### Host DNS
 
