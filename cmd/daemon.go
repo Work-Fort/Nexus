@@ -660,7 +660,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		if err != nil {
 			return remotedev.VMNetwork{}, err
 		}
-		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway}, nil
+		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
 	})
 	h.remoteDevices = rdev
 	if err := svc.SyncDNS(context.Background()); err != nil {

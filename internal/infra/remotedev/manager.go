@@ -40,6 +40,8 @@ type VMNetwork struct {
 	ID      string
 	IP      string
 	Gateway string
+	// Owner is the VM's owner, if known.
+	Owner string
 }
 
 // VMResolver resolves a VM reference for a standalone lease.
@@ -88,6 +90,7 @@ type lease struct {
 	id        string
 	dev       *device
 	lessee    string
+	lentBy    string
 	vmID      string
 	jobID     string
 	leasedAt  time.Time
@@ -181,7 +184,7 @@ func (d *device) view() domain.RemoteDevice {
 }
 
 func (l *lease) view() domain.RemoteDeviceLease {
-	return domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, VMID: l.vmID, JobID: l.jobID,
+	return domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
 		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, Endpoint: l.endpoint}
 }
 
@@ -192,11 +195,14 @@ type grant struct {
 	principal  string // sent to the authorizer; empty: the caller
 	callerAuth string
 	lessee     string
-	vmID       string
-	jobID      string
-	ttl        time.Duration
-	bindIP     string
-	clientIP   string
+	// ownerLend, when set, is a caller lending its own device: the lease
+	// is granted only on a device it owns, without the authorizer.
+	ownerLend string
+	vmID      string
+	jobID     string
+	ttl       time.Duration
+	bindIP    string
+	clientIP  string
 }
 
 // Attach implements domain.RemoteDeviceManager.
@@ -235,18 +241,52 @@ type LeaseRequest struct {
 	// CallerAuthorization is forwarded to the authorizer so it checks the
 	// caller itself.
 	CallerAuthorization string
+	// OwnerLend, when set, is the authenticated caller lending a device it
+	// owns. The lease is then granted only if the device's owner is
+	// OwnerLend, without the authorizer, and records LentBy = OwnerLend. Its
+	// lessee is the VM's owner when the target is a VM whose owner is known,
+	// else empty (Lessee is ignored): the lessee is who uses the device, not
+	// who lent it.
+	OwnerLend string
+	// ExpiresAt is an alternative to TTL; at most one of the two is set.
+	ExpiresAt time.Time
+}
+
+// leaseTTL resolves a TTL or an expiry into a TTL from now, with the default
+// and the cap of standalone leases.
+func (m *Manager) leaseTTL(ttl time.Duration, expiresAt time.Time, def time.Duration) (time.Duration, error) {
+	if ttl != 0 && !expiresAt.IsZero() {
+		return 0, fmt.Errorf("ttl_sec and expires_at: give one: %w", domain.ErrValidation)
+	}
+	if !expiresAt.IsZero() {
+		ttl = expiresAt.Sub(m.opts.Now())
+		if ttl <= 0 {
+			return 0, fmt.Errorf("expires_at: must be in the future: %w", domain.ErrValidation)
+		}
+		if ttl > MaxStandaloneTTL {
+			return 0, fmt.Errorf("expires_at: at most %s from now: %w", MaxStandaloneTTL, domain.ErrValidation)
+		}
+		return ttl, nil
+	}
+	if ttl == 0 {
+		ttl = def
+	}
+	if ttl < 0 || ttl > MaxStandaloneTTL {
+		return 0, fmt.Errorf("ttl_sec: 1 to %d: %w", int(MaxStandaloneTTL/time.Second), domain.ErrValidation)
+	}
+	return ttl, nil
 }
 
 // Lease grants a standalone lease on one device.
 func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDeviceLease, error) {
-	ttl := req.TTL
-	if ttl == 0 {
-		ttl = DefaultStandaloneTTL
-	}
-	if ttl < 0 || ttl > MaxStandaloneTTL {
-		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec: 1 to %d: %w", int(MaxStandaloneTTL/time.Second), domain.ErrValidation)
+	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, DefaultStandaloneTTL)
+	if err != nil {
+		return domain.RemoteDeviceLease{}, err
 	}
 	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl}
+	if req.OwnerLend != "" {
+		g.ownerLend, g.lessee = req.OwnerLend, ""
+	}
 	if req.VMRef != "" {
 		m.mu.Lock()
 		res := m.vmRes
@@ -259,6 +299,9 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			return domain.RemoteDeviceLease{}, err
 		}
 		g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
+		if g.ownerLend != "" {
+			g.lessee = vm.Owner
+		}
 	}
 	l, err := m.acquire(ctx, g)
 	if err != nil {
@@ -267,6 +310,68 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return l.view(), nil
+}
+
+// ExtendRequest moves the expiry of a device's lease.
+type ExtendRequest struct {
+	DeviceID string
+	// LeaseID, when set, must name the device's current lease.
+	LeaseID string
+	// TTL or ExpiresAt (one of them) is the new expiry, measured from now.
+	TTL       time.Duration
+	ExpiresAt time.Time
+}
+
+// ExtendIf sets a new expiry on the lease of a device if may, given the
+// device's owner, allows it; a nil may allows every caller. It reports
+// ErrRemoteDeviceNotFound when the device is not connected, ErrNotFound when
+// it holds no lease and ErrRemoteDeviceLeased when LeaseID no longer names
+// its lease.
+func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
+	if req.TTL == 0 && req.ExpiresAt.IsZero() {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec or expires_at: required: %w", domain.ErrValidation)
+	}
+	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, 0)
+	if err != nil {
+		return domain.RemoteDeviceLease{}, err
+	}
+	m.mu.Lock()
+	d, ok := m.devices[req.DeviceID]
+	if !ok {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, domain.ErrRemoteDeviceNotFound
+	}
+	l, owner := d.lease, d.owner
+	if l == nil || l.closed {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, fmt.Errorf("remote device %s holds no lease: %w", req.DeviceID, domain.ErrNotFound)
+	}
+	if req.LeaseID != "" && req.LeaseID != l.id {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", req.LeaseID, req.DeviceID, domain.ErrRemoteDeviceLeased)
+	}
+	m.mu.Unlock()
+	// may runs unlocked: it may consult the policy.
+	if may != nil && !may(owner) {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
+	}
+	m.mu.Lock()
+	if d.lease != l || l.closed {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", l.id, req.DeviceID, domain.ErrRemoteDeviceLeased)
+	}
+	exp := m.opts.Now().UTC().Add(ttl)
+	l.expiresAt = &exp
+	if l.timer != nil {
+		l.timer.Stop()
+	}
+	l.timer = time.AfterFunc(ttl, func() { m.release(l, "lease expired") })
+	tun := d.tun
+	view := l.view()
+	m.mu.Unlock()
+	tun.sendLeaseUpdated(d.id, &view)
+	m.opts.Log.Info("remote device lease extended", "device", d.id, "lease", l.id, "expires_at", exp)
+	return view, nil
 }
 
 // Unlease ends the lease on device id. It reports ErrRemoteDeviceNotFound when
@@ -348,7 +453,12 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 	var denied *domain.RemoteDeviceDeniedError
 	sawTaken := false
 	for _, d := range free {
-		if m.opts.Authz != nil {
+		if g.ownerLend != "" {
+			if d.owner != g.ownerLend {
+				denied = &domain.RemoteDeviceDeniedError{Reason: "only the device's owner may lend it"}
+				continue
+			}
+		} else if m.opts.Authz != nil {
 			ok, reason, err := m.opts.Authz.CheckDeviceUse(ctx, domain.RemoteDeviceAuthzRequest{
 				Principal: g.principal, Kind: d.kind, Serial: d.serial, Owner: d.owner, CallerAuthorization: g.callerAuth,
 			})
@@ -409,7 +519,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		port = addr.Port
 	}
 	now := m.opts.Now().UTC()
-	l := &lease{id: "rdl_" + nxid.New(), dev: d, lessee: g.lessee, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
+	l := &lease{id: "rdl_" + nxid.New(), dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
 		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream)}
 	if g.clientIP != "" && m.opts.Firewall != nil {
 		fwd := domain.RemoteDeviceForward{LeaseID: l.id, SrcIP: g.clientIP, DstIP: bindIP, DstPort: port}

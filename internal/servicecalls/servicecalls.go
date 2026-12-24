@@ -237,6 +237,7 @@ var ClientOnly = map[string]string{
 	"POST /v1/queue/reservation":                 uiCLI,
 	"POST /v1/queue/resume":                      uiCLI,
 	"POST /v1/queue/unhalt":                      uiCLI,
+	"PATCH /v1/remote-devices/{id}/lease":        uiCLI,
 	"POST /v1/remote-devices/{id}/lease":         uiCLI,
 	"POST /v1/state/apply":                       uiCLI,
 	"POST /v1/state/default":                     uiCLI,

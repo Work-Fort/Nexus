@@ -39,10 +39,12 @@ type RemoteDevice struct {
 
 // RemoteDeviceLease is an exclusive, ephemeral claim on a remote device.
 type RemoteDeviceLease struct {
-	LeaseID   string     `json:"lease_id"`
-	DeviceID  string     `json:"device_id"`
-	Kind      string     `json:"-"`
-	Lessee    string     `json:"lessee,omitempty"`
+	LeaseID  string `json:"lease_id"`
+	DeviceID string `json:"device_id"`
+	Kind     string `json:"-"`
+	Lessee   string `json:"lessee,omitempty"`
+	// LentBy is the device's owner when the owner lent it.
+	LentBy    string     `json:"lent_by,omitempty"`
 	VMID      string     `json:"vm_id,omitempty"`
 	JobID     string     `json:"job_id,omitempty"`
 	LeasedAt  time.Time  `json:"leased_at"`
