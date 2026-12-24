@@ -3,11 +3,14 @@
 package remotedev
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -25,6 +28,21 @@ const (
 	msgStreamReady  = "stream_ready"
 	msgStreamClose  = "stream_close"
 	msgError        = "error"
+)
+
+// reasonReadyTimeout ends a stream the client never acknowledged.
+const reasonReadyTimeout = "stream_ready timeout"
+
+// Sides that end a stream, logged with every stream close.
+const (
+	// sideClient: the tunnel client sent stream_close.
+	sideClient = "client"
+	// sideTCP: the TCP connection to the lease's listener ended (read or
+	// write).
+	sideTCP = "tcp"
+	// sideBridge: the bridge ended the stream (ready timeout, lease release,
+	// tunnel write failure or disconnect, protocol violation).
+	sideBridge = "bridge"
 )
 
 // RegisteredDevice is one device of a register snapshot.
@@ -139,7 +157,7 @@ func (t *tunnel) cleanup() {
 		m.release(l, "tunnel disconnected")
 	}
 	for _, s := range streams {
-		s.close("tunnel disconnected", false)
+		s.close("tunnel disconnected", sideBridge, false)
 	}
 }
 
@@ -204,7 +222,7 @@ func (t *tunnel) handleControl(data []byte) {
 			if reason == "" {
 				reason = "closed by client"
 			}
-			s.close(reason, false)
+			s.close(reason, sideClient, false)
 		}
 	default:
 		t.sendError("unknown_type", "unknown control frame type "+msg.Type)
@@ -230,7 +248,7 @@ func (t *tunnel) handleData(data []byte) {
 	payload := data[4:]
 	if len(payload) > MaxFramePayload {
 		t.sendError("frame_too_large", "data frames carry at most 262144 bytes")
-		s.close("frame too large", true)
+		s.close("frame too large", sideBridge, true)
 		return
 	}
 	s.write(payload)
@@ -345,6 +363,12 @@ type stream struct {
 	l   *lease
 	tcp net.Conn
 
+	openedAt time.Time
+	// toDevice counts bytes read from TCP and sent to the client;
+	// fromDevice counts bytes received from the client and written to TCP.
+	toDevice   atomic.Int64
+	fromDevice atomic.Int64
+
 	ready     chan struct{}
 	readyOnce sync.Once
 	out       chan []byte
@@ -363,12 +387,22 @@ func (s *stream) write(payload []byte) {
 	}
 }
 
-// close ends the stream once; notify tells the client with stream_close.
-func (s *stream) close(reason string, notify bool) {
+// close ends the stream once and logs one line saying why and which side
+// ended it; notify tells the client with stream_close.
+func (s *stream) close(reason, side string, notify bool) {
 	s.closeOnce.Do(func() {
 		close(s.done)
 		_ = s.tcp.Close()
 		m := s.t.m
+		level := slog.LevelInfo
+		if reason == reasonReadyTimeout {
+			level = slog.LevelWarn
+		}
+		m.opts.Log.Log(context.Background(), level, "remote device stream closed",
+			"lease", s.l.id, "device", s.l.dev.id, "stream", s.id,
+			"reason", reason, "side", side,
+			"bytes_to_device", s.toDevice.Load(), "bytes_from_device", s.fromDevice.Load(),
+			"duration", m.opts.Now().Sub(s.openedAt))
 		m.mu.Lock()
 		if s.t.streams[s.id] == s {
 			delete(s.t.streams, s.id)
@@ -416,6 +450,7 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	t := l.dev.tun
 	if l.closed || m.devices[l.dev.id] != l.dev {
 		m.mu.Unlock()
+		m.opts.Log.Info("remote device connection refused: lease ended", "lease", l.id, "device", l.dev.id, "remote", c.RemoteAddr().String())
 		_ = c.Close()
 		return
 	}
@@ -429,14 +464,14 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	if t.nextID == 0 {
 		t.nextID = 1
 	}
-	s := &stream{id: t.nextID, t: t, l: l, tcp: c, ready: make(chan struct{}), out: make(chan []byte, 64), done: make(chan struct{})}
+	s := &stream{id: t.nextID, t: t, l: l, tcp: c, openedAt: m.opts.Now(), ready: make(chan struct{}), out: make(chan []byte, 64), done: make(chan struct{})}
 	t.streams[s.id] = s
 	l.streams[s.id] = s
 	devID := l.dev.id
 	m.mu.Unlock()
 
 	if err := t.sendJSON(streamMsg{Type: msgStreamOpen, StreamID: s.id, DeviceID: devID}); err != nil {
-		s.close("tunnel write failed", false)
+		s.close("tunnel write failed", sideBridge, false)
 		return
 	}
 	timer := time.NewTimer(m.opts.ReadyTimeout)
@@ -444,7 +479,7 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	case <-s.ready:
 		timer.Stop()
 	case <-timer.C:
-		s.close("stream_ready timeout", true)
+		s.close(reasonReadyTimeout, sideBridge, true)
 		return
 	case <-s.done:
 		timer.Stop()
@@ -461,8 +496,10 @@ func (s *stream) pumpToTCP() {
 		case <-s.done:
 			return
 		case b := <-s.out:
-			if _, err := s.tcp.Write(b); err != nil {
-				s.close("connection closed", true)
+			n, err := s.tcp.Write(b)
+			s.fromDevice.Add(int64(n))
+			if err != nil {
+				s.close("connection closed", sideTCP, true)
 				return
 			}
 		}
@@ -475,12 +512,13 @@ func (s *stream) pumpFromTCP() {
 		n, err := s.tcp.Read(buf)
 		if n > 0 {
 			if werr := s.t.sendBinary(s.id, buf[:n]); werr != nil {
-				s.close("tunnel write failed", false)
+				s.close("tunnel write failed", sideBridge, false)
 				return
 			}
+			s.toDevice.Add(int64(n))
 		}
 		if err != nil {
-			s.close("connection closed", true)
+			s.close("connection closed", sideTCP, true)
 			return
 		}
 	}

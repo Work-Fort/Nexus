@@ -485,7 +485,7 @@ func (m *Manager) teardown(l *lease, reason string) {
 	}
 	m.mu.Unlock()
 	for _, s := range streams {
-		s.close(reason, true)
+		s.close(reason, sideBridge, true)
 	}
 	if l.fwd != nil && m.opts.Firewall != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
