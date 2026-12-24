@@ -1164,7 +1164,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodGet,
 		Path:        "/v1/vms",
 		Summary:     "List VMs",
-		Tags:        []string{"VMs"},
+		Description: "Lists VMs with their endpoints. The read-only right vm:read is enough (any nexus capability also works); " +
+			"env is left out unless the caller has vm:launch or vm:exec for the VM.",
+		Tags: []string{"VMs"},
 	}, func(ctx context.Context, input *ListVMsInput) (*VMListOutput, error) {
 		filter := domain.VMFilter{
 			NodeID:   input.NodeID,
@@ -1189,7 +1191,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Method:      http.MethodGet,
 		Path:        "/v1/vms/{id}",
 		Summary:     "Get a VM",
-		Tags:        []string{"VMs"},
+		Description: "Gets a VM with its endpoints. The read-only right vm:read is enough (any nexus capability also works); " +
+			"env is left out unless the caller has vm:launch or vm:exec for the VM.",
+		Tags: []string{"VMs"},
 	}, func(ctx context.Context, input *VMPathInput) (*VMOutput, error) {
 		vm, err := svc.GetVM(ctx, input.ID)
 		if err != nil {
