@@ -230,11 +230,19 @@ func TestRemoteDeviceRoutesNeedDeviceUse(t *testing.T) {
 	if ok, _ := pe.Evaluate(user, "POST", "/v1/remote-devices/rdev_1/lease"); !ok {
 		t.Error("device:use denied a lease")
 	}
-	if ok, _ := pe.Evaluate(other, "POST", "/v1/remote-devices/rdev_1/lease"); ok {
-		t.Error("vm:launch allowed a lease")
+	// The lease routes reach their handlers for any caller with a nexus rule:
+	// a device's owner may lend, extend and end a lease on it without
+	// device:use, and the handlers check everyone else.
+	for _, m := range []string{"POST", "PATCH", "DELETE"} {
+		if ok, _ := pe.Evaluate(other, m, "/v1/remote-devices/rdev_1/lease"); !ok {
+			t.Errorf("%s lease did not reach the handler", m)
+		}
+		if ok, _ := pe.Evaluate(Principal{Subject: "nobody", AuthMethod: "oidc"}, m, "/v1/remote-devices/rdev_1/lease"); ok {
+			t.Errorf("%s lease allowed a caller without a nexus rule", m)
+		}
 	}
-	if ok, _ := pe.Evaluate(other, "DELETE", "/v1/remote-devices/rdev_1/lease"); ok {
-		t.Error("vm:launch allowed an unlease")
+	if ok, _ := pe.Evaluate(other, "POST", "/v1/remote-devices/rdev_1/other"); ok {
+		t.Error("vm:launch allowed another remote device route")
 	}
 	if ok, _ := pe.Evaluate(other, "GET", "/v1/remote-devices/connect"); !ok {
 		t.Error("an authenticated caller may connect its own devices")

@@ -201,6 +201,7 @@ type grant struct {
 	vmID      string
 	jobID     string
 	ttl       time.Duration
+	expiresAt time.Time // when set, the exact expiry ttl was measured to
 	bindIP    string
 	clientIP  string
 }
@@ -283,7 +284,8 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	if err != nil {
 		return domain.RemoteDeviceLease{}, err
 	}
-	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl}
+	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl,
+		expiresAt: req.ExpiresAt}
 	if req.OwnerLend != "" {
 		g.ownerLend, g.lessee = req.OwnerLend, ""
 	}
@@ -361,6 +363,9 @@ func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner 
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", l.id, req.DeviceID, domain.ErrRemoteDeviceLeased)
 	}
 	exp := m.opts.Now().UTC().Add(ttl)
+	if !req.ExpiresAt.IsZero() {
+		exp = req.ExpiresAt.UTC()
+	}
 	l.expiresAt = &exp
 	if l.timer != nil {
 		l.timer.Stop()
@@ -532,6 +537,9 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 	if g.ttl > 0 {
 		exp := now.Add(g.ttl)
+		if !g.expiresAt.IsZero() {
+			exp = g.expiresAt.UTC()
+		}
 		l.expiresAt = &exp
 	}
 
