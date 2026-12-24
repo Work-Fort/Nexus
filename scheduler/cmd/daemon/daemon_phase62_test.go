@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,32 @@ func freeTCPAddr(t *testing.T) string {
 	}
 	addr := ln.Addr().String()
 	_ = ln.Close()
+	return addr
+}
+
+// heldTCPAddr binds a free port and hands that listener to the daemon when it
+// binds the address, so the port is never free in between.
+func heldTCPAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen free port: %v", err)
+	}
+	addr := ln.Addr().String()
+	var handed atomic.Bool
+	real := bindTCP
+	bindTCP = func(a string) (net.Listener, error) {
+		if a == addr && handed.CompareAndSwap(false, true) {
+			return ln, nil
+		}
+		return real(a)
+	}
+	t.Cleanup(func() {
+		bindTCP = real
+		if !handed.Load() {
+			_ = ln.Close()
+		}
+	})
 	return addr
 }
 
@@ -126,7 +153,9 @@ func TestDaemonPhase62Wiring(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	addr := freeTCPAddr(t)
+	// The daemon gets a listener the test already holds: a port picked and freed
+	// beforehand can be taken by another test before the daemon binds it.
+	addr := heldTCPAddr(t)
 	cfgYAML := fmt.Sprintf(`scheduler:
   listen: [%q]
   db: %q
@@ -209,7 +238,7 @@ func TestDaemonPhase62Wiring(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() { errCh <- Run(ctx, cfg, "test") }()
 
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := &http.Client{Timeout: time.Minute} // a hang guard only, not a timing claim
 	var status struct {
 		Name     string `json:"name"`
 		Schedule struct {
