@@ -87,3 +87,34 @@ func TestRemoteDeviceAnswersAreProtoTyped(t *testing.T) {
 		t.Errorf("list = %v", &list)
 	}
 }
+
+// A busy device and a lease's last stream close map to RemoteDevice.busy and
+// RemoteDeviceLease.last_stream_close.
+func TestRemoteDeviceBusyAndLastStreamCloseInProto(t *testing.T) {
+	closed := time.Date(2026, 12, 24, 8, 0, 0, 0, time.UTC)
+	devs := []domain.RemoteDevice{
+		{ID: "d1", Kind: "adb", Busy: true, Lease: &domain.RemoteDeviceLease{LeaseID: "l1", DeviceID: "d1",
+			LastStreamClose: &domain.RemoteDeviceStreamClose{Reason: "busy", Side: "client", ClosedAt: closed}}},
+		{ID: "d2", Kind: "adb"},
+	}
+	b, err := wire.Marshal(httpapi.RemoteDeviceListProto(devs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Devices []map[string]any `json:"devices"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Devices[0]["busy"] != true {
+		t.Errorf("busy missing: %s", b)
+	}
+	if _, ok := got.Devices[1]["busy"]; ok {
+		t.Errorf("free device lists busy: %s", b)
+	}
+	lc, _ := got.Devices[0]["lease"].(map[string]any)["last_stream_close"].(map[string]any)
+	if lc["reason"] != "busy" || lc["side"] != "client" || lc["closed_at"] != "2026-12-24T08:00:00Z" {
+		t.Errorf("last_stream_close = %v (body %s)", lc, b)
+	}
+}
