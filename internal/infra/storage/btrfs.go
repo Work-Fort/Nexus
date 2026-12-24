@@ -91,11 +91,15 @@ func (s *BtrfsStorage) SetVolumeQuota(ctx context.Context, name string, sizeByte
 // DeleteVolume removes the named volume. Its quota limit is lifted first: a
 // volume at its limit can't even unlink files, so removing it file by file
 // (the unprivileged path) would fail with "Disk quota exceeded". When the
-// removal fails, the volume keeps existing, so its limit is put back.
+// removal fails, the volume keeps existing, so its limit is put back. A
+// volume that is already gone counts as deleted.
 func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 	path := filepath.Join(s.basePath, name)
 	limit := s.clearVolumeQuota(ctx, name)
 	if err := deleteSubvolume(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if limit > 0 {
 			if rerr := s.SetVolumeQuota(ctx, name, limit); rerr != nil {
 				log.Error("delete volume: restore quota limit", "volume", name, "limit", limit, "err", rerr)
@@ -443,7 +447,10 @@ func (s *BtrfsStorage) CloneVolume(_ context.Context, snapshotName, newVolumeNam
 // DeleteVolumeSnapshot removes a read-only volume snapshot.
 func (s *BtrfsStorage) DeleteVolumeSnapshot(_ context.Context, snapshotName string) error {
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
-	if err := btrfs.DeleteSubvolume(snapPath); err != nil {
+	if err := deleteSubvolume(snapPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // already gone
+		}
 		return fmt.Errorf("delete volume snapshot %s: %w", snapshotName, err)
 	}
 	return nil
@@ -620,7 +627,10 @@ func (s *BtrfsStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID st
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := btrfs.DeleteSubvolume(path); err != nil {
+	if err := deleteSubvolume(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // removed since the check above
+		}
 		return fmt.Errorf("delete drive snapshot %s/%s: %w", driveID, snapID, err)
 	}
 	os.Remove(filepath.Dir(path)) //nolint:errcheck // only succeeds once the drive has no snapshots left
