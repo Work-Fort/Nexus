@@ -71,14 +71,14 @@ func TestLifecycleWebhooksEachOnceWithPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := []string{app.WebhookVMCreated, app.WebhookVMStarted, app.WebhookVMStopped, app.WebhookVMDeleted}
+	want := []string{app.domain.EventVMCreated, app.domain.EventVMStarted, app.domain.EventVMStopped, app.domain.EventVMDeleted}
 	if got := rec.types(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("events = %v, want %v", got, want)
 	}
 	states := map[string]string{
-		app.WebhookVMCreated: string(domain.VMStateCreated),
-		app.WebhookVMStarted: string(domain.VMStateRunning),
-		app.WebhookVMStopped: string(domain.VMStateStopped),
+		app.domain.EventVMCreated: string(domain.VMStateCreated),
+		app.domain.EventVMStarted: string(domain.VMStateRunning),
+		app.domain.EventVMStopped: string(domain.VMStateStopped),
 	}
 	for _, g := range rec.got {
 		ev := g.ev
@@ -116,7 +116,7 @@ func TestLifecycleWebhooksLabelFilter(t *testing.T) {
 			filtered = append(filtered, g.typ+"/"+g.ev.GetVmId())
 		}
 	}
-	want := []string{app.WebhookVMCreated + "/" + labelled, app.WebhookVMStarted + "/" + labelled}
+	want := []string{app.domain.EventVMCreated + "/" + labelled, app.domain.EventVMStarted + "/" + labelled}
 	if fmt.Sprint(filtered) != fmt.Sprint(want) {
 		t.Errorf("filtered subscription gets %v, want %v", filtered, want)
 	}
@@ -190,11 +190,11 @@ func TestLifecycleWebhookMovedFromDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, typ := range srcRec.types() {
-		if typ == app.WebhookVMDeleted || typ == app.WebhookVMMoved || typ == app.WebhookVMCreated {
+		if typ == app.domain.EventVMDeleted || typ == app.domain.EventVMMoved || typ == app.domain.EventVMCreated {
 			t.Errorf("source sent %s", typ)
 		}
 	}
-	if got := dstRec.types(); fmt.Sprint(got) != fmt.Sprint([]string{app.WebhookVMMoved}) {
+	if got := dstRec.types(); fmt.Sprint(got) != fmt.Sprint([]string{app.domain.EventVMMoved}) {
 		t.Fatalf("destination sent %v, want [vm.moved]", got)
 	}
 	g := dstRec.got[0]
@@ -214,7 +214,7 @@ func TestLifecycleWebhookMovedFromDestination(t *testing.T) {
 	if _, err := other.ImportAndStartVM(ctx, &archive, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := otherRec.types(); fmt.Sprint(got) != fmt.Sprint([]string{app.WebhookVMCreated}) {
+	if got := otherRec.types(); fmt.Sprint(got) != fmt.Sprint([]string{app.domain.EventVMCreated}) {
 		t.Errorf("import sent %v, want [vm.created]", got)
 	}
 }
@@ -258,7 +258,7 @@ func TestLifecycleWebhooksCarryProjectAndEndpoints(t *testing.T) {
 			t.Errorf("%s: endpoints %v", g.typ, got)
 		}
 	}
-	for _, typ := range []string{app.WebhookVMCreated, app.WebhookVMStarted, app.WebhookVMHeld, app.WebhookVMReleased, app.WebhookVMStopped, app.WebhookVMDeleted} {
+	for _, typ := range []string{app.domain.EventVMCreated, app.domain.EventVMStarted, app.domain.EventVMHeld, app.domain.EventVMReleased, app.domain.EventVMStopped, app.domain.EventVMDeleted} {
 		if !seen[typ] {
 			t.Errorf("no %s sent; got %v", typ, rec.types())
 		}
@@ -286,11 +286,11 @@ func TestLifecycleWebhookStoppedOnOwnExit(t *testing.T) {
 	id := e.run(domain.CreateVMParams{Name: "box", Labels: map[string]string{"example.item": "wi_x"}})
 
 	e.crash(id)
-	if n := rec.count(app.WebhookVMStopped); n != 1 {
+	if n := rec.count(app.domain.EventVMStopped); n != 1 {
 		t.Fatalf("vm.stopped sent %d times, want 1: %v", n, rec.types())
 	}
 	for _, g := range rec.got {
-		if g.typ != app.WebhookVMStopped {
+		if g.typ != app.domain.EventVMStopped {
 			continue
 		}
 		if g.ev.GetState() != string(domain.VMStateStopped) || g.labels["example.item"] != "wi_x" || g.ev.ExitCode == nil {
@@ -300,7 +300,7 @@ func TestLifecycleWebhookStoppedOnOwnExit(t *testing.T) {
 	// The exit seen again (a late event) is not a second transition.
 	e.deliver(id)
 	eventually(t, "exit to be handled", e.svc.ExitsHandled)
-	if n := rec.count(app.WebhookVMStopped); n != 1 {
+	if n := rec.count(app.domain.EventVMStopped); n != 1 {
 		t.Errorf("vm.stopped sent %d times after a repeated exit, want 1", n)
 	}
 }
@@ -319,7 +319,7 @@ func TestLifecycleWebhookStoppedOnceForAPIStop(t *testing.T) {
 	}
 	e.deliver(id)
 	eventually(t, "exit to be handled", e.svc.ExitsHandled)
-	if n := rec.count(app.WebhookVMStopped); n != 1 {
+	if n := rec.count(app.domain.EventVMStopped); n != 1 {
 		t.Errorf("vm.stopped sent %d times, want 1: %v", n, rec.types())
 	}
 }
@@ -335,7 +335,7 @@ func TestLifecycleWebhookDeleteRunningSendsStopped(t *testing.T) {
 	if err := e.svc.DeleteVM(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{app.WebhookVMStopped, app.WebhookVMDeleted}
+	want := []string{app.domain.EventVMStopped, app.domain.EventVMDeleted}
 	if got := rec.types(); fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("events = %v, want %v", got, want)
 	}
@@ -350,6 +350,6 @@ func TestLifecycleWebhookRestartAfterExit(t *testing.T) {
 	e.svc.SetWebhookEmitter(rec.emit)
 	e.crash(id)
 	eventually(t, "restart", func() bool { return e.get(id).State == domain.VMStateRunning && e.starts(id) >= 2 })
-	want := []string{app.WebhookVMStopped, app.WebhookVMStarted}
+	want := []string{app.domain.EventVMStopped, app.domain.EventVMStarted}
 	eventually(t, "events", func() bool { return fmt.Sprint(rec.types()) == fmt.Sprint(want) })
 }

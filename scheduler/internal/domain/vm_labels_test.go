@@ -40,3 +40,36 @@ func TestJobAndVMLabelRulesAgree(t *testing.T) {
 		}
 	}
 }
+
+// The VM lifecycle events are types a subscription can ask for: one that asks for vm.created
+// gets only that type, and one that asks only for job events gets no VM event.
+func TestWebhookSubscriptionSelectsVMLifecycleEvents(t *testing.T) {
+	lifecycle := []string{domain.EventVMCreated, domain.EventVMStarted, domain.EventVMStopped, domain.EventVMDeleted, domain.EventVMMoved}
+	for _, typ := range lifecycle {
+		if !domain.ValidJobEventType(typ) {
+			t.Errorf("%s is not a webhook event type", typ)
+		}
+	}
+	in := domain.WebhookInput{URL: "https://receiver.example/hook", Events: []string{domain.EventVMCreated}}
+	if _, problems := domain.ValidateWebhookInput(in); len(problems) != 0 {
+		t.Fatalf("events [vm.created] refused: %v", problems)
+	}
+	labels := (&rootdomain.VM{Labels: map[string]string{"example.item": "wi_x"}}).AllLabels()
+	created := domain.WebhookSubscription{Events: in.Events}
+	jobOnly := domain.WebhookSubscription{Events: []string{domain.EventJobFinished}}
+	all := domain.WebhookSubscription{}
+	for _, typ := range domain.VMEventTypes() {
+		if got, want := created.Wants(typ, labels), typ == domain.EventVMCreated; got != want {
+			t.Errorf("subscription to vm.created wants %s: %v, want %v", typ, got, want)
+		}
+		if jobOnly.Wants(typ, labels) {
+			t.Errorf("job-only subscription wants %s", typ)
+		}
+		if !all.Wants(typ, labels) {
+			t.Errorf("subscription without events does not want %s", typ)
+		}
+	}
+	if created.Wants(domain.EventJobFinished, labels) {
+		t.Error("subscription to vm.created wants job.finished")
+	}
+}

@@ -81,7 +81,7 @@ func (s *VMService) pauseVMLocked(ctx context.Context, id string) error {
 	vm.Paused = true
 	s.syncVM(ctx, vm)
 	log.Info("vm paused", "id", id, "name", vm.Name, "principal", principalName(ctx))
-	s.emitHoldEvent(ctx, WebhookVMPaused, vm, principalName(ctx), "")
+	s.emitHoldEvent(ctx, domain.EventVMPaused, vm, principalName(ctx), "")
 	return nil
 }
 
@@ -128,7 +128,7 @@ func (s *VMService) resumeLocked(ctx context.Context, vm *domain.VM) error {
 	s.touchActivity(vm.ID)
 	s.syncVM(ctx, vm)
 	log.Info("vm resumed", "id", vm.ID, "name", vm.Name, "principal", principalName(ctx))
-	s.emitHoldEvent(ctx, WebhookVMResumed, vm, principalName(ctx), "")
+	s.emitHoldEvent(ctx, domain.EventVMResumed, vm, principalName(ctx), "")
 	return nil
 }
 
@@ -159,19 +159,6 @@ const (
 	ReleaseOutcomeStopped  = "stopped"  // the paused VM was stopped, then released
 	ReleaseOutcomeResumed  = "resumed"  // the paused VM was thawed, then released
 	ReleaseOutcomeReleased = "released" // the VM was not paused; only the hold ended
-)
-
-// Webhook event types the VM service emits (see SetWebhookEmitter).
-const (
-	WebhookVMHeld     = "vm.held"
-	WebhookVMReleased = "vm.released"
-	WebhookVMPaused   = "vm.paused"
-	WebhookVMResumed  = "vm.resumed"
-	WebhookVMCreated  = "vm.created"
-	WebhookVMStarted  = "vm.started"
-	WebhookVMStopped  = "vm.stopped"
-	WebhookVMDeleted  = "vm.deleted"
-	WebhookVMMoved    = "vm.moved"
 )
 
 // WebhookEmitter queues an event for the webhook subscriptions.
@@ -314,7 +301,7 @@ func (s *VMService) emitLifecycleEvent(ctx context.Context, typ string, vm *doma
 	}
 	at := s.clock.now().UTC()
 	ev := s.vmEvent(typ[len("vm."):], vm, vm.LastExitCode, "", at)
-	if typ == WebhookVMMoved {
+	if typ == domain.EventVMMoved {
 		// Sent from the node that runs the VM now.
 		ev.NodeID = s.nodeID()
 	}
@@ -327,7 +314,7 @@ func (s *VMService) emitLifecycleEvent(ctx context.Context, typ string, vm *doma
 // delete. Each path calls it once per transition; the crash monitor ignores
 // exits of VMs the API is stopping, so a stop is not announced twice.
 func (s *VMService) emitStopped(ctx context.Context, vm *domain.VM) {
-	s.emitLifecycleEvent(ctx, WebhookVMStopped, vm)
+	s.emitLifecycleEvent(ctx, domain.EventVMStopped, vm)
 }
 
 // emitStoppedByID is emitStopped for VM id, read from the store.
@@ -380,7 +367,7 @@ func (s *VMService) holdLocked(ctx context.Context, id string, opts HoldOptions,
 	s.cancelRestart(id)
 	s.syncVM(ctx, vm)
 	log.Warn("vm held", "id", id, "name", vm.Name, "generation", h.Generation, "hold_id", h.ID, "reason", h.Reason, "principal", principal)
-	s.emitHoldEvent(ctx, WebhookVMHeld, vm, principal, "")
+	s.emitHoldEvent(ctx, domain.EventVMHeld, vm, principal, "")
 	return nil
 }
 
@@ -455,7 +442,7 @@ func (s *VMService) ReleaseVM(ctx context.Context, ref string, opts ReleaseOptio
 	log.Warn("vm hold released", "id", vm.ID, "name", vm.Name, "generation", vm.HoldGeneration, "outcome", outcome, "principal", principal)
 	// The event names the hold that ended.
 	released.Held, released.State, released.Paused = false, vm.State, vm.Paused
-	s.emitHoldEvent(ctx, WebhookVMReleased, &released, principal, outcome)
+	s.emitHoldEvent(ctx, domain.EventVMReleased, &released, principal, outcome)
 	return s.visible(ctx, vm), nil
 }
 

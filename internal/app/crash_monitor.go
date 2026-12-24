@@ -446,7 +446,7 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 	s.armHealth(vm)
 	s.touchActivity(id)
 	s.syncVM(ctx, vm)
-	s.emitLifecycleEvent(ctx, WebhookVMStarted, vm)
+	s.emitLifecycleEvent(ctx, domain.EventVMStarted, vm)
 	log.Info("vm restarted", "id", id, "name", vm.Name, "exit_code", p.exitCode, "strategy", vm.RestartStrategy)
 	return nil
 }

@@ -934,9 +934,9 @@ func (s *VMService) emitImported(ctx context.Context, res *ImportResult) {
 	if res == nil || res.VM == nil {
 		return
 	}
-	typ := WebhookVMCreated
+	typ := domain.EventVMCreated
 	if res.Moved {
-		typ = WebhookVMMoved
+		typ = domain.EventVMMoved
 	}
 	s.emitLifecycleEvent(ctx, typ, res.VM)
 }

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Job event types pushed to webhook subscribers (Standard Webhooks, see README "Webhooks").
@@ -27,18 +29,33 @@ func JobEventTypes() []string {
 	return []string{EventJobSubmitted, EventJobStarted, EventJobStepFinished, EventJobArtifactsReady, EventJobFinished}
 }
 
-// VM event types pushed to webhook subscribers: a VM was held, released, paused or
-// resumed. The data is a workfort.nexus.v1.VmEvent.
+// VM event types pushed to webhook subscribers. The data is a workfort.nexus.v1.VmEvent.
+// The hold events: a VM was held, released, paused or resumed.
 const (
-	EventVMHeld     = "vm.held"
-	EventVMReleased = "vm.released"
-	EventVMPaused   = "vm.paused"
-	EventVMResumed  = "vm.resumed"
+	EventVMHeld     = rootdomain.EventVMHeld
+	EventVMReleased = rootdomain.EventVMReleased
+	EventVMPaused   = rootdomain.EventVMPaused
+	EventVMResumed  = rootdomain.EventVMResumed
 )
+
+// The VM lifecycle events: a VM was created, started, stopped, deleted or moved to this node.
+const (
+	EventVMCreated = rootdomain.EventVMCreated
+	EventVMStarted = rootdomain.EventVMStarted
+	EventVMStopped = rootdomain.EventVMStopped
+	EventVMDeleted = rootdomain.EventVMDeleted
+	EventVMMoved   = rootdomain.EventVMMoved
+)
+
+// VMEventTypes lists every VM event type: the lifecycle events, then the hold events.
+func VMEventTypes() []string {
+	return []string{EventVMCreated, EventVMStarted, EventVMStopped, EventVMDeleted, EventVMMoved,
+		EventVMHeld, EventVMReleased, EventVMPaused, EventVMResumed}
+}
 
 // WebhookEventTypes lists every event type a subscription can ask for.
 func WebhookEventTypes() []string {
-	return append(JobEventTypes(), EventVMHeld, EventVMReleased, EventVMPaused, EventVMResumed)
+	return append(JobEventTypes(), VMEventTypes()...)
 }
 
 // ValidJobEventType reports whether t is a known webhook event type (job or VM).
