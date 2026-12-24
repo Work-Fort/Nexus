@@ -81,6 +81,7 @@ type device struct {
 	localID     string
 	owner       string
 	connectedAt time.Time
+	busy        bool // advisory: another process on the client host holds it
 	tun         *tunnel
 	lease       *lease
 	reserved    bool // a lease is being set up
@@ -102,6 +103,7 @@ type lease struct {
 	timer     *time.Timer
 	streams   map[uint32]*stream
 	closed    bool
+	lastClose *domain.RemoteDeviceStreamClose
 }
 
 // New returns a Manager.
@@ -175,7 +177,7 @@ func (m *Manager) Get(id string) (domain.RemoteDevice, bool) {
 }
 
 func (d *device) view() domain.RemoteDevice {
-	v := domain.RemoteDevice{ID: d.id, Kind: d.kind, Serial: d.serial, Label: d.label, Owner: d.owner, ConnectedAt: d.connectedAt}
+	v := domain.RemoteDevice{ID: d.id, Kind: d.kind, Serial: d.serial, Label: d.label, Owner: d.owner, ConnectedAt: d.connectedAt, Busy: d.busy}
 	if d.lease != nil {
 		l := d.lease.view()
 		v.Lease = &l
@@ -184,8 +186,13 @@ func (d *device) view() domain.RemoteDevice {
 }
 
 func (l *lease) view() domain.RemoteDeviceLease {
-	return domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
+	v := domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
 		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, Endpoint: l.endpoint}
+	if l.lastClose != nil {
+		c := *l.lastClose
+		v.LastStreamClose = &c
+	}
+	return v
 }
 
 // grant is one lease request.
@@ -414,8 +421,9 @@ func (m *Manager) UnleaseIf(_ context.Context, id string, may func(owner, lessee
 	return nil
 }
 
-// candidates returns the devices matching g, free ones first, and whether any
-// matched at all.
+// candidates returns the free devices matching g, ones not reported busy
+// first, and whether any matched at all. Busy is only a preference: a busy
+// device is still a candidate, since the report may be stale.
 func (m *Manager) candidates(g grant) (free []*device, matched bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -437,7 +445,11 @@ func (m *Manager) candidates(g grant) (free []*device, matched bool) {
 		all = append(all, d)
 	}
 	sort.Slice(all, func(i, j int) bool {
-		return all[i].connectedAt.Before(all[j].connectedAt) || (all[i].connectedAt.Equal(all[j].connectedAt) && all[i].id < all[j].id)
+		a, b := all[i], all[j]
+		if a.busy != b.busy {
+			return !a.busy
+		}
+		return a.connectedAt.Before(b.connectedAt) || (a.connectedAt.Equal(b.connectedAt) && a.id < b.id)
 	})
 	for _, d := range all {
 		if d.lease == nil && !d.reserved {

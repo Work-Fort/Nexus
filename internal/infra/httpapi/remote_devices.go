@@ -43,6 +43,9 @@ func RemoteDeviceLeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLea
 	if l.ExpiresAt != nil {
 		m.ExpiresAt = rfc3339(*l.ExpiresAt)
 	}
+	if c := l.LastStreamClose; c != nil {
+		m.LastStreamClose = &nexusv1.RemoteDeviceStreamClose{Reason: c.Reason, Side: c.Side, ClosedAt: rfc3339(c.ClosedAt)}
+	}
 	return m
 }
 
@@ -51,7 +54,7 @@ func RemoteDeviceLeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLea
 func RemoteDeviceListProto(devices []domain.RemoteDevice) *nexusv1.RemoteDeviceList {
 	out := &nexusv1.RemoteDeviceList{Devices: make([]*nexusv1.RemoteDevice, 0, len(devices))}
 	for _, d := range devices {
-		m := &nexusv1.RemoteDevice{Id: d.ID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Owner: d.Owner, ConnectedAt: rfc3339(d.ConnectedAt)}
+		m := &nexusv1.RemoteDevice{Id: d.ID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Owner: d.Owner, ConnectedAt: rfc3339(d.ConnectedAt), Busy: d.Busy}
 		if d.Lease != nil {
 			m.Lease = RemoteDeviceLeaseProto(*d.Lease)
 		}

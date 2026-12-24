@@ -47,7 +47,7 @@ A shared ADB key can be mounted read-only with the existing `host_shares`
 
 | Method and path | Result |
 |---|---|
-| `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, lease}]}` |
+| `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, busy?, lease}]}` |
 | `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"? \| "expires_at"?}`; answers `200 {lease_id, device_id, endpoint, expires_at, lent_by?, lessee?, vm_id?, job_id?}` |
 | `PATCH /v1/remote-devices/{id}/lease` | extend: body `{"ttl_sec" \| "expires_at", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
@@ -58,6 +58,18 @@ The bodies and answers are Proto's `workfort.nexus.v1` types:
 snake_case names. Fields with their default value are left out (a free device
 has no `lease` key), and the request bodies accept lowerCamelCase names too.
 
+- `busy` is `true` when the client reported that another process on its host
+  holds the device (left out when `false`). It is advisory: a device
+  selector prefers devices that are not busy (then the earliest connected,
+  then by id), but a busy device can still be leased, since the report may
+  be stale. It is cleared when a stream on the device becomes ready.
+- An active `lease` carries `last_stream_close`, `{reason, side, closed_at}`,
+  when its most recent stream ended: `reason` is the client's or Nexus's
+  reason (at most 256 bytes; for example `busy` when another process on the
+  client host holds the device), and `side` is `client` (the client sent
+  `stream_close`), `tcp` (the TCP connection to the lease's listener ended)
+  or `bridge` (Nexus ended it: ready timeout, release, tunnel failure). A
+  later stream of the lease becoming ready clears it.
 - A standalone lease's `ttl_sec` defaults to 3600; the maximum is 7 days.
   `expires_at` (RFC 3339) may be given instead of `ttl_sec` (not both), with
   the same 7-day maximum from now.
@@ -131,9 +143,9 @@ their streams and listeners, and removes their firewall rules.
 
 | Sender | Frame | Meaning |
 |---|---|---|
-| Client | `{"type":"register","devices":[{"kind","serial","label","local_id"}]}` | The full set of attached devices, sent on connect and on every hotplug. A device left out is unregistered and its lease revoked. A device kept (same `kind` and `serial`) keeps its id and lease. |
+| Client | `{"type":"register","devices":[{"kind","serial","label","local_id","busy"}]}` | The full set of attached devices, sent on connect and on every hotplug. A device left out is unregistered and its lease revoked. A device kept (same `kind` and `serial`) keeps its id and lease. The optional `busy` says another process on the client host holds the device; every snapshot replaces it. |
 | Client | `{"type":"stream_ready","stream_id":N}` | The client is ready for the stream (for ADB: it claimed and reset the USB interface). |
-| Either | `{"type":"stream_close","stream_id":N,"reason":"..."}` | Closes a stream. |
+| Either | `{"type":"stream_close","stream_id":N,"reason":"..."}` | Closes a stream. A client that can't open the device because another process holds it sends `"reason":"busy"`. |
 | Nexus | `{"type":"registered","devices":[{"id","kind","serial","local_id"}]}` | Answers `register`. |
 | Nexus | `{"type":"lease_updated","device_id":"rdev_...","lease":{...}\|null}` | A lease was granted (`lease` set) or ended (`lease` is `null`). |
 | Nexus | `{"type":"stream_open","stream_id":N,"device_id":"rdev_..."}` | A TCP connection arrived at the device's lease listener. |

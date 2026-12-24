@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 
@@ -36,13 +37,13 @@ const reasonReadyTimeout = "stream_ready timeout"
 // Sides that end a stream, logged with every stream close.
 const (
 	// sideClient: the tunnel client sent stream_close.
-	sideClient = "client"
+	sideClient = domain.RemoteDeviceStreamSideClient
 	// sideTCP: the TCP connection to the lease's listener ended (read or
 	// write).
-	sideTCP = "tcp"
+	sideTCP = domain.RemoteDeviceStreamSideTCP
 	// sideBridge: the bridge ended the stream (ready timeout, lease release,
 	// tunnel write failure or disconnect, protocol violation).
-	sideBridge = "bridge"
+	sideBridge = domain.RemoteDeviceStreamSideBridge
 )
 
 // RegisteredDevice is one device of a register snapshot.
@@ -51,6 +52,9 @@ type RegisteredDevice struct {
 	Serial  string `json:"serial"`
 	Label   string `json:"label,omitempty"`
 	LocalID string `json:"local_id,omitempty"`
+	// Busy reports that another process on the client host holds the
+	// device. It is advisory and replaced by every snapshot.
+	Busy bool `json:"busy,omitempty"`
 }
 
 // controlMsg is the union of every control frame.
@@ -310,7 +314,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 			t.devices[k] = d
 			m.devices[d.id] = d
 		}
-		d.label, d.localID = rd.Label, rd.LocalID
+		d.label, d.localID, d.busy = rd.Label, rd.LocalID, rd.Busy
 		reply = append(reply, registeredEntry{ID: d.id, Kind: d.kind, Serial: d.serial, LocalID: d.localID})
 	}
 	m.mu.Unlock()
@@ -376,7 +380,37 @@ type stream struct {
 	closeOnce sync.Once
 }
 
-func (s *stream) markReady() { s.readyOnce.Do(func() { close(s.ready) }) }
+// markReady marks the stream acknowledged by the client. The device is
+// evidently usable, so its busy report and the lease's last stream close
+// are cleared.
+func (s *stream) markReady() {
+	s.readyOnce.Do(func() {
+		m := s.t.m
+		m.mu.Lock()
+		select {
+		case <-s.done: // a late stream_ready for a stream already closed
+		default:
+			s.l.dev.busy = false
+			s.l.lastClose = nil
+		}
+		m.mu.Unlock()
+		close(s.ready)
+	})
+}
+
+// truncateReason caps reason at MaxRemoteDeviceStreamCloseReason bytes
+// without splitting a UTF-8 sequence.
+func truncateReason(reason string) string {
+	limit := domain.MaxRemoteDeviceStreamCloseReason
+	if len(reason) <= limit {
+		return reason
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(reason[cut]) {
+		cut--
+	}
+	return reason[:cut]
+}
 
 // write queues payload for the TCP side, waiting while the queue is full.
 func (s *stream) write(payload []byte) {
@@ -404,6 +438,7 @@ func (s *stream) close(reason, side string, notify bool) {
 			"bytes_to_device", s.toDevice.Load(), "bytes_from_device", s.fromDevice.Load(),
 			"duration", m.opts.Now().Sub(s.openedAt))
 		m.mu.Lock()
+		s.l.lastClose = &domain.RemoteDeviceStreamClose{Reason: truncateReason(reason), Side: side, ClosedAt: m.opts.Now().UTC()}
 		if s.t.streams[s.id] == s {
 			delete(s.t.streams, s.id)
 		}
