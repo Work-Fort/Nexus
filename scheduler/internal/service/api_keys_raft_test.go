@@ -13,6 +13,9 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 )
 
+// raftHangGuard is a hang guard, not a timing claim.
+const raftHangGuard = time.Minute
+
 func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	tmp := t.TempDir()
 	net := consensus.NewInMemNetwork()
@@ -50,7 +53,9 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	net.Register(rnA)
 	net.Register(rnB)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// raftHangGuard bounds the test only against a hang: how long the steps take depends on
+	// the machine's load (a 5 s bound failed in a loaded full-suite run).
+	ctx, cancel := context.WithTimeout(context.Background(), raftHangGuard)
 	defer cancel()
 	won, err := rnA.StartElection(ctx)
 	if err != nil || !won {
@@ -70,10 +75,8 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 			case <-tickCtx.Done():
 				return
 			case <-ticker.C:
-				c, cancel := context.WithTimeout(tickCtx, time.Second)
-				rnA.Tick(c)
-				rnB.Tick(c)
-				cancel()
+				rnA.Tick(tickCtx)
+				rnB.Tick(tickCtx)
 			}
 		}
 	}()
@@ -87,8 +90,8 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 		t.Fatalf("CreateAPIKey on leader: %v", err)
 	}
 
-	// Poll briefly for follower apply, then verify node-b validates & lists the key.
-	deadline := time.Now().Add(2 * time.Second)
+	// Poll for the follower to apply, then verify node-b validates & lists the key.
+	deadline := time.Now().Add(raftHangGuard)
 	for {
 		p, err := svcB.ValidateAPIKey(ctx, issued.Token)
 		if err == nil {
@@ -112,7 +115,7 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	if err := svcA.RevokeAPIKey(ctx, issued.ID); err != nil {
 		t.Fatalf("RevokeAPIKey on leader: %v", err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(raftHangGuard)
 	for {
 		_, err := svcB.ValidateAPIKey(ctx, issued.Token)
 		if errors.Is(err, auth.ErrInvalidAPIKey) {
@@ -136,7 +139,7 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	if _, err := svcA.RegisterAPIKey(ctx, "agent-client-2", clientHash, time.Hour); !errors.Is(err, rootdomain.ErrAlreadyExists) {
 		t.Fatalf("duplicate Raft RegisterAPIKey = %v, want ErrAlreadyExists", err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(raftHangGuard)
 	for {
 		p, err := svcB.ValidateAPIKey(ctx, clientTok)
 		if err == nil {
@@ -153,7 +156,7 @@ func TestServiceAPIKeys_RaftReplication(t *testing.T) {
 	if err := svcA.RevokeAPIKey(ctx, reg.ID); err != nil {
 		t.Fatalf("RevokeAPIKey registered key: %v", err)
 	}
-	deadline = time.Now().Add(2 * time.Second)
+	deadline = time.Now().Add(raftHangGuard)
 	for {
 		_, err := svcB.ValidateAPIKey(ctx, clientTok)
 		if errors.Is(err, auth.ErrInvalidAPIKey) {
