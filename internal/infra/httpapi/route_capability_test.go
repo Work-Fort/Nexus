@@ -109,6 +109,8 @@ var routeCapabilities = map[string][]string{
 	"GET /health":                {read},
 	"GET /v1/prometheus/targets": {read},
 	"POST /v1/node/reconcile":    {"node:admin"},
+	"GET /v1/node/publish":       {read},
+	"PUT /v1/node/publish":       {"node:admin"},
 	"GET /docs":                  {read},
 	"GET /openapi.json":          {read},
 	"GET /openapi.yaml":          {read},

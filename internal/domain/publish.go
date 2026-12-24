@@ -25,14 +25,14 @@ var ErrPortRangeFull = errors.New("publish port range is full")
 type PublishSettings struct {
 	// Addresses are the node addresses (IPv4 or IPv6) host ports bind to.
 	// Never an unspecified address.
-	Addresses []string `json:"addresses"`
+	Addresses []string `json:"addresses,omitempty"`
 	// PortMin and PortMax bound the host ports Nexus hands out, inclusive.
-	PortMin int `json:"port_min"`
-	PortMax int `json:"port_max"`
+	PortMin int `json:"port_min,omitempty"`
+	PortMax int `json:"port_max,omitempty"`
 	// AllowedSources are the source addresses or CIDRs that may reach a
 	// published port. Every other source is refused. A family with no entry
 	// is refused entirely.
-	AllowedSources []string `json:"allowed_sources"`
+	AllowedSources []string `json:"allowed_sources,omitempty"`
 }
 
 // Enabled reports whether s publishes anything: it needs addresses and a range.

@@ -532,6 +532,46 @@ scrape_configs:
       - url: https://<node>:8443/v1/sd/prometheus
 ```
 
+#### Publishing endpoints on host ports
+
+A node can publish VM endpoints on its own host ports, so a gateway reaches
+them without routing to the VM network. Every endpoint whose roles are not
+only `metrics` (and whose protocol is not `udp`) gets a host port; its
+`address` on get, list, the event stream and webhooks is
+`<advertised address>:<host port>`, and it is empty while the endpoint is not
+published.
+
+The settings are a runtime setting kept in the database, not in the config
+file. `PUT /v1/node/publish` (`node:admin`) stores and applies them;
+`GET /v1/node/publish` shows them with the live ports and any errors:
+
+```json
+{"addresses": ["192.0.2.10", "2001:db8::10"],
+ "port_min": 30000, "port_max": 30999,
+ "allowed_sources": ["198.51.100.7", "2001:db8:1::/64"]}
+```
+
+- `addresses` are the publish addresses host ports bind to: this node's own
+  IPv4 and IPv6 addresses, never `0.0.0.0` or `::`. The operator decides which
+  addresses these are. The node's `advertise_address` must be an IP address
+  among them, or the settings are refused.
+- `port_min` and `port_max` bound the host ports. A (VM, endpoint) keeps its
+  port across restarts; a deleted VM's ports are freed. When the range is full
+  the endpoint is not published and the reason shows in the status.
+- `allowed_sources` are the only sources that reach a published port. Every
+  other source is dropped, on IPv4 and IPv6; a family with no entry reaches
+  nothing. Apps behind a published port may rely on this allowlist.
+
+The rules live in Nexus's own `inet nexus` nftables table, applied through
+the `nexus-nft` helper, outside the host firewall: a `prerouting` DNAT for the
+allowed sources, a drop on the host port for everyone else, and a forward
+accept for the DNATed connection. They are swapped in as one transaction, so a
+port is never reachable without its allowlist. When the helper fails, nothing
+new is published, `address` stays empty and the error is logged and shown in
+the status. Nexus reconciles the ports at start and after a VM is created,
+deleted, migrated or gets a new address, so no port points at an old address.
+A port DNATs only when the VM has an address of the publish address's family.
+
 ### Container user and root
 
 A VM's container runs as the image's `USER`. A VM can name its own numeric user
