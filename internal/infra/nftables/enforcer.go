@@ -28,13 +28,18 @@ type HelperEnforcer struct {
 	forwards map[string]domain.RemoteDeviceForward
 	metadata []string
 	cgroups  []string
+	publish  []domain.PublishRule
+	allowed  []string
 
 	status     func(ctx context.Context) ([]byte, error)
 	statCgroup func(rel string) (uint64, error)
 	selfCgroup func() (string, error)
 }
 
-var _ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
+var (
+	_ domain.RemoteDeviceFirewall = (*HelperEnforcer)(nil)
+	_ domain.PortPublisher        = (*HelperEnforcer)(nil)
+)
 
 // EnforcerOption adjusts a HelperEnforcer; tests use them to replace the
 // helper call and the cgroup lookups.
@@ -204,6 +209,9 @@ func (e *HelperEnforcer) applyLocked(ctx context.Context) error {
 		Networks:      append([]NetworkPolicy{}, e.networks...),
 		VPNInterfaces: append([]string(nil), e.vpn...),
 		MetadataBlock: append([]string(nil), e.metadata...),
+
+		PublishRules:          append([]domain.PublishRule(nil), e.publish...),
+		PublishAllowedSources: append([]string(nil), e.allowed...),
 	}
 	// Resolve on every apply so a recreated cgroup's new ID is used.
 	for _, p := range e.cgroups {
@@ -301,6 +309,36 @@ func (e *HelperEnforcer) MetadataBlock() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return append([]string(nil), e.metadata...)
+}
+
+// SetPublishedPorts implements domain.PortPublisher: it replaces the published
+// ports and their source allowlist and applies the table in one transaction.
+// On failure the previous ports stay remembered and live, and the error is
+// returned so the caller publishes nothing new. Publishing needs the helper.
+func (e *HelperEnforcer) SetPublishedPorts(ctx context.Context, rules []domain.PublishRule, allowed []string) error {
+	if e.helperBin == "" {
+		if len(rules) == 0 {
+			return nil
+		}
+		return fmt.Errorf("publishing endpoints needs the nexus-nft helper: %w", domain.ErrValidation)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	prevRules, prevAllowed := e.publish, e.allowed
+	e.publish = append([]domain.PublishRule(nil), rules...)
+	e.allowed = append([]string(nil), allowed...)
+	if err := e.applyLocked(ctx); err != nil {
+		e.publish, e.allowed = prevRules, prevAllowed
+		return err
+	}
+	return nil
+}
+
+// PublishedPorts returns the published-port rules last applied.
+func (e *HelperEnforcer) PublishedPorts() []domain.PublishRule {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]domain.PublishRule(nil), e.publish...)
 }
 
 // AllowRemoteDeviceForward implements domain.RemoteDeviceFirewall.

@@ -190,6 +190,9 @@ func (s *VMService) visible(ctx context.Context, vm *domain.VM) *domain.VM {
 		return nil
 	}
 	vm = s.withSecrets(vm)
+	if len(vm.Endpoints) > 0 {
+		vm.Endpoints = s.withEndpointAddresses(vm.ID, vm.Endpoints)
+	}
 	if vm.Env != nil && !s.SecretAccess(ctx).Allows(vm.Owner, vm.Tags) {
 		vm.Env = nil
 	}

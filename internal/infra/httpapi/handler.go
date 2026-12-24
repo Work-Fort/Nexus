@@ -959,6 +959,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerBackupRoutes(api, svc)
 	registerPrometheusRoutes(api, svc)
 	registerOwnershipRoutes(api, svc)
+	registerPublishRoutes(api, svc)
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
@@ -1019,6 +1020,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 		"/v1/vpn/",
 		// Prometheus discovery lists this node's VMs; it is never forwarded.
 		"GET /v1/sd/prometheus",
+		// This node's endpoint publishing; never forwarded.
+		"/v1/node/publish",
 		"/health",
 	} {
 		mux.Handle(pat, vmHandler)

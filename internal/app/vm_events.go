@@ -143,6 +143,6 @@ func (s *VMService) vmEvent(typ string, vm *domain.VM, exitCode *int, reason str
 		Tags:          tags,
 		Labels:        vm.AllLabels(),
 		ProjectID:     vm.ProjectID,
-		Endpoints:     domain.CopyEndpoints(vm.Endpoints),
+		Endpoints:     s.withEndpointAddresses(vm.ID, vm.Endpoints),
 	}
 }
