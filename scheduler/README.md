@@ -1665,6 +1665,9 @@ host-network workloads are refused at launch as well. The broker node itself can
 `rdma.enabled` on it is refused, as is a head engine that pins (`worker.peer`) a worker engine
 the broker can't isolate to the broker.
 
+A broker with `local_workloads: false` runs no local work at all and needs neither the VM service
+nor the metadata block: see "Broker-only node" in the [top-level README](../README.md#broker-only-node).
+
 ### Cloud profiles and `retries`
 
 A profile with `runtime: cloud:<pool>` runs its steps as one task in the pool's provider

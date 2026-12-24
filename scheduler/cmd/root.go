@@ -161,7 +161,10 @@ func Mount(root *cobra.Command, version string) *CLI {
 				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
 			}
 			cloudLines := cfg.CloudCheckLines(cloudbackend.New(cfg, nil).Brokered)
-			if cfg.IsCloudBroker() {
+			if cfg.IsCloudBroker() && !cfg.AllowsLocalWorkloads() {
+				cloudLines = append(cloudLines, "metadata block: not required (scheduler.local_workloads is false: no local workloads run on this broker)")
+			}
+			if cfg.NeedsMetadataBlock() {
 				mctx, mcancel := context.WithTimeout(cmd.Context(), 2*time.Second)
 				results := append(cfg.CloudMetadataCheck(mctx), config.MetadataBlockLiveCheck(mctx, c.liveMetadataBlock))
 				cloudLines = append(cloudLines, config.MetadataCheckLines(results)...)
@@ -400,6 +403,10 @@ func (c *CLI) LoadDaemon(listen string) (bool, error) {
 // IsCloudBroker reports whether the configuration LoadDaemon loaded gives this node a
 // cloud account: the metadata block must then be installed before any workload starts.
 func (c *CLI) IsCloudBroker() bool { return c.cfg.IsCloudBroker() }
+
+// AllowsLocalWorkloads reports whether the configuration LoadDaemon loaded lets this
+// node run local workloads (scheduler.local_workloads, default true).
+func (c *CLI) AllowsLocalWorkloads() bool { return c.cfg.AllowsLocalWorkloads() }
 
 // AdvertisedTarget returns the configuration's advertise_address with the port of its first
 // mtls_listen (or listen) address, after UseMTLSFlags; empty when advertise_address is unset.

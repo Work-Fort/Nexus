@@ -129,6 +129,9 @@ func (r *Runner) jobClaim(spec *domain.JobSpec) *domain.JobClaim {
 		c.Pool, c.GiB = "models", r.specClaim(spec)
 	}
 	c.HostNetwork = r.brokerRefused(spec) != nil
+	if p := r.buildProfile(&domain.Job{Spec: *spec}); p != nil {
+		c.Cloud = rootdomain.RuntimeKind(p.Runtime).IsCloud()
+	}
 	return c
 }
 

@@ -73,6 +73,46 @@ func CloudBrokerAdmits(node NodeScheduleState, hostNetwork bool) (bool, string) 
 	return true, ""
 }
 
+// TaintNoLocalWorkloads marks a node that runs no local workloads (scheduler.local_workloads:
+// false, a broker-only node). Like TaintCloudBroker it is not matched against tolerations:
+// no local work is ever placed on such a node, whatever it tolerates; only cloud work
+// (cloud:<pool> steps, brokered from the node) is admitted.
+var TaintNoLocalWorkloads = Taint{
+	Key:    "no-local-workloads",
+	Value:  "true",
+	Effect: EffectNoSchedule,
+}
+
+// WithNoLocalWorkloadsTaint returns taints plus TaintNoLocalWorkloads when on is true
+// (once); otherwise taints unchanged.
+func WithNoLocalWorkloadsTaint(taints []Taint, on bool) []Taint {
+	out := append([]Taint(nil), taints...)
+	if !on || HasNoLocalWorkloadsTaint(out) {
+		return out
+	}
+	return append(out, TaintNoLocalWorkloads)
+}
+
+// HasNoLocalWorkloadsTaint reports whether taints carry the TaintNoLocalWorkloads key.
+func HasNoLocalWorkloadsTaint(taints []Taint) bool {
+	for _, t := range taints {
+		if t.Key == TaintNoLocalWorkloads.Key {
+			return true
+		}
+	}
+	return false
+}
+
+// LocalWorkloadsAdmits reports whether work is admitted on node with respect to
+// TaintNoLocalWorkloads: local work (cloud false) is refused on a tainted node
+// regardless of tolerations; cloud work is admitted.
+func LocalWorkloadsAdmits(node NodeScheduleState, cloud bool) (bool, string) {
+	if !cloud && HasNoLocalWorkloadsTaint(node.Taints) {
+		return false, "local work refused on a node without local workloads (" + TaintNoLocalWorkloads.Key + ")"
+	}
+	return true, ""
+}
+
 // TolerationOperator specifies how a Toleration matches a Taint.
 type TolerationOperator string
 
@@ -211,7 +251,8 @@ func EvaluateTaints(node NodeScheduleState, tolerations []Toleration) (admitted 
 
 	for _, taint := range EffectiveTaints(node) {
 		// TaintCloudBroker only repels host-network work (CloudBrokerAdmits).
-		if taint.Key == TaintCloudBroker.Key {
+		// TaintNoLocalWorkloads repels all local work (LocalWorkloadsAdmits).
+		if taint.Key == TaintCloudBroker.Key || taint.Key == TaintNoLocalWorkloads.Key {
 			continue
 		}
 		if toleratedByAny(taint, tolerations) {

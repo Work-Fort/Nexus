@@ -12,8 +12,11 @@ import (
 // ("cloud:<pool>") to that pool's RemoteRunner and every other step to Base
 // (design 7.6). Detached keeps Base's answer; DetachedFor answers per step.
 type Mux struct {
-	Base   domain.StepRunner
-	Remote map[string]*RemoteRunner // by pool name
+	Base domain.StepRunner
+	// NoLocal refuses every local step (scheduler.local_workloads: false): only cloud
+	// steps start.
+	NoLocal bool
+	Remote  map[string]*RemoteRunner // by pool name
 }
 
 var (
@@ -65,6 +68,9 @@ func (m *Mux) Start(ctx context.Context, c domain.StepCommand) (domain.StepProce
 	}
 	if cloud {
 		return r.Start(ctx, c)
+	}
+	if m.NoLocal {
+		return nil, fmt.Errorf("step %d (runtime %q): %w", c.StepIndex, c.Runtime, rootdomain.ErrLocalWorkloadsDisabled)
 	}
 	return m.Base.Start(ctx, c)
 }

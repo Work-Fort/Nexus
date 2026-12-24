@@ -62,3 +62,16 @@ func (c *Config) CheckCloudBrokerWorkloads(cloudNode bool) error {
 func (c *Config) IsCloudBroker() bool {
 	return c != nil && len(c.Cloud.Accounts) > 0
 }
+
+// AllowsLocalWorkloads reports whether this node runs local workloads
+// (scheduler.local_workloads, default true).
+func (c *Config) AllowsLocalWorkloads() bool {
+	return c == nil || c.LocalWorkloads == nil || *c.LocalWorkloads
+}
+
+// NeedsMetadataBlock reports whether this node must install the instance metadata
+// block: a cloud broker that runs local workloads. A broker-only node
+// (local_workloads: false) runs nothing local that could reach the metadata service.
+func (c *Config) NeedsMetadataBlock() bool {
+	return c.IsCloudBroker() && c.AllowsLocalWorkloads()
+}

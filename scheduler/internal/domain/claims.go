@@ -68,6 +68,9 @@ type JobClaim struct {
 	// other than pasta, slirp4netns or none); a machine carrying TaintCloudBroker never
 	// takes it.
 	HostNetwork bool `json:"host_network,omitempty"`
+	// Cloud: the job runs in a cloud pool (cloud:<pool>), brokered from the machine; a
+	// machine carrying TaintNoLocalWorkloads takes only such jobs.
+	Cloud bool `json:"cloud,omitempty"`
 }
 
 // ModelsRoom is the room for one more main-lane job: the usable memory less what the builds
