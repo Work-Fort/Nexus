@@ -1145,12 +1145,16 @@ an account configured refuses to start unless all of these hold:
   operator controls (9.2);
 - the metadata block of 9.2 is installed: the privileged nftables helper
   is configured (not the no-op enforcer) and applied the block at start;
-- no workload on this node can bypass that block: no build profile, tool
-  or engine with `network: host`, no RDMA gang rank, no host-network
-  engine, and no Podman or CNI network of the `macvlan` or `ipvlan` type
-  (their traffic leaves through the NIC without crossing the host's
-  forward hook). A `PUT` of builds, tools or engines that would add one,
-  or an RDMA gang placed on the node, is refused the same way;
+- no workload on this node can bypass that block: no RDMA
+  (`rdma.enabled`) on the node, no Podman or CNI network of the `macvlan`
+  or `ipvlan` type on it (their traffic leaves through the NIC without
+  crossing the host's forward hook), and no worker engine pinned to it
+  that it can't isolate. Shared engine and build-profile definitions
+  (which a cluster's nodes share) are accepted, host-network ones
+  included: placement never puts an engine that uses the host network,
+  joins another netns, or is on a network other than pasta, slirp4netns
+  or none, nor an RDMA gang rank, on the node (the `cloud-broker` taint),
+  and the runner and `RuntimeRouter.Run` refuse them at launch there;
 - `runner.step_launch` is `container` (9.2): no step of any kind runs as a
   host process on a node that holds cloud credentials;
 - no step can mount the credentials file. In container mode a step's

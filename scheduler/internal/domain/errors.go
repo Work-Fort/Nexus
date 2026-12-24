@@ -109,6 +109,10 @@ const (
 	// CodeEngineStopFailed: an engine's container could not be removed (the runner halts,
 	// and the baseline server is not started beside it).
 	CodeEngineStopFailed = "engine_stop_failed"
+	// CodeEngineCloudBroker: the job's engine needs the host network or a network a cloud
+	// broker cannot isolate (EngineSettings.CloudBrokerRefusal), and this node is a cloud
+	// broker. The job fails; the queue goes on.
+	CodeEngineCloudBroker = "engine_cloud_broker"
 )
 
 // mainLaneHalts are the halt codes that concern only the main lane: the model server's

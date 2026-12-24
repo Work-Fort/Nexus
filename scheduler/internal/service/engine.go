@@ -123,6 +123,13 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if set == nil {
 		return &domain.JobFailure{Code: domain.CodeEngineNotConfigured}
 	}
+	if r.cfg.CloudBroker {
+		// placement keeps such an engine off a broker; this refuses it should it get here
+		if err := set.CloudBrokerRefusal(spec.Engine); err != nil {
+			r.log.Error("the engine is refused on a cloud broker", "job", job.ID, "error", errText(err))
+			return &domain.JobFailure{Code: domain.CodeEngineCloudBroker}
+		}
+	}
 	configHost := ""
 	if set.TakesConfigFile() {
 		var err error

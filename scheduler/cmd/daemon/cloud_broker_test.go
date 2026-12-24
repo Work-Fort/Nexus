@@ -52,10 +52,16 @@ func TestApplyCloudBrokerRefuses(t *testing.T) {
 	if err := applyCloudBroker(ctx, failing, &config.Config{}, rootdomain.NewRuntimeRouter(nil)); !errors.Is(err, boom) {
 		t.Fatalf("failing block: %v", err)
 	}
-	hostEngine := &config.Config{Engines: map[string]*config.EngineConfig{"e": {ImageName: "img", Network: "host"}}}
 	ok := Options{CloudBroker: true, MetadataBlock: func(context.Context) error { return nil }}
-	if err := applyCloudBroker(ctx, ok, hostEngine, rootdomain.NewRuntimeRouter(nil)); !errors.Is(err, rootdomain.ErrHostNetworkOnCloudNode) {
-		t.Fatalf("host engine: %v", err)
+	rdma := &config.Config{RDMA: &config.RDMAConfig{Enabled: true}}
+	if err := applyCloudBroker(ctx, ok, rdma, rootdomain.NewRuntimeRouter(nil)); !errors.Is(err, rootdomain.ErrHostNetworkOnCloudNode) {
+		t.Fatalf("rdma on broker: %v", err)
+	}
+	// shared host-network engine definitions start: they never run on the broker
+	hostEngine := &config.Config{Engines: map[string]*config.EngineConfig{"e": {ImageName: "img", Network: "host"}}}
+	router := rootdomain.NewRuntimeRouter(nil)
+	if err := applyCloudBroker(ctx, ok, hostEngine, router); err != nil || !router.CloudBroker() {
+		t.Fatalf("host engine definition: %v (broker %v)", err, router.CloudBroker())
 	}
 }
 

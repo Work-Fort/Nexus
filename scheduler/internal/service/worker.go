@@ -569,7 +569,7 @@ func endedCode(st domain.LeaseStatus) (code, detail string) {
 		detail = st.Final.Error
 	}
 	switch st.Error {
-	case domain.CodeEngineHealthTimeout, domain.CodeEngineExited, domain.CodeImageAbsent, domain.CodeImageMissing, domain.CodeEngineNotConfigured, domain.CodeEngineModelsDir:
+	case domain.CodeEngineHealthTimeout, domain.CodeEngineExited, domain.CodeImageAbsent, domain.CodeImageMissing, domain.CodeEngineNotConfigured, domain.CodeEngineModelsDir, domain.CodeEngineCloudBroker:
 		return domain.CodeWorkerFailed, "the worker did not come up on the peer: " + detail
 	}
 	return domain.CodeWorkerExited, "the peer ended the lease: " + detail

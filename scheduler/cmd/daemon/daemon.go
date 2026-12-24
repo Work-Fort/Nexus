@@ -16,7 +16,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -151,15 +150,10 @@ func applyCloudBroker(ctx context.Context, opts Options, cfg *config.Config, rou
 	if !opts.CloudBroker && !cfg.IsCloudBroker() {
 		return nil
 	}
-	// every later config check and PUT (ValidateSnapshot) refuses engines on
-	// macvlan/ipvlan Podman networks too
-	if _, pod := brokerBypassListers(); pod != nil {
-		config.EngineNetworkDrivers = pod.BypassNetworkDrivers
-	}
 	if err := cfg.CheckCloudBrokerWorkloads(true); err != nil {
 		return err
 	}
-	if err := checkBrokerNetworks(ctx, cfg); err != nil {
+	if err := checkBrokerNetworks(ctx); err != nil {
 		return err
 	}
 	if opts.MetadataBlock == nil {
@@ -180,8 +174,9 @@ var brokerBypassListers = func() (host rootdomain.BypassNetworkLister, podman *b
 
 // checkBrokerNetworks refuses to start as a cloud broker while a macvlan or
 // ipvlan network exists (its traffic bypasses the forward-chain metadata
-// block) or a configured engine names one.
-func checkBrokerNetworks(ctx context.Context, cfg *config.Config) error {
+// block). Engines naming any network other than pasta, slirp4netns or none are
+// never placed on nor started on a broker (domain.EngineSettings.CloudBrokerRefusal).
+func checkBrokerNetworks(ctx context.Context) error {
 	host, pod := brokerBypassListers()
 	var listers []rootdomain.BypassNetworkLister
 	if host != nil {
@@ -190,36 +185,7 @@ func checkBrokerNetworks(ctx context.Context, cfg *config.Config) error {
 	if pod != nil {
 		listers = append(listers, pod)
 	}
-	if err := rootdomain.CheckNoBypassNetworks(ctx, listers...); err != nil {
-		return err
-	}
-	if pod == nil {
-		return nil
-	}
-	drivers, err := pod.BypassNetworkDrivers(ctx)
-	if err != nil {
-		return fmt.Errorf("list podman networks: %w", err)
-	}
-	var errs []error
-	for _, name := range sortedEngineNames(cfg) {
-		for _, n := range cfg.Engines[name].Settings().NetworkNames() {
-			if d, ok := drivers[n]; ok {
-				errs = append(errs, rootdomain.CheckNetworkDriverAllowed(true, d, "engine", name))
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func sortedEngineNames(cfg *config.Config) []string {
-	out := make([]string, 0, len(cfg.Engines))
-	for k, e := range cfg.Engines {
-		if e != nil {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
+	return rootdomain.CheckNoBypassNetworks(ctx, listers...)
 }
 
 func logger(level string) *slog.Logger {
@@ -733,7 +699,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Outputs:       outputsConfig(cfg),
 		Workers:       workerConfig(cfg),
 		ServerJournal: cfg.ServerJournal.Enabled, ServerJournalMaxMiB: cfg.Limits.ServerJournalMaxMiB, ServerUnit: cfg.Machine.Service,
-		PublicURL: strings.TrimRight(cfg.PublicURL, "/"),
+		PublicURL:   strings.TrimRight(cfg.PublicURL, "/"),
+		CloudBroker: opts.CloudBroker || cfg.IsCloudBroker(),
 	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
