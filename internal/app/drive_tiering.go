@@ -940,7 +940,8 @@ func (s *VMService) deleteDriveDataLocked(ctx context.Context, d *domain.Drive) 
 	case domain.DriveTierHot:
 		if s.storage != nil {
 			if err := s.storage.DeleteVolume(ctx, d.Name); err != nil {
-				return fmt.Errorf("delete volume: %w", err)
+				log.Error("delete drive: remove volume", "drive", d.Name, "id", d.ID, "err", err)
+				return fmt.Errorf("delete drive %q: %w: %w", d.Name, domain.ErrStorageFailed, err)
 			}
 		}
 		if s.coldCleanup != nil {

@@ -1049,6 +1049,7 @@ func (m *mockDNS) CleanupResolvConf(vmID string) error {
 
 type mockStorage struct {
 	volumes     map[string]bool
+	deleteErr   error             // returned by DeleteVolume, if set
 	receivedMax map[string]uint64 // ReceiveVolume's maxBytes per volume
 }
 
@@ -1062,6 +1063,9 @@ func (m *mockStorage) CreateVolume(_ context.Context, name string, _ uint64) (st
 }
 
 func (m *mockStorage) DeleteVolume(_ context.Context, name string) error {
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
 	delete(m.volumes, name)
 	return nil
 }
@@ -1613,6 +1617,32 @@ func TestDeleteDrive(t *testing.T) {
 	}
 	if st.volumes[d.Name] {
 		t.Error("volume still in storage")
+	}
+}
+
+// A volume that can't be removed fails the deletion with the cause, as a
+// storage failure, and logs it at ERROR with the drive name.
+func TestDeleteDriveVolumeFailure(t *testing.T) {
+	svc, _, _, ds, st := newSvcWithDrives()
+	d, _ := svc.CreateDrive(context.Background(), domain.CreateDriveParams{
+		Name: "stuck", Size: "500M", MountPath: "/data",
+	})
+	st.deleteErr = errors.New("remove go/pkg/mod/x: disk quota exceeded")
+	logs := captureLogs(t)
+
+	err := svc.DeleteDrive(context.Background(), d.ID)
+	if !errors.Is(err, domain.ErrStorageFailed) || !errors.Is(err, st.deleteErr) {
+		t.Fatalf("err = %v, want a storage failure wrapping the cause", err)
+	}
+	if !strings.Contains(err.Error(), "disk quota exceeded") || !strings.Contains(err.Error(), "stuck") {
+		t.Errorf("err = %q, want the cause and the drive name", err)
+	}
+	if _, ok := ds.drives[d.ID]; !ok {
+		t.Error("drive record removed although its volume remains")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "ERRO") || !strings.Contains(out, "stuck") || !strings.Contains(out, "disk quota exceeded") {
+		t.Errorf("log = %q, want an ERROR line with the drive and the cause", out)
 	}
 }
 

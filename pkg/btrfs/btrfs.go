@@ -20,6 +20,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/moby/sys/mountinfo"
 	"golang.org/x/sys/unix"
 )
 
@@ -191,14 +192,19 @@ func SetReadOnly(path string, readOnly bool) error {
 // or a subvolume root the caller may not write (EACCES), leaves the contents
 // untouched.
 //
-// Nested subvolumes are not supported — the caller must delete inner
-// subvolumes before deleting an outer one.
+// When removing file by file, a nested subvolume of the same filesystem is
+// destroyed by the kernel if allowed, or else emptied the same way and removed
+// with rmdir. A mount point inside the tree is never entered or unmounted: it
+// fails the removal with EXDEV.
 func DeleteSubvolume(path string) error {
 	return deleteSubvolume(path, deleteOps{
-		isSubvolume: IsSubvolume,
-		snapDestroy: snapDestroy,
-		getReadOnly: GetReadOnly,
-		setReadOnly: SetReadOnly,
+		isSubvolume:   IsSubvolume,
+		snapDestroy:   snapDestroy,
+		getReadOnly:   GetReadOnly,
+		setReadOnly:   SetReadOnly,
+		isMountPoint:  isMountPoint,
+		device:        func(_ string, st *unix.Stat_t) uint64 { return st.Dev },
+		subvolumeAtFd: subvolumeAtFd,
 	})
 }
 
@@ -208,6 +214,50 @@ type deleteOps struct {
 	snapDestroy func(parent, name string) error
 	getReadOnly func(path string) (bool, error)
 	setReadOnly func(path string, readOnly bool) error
+	// isMountPoint reports whether path is a mount point.
+	isMountPoint func(path string) (bool, error)
+	// device returns the device of the directory at path, described by st.
+	device func(path string, st *unix.Stat_t) uint64
+	// subvolumeAtFd reports whether the open directory fd, described by st,
+	// is the root of a btrfs subvolume.
+	subvolumeAtFd func(fd int, st *unix.Stat_t) (bool, error)
+}
+
+// subvolumeAtFd reports whether the open directory fd (O_PATH is enough),
+// described by st, is a btrfs subvolume root: it has the first free object ID
+// as inode number on a btrfs filesystem. It works on the descriptor itself; a
+// path-based check of /proc/self/fd/N would look at the link, not the
+// directory.
+func subvolumeAtFd(fd int, st *unix.Stat_t) (bool, error) {
+	if st.Ino != firstFreeObjID {
+		return false, nil
+	}
+	var sfs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sfs); err != nil {
+		return false, fmt.Errorf("btrfs: fstatfs: %w", err)
+	}
+	return sfs.Type == superMagic, nil
+}
+
+// isMountPoint reports whether path, a directory that is not a symlink, is a
+// mount point according to /proc/self/mountinfo. The device number can't tell:
+// every btrfs subvolume has its own.
+func isMountPoint(path string) (bool, error) {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false, err
+	}
+	mounts, err := mountinfo.GetMounts(mountinfo.SingleEntryFilter(real))
+	if err != nil {
+		return false, err
+	}
+	return len(mounts) > 0, nil
+}
+
+// fdPath names the open file descriptor fd as a path, so path-based
+// operations act on the file it refers to whatever happens to its name.
+func fdPath(fd int) string {
+	return fmt.Sprintf("/proc/self/fd/%d", fd)
 }
 
 func deleteSubvolume(path string, ops deleteOps) error {
@@ -285,6 +335,12 @@ func snapDestroy(parent, name string) error {
 
 // removeTree removes the directory at path and its contents through the VFS.
 // A read-only subvolume has its flag cleared first.
+//
+// It never follows symlinks and never enters a mount point: such an entry fails
+// the removal with EXDEV. A nested subvolume of the same filesystem is
+// destroyed, or emptied and removed. A directory the caller
+// owns but may not modify (such as Go's module cache, mode 0555) gets u+rwx
+// so its entries can be removed.
 func removeTree(path string, ops deleteOps) error {
 	if ro, err := ops.getReadOnly(path); err == nil && ro {
 		if err := ops.setReadOnly(path, false); err != nil {
@@ -292,21 +348,215 @@ func removeTree(path string, ops deleteOps) error {
 		}
 	}
 
-	entries, err := os.ReadDir(path)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("read dir: %w", err)
 	}
-	for _, entry := range entries {
-		p := filepath.Join(path, entry.Name())
-		if err := os.RemoveAll(p); err != nil {
-			return fmt.Errorf("remove %s: %w", p, err)
-		}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return fmt.Errorf("stat: %w", err)
+	}
+	err = removeContents(fd, path, &st, ops.device(fdPath(fd), &st), ops)
+	unix.Close(fd)
+	if err != nil {
+		return err
 	}
 
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("rmdir: %w", err)
 	}
 	return nil
+}
+
+// ownerAccess is the owner's permission bits removeTree needs on a directory
+// to list it and remove its entries.
+const ownerAccess = 0o700
+
+// grantOwnerAccess adds u+rwx to the open directory fd (described by st) when
+// the caller owns it and lacks some of those bits. It reports whether it
+// changed anything.
+func grantOwnerAccess(fd int, st *unix.Stat_t) bool {
+	if st.Uid != uint32(os.Geteuid()) || st.Mode&ownerAccess == ownerAccess {
+		return false
+	}
+	mode := st.Mode&0o7777 | ownerAccess
+	if unix.Fchmod(fd, mode) != nil {
+		return false
+	}
+	st.Mode = st.Mode&^0o7777 | mode
+	return true
+}
+
+// isPermission reports whether err is a permission failure that more access
+// on the containing directory may fix.
+func isPermission(err error) bool {
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)
+}
+
+// removeContents removes every entry of the open directory fd, found at path
+// and described by st. dev is the device of the directory.
+func removeContents(fd int, path string, st *unix.Stat_t, dev uint64, ops deleteOps) error {
+	dir := os.NewFile(uintptr(dupFd(fd)), path)
+	if dir == nil {
+		return fmt.Errorf("read dir %s: %w", path, unix.EBADF)
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		return fmt.Errorf("read dir %s: %w", path, err)
+	}
+	for _, name := range names {
+		err := removeAt(fd, path, name, dev, ops)
+		if err != nil && isPermission(err) && grantOwnerAccess(fd, st) {
+			err = removeAt(fd, path, name, dev, ops)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dupFd duplicates fd so os.File can own (and close) the copy; -1 on failure.
+func dupFd(fd int) int {
+	nfd, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return -1
+	}
+	return nfd
+}
+
+// removeAt removes the entry name of the directory dirFd (at dirPath),
+// recursively for a directory, without following symlinks. dev is the device
+// of the directory dirFd.
+func removeAt(dirFd int, dirPath, name string, dev uint64, ops deleteOps) error {
+	p := filepath.Join(dirPath, name)
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		if err := unix.Unlinkat(dirFd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("remove %s: %w", p, err)
+		}
+		return nil
+	}
+	dev, done, err := crossDevice(dirFd, p, name, &st, dev, ops)
+	if err != nil || done {
+		return err
+	}
+
+	fd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if isPermission(err) {
+		// Not readable: open it for its permissions only, then retry.
+		if pfd, perr := unix.Openat(dirFd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); perr == nil {
+			var pst unix.Stat_t
+			if unix.Fstat(pfd, &pst) == nil && pst.Ino == st.Ino && pst.Dev == st.Dev &&
+				pst.Uid == uint32(os.Geteuid()) && pst.Mode&ownerAccess != ownerAccess {
+				// fchmod refuses O_PATH descriptors; go through /proc.
+				if unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", pfd), pst.Mode&0o7777|ownerAccess) == nil {
+					fd, err = unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				}
+			}
+			unix.Close(pfd)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("remove %s: open: %w", p, err)
+	}
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	err = removeContents(fd, p, &st, dev, ops)
+	unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(dirFd, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	return nil
+}
+
+// crossDevice handles the directory entry name of dirFd (at p, described by
+// st) when it may sit on another device than its parent's dev. It returns the
+// entry's device for the walk to go on with, or done when the entry is gone.
+//
+// A mount point fails with EXDEV and is left alone. A nested btrfs subvolume of
+// the same filesystem is destroyed if the kernel allows it; otherwise the walk
+// goes on into it, with its read-only flag cleared, and rmdir removes it once
+// empty. Anything else on another device fails with EXDEV.
+func crossDevice(dirFd int, p, name string, st *unix.Stat_t, dev uint64, ops deleteOps) (uint64, bool, error) {
+	pfd, err := unix.Openat(dirFd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return 0, true, nil
+		}
+		return 0, false, fmt.Errorf("remove %s: open: %w", p, err)
+	}
+	defer unix.Close(pfd)
+	var pst unix.Stat_t
+	if err := unix.Fstat(pfd, &pst); err != nil {
+		return 0, false, fmt.Errorf("remove %s: %w", p, err)
+	}
+	if pst.Ino != st.Ino || pst.Dev != st.Dev {
+		return 0, false, fmt.Errorf("remove %s: changed during removal: %w", p, unix.EAGAIN)
+	}
+	entry := fdPath(pfd)
+	entryDev := ops.device(entry, &pst)
+	if entryDev == dev {
+		return dev, false, nil
+	}
+
+	mounted, err := ops.isMountPoint(entry)
+	if err != nil {
+		return 0, false, fmt.Errorf("remove %s: check mount: %w", p, err)
+	}
+	if mounted {
+		return 0, false, fmt.Errorf("remove %s: is a mount point: %w", p, unix.EXDEV)
+	}
+	subvol, err := ops.subvolumeAtFd(pfd, &pst)
+	if err != nil {
+		return 0, false, fmt.Errorf("remove %s: %w", p, err)
+	}
+	if !subvol {
+		return 0, false, fmt.Errorf("remove %s: on another filesystem: %w", p, unix.EXDEV)
+	}
+
+	parent := fdPath(dirFd)
+	destroyErr := ops.snapDestroy(parent, name)
+	// An unprivileged caller can't destroy a read-only subvolume, nor empty
+	// it: clear the flag and ask again.
+	if errors.Is(destroyErr, unix.EROFS) {
+		if ro, err := ops.getReadOnly(entry); err == nil && ro {
+			if err := ops.setReadOnly(entry, false); err != nil {
+				return 0, false, fmt.Errorf("remove %s: snap destroy: %w; cannot clear read-only: %w", p, destroyErr, err)
+			}
+			destroyErr = ops.snapDestroy(parent, name)
+		}
+	}
+	switch {
+	case destroyErr == nil:
+		return 0, true, nil
+	case errors.Is(destroyErr, unix.EPERM), errors.Is(destroyErr, unix.ENOTTY),
+		errors.Is(destroyErr, unix.EOPNOTSUPP):
+		if ro, err := ops.getReadOnly(entry); err == nil && ro {
+			if err := ops.setReadOnly(entry, false); err != nil {
+				return 0, false, fmt.Errorf("remove %s: snap destroy: %w; cannot clear read-only: %w", p, destroyErr, err)
+			}
+		}
+		return entryDev, false, nil
+	default:
+		return 0, false, fmt.Errorf("remove %s: snap destroy: %w", p, destroyErr)
+	}
 }
 
 // CreateSnapshot creates a CoW snapshot of the source subvolume at dest.
