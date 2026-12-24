@@ -10,6 +10,10 @@ github.com/Microsoft/hcsshim v0.14.0-rc.1 h1:qAPXKwGOkVn8LlqgBN8GS0bxZ83hOJpcjxz
 github.com/Microsoft/hcsshim v0.14.0-rc.1/go.mod h1:hTKFGbnDtQb1wHiOWv4v0eN+7boSWAHyK/tNAaYZL0c=
 github.com/Work-Fort/Proto v0.65.0 h1:wnhsfRfPf34QJiRVHzfKIhX8cGdm9InWD3EGj8LmihI=
 github.com/Work-Fort/Proto v0.65.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
+github.com/Work-Fort/Proto v0.69.0 h1:6/Ivk3qTGnnJdwX6UZrmjz9eKJ3R74WdWZyPRnCSeUQ=
+github.com/Work-Fort/Proto v0.69.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
+github.com/Work-Fort/Proto v0.70.0 h1:lrRlhFkMF5M2YbYoLQMggfMGWT9MK0BJOPiG/EfRwEE=
+github.com/Work-Fort/Proto v0.70.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/Work-Fort/Scope/go/frontend v0.1.0 h1:+XLGSEnt0HsYlkIraoMYQA0mIlatqn/Q1WBTC+i3zAo=
 github.com/Work-Fort/Scope/go/frontend v0.1.0/go.mod h1:Z2f8KJqtnKZaNKhSDs+WKvEjJR041gDC9g6qNofbQzI=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=

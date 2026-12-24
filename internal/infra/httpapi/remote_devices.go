@@ -11,7 +11,10 @@ import (
 	"strings"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/gorilla/websocket"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
@@ -24,38 +27,49 @@ var remoteDeviceUpgrader = websocket.Upgrader{
 	WriteBufferSize: 64 << 10,
 }
 
-type remoteDeviceList struct {
-	Devices []domain.RemoteDevice `json:"devices"`
+// rfc3339 formats t as RFC 3339 in UTC; the zero time is empty.
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
-type remoteDeviceLeaseBody struct {
-	VMID   string `json:"vm_id,omitempty"`
-	JobID  string `json:"job_id,omitempty"`
-	TTLSec int    `json:"ttl_sec,omitempty"`
-	// ExpiresAt (RFC 3339) is an alternative to TTLSec.
-	ExpiresAt string `json:"expires_at,omitempty"`
+// RemoteDeviceLeaseProto is l as its workfort.nexus.v1.RemoteDeviceLease
+// message, the answer of POST and PATCH /v1/remote-devices/{id}/lease.
+func RemoteDeviceLeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLease {
+	m := &nexusv1.RemoteDeviceLease{LeaseId: l.LeaseID, DeviceId: l.DeviceID, Lessee: l.Lessee, VmId: l.VMID, JobId: l.JobID,
+		LeasedAt: rfc3339(l.LeasedAt), Endpoint: l.Endpoint, LentBy: l.LentBy}
+	if l.ExpiresAt != nil {
+		m.ExpiresAt = rfc3339(*l.ExpiresAt)
+	}
+	return m
 }
 
-type remoteDeviceExtendBody struct {
-	LeaseID   string `json:"lease_id,omitempty"`
-	TTLSec    int    `json:"ttl_sec,omitempty"`
-	ExpiresAt string `json:"expires_at,omitempty"`
+// RemoteDeviceListProto is devices as the workfort.nexus.v1.RemoteDeviceList
+// answer of GET /v1/remote-devices.
+func RemoteDeviceListProto(devices []domain.RemoteDevice) *nexusv1.RemoteDeviceList {
+	out := &nexusv1.RemoteDeviceList{Devices: make([]*nexusv1.RemoteDevice, 0, len(devices))}
+	for _, d := range devices {
+		m := &nexusv1.RemoteDevice{Id: d.ID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Owner: d.Owner, ConnectedAt: rfc3339(d.ConnectedAt)}
+		if d.Lease != nil {
+			m.Lease = RemoteDeviceLeaseProto(*d.Lease)
+		}
+		out.Devices = append(out.Devices, m)
+	}
+	return out
 }
 
-type remoteDeviceLeaseResponse struct {
-	LeaseID   string     `json:"lease_id"`
-	DeviceID  string     `json:"device_id"`
-	Endpoint  string     `json:"endpoint"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	LentBy    string     `json:"lent_by,omitempty"`
-	Lessee    string     `json:"lessee,omitempty"`
-	VMID      string     `json:"vm_id,omitempty"`
-	JobID     string     `json:"job_id,omitempty"`
-}
-
-func leaseResponse(l domain.RemoteDeviceLease) remoteDeviceLeaseResponse {
-	return remoteDeviceLeaseResponse{LeaseID: l.LeaseID, DeviceID: l.DeviceID, Endpoint: l.Endpoint, ExpiresAt: l.ExpiresAt,
-		LentBy: l.LentBy, Lessee: l.Lessee, VMID: l.VMID, JobID: l.JobID}
+// writeProto answers m encoded with Proto's wire helpers (snake_case names).
+func writeProto(w http.ResponseWriter, status int, m proto.Message) {
+	b, err := wire.Marshal(m)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
 }
 
 // RegisterRemoteDeviceRoutes mounts the remote device bridge on mux:
@@ -81,7 +95,7 @@ func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 	}
 	mux.Handle("GET /v1/remote-devices/connect", withoutDeadlines(http.HandlerFunc(handleRemoteDeviceConnect(mgr))))
 	mux.HandleFunc("GET /v1/remote-devices", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, remoteDeviceList{Devices: mgr.List()})
+		writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
 	})
 	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr, policy))
 	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy))
@@ -139,16 +153,17 @@ func parseExpiry(s string) (time.Time, error) {
 	return t, nil
 }
 
-// readJSONBody decodes an optional JSON body into v; it answers and returns
-// false on error.
-func readJSONBody(w http.ResponseWriter, r *http.Request, v any) bool {
+// readProtoBody decodes an optional JSON body into m with its generated Proto
+// type (Proto's wire helpers: snake_case or lowerCamelCase names, unknown
+// fields ignored); it answers and returns false on error.
+func readProtoBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, "read body: "+err.Error())
 		return false
 	}
 	if len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, v); err != nil {
+		if err := wire.Unmarshal(raw, m); err != nil {
 			writeJSONError(w, http.StatusBadRequest, "body: "+err.Error())
 			return false
 		}
@@ -158,11 +173,11 @@ func readJSONBody(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var body remoteDeviceExtendBody
-		if !readJSONBody(w, r, &body) {
+		var body nexusv1.ExtendRemoteDeviceLeaseRequest
+		if !readProtoBody(w, r, &body) {
 			return
 		}
-		if body.TTLSec < 0 {
+		if body.TtlSec < 0 {
 			writeJSONError(w, http.StatusBadRequest, "ttl_sec must be positive")
 			return
 		}
@@ -171,13 +186,13 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		l, err := mgr.ExtendIf(r.Context(), remotedev.ExtendRequest{DeviceID: r.PathValue("id"), LeaseID: strings.TrimSpace(body.LeaseID),
-			TTL: time.Duration(body.TTLSec) * time.Second, ExpiresAt: exp}, mayExtendLease(r.Context(), policy))
+		l, err := mgr.ExtendIf(r.Context(), remotedev.ExtendRequest{DeviceID: r.PathValue("id"), LeaseID: strings.TrimSpace(body.LeaseId),
+			TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(r.Context(), policy))
 		if err != nil {
 			writeRemoteDeviceError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, leaseResponse(l))
+		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
 	}
 }
 
@@ -223,11 +238,11 @@ func handleRemoteDeviceConnect(mgr *remotedev.Manager) http.HandlerFunc {
 
 func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var body remoteDeviceLeaseBody
-		if !readJSONBody(w, r, &body) {
+		var body nexusv1.LeaseRemoteDeviceRequest
+		if !readProtoBody(w, r, &body) {
 			return
 		}
-		if body.TTLSec < 0 {
+		if body.TtlSec < 0 {
 			writeJSONError(w, http.StatusBadRequest, "ttl_sec must be positive")
 			return
 		}
@@ -236,8 +251,8 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context
 			writeJSONError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		req := remotedev.LeaseRequest{DeviceID: r.PathValue("id"), VMRef: strings.TrimSpace(body.VMID), JobID: strings.TrimSpace(body.JobID),
-			TTL: time.Duration(body.TTLSec) * time.Second, ExpiresAt: exp, CallerAuthorization: r.Header.Get("Authorization")}
+		req := remotedev.LeaseRequest{DeviceID: r.PathValue("id"), VMRef: strings.TrimSpace(body.VmId), JobID: strings.TrimSpace(body.JobId),
+			TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, CallerAuthorization: r.Header.Get("Authorization")}
 		if p, ok := auth.PrincipalFromContext(r.Context()); ok {
 			req.Lessee = p.Subject
 		}
@@ -265,7 +280,7 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context
 			writeRemoteDeviceError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, leaseResponse(l))
+		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
 	}
 }
 

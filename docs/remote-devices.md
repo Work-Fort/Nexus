@@ -52,6 +52,12 @@ A shared ADB key can be mounted read-only with the existing `host_shares`
 | `PATCH /v1/remote-devices/{id}/lease` | extend: body `{"ttl_sec" \| "expires_at", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
 
+The bodies and answers are Proto's `workfort.nexus.v1` types:
+`LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`,
+`RemoteDeviceLease` and `RemoteDeviceList`, written as ProtoJSON with
+snake_case names. Fields with their default value are left out (a free device
+has no `lease` key), and the request bodies accept lowerCamelCase names too.
+
 - A standalone lease's `ttl_sec` defaults to 3600; the maximum is 7 days.
   `expires_at` (RFC 3339) may be given instead of `ttl_sec` (not both), with
   the same 7-day maximum from now.

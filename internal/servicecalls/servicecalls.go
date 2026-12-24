@@ -86,6 +86,12 @@ var Typed = map[string]Route{
 	"GET /ui/health":                      {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
 	"GET /v1/commands":                    {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
 	"GET /v1/commands/cluster":            {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
+	// Remote devices (Scope's "Lend to…"). The handlers decode and encode the
+	// generated types themselves (plain mux routes, not huma operations).
+	"GET /v1/remote-devices":               {Callers: []string{scope}, Response: "workfort.nexus.v1.RemoteDeviceList", Writer: WriterWire},
+	"POST /v1/remote-devices/{id}/lease":   {Callers: []string{scope}, Request: "workfort.nexus.v1.LeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
+	"PATCH /v1/remote-devices/{id}/lease":  {Callers: []string{scope}, Request: "workfort.nexus.v1.ExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
+	"DELETE /v1/remote-devices/{id}/lease": {Callers: []string{scope}},
 }
 
 // Gaps are routes other services call that have no Proto type yet, with the
@@ -116,7 +122,6 @@ var ClientOnly = map[string]string{
 	"DELETE /v1/engine-states/{name}":            uiCLI,
 	"DELETE /v1/networks/{id}":                   uiCLI,
 	"DELETE /v1/queue/reservation":               uiCLI,
-	"DELETE /v1/remote-devices/{id}/lease":       uiCLI,
 	"DELETE /v1/states/{name}":                   uiCLI,
 	"DELETE /v1/templates/{ref}":                 uiCLI,
 	"DELETE /v1/vms/{id}/snapshots/{snap}":       uiCLI,
@@ -173,7 +178,6 @@ var ClientOnly = map[string]string{
 	"GET /v1/queue/order":                        uiCLI,
 	"GET /v1/queue/reservation":                  uiCLI,
 	"GET /v1/rdma/ports":                         uiCLI,
-	"GET /v1/remote-devices":                     uiCLI,
 	"GET /v1/resources":                          uiCLI,
 	"GET /v1/state/changes":                      uiCLI,
 	"GET /v1/states":                             uiCLI,
@@ -237,8 +241,6 @@ var ClientOnly = map[string]string{
 	"POST /v1/queue/reservation":                 uiCLI,
 	"POST /v1/queue/resume":                      uiCLI,
 	"POST /v1/queue/unhalt":                      uiCLI,
-	"PATCH /v1/remote-devices/{id}/lease":        uiCLI,
-	"POST /v1/remote-devices/{id}/lease":         uiCLI,
 	"POST /v1/state/apply":                       uiCLI,
 	"POST /v1/state/default":                     uiCLI,
 	"POST /v1/state/import":                      uiCLI,

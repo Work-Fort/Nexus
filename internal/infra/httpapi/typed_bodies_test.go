@@ -214,6 +214,13 @@ func TestTypedBodiesUnknownAndInvalid(t *testing.T) {
 // own tests check them (scheduler/internal/infra/httpapi).
 var schedulerRequests = map[string]bool{"POST /v1/jobs": true}
 
+// muxRequests are typed request routes served on the plain mux, whose
+// handlers decode the generated type themselves (remote_devices.go).
+var muxRequests = map[string]bool{
+	"POST /v1/remote-devices/{id}/lease":  true,
+	"PATCH /v1/remote-devices/{id}/lease": true,
+}
+
 // Every field of each typed request is a key its handler reads, so no field a
 // caller sends is lost, and every typed request route is a huma operation
 // (the middleware only sees those).
@@ -222,7 +229,7 @@ func TestTypedRequestsMatchHandlerSchemas(t *testing.T) {
 	doc := api.OpenAPI()
 	reg := doc.Components.Schemas
 	for key, route := range servicecalls.Typed {
-		if route.Request == "" || schedulerRequests[key] {
+		if route.Request == "" || schedulerRequests[key] || muxRequests[key] {
 			continue
 		}
 		method, path, _ := strings.Cut(key, " ")
