@@ -100,6 +100,9 @@ type Config struct {
 	// CloudBroker: this node holds a cloud account; the runner refuses to start an engine
 	// a cloud broker refuses (EngineSettings.CloudBrokerRefusal).
 	CloudBroker bool
+	// NoLocalWorkloads: this node runs no local workloads (scheduler.local_workloads:
+	// false); the runner refuses to start any engine, a lease's worker included.
+	NoLocalWorkloads bool
 	// EventRetry: how often a lifecycle job event that could not be queued is tried again.
 	// 0: every 30 s.
 	EventRetry time.Duration

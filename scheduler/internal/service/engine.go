@@ -123,6 +123,12 @@ func (r *Runner) installEngine(ctx, work context.Context, job *domain.Job) error
 	if set == nil {
 		return &domain.JobFailure{Code: domain.CodeEngineNotConfigured}
 	}
+	if r.cfg.NoLocalWorkloads {
+		// placement keeps engines off a node with no local workloads; this refuses one
+		// should it get here (a lease's worker included)
+		r.log.Error("the engine is refused: this node runs no local workloads", "job", job.ID, "engine", spec.Engine)
+		return &domain.JobFailure{Code: domain.CodeEngineNoLocalWorkloads}
+	}
 	if r.cfg.CloudBroker {
 		// placement keeps such an engine off a broker; this refuses it should it get here
 		if err := set.CloudBrokerRefusal(spec.Engine); err != nil {
