@@ -127,6 +127,34 @@ func TestTypedBodiesDecodeEveryForm(t *testing.T) {
 		sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image", `{"image":"alpine:3"}`)
 		sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image", `{"image":""}`, `{}`)
 	})
+	t.Run("image, allow_root", func(t *testing.T) {
+		on := sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image",
+			`{"image":"alpine:3","allow_root":true,"allow_root_reason":"needs uid 0"}`,
+			`{"image":"alpine:3","allowRoot":true,"allowRootReason":"needs uid 0"}`)
+		if on.Body.AllowRoot == nil || !*on.Body.AllowRoot || on.Body.AllowRootReason != "needs uid 0" {
+			t.Errorf("decoded %+v", on.Body)
+		}
+		// allow_root is optional in Proto: a false that is sent stays sent (it clears the opt-in).
+		off := sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image",
+			`{"image":"alpine:3","allow_root":false}`,
+			`{"image":"alpine:3","allowRoot":false}`,
+			`{"image":"alpine:3","allow_root":false,"allow_root_reason":""}`)
+		if off.Body.AllowRoot == nil || *off.Body.AllowRoot || off.Body.AllowRootReason != "" {
+			t.Errorf("allow_root false was lost: %+v", off.Body)
+		}
+		// Left out, it stays left out (the VM keeps its opt-in).
+		kept := sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image",
+			`{"image":"alpine:3"}`, `{"image":"alpine:3","allow_root_reason":""}`)
+		if kept.Body.AllowRoot != nil {
+			t.Errorf("allow_root appeared: %+v", kept.Body)
+		}
+		// A reason without allow_root reaches the handler, which refuses it itself.
+		reason := sameInput[UpdateImageInput](t, http.MethodPut, "/v1/vms/{id}/image",
+			`{"image":"alpine:3","allow_root_reason":"r"}`, `{"image":"alpine:3","allowRootReason":"r"}`)
+		if reason.Body.AllowRoot != nil || reason.Body.AllowRootReason != "r" {
+			t.Errorf("decoded %+v", reason.Body)
+		}
+	})
 	t.Run("env", func(t *testing.T) {
 		sameInput[PatchEnvInput](t, http.MethodPatch, "/v1/vms/{id}/env",
 			`{"set":{"A":"1"},"unset":["B"]}`, `{"unset":["B"],"set":{"A":"1"}}`)
