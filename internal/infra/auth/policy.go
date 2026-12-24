@@ -502,6 +502,12 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"drive:create"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
 		return []string{"device:attach"}, false
+	case strings.HasPrefix(reqPath, "/v1/remote-devices/") && strings.HasSuffix(reqPath, "/lease") &&
+		strings.Count(reqPath, "/") == 4:
+		// Leasing, extending and ending a lease: a device's owner may lend,
+		// extend and take back its own device without device:use, so the
+		// handlers check device:use, device:attach and node:admin themselves.
+		return nil, true
 	case reqPath == "/v1/remote-devices" || strings.HasPrefix(reqPath, "/v1/remote-devices/"):
 		return []string{"device:use", "device:attach"}, false
 	case reqPath == "/v1/jobs" || strings.HasPrefix(reqPath, "/v1/jobs/") || strings.HasPrefix(reqPath, "/v1/bundles"):

@@ -48,15 +48,42 @@ A shared ADB key can be mounted read-only with the existing `host_shares`
 | Method and path | Result |
 |---|---|
 | `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, lease}]}` |
-| `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"?}`; answers `200 {lease_id, device_id, endpoint, expires_at}` |
+| `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"? \| "expires_at"?}`; answers `200 {lease_id, device_id, endpoint, expires_at, lent_by?, lessee?, vm_id?, job_id?}` |
+| `PATCH /v1/remote-devices/{id}/lease` | extend: body `{"ttl_sec" \| "expires_at", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
 
+The bodies and answers are Proto's `workfort.nexus.v1` types:
+`LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`,
+`RemoteDeviceLease` and `RemoteDeviceList`, written as ProtoJSON with
+snake_case names. Fields with their default value are left out (a free device
+has no `lease` key), and the request bodies accept lowerCamelCase names too.
+
 - A standalone lease's `ttl_sec` defaults to 3600; the maximum is 7 days.
+  `expires_at` (RFC 3339) may be given instead of `ttl_sec` (not both), with
+  the same 7-day maximum from now.
+- **Owner lends.** A device's owner (the authenticated subject equal to the
+  device's `owner`) may lease it to a VM or job without `device:use` or
+  `device:attach`, and Nexus does not ask the authorizer. The lease records
+  `lent_by` (the owner). `lessee` stays who uses the device: for a lend to a
+  VM, the VM's owner when known, else empty; for a lend to a job, empty.
+  Anyone else needs `device:use` or `device:attach`, then the authorizer
+  checks them, as before (their lease has no `lent_by`).
+- **Extend.** `PATCH` sets a new expiry, `ttl_sec` or `expires_at` measured
+  from now, with the same 7-day maximum. The device's owner, `device:attach`
+  or `node:admin` may extend; the lessee alone may not. `404` when the device
+  holds no lease; `409` when `lease_id` is given and no longer names the
+  device's lease.
+- **Take back.** The device's owner may always end a lease on their device
+  with `DELETE`.
 - With `vm_id`, the lease binds that VM's gateway and is released when the VM
   stops, exits or is deleted.
 - With `job_id`, the lease is released when that job ends.
-- When a policy is configured, leasing and releasing need the `device:use`
-  (or `device:attach`) capability.
+- When a policy is configured, leasing needs the `device:use` (or
+  `device:attach`) capability, except for the device's owner (above). The
+  lease routes are open to any caller with a nexus rule at the policy layer;
+  their handlers make these checks.
+- The tunnel's `lease_updated` message carries the lease, `lent_by` included,
+  on every grant, extension and end.
 - An authenticated caller may end only a lease on a device it owns, a lease
   it holds, or, with `device:attach` or `node:admin`, any lease; others get
   `403`. Without authentication, over loopback, or between cluster peers, any
