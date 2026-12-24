@@ -27,6 +27,8 @@ type publishState struct {
 	// errs holds why a VM's endpoints are not published, by VM ID; "" key is
 	// a node-wide error (the firewall refused the rules).
 	errs map[string]string
+	// applied is whether the firewall holds published-port rules from us.
+	applied bool
 }
 
 // WithPublishStore enables publishing VM endpoints on host ports, with the
@@ -239,8 +241,13 @@ func (s *VMService) ReconcilePublished(ctx context.Context) error {
 
 	// Firewall first: ports for deleted or moved VMs stop pointing at old
 	// addresses even when the store update below fails.
+	s.publish.mu.Lock()
+	hadRules := s.publish.applied
+	s.publish.mu.Unlock()
 	var applyErr error
 	switch {
+	case len(rules) == 0 && !hadRules:
+		// Nothing published before or now: no firewall change needed.
 	case pub == nil && len(rules) > 0:
 		applyErr = errors.New("the firewall cannot publish ports (no nexus-nft helper)")
 	case pub != nil:
@@ -273,6 +280,9 @@ func (s *VMService) ReconcilePublished(ctx context.Context) error {
 	s.publish.mu.Lock()
 	s.publish.addrs = addrs
 	s.publish.errs = vmErrs
+	if applyErr == nil {
+		s.publish.applied = len(rules) > 0
+	}
 	s.publish.mu.Unlock()
 	if applyErr != nil {
 		return applyErr
