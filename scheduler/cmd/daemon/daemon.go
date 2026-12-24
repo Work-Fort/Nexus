@@ -392,6 +392,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if len(overlaid) > 0 {
 		log.Info("loaded DB-backed config sections from SQLite", "sections", overlaid)
 	}
+	if err := overlayReplicatedCloudPools(cfg, log); err != nil {
+		return err
+	}
 	if err := cfg.Validate(""); err != nil {
 		return err
 	}
@@ -535,7 +538,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// runner; a pool without one keeps its jobs pending as cloud_pool_not_brokered, with
 	// the reason logged once, and every local step goes to the base runner.
 	cloudFactory := cloudbackend.New(cfg, log)
-	cloudSteps := &steprun.Mux{Base: steps, Remote: steprun.RemoteRunners(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID), NoLocal: !cfg.AllowsLocalWorkloads()}
+	cloudSteps := &steprun.Mux{Base: steps, NoLocal: !cfg.AllowsLocalWorkloads()}
+	cloudSteps.UpdatePools(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID)
 	defer cloudSteps.Close()
 	steps = cloudSteps
 
@@ -730,13 +734,26 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
 	linkSvc.Store(svc)
+	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
+	// apply or snapshot restore) without a restart
+	svc.OnCloudPoolsChange(func(pools domain.CloudPools) {
+		brokered := cloudSteps.UpdatePools(pools, cloudFactory.Backend, cloudFactory.ClusterID)
+		log.Info("cloud pools updated", "pools", len(pools), "brokered", brokered)
+	})
 	if raftNode != nil && raftNode.ClusterFSM() != nil {
+		fsm := raftNode.ClusterFSM()
 		// every node's pool registry learns a replicated cloud_pools change as it applies
-		raftNode.ClusterFSM().SetConfigObserver(func(section string, body json.RawMessage) {
+		fsm.SetConfigObserver(func(section string, body json.RawMessage) {
 			if section == domain.ConfigSectionCloudPools {
 				svc.NotifyCloudPools(body)
 			}
 		})
+		// entries replayed from the Raft log before the observer was set are caught up here
+		if rec, found, err := fsm.ConfigSection(domain.ConfigSectionCloudPools); err != nil {
+			log.Warn("read replicated cloud_pools", "err", err)
+		} else if found {
+			svc.NotifyCloudPools(rec.Body)
+		}
 	}
 	if len(cfg.Cloud.Accounts) > 0 {
 		for _, line := range cfg.CloudCheckLines(cloudFactory.Brokered) {
@@ -796,8 +813,24 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	rl := &reloader{path: opts.ConfigPath, apply: svc.ReloadPolicy, running: svc.Policy, accept: accept, log: log,
 		overrides: opts.Overrides,
 		overlay: func(ctx context.Context, c *config.Config) error {
-			_, err := config.OverlayDB(ctx, store, c)
-			return err
+			if _, err := config.OverlayDB(ctx, store, c); err != nil {
+				return err
+			}
+			// with consensus, cloud_pools lives only in the ClusterFSM
+			if raftNode != nil && raftNode.ClusterFSM() != nil {
+				rec, found, err := raftNode.ClusterFSM().ConfigSection(domain.ConfigSectionCloudPools)
+				if err != nil {
+					return fmt.Errorf("read replicated cloud_pools: %w", err)
+				}
+				if found {
+					pools, err := domain.ParseCloudPools(rec.Body)
+					if err != nil {
+						return err
+					}
+					c.CloudPools = pools
+				}
+			}
+			return nil
 		}}
 	rl.current = rl.applied(ctx, cfg)
 	httpapi.RegisterAdminReload(mux, func(ctx context.Context) (any, error) { return rl.reload(ctx) },
@@ -1606,4 +1639,36 @@ func outputSink(cfg *config.Config, cliTLS *tls.Config, log *slog.Logger) (domai
 	return outputsink.Registry{
 		outputsink.WebBundleType: outputsink.WebBundle{Client: &outputsink.Client{BaseURL: cfg.Builds.CombineBundleURL, HTTP: &http.Client{Transport: tr}}},
 	}, nil
+}
+
+// overlayReplicatedCloudPools loads the cloud_pools section from the consensus state
+// (raft.db in cluster.consensus.state_dir) onto cfg before it is validated. With
+// consensus on, PUT /v1/config/cloud_pools writes only through Raft, so the SQLite
+// config store never holds it; without this, a build profile with a cloud:<pool>
+// runtime would fail startup validation. Raft is authoritative for the section, so a
+// persisted value replaces whatever the SQLite overlay put there.
+func overlayReplicatedCloudPools(cfg *config.Config, log *slog.Logger) error {
+	if cfg.Cluster == nil || cfg.Cluster.Consensus == nil || !cfg.Cluster.Consensus.Enabled {
+		return nil
+	}
+	dir := strings.TrimSpace(cfg.Cluster.Consensus.StateDir)
+	if dir == "" {
+		return nil
+	}
+	raw, found, err := consensus.ReadPersistedConfigSection(filepath.Join(dir, "raft.db"), domain.ConfigSectionCloudPools)
+	if err != nil {
+		return fmt.Errorf("load replicated cloud_pools: %w", err)
+	}
+	if !found {
+		return nil
+	}
+	pools, err := domain.ParseCloudPools(raw)
+	if err != nil {
+		return fmt.Errorf("load replicated cloud_pools: %w", err)
+	}
+	cfg.CloudPools = pools
+	if log != nil {
+		log.Info("loaded replicated cloud_pools from consensus state", "pools", len(pools))
+	}
+	return nil
 }

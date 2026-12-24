@@ -829,7 +829,8 @@ func (f *ClusterFSM) RestoreIndexed(index uint64, data []byte) error {
 }
 
 // Restore replaces all ClusterFSM SQLite tables atomically from a serialized ClusterStateSnapshot
-// and then tells the policy observer about the restored active policy revision.
+// and then tells the policy observer about the restored active policy revision and the
+// config observer about every restored config section.
 func (f *ClusterFSM) Restore(data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -846,6 +847,14 @@ func (f *ClusterFSM) Restore(data []byte) error {
 		return err
 	}
 	f.notifyPolicy(rev, ok)
+	// config observers learn every restored section, as if each had just applied
+	cfgs, err := f.AllConfig()
+	if err != nil {
+		return err
+	}
+	for _, c := range cfgs {
+		f.notifyConfig(c.Section, c.Body)
+	}
 	return nil
 }
 
