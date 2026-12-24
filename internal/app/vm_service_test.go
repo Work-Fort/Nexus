@@ -333,6 +333,16 @@ func (m *mockStore) UpdateImage(_ context.Context, id, image, templateID string)
 	return nil
 }
 
+func (m *mockStore) UpdateImageAndRoot(ctx context.Context, id, image, templateID string, allowRoot bool, allowRootReason string) error {
+	if err := m.UpdateImage(ctx, id, image, templateID); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.vms[id].AllowRoot, m.vms[id].AllowRootReason = allowRoot, allowRootReason
+	return nil
+}
+
 func (m *mockStore) UpdateResources(_ context.Context, id string, cores, memoryMiB int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

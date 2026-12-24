@@ -386,12 +386,28 @@ func newVMSyncShellCmd(rt *Runtime) *cobra.Command {
 }
 
 func newUpdateImageCmd(rt *Runtime) *cobra.Command {
-	return &cobra.Command{
+	var allowRoot, noAllowRoot bool
+	var allowRootReason string
+	cmd := &cobra.Command{
 		Use:   "update-image <vm> <image>",
 		Short: "Update a VM's image (requires stopped VM)",
-		Args:  cobra.ExactArgs(2),
+		Long: "Update a VM's image (requires stopped VM).\n\n" +
+			"--allow-root with --allow-root-reason lets the new container run as root;\n" +
+			"--no-allow-root clears the opt-in. Without either the VM keeps its opt-in.",
+		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			vm, err := rt.longClient().UpdateImage(cmd.Context(), args[0], args[1])
+			var opts client.UpdateImageOptions
+			switch {
+			case allowRoot && noAllowRoot:
+				return fmt.Errorf("--allow-root and --no-allow-root can't be used together")
+			case allowRoot:
+				opts.AllowRoot = &allowRoot
+			case noAllowRoot:
+				f := false
+				opts.AllowRoot = &f
+			}
+			opts.AllowRootReason = allowRootReason
+			vm, err := rt.longClient().UpdateImageWithOptions(cmd.Context(), args[0], args[1], opts)
 			if err != nil {
 				return err
 			}
@@ -402,6 +418,10 @@ func newUpdateImageCmd(rt *Runtime) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&allowRoot, "allow-root", false, "Let the VM's container run as root (needs --allow-root-reason)")
+	cmd.Flags().BoolVar(&noAllowRoot, "no-allow-root", false, "Clear the VM's allow_root opt-in and its reason")
+	cmd.Flags().StringVar(&allowRootReason, "allow-root-reason", "", "Why the VM must run as root (with --allow-root)")
+	return cmd
 }
 
 func newSharesCmd(rt *Runtime) *cobra.Command {

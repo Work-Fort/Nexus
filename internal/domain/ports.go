@@ -32,6 +32,9 @@ type VMStore interface {
 	// UpdateImage sets the image and the init template that goes with it; an
 	// empty templateID means none.
 	UpdateImage(ctx context.Context, id, image, templateID string) error
+	// UpdateImageAndRoot sets the image, the init template and the VM's
+	// allow_root opt-in with its reason, in one update.
+	UpdateImageAndRoot(ctx context.Context, id, image, templateID string, allowRoot bool, allowRootReason string) error
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
 	UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error

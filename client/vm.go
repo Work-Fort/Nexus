@@ -611,7 +611,26 @@ func (c *Client) PrometheusTargets(ctx context.Context) ([]PrometheusTarget, err
 
 // UpdateImage updates the OCI image for a stopped VM.
 func (c *Client) UpdateImage(ctx context.Context, ref, image string) (*VM, error) {
-	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/image", map[string]string{"image": image})
+	return c.UpdateImageWithOptions(ctx, ref, image, UpdateImageOptions{})
+}
+
+// UpdateImageOptions are the optional settings of an image update.
+type UpdateImageOptions struct {
+	// AllowRoot changes the VM's allow_root opt-in: nil keeps it and its
+	// reason, true sets it (AllowRootReason required), false clears both.
+	AllowRoot *bool `json:"allow_root,omitempty"`
+	// AllowRootReason is why the VM must run as root, with AllowRoot true.
+	AllowRootReason string `json:"allow_root_reason,omitempty"`
+}
+
+// UpdateImageWithOptions updates the OCI image for a stopped VM and can change
+// its allow_root opt-in in the same update.
+func (c *Client) UpdateImageWithOptions(ctx context.Context, ref, image string, opts UpdateImageOptions) (*VM, error) {
+	body := struct {
+		Image string `json:"image"`
+		UpdateImageOptions
+	}{image, opts}
+	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/image", body)
 	if err != nil {
 		return nil, err
 	}

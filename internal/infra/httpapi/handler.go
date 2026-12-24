@@ -352,7 +352,9 @@ type PatchSharesInput struct {
 type UpdateImageInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
-		Image string `json:"image" doc:"New OCI image reference"`
+		Image           string `json:"image" doc:"New OCI image reference"`
+		AllowRoot       *bool  `json:"allow_root,omitempty" doc:"Change the VM's allow_root opt-in with the image: true lets the container run as root (needs allow_root_reason and the allow_root policy limit), false clears it and its reason; omitted keeps both"`
+		AllowRootReason string `json:"allow_root_reason,omitempty" doc:"Why the VM must run as root; required with allow_root: true and refused otherwise"`
 	}
 }
 
@@ -1517,7 +1519,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		Summary:     "Update VM image (requires stopped VM)",
 		Tags:        []string{"VMs"},
 	}, func(ctx context.Context, input *UpdateImageInput) (*VMOutput, error) {
-		vm, err := svc.UpdateImage(ctx, input.ID, input.Body.Image)
+		vm, err := svc.UpdateImageWithOptions(ctx, input.ID, input.Body.Image, app.UpdateImageOptions{
+			AllowRoot: input.Body.AllowRoot, AllowRootReason: input.Body.AllowRootReason,
+		})
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

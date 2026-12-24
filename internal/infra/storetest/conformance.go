@@ -508,6 +508,19 @@ func testVMImage(t *testing.T, s Store) {
 	if n, err := s.CountTemplateRefs(ctx, "tpl-1"); err != nil || n != 0 {
 		t.Fatalf("CountTemplateRefs after clearing = %d, %v; want 0", n, err)
 	}
+
+	must(t, s.UpdateImageAndRoot(ctx, "vm-1", "root:1", "tpl-1", true, "systemd"))
+	for _, got := range bothVM(t, s, "vm-1") {
+		if got.Image != "root:1" || got.TemplateID != "tpl-1" || !got.AllowRoot || got.AllowRootReason != "systemd" {
+			t.Fatalf("after image with allow_root: %+v", got)
+		}
+	}
+	must(t, s.UpdateImageAndRoot(ctx, "vm-1", "plain:1", "", false, ""))
+	for _, got := range bothVM(t, s, "vm-1") {
+		if got.Image != "plain:1" || got.TemplateID != "" || got.AllowRoot || got.AllowRootReason != "" {
+			t.Fatalf("after image clearing allow_root: %+v", got)
+		}
+	}
 }
 
 func testVMTags(t *testing.T, s Store) {

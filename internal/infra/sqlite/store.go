@@ -443,6 +443,12 @@ func (s *Store) UpdateImage(ctx context.Context, id, image, templateID string) e
 	})
 }
 
+func (s *Store) UpdateImageAndRoot(ctx context.Context, id, image, templateID string, allowRoot bool, allowRootReason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET image = ?, template_id = ?, allow_root = ?, allow_root_reason = ? WHERE id = ?`,
+		image, sql.NullString{String: templateID, Valid: templateID != ""}, allowRoot, allowRootReason, id)
+	return err
+}
+
 func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET cores = ?, memory_mib = ?, memory_gib = ? WHERE id = ?`, cores, memoryMiB, domain.MiBToGiBCeil(memoryMiB), id)
 	return err
