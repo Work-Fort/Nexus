@@ -28,13 +28,17 @@ var remoteDeviceKindRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // RemoteDevice is a device registered by a connected tunnel.
 type RemoteDevice struct {
-	ID          string             `json:"id"`
-	Kind        string             `json:"kind"`
-	Serial      string             `json:"serial"`
-	Label       string             `json:"label,omitempty"`
-	Owner       string             `json:"owner"`
-	ConnectedAt time.Time          `json:"connected_at"`
-	Lease       *RemoteDeviceLease `json:"lease"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Serial      string    `json:"serial"`
+	Label       string    `json:"label,omitempty"`
+	Owner       string    `json:"owner"`
+	ConnectedAt time.Time `json:"connected_at"`
+	// Busy is the client's advisory report that another process on its host
+	// holds the device. Selectors prefer devices that are not busy, but a
+	// busy device can still be leased: the report may be stale.
+	Busy  bool               `json:"busy,omitempty"`
+	Lease *RemoteDeviceLease `json:"lease"`
 }
 
 // RemoteDeviceLease is an exclusive, ephemeral claim on a remote device.
@@ -50,6 +54,31 @@ type RemoteDeviceLease struct {
 	LeasedAt  time.Time  `json:"leased_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 	Endpoint  string     `json:"endpoint,omitempty"`
+	// LastStreamClose is why the most recent stream of the lease ended; it is
+	// cleared when a later stream of the lease becomes ready.
+	LastStreamClose *RemoteDeviceStreamClose `json:"last_stream_close,omitempty"`
+}
+
+// Sides that end a remote device stream.
+const (
+	// RemoteDeviceStreamSideClient: the tunnel client closed the stream.
+	RemoteDeviceStreamSideClient = "client"
+	// RemoteDeviceStreamSideTCP: the TCP connection to the lease's listener
+	// ended.
+	RemoteDeviceStreamSideTCP = "tcp"
+	// RemoteDeviceStreamSideBridge: Nexus ended the stream.
+	RemoteDeviceStreamSideBridge = "bridge"
+)
+
+// MaxRemoteDeviceStreamCloseReason caps the stored reason of a stream close,
+// in bytes.
+const MaxRemoteDeviceStreamCloseReason = 256
+
+// RemoteDeviceStreamClose says why and by which side a stream ended.
+type RemoteDeviceStreamClose struct {
+	Reason   string    `json:"reason"`
+	Side     string    `json:"side"`
+	ClosedAt time.Time `json:"closed_at"`
 }
 
 // RemoteDeviceSelector picks a connected device to lease. An empty Serial

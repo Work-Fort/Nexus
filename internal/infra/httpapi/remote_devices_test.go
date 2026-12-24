@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -368,5 +369,86 @@ func TestUnleaseNeedsOwnerLesseeOrAdmin(t *testing.T) {
 	lease()
 	if resp, _ := s.do(http.MethodDelete, path, nil); resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("no auth: %d", resp.StatusCode)
+	}
+}
+
+func TestRemoteDeviceBusyAndLastStreamCloseListed(t *testing.T) {
+	s := newRDevServer(t, "")
+	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(s.srv.URL, "http")+"/v1/remote-devices/connect?owner=alice", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	read := func(typ string) map[string]any {
+		t.Helper()
+		_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
+		for {
+			var msg map[string]any
+			if err := ws.ReadJSON(&msg); err != nil {
+				t.Fatalf("waiting for %s: %v", typ, err)
+			}
+			if msg["type"] == typ {
+				return msg
+			}
+		}
+	}
+	if err := ws.WriteJSON(map[string]any{"type": "register", "devices": []map[string]any{{"kind": "adb", "serial": "SER1", "busy": true}}}); err != nil {
+		t.Fatal(err)
+	}
+	read("registered")
+	list := func() map[string]any {
+		t.Helper()
+		_, body := s.do(http.MethodGet, "/v1/remote-devices", nil)
+		return body["devices"].([]any)[0].(map[string]any)
+	}
+	dev := list()
+	if dev["busy"] != true {
+		t.Fatalf("busy not listed: %v", dev)
+	}
+	id := dev["id"].(string)
+	resp, lease := s.do(http.MethodPost, "/v1/remote-devices/"+id+"/lease", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("lease of busy device: %d %v", resp.StatusCode, lease)
+	}
+	tcp, err := net.Dial("tcp", lease["endpoint"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp.Close()
+	open := read("stream_open")
+	if err := ws.WriteJSON(map[string]any{"type": "stream_close", "stream_id": open["stream_id"], "reason": "busy"}); err != nil {
+		t.Fatal(err)
+	}
+	var lc map[string]any
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if l, _ := list()["lease"].(map[string]any); l != nil {
+			if lc, _ = l["last_stream_close"].(map[string]any); lc != nil {
+				break
+			}
+		}
+	}
+	if lc == nil || lc["reason"] != "busy" || lc["side"] != "client" || lc["closed_at"] == nil {
+		t.Fatalf("last_stream_close = %v", lc)
+	}
+
+	tcp2, err := net.Dial("tcp", lease["endpoint"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcp2.Close()
+	open = read("stream_open")
+	if err := ws.WriteJSON(map[string]any{"type": "stream_ready", "stream_id": open["stream_id"]}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		dev = list()
+		l, _ := dev["lease"].(map[string]any)
+		_, hasBusy := dev["busy"]
+		if l != nil && l["last_stream_close"] == nil && !hasBusy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not cleared after stream_ready: %v", dev)
+		}
 	}
 }
