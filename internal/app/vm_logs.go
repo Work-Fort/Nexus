@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/log"
@@ -104,7 +106,7 @@ func (s *VMService) removeVMLogs(id string) {
 	if p == "" {
 		return
 	}
-	for _, f := range []string{p, p + ".1", p + notCapturedSuffix, p + domain.LogMarkerSuffix} {
+	for _, f := range []string{p, p + ".1", p + logBaseSuffix, p + notCapturedSuffix, p + domain.LogMarkerSuffix} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			log.Warn("remove vm log", "id", id, "path", f, "err", err)
 		}
@@ -112,6 +114,42 @@ func (s *VMService) removeVMLogs(id string) {
 	s.logMu.Lock()
 	delete(s.logMarks, id)
 	s.logMu.Unlock()
+}
+
+// logBaseSuffix names the file beside a VM's log that holds the log's base:
+// the number of bytes rotation has removed from the active file so far. A log
+// offset counts from the start of the VM's output, not from the start of the
+// active file: byte i of the active file is at offset base+i, and the rotated
+// backup ends at offset base. Offsets therefore stay valid across rotation.
+const logBaseSuffix = ".base"
+
+// readLogBase returns the base of the log at path. It is at least the size of
+// the rotated backup, so that no offset is negative; a log rotated by a
+// version that kept no base starts at its backup.
+func readLogBase(path string) int64 {
+	var base int64
+	if b, err := os.ReadFile(path + logBaseSuffix); err == nil {
+		if v, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64); err == nil && v > 0 {
+			base = v
+		}
+	}
+	if fi, err := os.Stat(path + ".1"); err == nil && fi.Size() > base {
+		base = fi.Size()
+	}
+	return base
+}
+
+// writeLogBase records base as the base of the log at path.
+func writeLogBase(path string, base int64) error {
+	tmp := path + logBaseSuffix + ".tmp"
+	if err := os.WriteFile(tmp, []byte(strconv.FormatInt(base, 10)+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path+logBaseSuffix); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+		return err
+	}
+	return nil
 }
 
 // sweepVMLog counts new output in VM id's log as activity, then rotates the
@@ -155,9 +193,11 @@ func (s *VMService) sweepVMLog(id string) {
 	}
 }
 
-// rotateLogFile copies the last keep bytes of path to path.1, replacing it,
-// and truncates path to zero length.
+// rotateLogFile copies the last keep bytes of path, from the first line that
+// starts in them, to path.1, replacing it, adds the active file's size to the
+// log's base and truncates path to zero length. The caller holds logMu.
 func rotateLogFile(path string, keep int64) error {
+	base := readLogBase(path)
 	src, err := os.Open(path)
 	if err != nil {
 		return err
@@ -167,16 +207,20 @@ func rotateLogFile(path string, keep int64) error {
 	if err != nil {
 		return err
 	}
-	start := fi.Size() - keep
+	size := fi.Size()
+	start := size - keep
 	if start < 0 {
 		start = 0
+	}
+	if start > 0 {
+		start = nextLineStart(src, start, size)
 	}
 	tmp := path + ".1.tmp"
 	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(dst, io.NewSectionReader(src, start, fi.Size()-start)); err != nil {
+	if _, err := io.Copy(dst, io.NewSectionReader(src, start, size-start)); err != nil {
 		dst.Close()
 		os.Remove(tmp) //nolint:errcheck
 		return err
@@ -189,7 +233,36 @@ func rotateLogFile(path string, keep int64) error {
 		os.Remove(tmp) //nolint:errcheck
 		return err
 	}
-	return os.Truncate(path, 0)
+	if err := writeLogBase(path, base+size); err != nil {
+		return err
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		// The active file still holds its bytes: keep its old base.
+		writeLogBase(path, base) //nolint:errcheck
+		return err
+	}
+	return nil
+}
+
+// nextLineStart returns where the first line starting at or after at begins in
+// f, whose size is size: just after the first line break at or after at-1. It
+// returns at when no line starts before size, so a giant line is still kept in
+// part.
+func nextLineStart(f io.ReaderAt, at, size int64) int64 {
+	buf := make([]byte, 64<<10)
+	for pos := at - 1; pos < size; pos += int64(len(buf)) {
+		n, err := f.ReadAt(buf, pos)
+		if i := bytes.IndexByte(buf[:n], '\n'); i >= 0 {
+			if next := pos + int64(i) + 1; next < size {
+				return next
+			}
+			return at
+		}
+		if err != nil {
+			break
+		}
+	}
+	return at
 }
 
 // VMLogTail is the end of a VM's log.
@@ -198,10 +271,10 @@ type VMLogTail struct {
 	// Lines are the last lines of the log, oldest first, without newlines.
 	Lines []string
 	// Records are the last records of the log, oldest first, from which Lines
-	// come. Records from the rotated backup have offset 0, so resuming from
-	// one sends the whole active file again.
+	// come. Their offsets count across rotation (see logBaseSuffix), so
+	// ReadVMLogFrom can resume from any of them.
 	Records []vmlog.Record
-	// Offset is the active log file's size when it was read; follow from here.
+	// Offset is the end of the log when it was read; follow from here.
 	Offset int64
 	// NotCaptured is why the output of the VM's last start is not captured, or
 	// "" if it is. Lines can then only come from earlier starts.
@@ -229,15 +302,17 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	if maxBytes <= 0 || maxBytes > MaxVMLogTailBytes {
 		maxBytes = MaxVMLogTailBytes
 	}
-	rotated, active, offset, err := readLogTailParts(p, maxBytes)
+	s.logMu.Lock()
+	base := readLogBase(p)
+	rotated, _, active, activeEnd, err := readLogTailParts(p, maxBytes)
+	s.logMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	recs := parseAll(rotated, 0)
-	for i := range recs {
-		recs[i].Offset = 0
-	}
-	recs = append(recs, parseAll(active, offset-int64(len(active)))...)
+	// The backup ends at base; the active file starts there.
+	recs := parseAll(rotated, base-int64(len(rotated)))
+	recs = append(recs, parseAll(active, base+activeEnd-int64(len(active)))...)
+	offset := base + activeEnd
 	if n <= 0 {
 		recs = nil
 	} else if len(recs) > n {
@@ -263,14 +338,14 @@ func parseAll(data []byte, base int64) []vmlog.Record {
 }
 
 // readLogTailParts returns up to maxBytes from the end of path.1 and path
-// together, and the size of path.
-func readLogTailParts(path string, maxBytes int64) (rotated, active []byte, activeSize int64, err error) {
+// together, and the size of each file read.
+func readLogTailParts(path string, maxBytes int64) (rotated []byte, rotatedSize int64, active []byte, activeSize int64, err error) {
 	active, activeSize, err = readFileTail(path, maxBytes)
 	if err != nil || int64(len(active)) >= maxBytes {
-		return nil, active, activeSize, err
+		return nil, 0, active, activeSize, err
 	}
-	rotated, _, err = readFileTail(path+".1", maxBytes-int64(len(active)))
-	return rotated, active, activeSize, err
+	rotated, rotatedSize, err = readFileTail(path+".1", maxBytes-int64(len(active)))
+	return rotated, rotatedSize, active, activeSize, err
 }
 
 // readFileTail reads up to max bytes from the end of path. A missing file is
@@ -308,46 +383,95 @@ func readFileTail(path string, max int64) ([]byte, int64, error) {
 	return buf, start + int64(nr), nil
 }
 
-// ReadVMLogFrom returns what was appended to VM id's active log since offset,
-// up to max bytes, and the offset to continue from. When the log shrank
-// (rotation), it restarts from the beginning of the active file; output
-// written between the previous read and a rotation made by another sweep is
-// only in the rotated backup and is not returned.
+// ReadVMLogFrom returns VM id's log from offset, up to max bytes, and the
+// offset to continue from. Offsets count across rotation (see logBaseSuffix):
+// an offset that rotation moved into the backup is read from there, then on
+// into the active file, so a reader misses nothing. An offset older than the
+// backup starts at the backup's oldest line; one past the end of the log (a
+// log that shrank without rotation) starts at the beginning of the active
+// file. A reader detects both from the returned data not starting at offset.
 func (s *VMService) ReadVMLogFrom(id string, offset, max int64) ([]byte, int64, error) {
 	p := s.vmLogPath(id)
 	if p == "" {
 		return nil, offset, fmt.Errorf("vm log capture is not enabled: %w", domain.ErrUnavailable)
 	}
 	// Read before sweeping, so a rotation this sweep makes loses nothing
-	// that was already written; the next read starts over at offset 0.
+	// that was already written; the next read goes on from the backup.
 	defer s.sweepVMLog(id)
-	f, err := os.Open(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, 0, nil
-	}
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	base := readLogBase(p)
+	activeSize, err := fileSize(p)
 	if err != nil {
 		return nil, offset, err
 	}
-	defer f.Close()
-	fi, err := f.Stat()
+	rotatedSize, err := fileSize(p + ".1")
 	if err != nil {
 		return nil, offset, err
 	}
-	size := fi.Size()
-	if size < offset {
-		offset = 0
+	end := base + activeSize
+	if offset > end {
+		offset = base
 	}
-	if size == offset {
+	if offset < base-rotatedSize {
+		offset = base - rotatedSize
+	}
+	if offset == end {
 		return nil, offset, nil
 	}
-	n := size - offset
+	n := end - offset
 	if max > 0 && n > max {
 		n = max
 	}
-	buf := make([]byte, n)
-	nr, err := f.ReadAt(buf, offset)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, offset, err
+	buf := make([]byte, 0, n)
+	if offset < base {
+		// The backup holds base-rotatedSize up to base.
+		want := min(n, base-offset)
+		b, err := readFileAt(p+".1", offset-(base-rotatedSize), want)
+		if err != nil {
+			return nil, offset, err
+		}
+		buf = append(buf, b...)
+		if int64(len(b)) < want {
+			return buf, offset + int64(len(buf)), nil
+		}
 	}
-	return buf[:nr], offset + int64(nr), nil
+	if rest := n - int64(len(buf)); rest > 0 {
+		b, err := readFileAt(p, offset+int64(len(buf))-base, rest)
+		if err != nil {
+			return nil, offset, err
+		}
+		buf = append(buf, b...)
+	}
+	return buf, offset + int64(len(buf)), nil
+}
+
+// fileSize returns the size of path; a missing file is empty.
+func fileSize(path string) (int64, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return fi.Size(), nil
+}
+
+// readFileAt reads up to n bytes of path from at. A missing file is empty.
+func readFileAt(path string, at, n int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	nr, err := f.ReadAt(buf, at)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return buf[:nr], nil
 }

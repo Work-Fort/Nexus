@@ -341,7 +341,8 @@ func (f *logFollower) emit(final bool) error {
 	}
 	start := next - int64(len(data))
 	if start != f.offset {
-		// The log was rotated: start over at its beginning.
+		// Output before start is gone (rotated out of the backup, or the log
+		// shrank): drop the line in progress and go on from start.
 		f.carry = nil
 	}
 	f.offset = next

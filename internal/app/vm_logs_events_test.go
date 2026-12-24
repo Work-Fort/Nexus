@@ -4,6 +4,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -189,24 +190,134 @@ func TestVMLogs_BoundedRotationAndTail(t *testing.T) {
 	if want := []string{"line-05", "line-06", "line-07"}; !reflect.DeepEqual(tail.Lines, want) {
 		t.Fatalf("tail 3 across files = %q, want %q", tail.Lines, want)
 	}
-	if tail.Offset != 8 {
-		t.Fatalf("offset = %d, want 8", tail.Offset)
+	// Offsets count the 48 bytes rotated away.
+	if tail.Offset != 56 {
+		t.Fatalf("offset = %d, want 56", tail.Offset)
 	}
 
 	// Following from the offset returns only new output.
 	writeLog(t, active, "line-08\n", time.Time{})
 	data, next, err := svc.ReadVMLogFrom(vm.ID, tail.Offset, 0)
-	if err != nil || string(data) != "line-08\n" || next != 16 {
+	if err != nil || string(data) != "line-08\n" || next != 64 {
 		t.Fatalf("ReadVMLogFrom = %q, %d, %v", data, next, err)
 	}
-	// A rotated (shrunk) file restarts at its beginning.
+	// A file that shrank without rotation restarts at its beginning.
 	if err := os.Truncate(active, 0); err != nil {
 		t.Fatal(err)
 	}
 	writeLog(t, active, "x\n", time.Time{})
 	data, next, err = svc.ReadVMLogFrom(vm.ID, next, 0)
-	if err != nil || string(data) != "x\n" || next != 2 {
+	if err != nil || string(data) != "x\n" || next != 50 {
 		t.Fatalf("ReadVMLogFrom after shrink = %q, %d, %v", data, next, err)
+	}
+}
+
+// eightByteLines returns lines "line-<from>" to "line-<to>", 8 bytes each.
+func eightByteLines(from, to int) string {
+	var b strings.Builder
+	for i := from; i <= to; i++ {
+		fmt.Fprintf(&b, "line-%02d\n", i)
+	}
+	return b.String()
+}
+
+func TestVMLogs_ResumeAcrossRotationHasNoGap(t *testing.T) {
+	svc, _, _, dir := newLogSvc(t, 32)
+	ctx := context.Background()
+	vm := startedVM(t, svc, domain.CreateVMParams{Name: "resume"})
+	active := filepath.Join(dir, vm.ID+".log")
+
+	writeLog(t, active, eightByteLines(1, 3), time.Time{})
+	tail, err := svc.TailVMLog(ctx, vm.ID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := []int64{tail.Records[0].Offset, tail.Records[1].Offset, tail.Records[2].Offset, tail.Offset}; !reflect.DeepEqual(got, []int64{0, 8, 16, 24}) {
+		t.Fatalf("offsets before rotation = %v", got)
+	}
+	resume := tail.Records[2].Offset // the last event the reader saw
+
+	// More output, then a rotation, before the reader comes back: line-03
+	// to line-06 are now only in the backup.
+	writeLog(t, active, eightByteLines(4, 6), time.Time{})
+	if _, err := svc.TailVMLog(ctx, vm.ID, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(active); fi.Size() != 0 {
+		t.Fatalf("active size = %d, want 0 after rotation", fi.Size())
+	}
+	writeLog(t, active, eightByteLines(7, 7), time.Time{})
+
+	// Resuming sends the event at the offset again, then everything after
+	// it, from the backup on into the active file.
+	data, next, err := svc.ReadVMLogFrom(vm.ID, resume, 0)
+	if err != nil || string(data) != eightByteLines(3, 7) || next != 56 {
+		t.Fatalf("ReadVMLogFrom(%d) = %q, %d, %v", resume, data, next, err)
+	}
+	// A small max stops at the end of the backup, and the next read goes on.
+	data, next, err = svc.ReadVMLogFrom(vm.ID, resume, 32)
+	if err != nil || string(data) != eightByteLines(3, 6) || next != 48 {
+		t.Fatalf("ReadVMLogFrom(%d, 32) = %q, %d, %v", resume, data, next, err)
+	}
+	data, next, err = svc.ReadVMLogFrom(vm.ID, next, 32)
+	if err != nil || string(data) != eightByteLines(7, 7) || next != 56 {
+		t.Fatalf("ReadVMLogFrom(48, 32) = %q, %d, %v", data, next, err)
+	}
+
+	// The tail's records carry the same offsets across both files.
+	tail, err = svc.TailVMLog(ctx, vm.ID, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offs []int64
+	for _, r := range tail.Records {
+		offs = append(offs, r.Offset)
+	}
+	if want := []int64{16, 24, 32, 40, 48}; !reflect.DeepEqual(offs, want) || tail.Offset != 56 {
+		t.Fatalf("tail offsets = %v, %d; want %v, 56", offs, tail.Offset, want)
+	}
+	data, _, err = svc.ReadVMLogFrom(vm.ID, tail.Records[1].Offset, 0)
+	if err != nil || string(data) != eightByteLines(4, 7) {
+		t.Fatalf("resume from a backup record = %q, %v", data, err)
+	}
+}
+
+func TestVMLogs_OffsetOlderThanBackupStartsAtOldestLine(t *testing.T) {
+	// A 30-byte cap cuts line-03 in two: the backup starts at line-04.
+	svc, _, _, dir := newLogSvc(t, 30)
+	ctx := context.Background()
+	vm := startedVM(t, svc, domain.CreateVMParams{Name: "old"})
+	active := filepath.Join(dir, vm.ID+".log")
+
+	writeLog(t, active, eightByteLines(1, 6), time.Time{})
+	if _, err := svc.TailVMLog(ctx, vm.ID, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(active + ".1"); string(b) != eightByteLines(4, 6) {
+		t.Fatalf("backup = %q, want whole lines from line-04", b)
+	}
+	writeLog(t, active, eightByteLines(7, 7), time.Time{})
+	for _, off := range []int64{0, 8, 23} {
+		data, next, err := svc.ReadVMLogFrom(vm.ID, off, 0)
+		if err != nil || string(data) != eightByteLines(4, 7) || next != 56 {
+			t.Fatalf("ReadVMLogFrom(%d) = %q, %d, %v", off, data, next, err)
+		}
+	}
+
+	// A second rotation keeps counting from the first: the backup now holds
+	// line-09 to line-11 (offsets 64 to 88).
+	writeLog(t, active, eightByteLines(8, 11), time.Time{}) // active is 40 bytes
+	if _, err := svc.TailVMLog(ctx, vm.ID, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	writeLog(t, active, eightByteLines(12, 12), time.Time{})
+	data, next, err := svc.ReadVMLogFrom(vm.ID, 72, 0)
+	if err != nil || string(data) != eightByteLines(10, 12) || next != 96 {
+		t.Fatalf("ReadVMLogFrom(72) after second rotation = %q, %d, %v", data, next, err)
+	}
+	data, _, err = svc.ReadVMLogFrom(vm.ID, 0, 0)
+	if err != nil || string(data) != eightByteLines(9, 12) {
+		t.Fatalf("ReadVMLogFrom(0) after second rotation = %q, %v", data, err)
 	}
 }
 
