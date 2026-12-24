@@ -11,6 +11,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 )
@@ -35,7 +36,7 @@ func (f *fakePublisher) SetPublishedPorts(_ context.Context, rules []domain.Publ
 }
 
 type publishEnv struct {
-	store *sqlite.Store
+	store infra.Store
 	fw    *fakePublisher
 	svc   *app.VMService
 }
