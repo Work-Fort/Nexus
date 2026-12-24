@@ -3,6 +3,8 @@ package steprun
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"sync"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -16,7 +18,65 @@ type Mux struct {
 	// NoLocal refuses every local step (scheduler.local_workloads: false): only cloud
 	// steps start.
 	NoLocal bool
-	Remote  map[string]*RemoteRunner // by pool name
+	// Remote holds the remote runner of every brokered pool, by pool name. Set it before
+	// the Mux is used; afterwards change it only through UpdatePools.
+	Remote map[string]*RemoteRunner
+
+	mu sync.RWMutex
+	// pools is the definition each runner in Remote was built from (UpdatePools only).
+	pools map[string]domain.CloudPool
+	// retired holds runners replaced or removed by UpdatePools. They keep serving the
+	// steps already holding them and are closed with the Mux.
+	retired []*RemoteRunner
+}
+
+// UpdatePools rebuilds the remote runners from a new cloud_pools section: a pool whose
+// definition is unchanged keeps its runner, a changed or new pool gets a fresh runner
+// from factory, and a pool that is gone (or no longer builds) is dropped. Replaced
+// runners are not closed until the Mux closes, so steps already running on them finish
+// undisturbed; new steps use the new runner at once. It returns the brokered pool names.
+func (m *Mux) UpdatePools(pools domain.CloudPools, factory CloudBackendFactory, clusterID string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	next := map[string]*RemoteRunner{}
+	nextDefs := map[string]domain.CloudPool{}
+	var names []string
+	for _, name := range pools.Names() {
+		p := pools[name]
+		if p == nil {
+			continue
+		}
+		if old := m.Remote[name]; old != nil {
+			if def, ok := m.pools[name]; ok && reflect.DeepEqual(def, *p) {
+				next[name], nextDefs[name] = old, def
+				names = append(names, name)
+				continue
+			}
+		}
+		if factory == nil {
+			continue
+		}
+		b, ok := factory(name, p)
+		if !ok || b.Runtime == nil || b.Store == nil {
+			continue
+		}
+		next[name], nextDefs[name] = NewRemoteRunner(name, p, b, clusterID), *p
+		names = append(names, name)
+	}
+	for name, r := range m.Remote {
+		if r != nil && next[name] != r {
+			m.retired = append(m.retired, r)
+		}
+	}
+	m.Remote, m.pools = next, nextDefs
+	return names
+}
+
+// runner returns the remote runner of a pool, nil when it is not brokered here.
+func (m *Mux) runner(pool string) *RemoteRunner {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.Remote[pool]
 }
 
 var (
@@ -41,8 +101,15 @@ func (m *Mux) RemoveContainer(ctx context.Context, name string) {
 
 // Close stops the watches of every remote runner (on daemon stop).
 func (m *Mux) Close() {
+	m.mu.Lock()
+	all := append([]*RemoteRunner{}, m.retired...)
 	for _, r := range m.Remote {
-		if c, ok := any(r).(interface{ Close() }); ok {
+		all = append(all, r)
+	}
+	m.Remote, m.pools, m.retired = nil, nil, nil
+	m.mu.Unlock()
+	for _, r := range all {
+		if c, ok := any(r).(interface{ Close() }); ok && r != nil {
 			c.Close()
 		}
 	}
@@ -53,7 +120,7 @@ func (m *Mux) remoteFor(runtime string) (*RemoteRunner, bool, error) {
 	if !k.IsCloud() {
 		return nil, false, nil
 	}
-	r := m.Remote[k.CloudPool()]
+	r := m.runner(k.CloudPool())
 	if r == nil {
 		return nil, true, reasonErr(domain.CodeCloudPoolNotBrokered, fmt.Errorf("cloud pool %q is not brokered by this node", k.CloudPool()))
 	}
@@ -79,10 +146,11 @@ func (m *Mux) Start(ctx context.Context, c domain.StepCommand) (domain.StepProce
 func (m *Mux) Attach(ctx context.Context, h domain.StepHandle) (domain.StepProcess, domain.AttachState) {
 	if IsCloudUnit(h.Unit) {
 		pool, _, _, err := ParseCloudUnit(h.Unit)
-		if err != nil || m.Remote[pool] == nil {
+		r := m.runner(pool)
+		if err != nil || r == nil {
 			return nil, domain.StepGone
 		}
-		return m.Remote[pool].Attach(ctx, h)
+		return r.Attach(ctx, h)
 	}
 	return m.Base.Attach(ctx, h)
 }
