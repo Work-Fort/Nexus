@@ -198,12 +198,13 @@ func SetReadOnly(path string, readOnly bool) error {
 // fails the removal with EXDEV.
 func DeleteSubvolume(path string) error {
 	return deleteSubvolume(path, deleteOps{
-		isSubvolume:  IsSubvolume,
-		snapDestroy:  snapDestroy,
-		getReadOnly:  GetReadOnly,
-		setReadOnly:  SetReadOnly,
-		isMountPoint: isMountPoint,
-		device:       func(_ string, st *unix.Stat_t) uint64 { return st.Dev },
+		isSubvolume:   IsSubvolume,
+		snapDestroy:   snapDestroy,
+		getReadOnly:   GetReadOnly,
+		setReadOnly:   SetReadOnly,
+		isMountPoint:  isMountPoint,
+		device:        func(_ string, st *unix.Stat_t) uint64 { return st.Dev },
+		subvolumeAtFd: subvolumeAtFd,
 	})
 }
 
@@ -217,6 +218,25 @@ type deleteOps struct {
 	isMountPoint func(path string) (bool, error)
 	// device returns the device of the directory at path, described by st.
 	device func(path string, st *unix.Stat_t) uint64
+	// subvolumeAtFd reports whether the open directory fd, described by st,
+	// is the root of a btrfs subvolume.
+	subvolumeAtFd func(fd int, st *unix.Stat_t) (bool, error)
+}
+
+// subvolumeAtFd reports whether the open directory fd (O_PATH is enough),
+// described by st, is a btrfs subvolume root: it has the first free object ID
+// as inode number on a btrfs filesystem. It works on the descriptor itself; a
+// path-based check of /proc/self/fd/N would look at the link, not the
+// directory.
+func subvolumeAtFd(fd int, st *unix.Stat_t) (bool, error) {
+	if st.Ino != firstFreeObjID {
+		return false, nil
+	}
+	var sfs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sfs); err != nil {
+		return false, fmt.Errorf("btrfs: fstatfs: %w", err)
+	}
+	return sfs.Type == superMagic, nil
 }
 
 // isMountPoint reports whether path, a directory that is not a symlink, is a
@@ -503,7 +523,7 @@ func crossDevice(dirFd int, p, name string, st *unix.Stat_t, dev uint64, ops del
 	if mounted {
 		return 0, false, fmt.Errorf("remove %s: is a mount point: %w", p, unix.EXDEV)
 	}
-	subvol, err := ops.isSubvolume(entry)
+	subvol, err := ops.subvolumeAtFd(pfd, &pst)
 	if err != nil {
 		return 0, false, fmt.Errorf("remove %s: %w", p, err)
 	}

@@ -11,6 +11,7 @@ import (
 	"hash/fnv"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,11 +90,17 @@ func (s *BtrfsStorage) SetVolumeQuota(ctx context.Context, name string, sizeByte
 
 // DeleteVolume removes the named volume. Its quota limit is lifted first: a
 // volume at its limit can't even unlink files, so removing it file by file
-// (the unprivileged path) would fail with "Disk quota exceeded".
+// (the unprivileged path) would fail with "Disk quota exceeded". When the
+// removal fails, the volume keeps existing, so its limit is put back.
 func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 	path := filepath.Join(s.basePath, name)
-	s.clearVolumeQuota(ctx, name)
+	limit := s.clearVolumeQuota(ctx, name)
 	if err := deleteSubvolume(path); err != nil {
+		if limit > 0 {
+			if rerr := s.SetVolumeQuota(ctx, name, limit); rerr != nil {
+				log.Error("delete volume: restore quota limit", "volume", name, "limit", limit, "err", rerr)
+			}
+		}
 		return fmt.Errorf("delete volume %s: %w", name, err)
 	}
 	return nil
@@ -102,22 +109,33 @@ func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 // deleteSubvolume removes a subvolume; replaceable in tests.
 var deleteSubvolume = btrfs.DeleteSubvolume
 
+// quotaUsage reads a subvolume's usage and limits; replaceable in tests.
+var quotaUsage = btrfs.GetQuotaUsage
+
 // clearVolumeQuota lifts the quota limit of the named volume through the
-// quota helper, if there is one and the volume exists. A failure is logged and
-// otherwise ignored: the volume may have no limit, or quotas may be off.
-func (s *BtrfsStorage) clearVolumeQuota(ctx context.Context, name string) {
+// quota helper, if there is one and the volume exists. It returns the limit
+// it found before, or 0 when there was none or it could not be read. A failure
+// is logged and otherwise ignored: the volume may have no limit, or quotas may
+// be off.
+func (s *BtrfsStorage) clearVolumeQuota(ctx context.Context, name string) uint64 {
 	if s.quotaHelper == "" {
-		return
+		return 0
 	}
 	path := filepath.Join(s.basePath, name)
 	if fi, err := os.Lstat(path); err != nil || !fi.IsDir() {
-		return
+		return 0
+	}
+	var limit uint64
+	if u, err := quotaUsage(path); err == nil && u.MaxReferenced != math.MaxUint64 {
+		limit = u.MaxReferenced
 	}
 	out, err := exec.CommandContext(ctx, s.quotaHelper, "clear-limit", path).CombinedOutput()
 	if err != nil {
 		log.Warn("delete volume: lift quota limit", "volume", name, "err", err,
 			"output", strings.TrimSpace(string(out)))
+		return 0
 	}
+	return limit
 }
 
 func (s *BtrfsStorage) VolumePath(name string) string {

@@ -4,10 +4,13 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/pkg/btrfs"
 )
 
 // Needs no btrfs: the quota helper is a script and the subvolume removal is
@@ -71,5 +74,48 @@ func TestDeleteVolumeErrors(t *testing.T) {
 	deleteSubvolume = func(string) error { return nil }
 	if err := (&BtrfsStorage{basePath: dir}).DeleteVolume(context.Background(), "vol"); err != nil {
 		t.Error(err)
+	}
+}
+
+// When the removal fails the drive stays, so the limit lifted for the delete is
+// put back; when it succeeds nothing is put back.
+func TestDeleteVolumeRestoresLimitOnFailure(t *testing.T) {
+	const limit = 10 << 30
+	origUsage, origDelete := quotaUsage, deleteSubvolume
+	t.Cleanup(func() { quotaUsage, deleteSubvolume = origUsage, origDelete })
+	quotaUsage = func(string) (btrfs.QuotaUsage, error) {
+		return btrfs.QuotaUsage{Referenced: limit, MaxReferenced: limit}, nil
+	}
+
+	for _, tc := range []struct {
+		name      string
+		removeErr error
+		want      string
+	}{
+		{"fails", errors.New("disk quota exceeded"), "clear-limit %[1]s\nset-limit %[1]s 10737418240\n"},
+		{"succeeds", nil, "clear-limit %[1]s\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			vol := filepath.Join(dir, "vol")
+			if err := os.Mkdir(vol, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			argsFile := filepath.Join(t.TempDir(), "args")
+			helper := filepath.Join(t.TempDir(), "nexus-quota")
+			if err := os.WriteFile(helper, []byte("#!/bin/sh\necho \"$@\" >> "+argsFile+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			deleteSubvolume = func(string) error { return tc.removeErr }
+
+			err := (&BtrfsStorage{basePath: dir, quotaHelper: helper}).DeleteVolume(context.Background(), "vol")
+			if !errors.Is(err, tc.removeErr) {
+				t.Errorf("err = %v, want %v", err, tc.removeErr)
+			}
+			got, _ := os.ReadFile(argsFile)
+			if want := fmt.Sprintf(tc.want, vol); string(got) != want {
+				t.Errorf("helper calls = %q, want %q", got, want)
+			}
+		})
 	}
 }

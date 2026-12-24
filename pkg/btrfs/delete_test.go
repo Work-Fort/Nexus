@@ -45,6 +45,12 @@ func (f *fakeDelete) ops() deleteOps {
 			return true, nil
 		},
 		isMountPoint: func(p string) (bool, error) { return f.mounts[resolve(p)], nil },
+		subvolumeAtFd: func(fd int, _ *unix.Stat_t) (bool, error) {
+			if v, ok := f.subvols[resolve(fdPath(fd))]; ok {
+				return v, nil
+			}
+			return true, nil
+		},
 		device: func(p string, st *unix.Stat_t) uint64 {
 			if d, ok := f.devices[resolve(p)]; ok {
 				return d
@@ -380,5 +386,32 @@ func TestIsMountPoint(t *testing.T) {
 	}
 	if ok, err := isMountPoint(t.TempDir()); err != nil || ok {
 		t.Errorf("temp dir: %v, %v; want not a mount point", ok, err)
+	}
+}
+
+// The real subvolume check works on the descriptor: a plain temp directory,
+// opened O_PATH as the walk does, is not a subvolume, and neither is a
+// directory whose inode number happens to be 256 off btrfs.
+func TestSubvolumeAtFd(t *testing.T) {
+	fd, err := unix.Open(t.TempDir(), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := subvolumeAtFd(fd, &st); err != nil || ok {
+		t.Errorf("temp dir: %v, %v; want not a subvolume", ok, err)
+	}
+	var sfs unix.Statfs_t
+	if err := unix.Fstatfs(fd, &sfs); err != nil {
+		t.Fatal(err)
+	}
+	st.Ino = firstFreeObjID
+	ok, err := subvolumeAtFd(fd, &st)
+	if want := sfs.Type == superMagic; err != nil || ok != want {
+		t.Errorf("inode 256: %v, %v; want %v (btrfs: %v)", ok, err, want, want)
 	}
 }
