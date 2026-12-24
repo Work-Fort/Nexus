@@ -456,4 +456,9 @@ var (
 	// recreate a VM's container. The wrapped error carries the runtime's own
 	// message, so callers can see why.
 	ErrRuntimeFailed = errors.New("runtime failed")
+
+	// ErrStorageFailed means a drive's storage could not be changed, for
+	// example its volume not removed. The wrapped error carries the
+	// underlying cause, so callers can see why.
+	ErrStorageFailed = errors.New("storage failed")
 )

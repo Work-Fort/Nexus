@@ -285,6 +285,11 @@ func snapDestroy(parent, name string) error {
 
 // removeTree removes the directory at path and its contents through the VFS.
 // A read-only subvolume has its flag cleared first.
+//
+// It never follows symlinks and never leaves the filesystem (or subvolume) of
+// path: an entry on another device fails the removal. A directory the caller
+// owns but may not modify (such as Go's module cache, mode 0555) gets u+rwx
+// so its entries can be removed.
 func removeTree(path string, ops deleteOps) error {
 	if ro, err := ops.getReadOnly(path); err == nil && ro {
 		if err := ops.setReadOnly(path, false); err != nil {
@@ -292,19 +297,138 @@ func removeTree(path string, ops deleteOps) error {
 		}
 	}
 
-	entries, err := os.ReadDir(path)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("read dir: %w", err)
 	}
-	for _, entry := range entries {
-		p := filepath.Join(path, entry.Name())
-		if err := os.RemoveAll(p); err != nil {
-			return fmt.Errorf("remove %s: %w", p, err)
-		}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return fmt.Errorf("stat: %w", err)
+	}
+	err = removeContents(fd, path, &st, st.Dev)
+	unix.Close(fd)
+	if err != nil {
+		return err
 	}
 
 	if err := os.Remove(path); err != nil {
 		return fmt.Errorf("rmdir: %w", err)
+	}
+	return nil
+}
+
+// ownerAccess is the owner's permission bits removeTree needs on a directory
+// to list it and remove its entries.
+const ownerAccess = 0o700
+
+// grantOwnerAccess adds u+rwx to the open directory fd (described by st) when
+// the caller owns it and lacks some of those bits. It reports whether it
+// changed anything.
+func grantOwnerAccess(fd int, st *unix.Stat_t) bool {
+	if st.Uid != uint32(os.Geteuid()) || st.Mode&ownerAccess == ownerAccess {
+		return false
+	}
+	mode := st.Mode&0o7777 | ownerAccess
+	if unix.Fchmod(fd, mode) != nil {
+		return false
+	}
+	st.Mode = st.Mode&^0o7777 | mode
+	return true
+}
+
+// isPermission reports whether err is a permission failure that more access
+// on the containing directory may fix.
+func isPermission(err error) bool {
+	return errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM)
+}
+
+// removeContents removes every entry of the open directory fd, found at path
+// and described by st. dev is the device removeTree stays on.
+func removeContents(fd int, path string, st *unix.Stat_t, dev uint64) error {
+	dir := os.NewFile(uintptr(dupFd(fd)), path)
+	if dir == nil {
+		return fmt.Errorf("read dir %s: %w", path, unix.EBADF)
+	}
+	names, err := dir.Readdirnames(-1)
+	dir.Close()
+	if err != nil {
+		return fmt.Errorf("read dir %s: %w", path, err)
+	}
+	for _, name := range names {
+		err := removeAt(fd, path, name, dev)
+		if err != nil && isPermission(err) && grantOwnerAccess(fd, st) {
+			err = removeAt(fd, path, name, dev)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dupFd duplicates fd so os.File can own (and close) the copy; -1 on failure.
+func dupFd(fd int) int {
+	nfd, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return -1
+	}
+	return nfd
+}
+
+// removeAt removes the entry name of the directory dirFd (at dirPath),
+// recursively for a directory, without following symlinks.
+func removeAt(dirFd int, dirPath, name string, dev uint64) error {
+	p := filepath.Join(dirPath, name)
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirFd, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		if err := unix.Unlinkat(dirFd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("remove %s: %w", p, err)
+		}
+		return nil
+	}
+	if st.Dev != dev {
+		return fmt.Errorf("remove %s: on another filesystem or subvolume: %w", p, unix.EXDEV)
+	}
+
+	fd, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if isPermission(err) {
+		// Not readable: open it for its permissions only, then retry.
+		if pfd, perr := unix.Openat(dirFd, name, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0); perr == nil {
+			var pst unix.Stat_t
+			if unix.Fstat(pfd, &pst) == nil && pst.Ino == st.Ino && pst.Dev == st.Dev &&
+				pst.Uid == uint32(os.Geteuid()) && pst.Mode&ownerAccess != ownerAccess {
+				// fchmod refuses O_PATH descriptors; go through /proc.
+				if unix.Chmod(fmt.Sprintf("/proc/self/fd/%d", pfd), pst.Mode&0o7777|ownerAccess) == nil {
+					fd, err = unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+				}
+			}
+			unix.Close(pfd)
+		}
+	}
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		return fmt.Errorf("remove %s: open: %w", p, err)
+	}
+	if err := unix.Fstat(fd, &st); err != nil {
+		unix.Close(fd)
+		return fmt.Errorf("remove %s: %w", p, err)
+	}
+	err = removeContents(fd, p, &st, dev)
+	unix.Close(fd)
+	if err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(dirFd, name, unix.AT_REMOVEDIR); err != nil && !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("remove %s: %w", p, err)
 	}
 	return nil
 }

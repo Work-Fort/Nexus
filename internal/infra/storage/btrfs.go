@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/log"
 	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -86,12 +87,37 @@ func (s *BtrfsStorage) SetVolumeQuota(ctx context.Context, name string, sizeByte
 	return nil
 }
 
-func (s *BtrfsStorage) DeleteVolume(_ context.Context, name string) error {
+// DeleteVolume removes the named volume. Its quota limit is lifted first: a
+// volume at its limit can't even unlink files, so removing it file by file
+// (the unprivileged path) would fail with "Disk quota exceeded".
+func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 	path := filepath.Join(s.basePath, name)
-	if err := btrfs.DeleteSubvolume(path); err != nil {
+	s.clearVolumeQuota(ctx, name)
+	if err := deleteSubvolume(path); err != nil {
 		return fmt.Errorf("delete volume %s: %w", name, err)
 	}
 	return nil
+}
+
+// deleteSubvolume removes a subvolume; replaceable in tests.
+var deleteSubvolume = btrfs.DeleteSubvolume
+
+// clearVolumeQuota lifts the quota limit of the named volume through the
+// quota helper, if there is one and the volume exists. A failure is logged and
+// otherwise ignored: the volume may have no limit, or quotas may be off.
+func (s *BtrfsStorage) clearVolumeQuota(ctx context.Context, name string) {
+	if s.quotaHelper == "" {
+		return
+	}
+	path := filepath.Join(s.basePath, name)
+	if fi, err := os.Lstat(path); err != nil || !fi.IsDir() {
+		return
+	}
+	out, err := exec.CommandContext(ctx, s.quotaHelper, "clear-limit", path).CombinedOutput()
+	if err != nil {
+		log.Warn("delete volume: lift quota limit", "volume", name, "err", err,
+			"output", strings.TrimSpace(string(out)))
+	}
 }
 
 func (s *BtrfsStorage) VolumePath(name string) string {

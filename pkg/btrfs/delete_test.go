@@ -167,3 +167,87 @@ func TestSnapDestroyRejectsNames(t *testing.T) {
 		}
 	}
 }
+
+// A tree with a read-only directory, like Go's module cache, is removed: the
+// caller owns the directory, so it gets u+w.
+func TestRemoveTreeReadOnlyDirectories(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sub")
+	mod := filepath.Join(path, "go", "pkg", "mod", "example.com", "m@v1")
+	if err := os.MkdirAll(mod, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mod, "go.mod"), []byte("module m\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	// A directory that can't even be listed, and a symlink out of the tree
+	// that must not be followed.
+	locked := filepath.Join(path, "locked")
+	if err := os.MkdirAll(filepath.Join(locked, "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep")
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(mod, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{mod, filepath.Dir(mod), filepath.Join(path, "go", "pkg", "mod")} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { // in case the removal failed
+		filepath.WalkDir(path, func(p string, d os.DirEntry, _ error) error { //nolint:errcheck
+			if d != nil && d.IsDir() {
+				os.Chmod(p, 0o755) //nolint:errcheck
+			}
+			return nil
+		})
+		os.Chmod(locked, 0o755) //nolint:errcheck
+	})
+
+	f := &fakeDelete{results: []error{unix.EPERM}}
+	if err := deleteSubvolume(path, f.ops()); err != nil {
+		t.Fatal(err)
+	}
+	if exists(path) {
+		t.Error("tree not removed")
+	}
+	if !exists(keep) {
+		t.Error("followed a symlink out of the tree")
+	}
+}
+
+// removeTree reports the entry it could not remove.
+func TestRemoveTreeReportsFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may remove anything")
+	}
+	parent := t.TempDir()
+	path := filepath.Join(parent, "sub")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The tree's own entries go; the rmdir of path needs a writable parent,
+	// which removeTree never changes.
+	if err := os.Chmod(parent, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(parent, 0o755) }) //nolint:errcheck
+	f := &fakeDelete{results: []error{unix.EPERM}}
+	err := deleteSubvolume(path, f.ops())
+	if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "rmdir") {
+		t.Errorf("err = %v, want the rmdir permission error", err)
+	}
+	if fi, _ := os.Stat(parent); fi.Mode().Perm() != 0o555 {
+		t.Errorf("parent mode changed to %v", fi.Mode().Perm())
+	}
+}
