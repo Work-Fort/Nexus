@@ -332,6 +332,7 @@ var ClientOnly = map[string]string{
 	"/v1/network/":                               mount,
 	"/v1/networks":                               mount,
 	"/v1/networks/":                              mount,
+	"/v1/node/publish":                           mount,
 	"/v1/templates":                              mount,
 	"/v1/templates/":                             mount,
 	"/v1/vms":                                    mount,
