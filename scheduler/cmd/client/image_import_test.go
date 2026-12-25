@@ -51,11 +51,15 @@ func (s *importStore) ImportImage(_ context.Context, r io.Reader) (domain.ImageP
 	return domain.ImagePullResult{Ref: s.name, ID: "sha256:abc", Source: "import", PulledAt: time.Now().UTC()}, nil
 }
 
-func imageArchive(t *testing.T, name string) []byte {
+func imageArchive(t *testing.T, names ...string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	idx := []byte(`{"manifests":[{"annotations":{"io.containerd.image.name":"` + name + `"}}]}`)
+	var ms []string
+	for _, n := range names {
+		ms = append(ms, `{"annotations":{"io.containerd.image.name":"`+n+`"}}`)
+	}
+	idx := []byte(`{"manifests":[` + strings.Join(ms, ",") + `]}`)
 	_ = tw.WriteHeader(&tar.Header{Name: "index.json", Mode: 0o644, Size: int64(len(idx)), Typeflag: tar.TypeReg})
 	_, _ = tw.Write(idx)
 	_ = tw.Close()
@@ -106,12 +110,12 @@ func TestImageImportRoundTrip(t *testing.T) {
 		t.Fatalf("the daemon did not load the archive unchanged")
 	}
 
-	// From standard input, and an archive outside the scope: refused, nothing loaded.
+	// From standard input, an archive with an allowed and a forbidden image: refused, nothing loaded.
 	var buf bytes.Buffer
 	root := &cobra.Command{Use: "nexus"}
 	root.SetOut(&buf)
 	root.SetErr(&buf)
-	root.SetIn(bytes.NewReader(imageArchive(t, "ghcr.io/example/nexus:1")))
+	root.SetIn(bytes.NewReader(imageArchive(t, "ghcr.io/example/adjutant:2", "ghcr.io/example/nexus:1")))
 	for _, c := range client.Commands(func() string { return srv.URL }, nil, nil) {
 		root.AddCommand(c)
 	}

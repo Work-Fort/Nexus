@@ -78,6 +78,7 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		"drop root member":    edit(`"root":   ["kaz"]`, `"root":   []`),
 		"grant star":          edit(`["policy:delegate", "key:admin"]`, `["*"]`),
 		"grant policy:admin":  edit(`["vm:launch"]}`, `["vm:launch", "policy:admin"]}`),
+		"grant image:import":  edit(`["vm:launch"]}`, `["vm:launch", "image:import"]}`),
 		"edit super rule":     edit(`{"principals": ["group:root"], "capabilities": ["*"]},`, `{"principals": ["group:root", "opsbot"], "capabilities": ["*"]},`),
 		"add acl":             edit(`"nexus": [`, `"acls": [{"action": "allow", "src": ["opsbot"], "methods": ["*"], "paths": ["*"]}], "nexus": [`),
 		"rule naming root":    edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["kaz"], "capabilities": ["vm:exec"]},`),

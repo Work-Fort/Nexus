@@ -1843,9 +1843,12 @@ podman save --format oci-archive ghcr.io/example/adjutant:1.2.3 | nexus image im
 ```
 
 - **Repositories:** an entry is a repository name without tag or digest, or a
-  prefix ending in `/*` that covers every repository below it. Names are
-  normalized as Docker does (`app` is `docker.io/library/app`), so write them in
-  full.
+  prefix ending in `/*` that covers every repository below it. Every entry starts
+  with its registry host (`ghcr.io/example/app`, `localhost/app`,
+  `docker.io/library/app`), and references are compared by their full name,
+  registry host included: with only `ghcr.io/example/adjutant` listed,
+  `evil.example/example/adjutant:v1` is refused. References are normalized as
+  Docker does (`app:1` is `docker.io/library/app:1`).
 - **Archives:** a limited caller's archive is spooled to the host's temporary
   directory and checked before anything is loaded. It must be uncompressed, and
   every image in it must have a full name (`io.containerd.image.name` or
@@ -1857,9 +1860,13 @@ podman save --format oci-archive ghcr.io/example/adjutant:1.2.3 | nexus image im
   `image_scope` add up. A matching rule that grants `image:import` without one
   lifts the limit, and so do `*` and `node:admin`. An `acls` rule does not.
 - **Invalid policies:** a policy does not load if an `image_scope` is empty,
-  `null`, misspelled or misplaced, names a tag or digest, or is on a rule that
+  `null`, misspelled or misplaced, names a tag or digest or a repository without
+  its registry host, or is on a rule that
   doesn't grant `image:import`, that grants `*` or `node:admin`, or that is for
   `*` or `cluster:peers`.
+- **Granting it:** `image:import` belongs to the super-admin policy tier, like
+  `host-share:attach`: a delegated operations admin can't grant it or change
+  the rules that grant it.
 - **Peers:** the local host and cluster peers are not limited, as for
   `job_scope`.
 

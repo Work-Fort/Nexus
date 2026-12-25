@@ -7,7 +7,7 @@ import (
 )
 
 const imagePolicy = `{"nexus": [
-	{"principals": ["builder"], "capabilities": ["image:import"], "image_scope": {"repositories": ["ghcr.io/example/adjutant", "ghcr.io/example/tools/*", "app"]}},
+	{"principals": ["builder"], "capabilities": ["image:import"], "image_scope": {"repositories": ["ghcr.io/example/adjutant", "ghcr.io/example/tools/*", "docker.io/library/app", "localhost/adjutant-dev"]}},
 	{"principals": ["importer"], "capabilities": ["image:import"]},
 	{"principals": ["admin"], "capabilities": ["node:admin"]},
 	{"principals": ["viewer"], "capabilities": ["vm:read"]}
@@ -69,11 +69,14 @@ func TestImageScopeInvalid(t *testing.T) {
 		"misspelled":  `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scopes":{"repositories":["a"]}}]}`,
 		"unknown key": `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repos":["a"]}}]}`,
 		"tag":         `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repositories":["ghcr.io/a/b:1"]}}]}`,
+		"no host":     `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repositories":["work-fort/adjutant"]}}]}`,
+		"bare name":   `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repositories":["app"]}}]}`,
+		"no host /*":  `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repositories":["work-fort/*"]}}]}`,
 		"bad name":    `{"nexus":[{"principals":["b"],"capabilities":["image:import"],"image_scope":{"repositories":["Not Valid"]}}]}`,
-		"no cap":      `{"nexus":[{"principals":["b"],"capabilities":["vm:launch"],"image_scope":{"repositories":["a"]}}]}`,
-		"admin":       `{"nexus":[{"principals":["b"],"capabilities":["image:import","node:admin"],"image_scope":{"repositories":["a"]}}]}`,
-		"all peers":   `{"nexus":[{"principals":["*"],"capabilities":["image:import"],"image_scope":{"repositories":["a"]}}]}`,
-		"top level":   `{"image_scope":{"repositories":["a"]},"nexus":[{"principals":["b"],"capabilities":["image:import"]}]}`,
+		"no cap":      `{"nexus":[{"principals":["b"],"capabilities":["vm:launch"],"image_scope":{"repositories":["ghcr.io/a/b"]}}]}`,
+		"admin":       `{"nexus":[{"principals":["b"],"capabilities":["image:import","node:admin"],"image_scope":{"repositories":["ghcr.io/a/b"]}}]}`,
+		"all peers":   `{"nexus":[{"principals":["*"],"capabilities":["image:import"],"image_scope":{"repositories":["ghcr.io/a/b"]}}]}`,
+		"top level":   `{"image_scope":{"repositories":["ghcr.io/a/b"]},"nexus":[{"principals":["b"],"capabilities":["image:import"]}]}`,
 	} {
 		if _, err := ParsePolicy([]byte(doc)); err == nil {
 			t.Errorf("%s: policy loaded, want an error", name)

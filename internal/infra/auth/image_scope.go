@@ -12,15 +12,12 @@ import (
 	"github.com/distribution/reference"
 )
 
-// CapImageImport allows importing (and pulling or peer-syncing) container
-// images into the host's image store. An image_scope limits it to named image
-// repositories.
-const CapImageImport = "image:import"
-
 // ImageScope limits the image:import capability of a nexus rule to some image
 // repositories. Each entry is a repository name ("ghcr.io/org/app"), or a
 // prefix ending in "/*" ("ghcr.io/org/*") that covers every repository below
-// it. Names are normalized as Docker does: "app" is "docker.io/library/app".
+// it. Every entry starts with its registry host ("docker.io/library/app", not
+// "app"); references are compared by their full normalized name, registry host
+// included.
 type ImageScope struct {
 	Repositories []string `json:"repositories"`
 }
@@ -58,9 +55,11 @@ func normalizeRepoPattern(entry string) (string, bool, error) {
 	if entry == "" {
 		return "", false, errors.New("empty repository")
 	}
-	if prefix && !strings.Contains(entry, "/") && !strings.ContainsAny(entry, ".:") && entry != "localhost" {
-		// "org/*" means docker.io/org/*; a bare registry must look like one.
-		entry = "docker.io/" + entry
+	// The registry host must be written, so that a pull can't fetch the same
+	// repository name from another registry.
+	host, _, _ := strings.Cut(entry, "/")
+	if !strings.ContainsAny(host, ".:") && host != "localhost" {
+		return "", false, errors.New("a repository must start with its registry host (for example ghcr.io/org/app or localhost/app)")
 	}
 	if prefix {
 		// A prefix may be a bare registry host; check it as part of a name.
@@ -74,8 +73,8 @@ func normalizeRepoPattern(entry string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	if hasTag(named) {
-		return "", false, errors.New("a repository has no tag or digest")
+	if hasTag(named) || reference.Domain(named) != host {
+		return "", false, errors.New("a repository has no tag or digest, and names its registry host as written (docker.io, not index.docker.io)")
 	}
 	return named.Name(), false, nil
 }
