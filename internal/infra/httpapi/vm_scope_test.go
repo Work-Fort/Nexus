@@ -147,6 +147,22 @@ func newScopeNodeOn(t *testing.T, store infra.Store, policy string, fwd httpapi.
 	return n
 }
 
+// scopeSecret is the env value every test VM carries. Upper case and
+// underscores keep it out of generated VM IDs, which are lower-case base 32.
+const scopeSecret = "SECRET_ENV_VALUE_1"
+
+// envShown reports whether a VM JSON body carries the secret in its env field.
+func envShown(t *testing.T, body string) bool {
+	t.Helper()
+	var vm struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal([]byte(body), &vm); err != nil {
+		t.Fatalf("decode VM %s: %v", body, err)
+	}
+	return vm.Env["TOKEN"] == scopeSecret
+}
+
 // addVM creates a VM with a drive, a device, a snapshot and a log line.
 func (n *scopeNode) addVM(t *testing.T, name, owner string, running bool, tags ...string) *domain.VM {
 	t.Helper()
@@ -158,7 +174,7 @@ func (n *scopeNode) addVM(t *testing.T, name, owner string, running bool, tags .
 		}
 	}
 	vm, err := n.svc.CreateVM(ctx, domain.CreateVMParams{Name: name, Owner: owner, Tags: tags,
-		RootSize: 1 << 30, Env: map[string]string{"TOKEN": "hush"}})
+		RootSize: 1 << 30, Env: map[string]string{"TOKEN": scopeSecret}})
 	must(err)
 	for _, d := range []string{"-on", "-off"} {
 		_, err = n.svc.CreateDrive(ctx, domain.CreateDriveParams{Name: name + d, Size: "1Mi", MountPath: "/m" + d, Owner: owner, Tags: tags})
@@ -356,7 +372,7 @@ func TestVMScopeOnEveryRoute(t *testing.T) {
 							want = http.StatusNotFound // answered for this host only
 						}
 						// exec/stream reports a missing VM inside the stream, console as 400.
-						if code != want && (!remote || strings.Contains(out, "hush") || strings.Contains(out, "a log line")) {
+						if code != want && (!remote || strings.Contains(out, scopeSecret) || strings.Contains(out, "a log line")) {
 							t.Errorf("out of scope with %s: %d %s", hdr, code, out)
 						}
 					}
@@ -485,7 +501,7 @@ func TestVMScopeOnEveryMCPTool(t *testing.T) {
 					call := func(vm string) string {
 						return mcpCall(t, n, caller.as, "tools/call", `{"name":"`+tool+`","arguments":`+strings.ReplaceAll(strings.ReplaceAll(args, "TAGS", caller.tag), "V", vm)+`}`)
 					}
-					if out := call("outside"); !strings.Contains(out, refused) || strings.Contains(out, "hush") {
+					if out := call("outside"); !strings.Contains(out, refused) || strings.Contains(out, scopeSecret) {
 						t.Errorf("out of scope: %s", out)
 					}
 					if after := storedVM(t, n, outside.ID); !reflect.DeepEqual(before, after) {
@@ -524,7 +540,7 @@ func TestVMSecretsHiddenOutsideScope(t *testing.T) {
 			if !strings.Contains(body, name) {
 				t.Errorf("%q: %s of %s hides the VM itself: %s", as, what, name, body)
 			}
-			if strings.Contains(body, "hush") != want {
+			if strings.Contains(body, scopeSecret) != want {
 				t.Errorf("%q: %s of %s shows env = %v, want %v", as, what, name, !want, want)
 			}
 		}
@@ -559,6 +575,9 @@ func TestVMSecretsHiddenOutsideScope(t *testing.T) {
 					t.Errorf("%q: get %s: %d %s", as, name, code, body)
 				}
 				check("get", name, body, want)
+				if code == http.StatusOK && envShown(t, body) != want {
+					t.Errorf("%q: get %s decodes env = %v, want %v", as, name, !want, want)
+				}
 				wantCode := http.StatusForbidden
 				if want {
 					wantCode = http.StatusOK
@@ -570,15 +589,15 @@ func TestVMSecretsHiddenOutsideScope(t *testing.T) {
 			out := mcpCall(t, front, as, "tools/call", `{"name":"vm_get","arguments":{"id":"near-`+kind+`"}}`)
 			check("vm_get", "near-"+kind, out, want)
 		}
-		if out := mcpCall(t, front, as, "tools/call", `{"name":"vm_list","arguments":{}}`); strings.Count(out, "hush") != len(sees) {
-			t.Errorf("%q: vm_list shows %d environments, want %d", as, strings.Count(out, "hush"), len(sees))
+		if out := mcpCall(t, front, as, "tools/call", `{"name":"vm_list","arguments":{}}`); strings.Count(out, scopeSecret) != len(sees) {
+			t.Errorf("%q: vm_list shows %d environments, want %d", as, strings.Count(out, scopeSecret), len(sees))
 		}
 	}
 
 	// An action admitted by an acl rule alone still works, without showing env.
 	for _, name := range []string{"near-other", "far-other"} {
 		code, body := request(t, front, "by-acl", "PATCH", "/v1/vms/"+name, `{"shell":"/bin/x"}`)
-		if code != http.StatusOK || strings.Contains(body, "hush") || !strings.Contains(body, "/bin/x") {
+		if code != http.StatusOK || strings.Contains(body, scopeSecret) || !strings.Contains(body, "/bin/x") {
 			t.Errorf("patch %s by acl: %d %s", name, code, body)
 		}
 	}
@@ -635,7 +654,7 @@ func TestVMScopeOnPeerCertificates(t *testing.T) {
 				if code, out := request(t, front, "", "GET", "/v1/vms/"+vm+"/logs", "", testCertHeader, cert); code != want {
 					t.Errorf("%s: logs of %s: %d %s, want %d", cert, vm, code, out, want)
 				}
-				if code, out := request(t, front, "", "GET", "/v1/vms/"+vm, "", testCertHeader, cert); code != http.StatusOK || strings.Contains(out, "hush") != allowed {
+				if code, out := request(t, front, "", "GET", "/v1/vms/"+vm, "", testCertHeader, cert); code != http.StatusOK || envShown(t, out) != allowed || strings.Contains(out, scopeSecret) != allowed {
 					t.Errorf("%s: get %s: %d %s, want env shown = %v", cert, vm, code, out, allowed)
 				}
 			}
@@ -815,7 +834,7 @@ func TestForwardedRequestNamesTheCheckedVM(t *testing.T) {
 		if r.Method != http.MethodGet {
 			got = append(got, r.Method+" "+r.URL.Path+" "+string(body))
 		}
-		io.WriteString(w, `{"id":"x1","name":"far","owner":"someone","tags":["agent"],"env":{"TOKEN":"hush"}}`) //nolint:errcheck
+		io.WriteString(w, `{"id":"x1","name":"far","owner":"someone","tags":["agent"],"env":{"TOKEN":"SECRET_ENV_VALUE_1"}}`) //nolint:errcheck
 	}))
 	defer peer.Close()
 	front := newScopeNode(t, scopePolicy, peerAt(&scopeNode{srv: peer}))
@@ -835,7 +854,7 @@ func TestACLOnlyPolicyUnchanged(t *testing.T) {
 	t.Parallel()
 	n := newScopeNode(t, `{"acls": [{"action": "allow", "src": ["*"], "methods": ["*"], "paths": ["/*"]}]}`, nil)
 	n.addVM(t, "any", "someone", false, "web")
-	if code, body := request(t, n, "reader", "GET", "/v1/vms/any", ""); code != 200 || !strings.Contains(body, "hush") {
+	if code, body := request(t, n, "reader", "GET", "/v1/vms/any", ""); code != 200 || !strings.Contains(body, scopeSecret) {
 		t.Errorf("get: %d %s", code, body)
 	}
 	if code, _ := request(t, n, "reader", "GET", "/v1/vms/any/logs", ""); code != 200 {
@@ -867,7 +886,7 @@ func TestScopedStreams(t *testing.T) {
 
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		io.WriteString(w, "event: exited\ndata: {\"type\":\"exited\",\"vm_id\":\"x1\",\"env\":{\"TOKEN\":\"hush\"}}\n\n") //nolint:errcheck
+		io.WriteString(w, "event: exited\ndata: {\"type\":\"exited\",\"vm_id\":\"x1\",\"env\":{\"TOKEN\":\"SECRET_ENV_VALUE_1\"}}\n\n") //nolint:errcheck
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	}))
@@ -877,7 +896,7 @@ func TestScopedStreams(t *testing.T) {
 		peers:         map[string]string{"node-b": peer.URL},
 	})
 	resp, stop := openStream(t, front.srv.URL+"/v1/vms/events", asTagged)
-	if ev := nextEvent(t, sseReader(t, resp.Body)); ev.name != "exited" || !strings.Contains(ev.data, "x1") || strings.Contains(ev.data, "hush") {
+	if ev := nextEvent(t, sseReader(t, resp.Body)); ev.name != "exited" || !strings.Contains(ev.data, "x1") || strings.Contains(ev.data, scopeSecret) {
 		t.Errorf("peer event = %+v", ev)
 	}
 	stop()
