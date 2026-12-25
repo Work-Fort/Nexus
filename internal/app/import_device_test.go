@@ -16,8 +16,9 @@ import (
 const devicePolicy = `{
 	"nexus": [
 		{"principals": ["agent-launch"], "capabilities": ["vm:launch"], "limits": {}},
-		{"principals": ["agent-dev"], "capabilities": ["vm:launch", "device:attach"], "limits": {}},
-		{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "device:attach"], "limits": {"gpu": true}}
+		{"principals": ["agent-attach"], "capabilities": ["vm:launch", "device:attach"], "limits": {}},
+		{"principals": ["agent-dev"], "capabilities": ["vm:launch", "node:admin"], "limits": {}},
+		{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "node:admin"], "limits": {"gpu": true}}
 	]
 }`
 
@@ -86,8 +87,11 @@ func TestImportDevicesRejected(t *testing.T) {
 		device  app.ManifestDevice
 		want    error
 	}{
-		{"no device:attach", "agent-launch", false, dev("/dev/null"), domain.ErrForbidden},
-		{"no device:attach for a missing device", "agent-launch", false, dev("/dev/nope"), domain.ErrForbidden},
+		{"no node:admin", "agent-launch", false, dev("/dev/null"), domain.ErrForbidden},
+		{"no node:admin for a missing device", "agent-launch", false, dev("/dev/nope"), domain.ErrForbidden},
+		{"device:attach alone does not define", "agent-attach", false, dev("/dev/null"), domain.ErrForbidden},
+		{"dangerous device", "agent-dev", false, dev("/dev/mem"), domain.ErrForbidden},
+		{"raw disk even when missing", "agent-dev", false, dev("/dev/sdz"), domain.ErrForbidden},
 		{"unknown principal", "stranger", false, dev("/dev/null"), domain.ErrForbidden},
 		{"gpu without the gpu limit", "agent-dev", false, dev("/dev/dri/renderD128"), domain.ErrForbidden},
 		{"CDI gpu without the gpu limit", "agent-dev", false, dev("vendor.example/gpu=0"), domain.ErrForbidden},
@@ -123,7 +127,7 @@ func TestImportDevicesAllowed(t *testing.T) {
 		containerPath string
 		perms         string
 	}{
-		{"device:attach", as("agent-dev"), dev("/dev/null"), "/dev/x", "rw"},
+		{"node:admin", as("agent-dev"), dev("/dev/null"), "/dev/x", "rw"},
 		{"gpu device with the gpu limit", as("agent-gpu"), app.ManifestDevice{Name: "gpu", HostPath: "vendor.example/gpu=0"}, "vendor.example/gpu=0", "rwm"},
 		{"loopback", context.Background(), dev("/dev/null"), "/dev/x", "rw"},
 		{"CDI defaults", as("agent-dev"), app.ManifestDevice{Name: "npu", HostPath: "vendor.example/npu=0"}, "vendor.example/npu=0", "rwm"},
@@ -158,5 +162,46 @@ func TestImportMissingDeviceWarns(t *testing.T) {
 				t.Fatalf("warnings = %v, devices = %d", res.Warnings, len(e.devices(t)))
 			}
 		})
+	}
+}
+
+func TestCreateDeviceNeedsNodeAdmin(t *testing.T) {
+	e := newDeviceEnv(t)
+	params := domain.CreateDeviceParams{Name: "null", HostPath: "/dev/null", ContainerPath: "/dev/x", Permissions: "rw"}
+	for _, subject := range []string{"agent-launch", "agent-attach", "stranger"} {
+		if _, err := e.svc.CreateDevice(as(subject), params); !errors.Is(err, domain.ErrForbidden) {
+			t.Fatalf("%s: err = %v, want ErrForbidden", subject, err)
+		}
+	}
+	if len(e.devices(t)) != 0 {
+		t.Fatalf("devices = %d after refused creates", len(e.devices(t)))
+	}
+	if _, err := e.svc.CreateDevice(as("agent-dev"), params); err != nil {
+		t.Fatalf("node:admin create: %v", err)
+	}
+}
+
+func TestCreateDeviceRefusesDangerousEvenForNodeAdmin(t *testing.T) {
+	for _, hostPath := range []string{"/dev/mem", "/dev/kmem", "/dev/port", "/dev/sda", "/dev/nvme0n1"} {
+		t.Run(hostPath, func(t *testing.T) {
+			e := newDeviceEnv(t)
+			for _, ctx := range []context.Context{as("agent-dev"), context.Background()} {
+				_, err := e.svc.CreateDevice(ctx, domain.CreateDeviceParams{Name: "d", HostPath: hostPath, ContainerPath: "/dev/x", Permissions: "rw"})
+				if !errors.Is(err, domain.ErrForbidden) {
+					t.Fatalf("err = %v, want ErrForbidden", err)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateDeviceDangerousAllowlisted(t *testing.T) {
+	e := newDeviceEnv(t)
+	// The guard skips a listed path; /dev/sdz is listed but missing, so the
+	// presence check, not the guard, refuses it.
+	app.WithConfig(app.VMServiceConfig{DangerousDeviceAllow: []string{"/dev/sdz"}})(e.svc)
+	_, err := e.svc.CreateDevice(as("agent-dev"), domain.CreateDeviceParams{Name: "d", HostPath: "/dev/sdz", ContainerPath: "/dev/x", Permissions: "rw"})
+	if errors.Is(err, domain.ErrForbidden) || !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want the presence check's validation error, not the guard", err)
 	}
 }

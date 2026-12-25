@@ -267,6 +267,8 @@ const (
 	CapBuildProfile = "build:profile"
 	// CapNodeOperate operates a node (away/back, taints, cordon, drain).
 	CapNodeOperate = "node:operate"
+	// CapDeviceAttach attaches host devices to VMs.
+	CapDeviceAttach = "device:attach"
 )
 
 // protectedCapabilities are the capabilities, besides "*" and policy:admin, that only the
@@ -285,6 +287,7 @@ var protectedCapabilities = []string{
 	CapAdminKeys,
 	CapPolicyDelegate,
 	CapDeviceUse,
+	CapDeviceAttach,
 }
 
 // grantsCapability reports whether rule grants capability c by name.

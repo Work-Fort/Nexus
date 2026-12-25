@@ -175,6 +175,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"vm-detach-on-shutdown":      true,
 		"vm-root-check":              "warn",
 		"host-share-start-check":     "warn",
+		"devices-allow-dangerous":    []string{},
 		"cold-drives-dir":            "",
 		"cold-drives-cooldown":       "24h",
 		"cold-drives-compress":       true,

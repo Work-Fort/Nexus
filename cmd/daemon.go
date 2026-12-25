@@ -482,6 +482,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithConfig(app.VMServiceConfig{
 		RootCheck:            rootCheck,
 		HostShareStartCheck:  shareStartCheck,
+		DangerousDeviceAllow: config.GetStringSlice("devices-allow-dangerous"),
 		ImportMaxBytes:       importMax,
 		SpoolDir:             spoolDir,
 		DefaultImage:         config.GetString("agent-image"),

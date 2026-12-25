@@ -963,8 +963,9 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 		return nil, nil, nil
 	}
 	if pe != nil {
-		if ok, _ := pe.CheckCapability(p, "device:attach"); !ok {
-			return nil, nil, fmt.Errorf("importing devices needs device:attach: %w", domain.ErrForbidden)
+		// An import defines the archive's devices on this host.
+		if !isNodeAdmin(pe, p) {
+			return nil, nil, fmt.Errorf("importing devices needs node:admin: %w", domain.ErrForbidden)
 		}
 	}
 
@@ -975,6 +976,9 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 			Permissions: d.Permissions, GID: d.GID,
 		})
 		if err != nil {
+			return nil, nil, fmt.Errorf("device %q: %w", d.Name, err)
+		}
+		if err := checkDangerousDevice(params.HostPath, s.config.DangerousDeviceAllow); err != nil {
 			return nil, nil, fmt.Errorf("device %q: %w", d.Name, err)
 		}
 		all = append(all, params)

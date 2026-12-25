@@ -92,7 +92,9 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		"grant delegate":   edit(`["vm:launch"]}`, `["vm:launch", "policy:delegate"]}`),
 		"grant key:admin":  edit(`["vm:launch"]}`, `["vm:launch", "key:admin"]}`),
 		"grant admin:keys": edit(`["vm:launch"]}`, `["vm:launch", "admin:keys"]}`),
-		"nest into root":   strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
+		// device:attach is protected: only the super-admin tier grants it
+		"grant device:attach": edit(`["vm:launch"]}`, `["vm:launch", "device:attach"]}`),
+		"nest into root":      strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
 	}
 	for name, n := range refused {
 		old := tierPolicy

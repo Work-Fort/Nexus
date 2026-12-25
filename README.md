@@ -1491,7 +1491,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
 | `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
 | `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
-| `device:attach` | attach or detach a device |
+| `device:attach` | attach or detach an already-defined device; only the super-admin tier may grant it (see [Host devices](#host-devices)) |
 | `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
 
 `vm:launch` on a VM includes attaching any configured [host share](#host-shares)
@@ -1511,6 +1511,27 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
   Only an identity with `vm:launch` from a rule without a scope may add it to or
   remove it from an existing VM. A scoped identity may create a VM with a
   protected tag only if its own `vm:launch` scope names that tag.
+
+#### Host devices
+
+- **Defining** a host device mapping (`POST /v1/devices`, MCP `device_create`,
+  or importing an archive that carries devices) chooses the host path, so it
+  needs **`node:admin`**.
+- **Attaching** or detaching an already-defined device needs
+  **`device:attach`**. Only the super-admin tier may grant it.
+- Devices that expose host memory, I/O ports, firmware, CPU registers or raw
+  storage are refused for **everyone**, local callers and node admins
+  included: `/dev/mem`, `/dev/kmem`, `/dev/port`, `/dev/nvram`,
+  `/dev/snapshot`, `/dev/cpu/*`, any block device, and disk, partition,
+  device-mapper, loop and SCSI or NVMe passthrough paths (`/dev/sd*`,
+  `/dev/nvme*`, `/dev/disk/*`, ...), also when reached through a symlink.
+  A device mapping defined before this guard is not attached either.
+  To allow one, name its path in the bootstrap config file:
+
+  ```yaml
+  devices-allow-dangerous:
+    - /dev/sdb
+  ```
 
 #### Who may use a drive
 
