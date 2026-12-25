@@ -282,3 +282,56 @@ func TestCreateVMRemoteDevicesDefaultsPrincipalToCaller(t *testing.T) {
 		})
 	}
 }
+
+const actForPolicy = `{
+	"nexus": [
+		{"principals": ["agent-a"], "capabilities": ["vm:launch"]},
+		{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use"]},
+		{"principals": ["admin"], "capabilities": ["node:admin"]},
+	],
+}`
+
+// Naming another identity as a VM's principal needs device:use or node:admin;
+// vm:launch alone may name only nobody or itself, with or without remote devices.
+func TestCreateVMPrincipalNeedsDeviceUse(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(actForPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, caller, principal string
+		devices, allowed        bool
+	}{
+		{"launch other with devices", "agent-a", "agent-b", true, false},
+		{"launch other without devices", "agent-a", "agent-b", false, false},
+		{"launch self", "agent-a", "agent-a", true, true},
+		{"launch empty", "agent-a", "", true, true},
+		{"device:use other", "service-flow", "agent-b", true, true},
+		{"node:admin other", "admin", "agent-b", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rd := newFakeRemoteDevices()
+			svc := app.NewVMService(newMockStore(), newMockRuntime(), &gatewayNetwork{}, app.WithRemoteDevices(rd))
+			svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+			ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: tc.caller, AuthMethod: "apikey"})
+			p := remoteDeviceParams()
+			p.Principal = tc.principal
+			if !tc.devices {
+				p.RemoteDevices = nil
+			}
+			_, err := svc.CreateVM(ctx, p)
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("create refused: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, domain.ErrForbidden) {
+				t.Fatalf("create err = %v, want ErrForbidden", err)
+			}
+			if len(rd.attached) != 0 {
+				t.Fatalf("leased despite refusal: %+v", rd.attached)
+			}
+		})
+	}
+}

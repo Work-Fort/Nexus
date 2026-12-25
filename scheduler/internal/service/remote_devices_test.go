@@ -209,3 +209,60 @@ func TestSubmitRemoteDevicesKeepsExplicitPrincipal(t *testing.T) {
 		t.Fatalf("attach = %+v", attached)
 	}
 }
+
+// Naming another identity as a job's principal needs device:use or node:admin;
+// build:submit alone may name only nobody or itself.
+func TestSubmitPrincipalNeedsDeviceUse(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["agent-a"], "capabilities": ["build:submit"]},
+		{"principals": ["service-flow"], "capabilities": ["build:submit", "device:use"]},
+		{"principals": ["admin"], "capabilities": ["node:admin"]},
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, caller, principal string
+		devices, allowed        bool
+	}{
+		{"submit other with devices", "agent-a", "agent-9", true, false},
+		{"submit other without devices", "agent-a", "agent-9", false, false},
+		{"submit self", "agent-a", "agent-a", true, true},
+		{"submit empty", "agent-a", "", true, true},
+		{"device:use other", "service-flow", "agent-9", true, true},
+		{"node:admin other", "admin", "agent-9", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			rd := &fakeJobDevices{}
+			e.rdev = rd
+			e.policy = func() *auth.PolicyEngine { return pe }
+			e.build()
+			ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: tc.caller, AuthMethod: "apikey"})
+			doc := strings.TrimSuffix(e.doc("rd-act", base, 0, "fake"), "}")
+			if tc.principal != "" {
+				doc += `,"principal":"` + tc.principal + `"`
+			}
+			if tc.devices {
+				doc += `,"remote_devices":[{"kind":"adb","owner":"alice"}]`
+			}
+			_, err := e.svc.Submit(ctx, []byte(doc+"}"))
+			var forbidden *domain.ForbiddenError
+			if tc.allowed {
+				if err != nil {
+					t.Fatalf("submit: %v", err)
+				}
+				return
+			}
+			if !errors.As(err, &forbidden) {
+				t.Fatalf("err = %v, want ForbiddenError", err)
+			}
+			if attached, _ := rd.snapshot(); len(attached) != 0 {
+				t.Fatalf("leased despite refusal: %+v", attached)
+			}
+			if _, err := e.store.GetJob(context.Background(), "rd-act"); err == nil {
+				t.Fatal("refused job was stored")
+			}
+		})
+	}
+}

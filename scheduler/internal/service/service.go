@@ -799,6 +799,9 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if spec.Lease != nil {
 		return nil, &domain.ValidationError{Problems: []string{"lease: only a peer's daemon asks for one (POST /v1/worker/leases, from an address of peers.accept_workers_from)"}}
 	}
+	if err := s.mayActFor(ctx, spec.Principal); err != nil {
+		return nil, err
+	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
 	leased, err := s.attachRemoteDevices(ctx, job)
@@ -817,6 +820,23 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	s.runner.wake()
 	s.runner.head.poke()
 	return job, nil
+}
+
+// mayActFor refuses an authenticated caller that names another identity as the job's
+// principal (the lessee of its remote device leases) without device:use or node:admin.
+func (s *Service) mayActFor(ctx context.Context, principal string) error {
+	caller, ok := auth.CallerFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	var policy *auth.PolicyEngine
+	if s.authPolicy != nil {
+		policy = s.authPolicy()
+	}
+	if auth.MayActFor(policy, caller, principal) {
+		return nil
+	}
+	return forbidden("%q may not submit a job for principal %q (needs device:use or node:admin)", caller.Subject, strings.TrimSpace(principal))
 }
 
 // attachRemoteDevices leases the job's remote devices before it is stored, so a device that

@@ -94,6 +94,13 @@ has no `lease` key), and the request bodies accept lowerCamelCase names too.
   `device:attach`) capability, except for the device's owner (above). The
   lease routes are open to any caller with a nexus rule at the policy layer;
   their handlers make these checks.
+- **Acting for another identity.** `principal` on `POST /v1/vms` and on a job
+  document must be empty or the authenticated caller's own subject, unless
+  the caller holds `device:use` or `node:admin`; otherwise the request is
+  refused with `403`, with or without `remote_devices`. Because `device:use`
+  permits acting for other identities, only a super admin (`policy:admin`)
+  can add, change or remove a rule that grants it, or change a group such a
+  rule names.
 - The tunnel's `lease_updated` message carries the lease, `lent_by` included,
   on every grant, extension and end.
 - An authenticated caller may end only a lease on a device it owns, a lease
