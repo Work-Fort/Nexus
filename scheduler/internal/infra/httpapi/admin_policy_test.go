@@ -4,6 +4,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -193,8 +194,20 @@ func TestAdminPolicy_StandaloneLifecycleAndTiers(t *testing.T) {
 	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"breakglass"}`); code != http.StatusForbidden {
 		t.Fatalf("delegated key for bootstrap admin = %d, want 403", code)
 	}
-	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`); code != http.StatusCreated {
-		t.Fatalf("delegated key for agent = %d, want 201", code)
+	// delegated admins may not issue keys for any other identity, ordinary agents included
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key for agent = %d, want 403", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys/register", js, `{"identity":"agent2","sha256":"`+strings.Repeat("ab", 32)+`"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key register for agent = %d, want 403", code)
+	}
+	// ... but may revoke an ordinary agent's key
+	code, agentKey := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("super-admin key for agent = %d, want 201", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+agentKey["id"].(string), "", ""); code != http.StatusOK {
+		t.Fatalf("delegated revoke of agent key = %d, want 200", code)
 	}
 	code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"kaz"}`)
 	if code != http.StatusCreated {
@@ -435,5 +448,112 @@ func TestAdminPolicy_MTLSPeerForwardKeepsDelegatedTier(t *testing.T) {
 	onboard2 := strings.Replace(onboard, `"agent2"]`, `"agent2", "agent3"]`, 1)
 	if code, body := do("nxk_agent", "super", "kaz", onboard2); code != http.StatusCreated || body["updated_by"] != "opsbot" {
 		t.Fatalf("agent cert delegated write = %d %v, want 201 updated_by opsbot", code, body)
+	}
+}
+
+func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
+	holder := &auth.StorePolicyHolder{}
+	bootstrap := []string{"breakglass"}
+	svc := newPolicyService(t, nil, holder, bootstrap)
+	authority := &auth.AdminAuthority{Policy: holder.Engine, BootstrapAdmins: bootstrap}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+	keys := testKeys{"nxk_bg": "breakglass", "nxk_kaz": "kaz", "nxk_ops": "opsbot"}
+	h := auth.Middleware(auth.MiddlewareConfig{
+		APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true, BootstrapAdmins: bootstrap,
+	}, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+	const js = "application/json"
+
+	if code, body := c.do("nxk_bg", http.MethodPut, "/v1/admin/policy", js, putEnvelope(adminTestPolicy, nil)); code != http.StatusCreated {
+		t.Fatalf("seed = %d %v", code, body)
+	}
+	held := `"vm:launch"`
+	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"} {
+		held += `, "` + capability + `"`
+		grant := strings.Replace(adminTestPolicy, `"capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
+		if grant == adminTestPolicy {
+			t.Fatal("grant edit did not apply")
+		}
+		if code, _ := c.do("nxk_ops", http.MethodPut, "/v1/admin/policy", js, putEnvelope(grant, nil)); code != http.StatusForbidden {
+			t.Fatalf("delegated grant of %s = %d, want 403", capability, code)
+		}
+		// the super-admin tier may grant it ...
+		if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(grant, nil)); code != http.StatusCreated {
+			t.Fatalf("super-admin grant of %s = %d %v, want 201", capability, code, body)
+		}
+		// ... but a delegated admin may not widen who holds it
+		widen := strings.Replace(grant, `"agents": ["builder"]`, `"agents": ["builder", "agent2"]`, 1)
+		if code, _ := c.do("nxk_ops", http.MethodPut, "/v1/admin/policy", js, putEnvelope(widen, nil)); code != http.StatusForbidden {
+			t.Fatalf("delegated widening of %s holders = %d, want 403", capability, code)
+		}
+	}
+	// the super-admin tier still manages them: revoke all again
+	if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(adminTestPolicy, nil)); code != http.StatusCreated {
+		t.Fatalf("super-admin revoke = %d %v, want 201", code, body)
+	}
+}
+
+func TestAdminPolicy_DelegatedKeysRefusedForStrongHolders(t *testing.T) {
+	holder := &auth.StorePolicyHolder{}
+	bootstrap := []string{"breakglass"}
+	svc := newPolicyService(t, nil, holder, bootstrap)
+	authority := &auth.AdminAuthority{Policy: holder.Engine, BootstrapAdmins: bootstrap}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+	keys := testKeys{"nxk_bg": "breakglass", "nxk_kaz": "kaz", "nxk_ops": "opsbot"}
+	h := auth.Middleware(auth.MiddlewareConfig{
+		APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true, BootstrapAdmins: bootstrap,
+	}, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+	const js = "application/json"
+
+	strong := []string{"node:admin", "vm:privileged", "host-share:attach", "drive:snapshot-admin", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"}
+	rules := ""
+	for i, capability := range strong {
+		rules += fmt.Sprintf(`{"principals": ["strong%d"], "capabilities": [%q]}, `, i, capability)
+	}
+	policy := strings.Replace(adminTestPolicy, `{"principals": ["group:agents"]`, rules+`{"principals": ["group:agents"]`, 1)
+	if code, body := c.do("nxk_bg", http.MethodPut, "/v1/admin/policy", js, putEnvelope(policy, nil)); code != http.StatusCreated {
+		t.Fatalf("seed = %d %v", code, body)
+	}
+
+	for i, capability := range strong {
+		identity := fmt.Sprintf("strong%d", i)
+		payload := fmt.Sprintf(`{"identity":%q}`, identity)
+		if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, payload); code != http.StatusForbidden {
+			t.Fatalf("delegated key for %s holder = %d, want 403", capability, code)
+		}
+		reg := fmt.Sprintf(`{"identity":%q,"sha256":"%064x"}`, identity, i+1)
+		if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys/register", js, reg); code != http.StatusForbidden {
+			t.Fatalf("delegated key register for %s holder = %d, want 403", capability, code)
+		}
+		// the super-admin tier manages them normally
+		code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, payload)
+		if code != http.StatusCreated {
+			t.Fatalf("super-admin key for %s holder = %d %v, want 201", capability, code, created)
+		}
+		id, _ := created["id"].(string)
+		if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+id, "", ""); code != http.StatusForbidden {
+			t.Fatalf("delegated revoke of %s holder key = %d, want 403", capability, code)
+		}
+		if code, _ := c.do("nxk_kaz", http.MethodDelete, "/v1/admin/keys/"+id, "", ""); code >= 300 {
+			t.Fatalf("super-admin revoke of %s holder key = %d", capability, code)
+		}
+	}
+	// ordinary agents: only the super-admin issues their keys; a delegated admin may revoke them
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key for agent = %d, want 403", code)
+	}
+	code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("super-admin key for agent = %d, want 201", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+created["id"].(string), "", ""); code != http.StatusOK {
+		t.Fatalf("delegated revoke of agent key = %d, want 200", code)
 	}
 }
