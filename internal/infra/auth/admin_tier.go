@@ -19,6 +19,10 @@ const (
 	// CapPolicyDelegate marks a delegated operations admin: may onboard and manage agents (API
 	// keys, ordinary policy rules) but never touch the super-admin tier.
 	CapPolicyDelegate = "policy:delegate"
+	// CapKeyAdmin marks a delegated operations admin that manages API keys.
+	CapKeyAdmin = "key:admin"
+	// CapAdminKeys is the legacy alias of CapKeyAdmin.
+	CapAdminKeys = "admin:keys"
 )
 
 // AdminTier is the administrative tier of a caller.
@@ -132,7 +136,7 @@ func (a *AdminAuthority) Tier(p Principal, authenticated bool) AdminTier {
 	if ok, _ := pe.CheckCapability(p, CapPolicyAdmin); ok {
 		return TierSuper
 	}
-	for _, c := range []string{CapPolicyDelegate, "key:admin", "admin:keys"} {
+	for _, c := range []string{CapPolicyDelegate, CapKeyAdmin, CapAdminKeys} {
 		if ok, _ := pe.CheckCapability(p, c); ok {
 			return TierDelegated
 		}
@@ -148,7 +152,9 @@ func (a *AdminAuthority) Tier(p Principal, authenticated bool) AdminTier {
 }
 
 // IsProtectedIdentity reports whether identity (an API key / principal subject) belongs to the
-// super-admin tier, so a delegated admin may not mint, register or revoke its keys.
+// super-admin tier, so a delegated admin may not mint, register or revoke its keys: a bootstrap
+// admin, a holder of policy:admin or "*", or a holder of any protected capability (node:admin,
+// vm:privileged, key:admin, policy:delegate, ...).
 func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
@@ -162,8 +168,15 @@ func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
 	if pe == nil {
 		return false
 	}
-	ok, _ := pe.CheckCapability(p, CapPolicyAdmin)
-	return ok
+	if ok, _ := pe.CheckCapability(p, CapPolicyAdmin); ok {
+		return true
+	}
+	for _, c := range protectedCapabilities {
+		if ok, _ := pe.CheckCapability(p, c); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrDelegatedPolicyChange is wrapped by CheckDelegatedPolicyChange refusals.
@@ -179,8 +192,10 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //     or reachable from such a group), or
 //   - change the membership of any group a protected identity belongs to,
 //   - add, remove or change any rule granting a protected capability (host-share:attach,
-//     drive:snapshot-admin, node:admin, vm:privileged, image:import, build:profile or
-//     node:operate), or change a group such a rule names (or a group reachable from it).
+//     drive:snapshot-admin, node:admin, vm:privileged, image:import, build:profile,
+//     node:operate, key:admin, admin:keys or policy:delegate), or change a group such a rule
+//     names (or a group reachable from it). Delegated admins therefore cannot widen their own
+//     tier either.
 func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
 	if len(strings.TrimSpace(string(oldRaw))) == 0 {
 		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
@@ -265,6 +280,9 @@ var protectedCapabilities = []string{
 	CapImageImport,
 	CapBuildProfile,
 	CapNodeOperate,
+	CapKeyAdmin,
+	CapAdminKeys,
+	CapPolicyDelegate,
 }
 
 // grantsCapability reports whether rule grants capability c by name.

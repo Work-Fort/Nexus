@@ -4,6 +4,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -458,7 +459,7 @@ func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
 		t.Fatalf("seed = %d %v", code, body)
 	}
 	held := `"vm:launch"`
-	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate"} {
+	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"} {
 		held += `, "` + capability + `"`
 		grant := strings.Replace(adminTestPolicy, `"capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
 		if grant == adminTestPolicy {
@@ -480,5 +481,64 @@ func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
 	// the super-admin tier still manages them: revoke all again
 	if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(adminTestPolicy, nil)); code != http.StatusCreated {
 		t.Fatalf("super-admin revoke = %d %v, want 201", code, body)
+	}
+}
+
+func TestAdminPolicy_DelegatedKeysRefusedForStrongHolders(t *testing.T) {
+	holder := &auth.StorePolicyHolder{}
+	bootstrap := []string{"breakglass"}
+	svc := newPolicyService(t, nil, holder, bootstrap)
+	authority := &auth.AdminAuthority{Policy: holder.Engine, BootstrapAdmins: bootstrap}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+	keys := testKeys{"nxk_bg": "breakglass", "nxk_kaz": "kaz", "nxk_ops": "opsbot"}
+	h := auth.Middleware(auth.MiddlewareConfig{
+		APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true, BootstrapAdmins: bootstrap,
+	}, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+	const js = "application/json"
+
+	strong := []string{"node:admin", "vm:privileged", "host-share:attach", "drive:snapshot-admin", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"}
+	rules := ""
+	for i, capability := range strong {
+		rules += fmt.Sprintf(`{"principals": ["strong%d"], "capabilities": [%q]}, `, i, capability)
+	}
+	policy := strings.Replace(adminTestPolicy, `{"principals": ["group:agents"]`, rules+`{"principals": ["group:agents"]`, 1)
+	if code, body := c.do("nxk_bg", http.MethodPut, "/v1/admin/policy", js, putEnvelope(policy, nil)); code != http.StatusCreated {
+		t.Fatalf("seed = %d %v", code, body)
+	}
+
+	for i, capability := range strong {
+		identity := fmt.Sprintf("strong%d", i)
+		payload := fmt.Sprintf(`{"identity":%q}`, identity)
+		if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, payload); code != http.StatusForbidden {
+			t.Fatalf("delegated key for %s holder = %d, want 403", capability, code)
+		}
+		reg := fmt.Sprintf(`{"identity":%q,"sha256":"%064x"}`, identity, i+1)
+		if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys/register", js, reg); code != http.StatusForbidden {
+			t.Fatalf("delegated key register for %s holder = %d, want 403", capability, code)
+		}
+		// the super-admin tier manages them normally
+		code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, payload)
+		if code != http.StatusCreated {
+			t.Fatalf("super-admin key for %s holder = %d %v, want 201", capability, code, created)
+		}
+		id, _ := created["id"].(string)
+		if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+id, "", ""); code != http.StatusForbidden {
+			t.Fatalf("delegated revoke of %s holder key = %d, want 403", capability, code)
+		}
+		if code, _ := c.do("nxk_kaz", http.MethodDelete, "/v1/admin/keys/"+id, "", ""); code >= 300 {
+			t.Fatalf("super-admin revoke of %s holder key = %d", capability, code)
+		}
+	}
+	// ordinary agents stay delegated-manageable
+	code, created := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("delegated key for agent = %d, want 201", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+created["id"].(string), "", ""); code >= 300 {
+		t.Fatalf("delegated revoke of agent key = %d", code)
 	}
 }

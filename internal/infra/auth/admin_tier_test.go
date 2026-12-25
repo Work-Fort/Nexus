@@ -52,7 +52,7 @@ func TestAdminAuthorityTier(t *testing.T) {
 	if got := open.Tier(Principal{}, false); got != TierSuper {
 		t.Errorf("open Tier = %s, want super", got)
 	}
-	if !a.IsProtectedIdentity("kaz") || !a.IsProtectedIdentity("breakglass") || a.IsProtectedIdentity("builder") || a.IsProtectedIdentity("opsbot") {
+	if !a.IsProtectedIdentity("kaz") || !a.IsProtectedIdentity("breakglass") || a.IsProtectedIdentity("builder") || !a.IsProtectedIdentity("opsbot") {
 		t.Error("IsProtectedIdentity misclassified")
 	}
 	if ParseAdminTier(TierDelegated.String()) != TierDelegated || ParseAdminTier("bogus") != TierNone {
@@ -67,8 +67,6 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`),
 		edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch", "build:submit"]},`),
 		edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["newbot"], "capabilities": ["vm:exec"]},`),
-		// the delegate may manage its own tier's group
-		edit(`"ops":    ["opsbot"]`, `"ops":    ["opsbot", "opsbot2"]`),
 	}
 	for i, n := range ok {
 		if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(n), nil); err != nil {
@@ -89,7 +87,12 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		"padded root key":         edit(`"agents": ["builder"],`, `"agents": ["builder"], "root ": ["opsbot"],`),
 		"leading-space group key": edit(`"agents": ["builder"],`, `"agents": ["builder"], " group:root": ["opsbot"],`),
 		"spaced group: key":       edit(`"agents": ["builder"],`, `"agents": ["builder"], "group: root": ["opsbot"],`),
-		"nest into root":          strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
+		// delegated admins may not widen their own tier (policy:delegate, key:admin)
+		"widen own tier":   edit(`"ops":    ["opsbot"]`, `"ops":    ["opsbot", "opsbot2"]`),
+		"grant delegate":   edit(`["vm:launch"]}`, `["vm:launch", "policy:delegate"]}`),
+		"grant key:admin":  edit(`["vm:launch"]}`, `["vm:launch", "key:admin"]}`),
+		"grant admin:keys": edit(`["vm:launch"]}`, `["vm:launch", "admin:keys"]}`),
+		"nest into root":   strings.Replace(edit(`"root":   ["kaz"]`, `"root":   ["kaz", "group:agents"]`), "", "", 1),
 	}
 	for name, n := range refused {
 		old := tierPolicy
@@ -270,5 +273,25 @@ func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestIsProtectedIdentityStrongCapabilities proves a holder of any protected capability is
+// super-admin tier for key management, while an ordinary agent is not.
+func TestIsProtectedIdentityStrongCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, c := range protectedCapabilities {
+		raw := strings.Replace(tierPolicy, `["vm:launch"]}`, `["vm:launch"]}, {"principals": ["holder"], "capabilities": ["`+c+`"]}`, 1)
+		pe, err := ParsePolicy([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s: %v", c, err)
+		}
+		a := &AdminAuthority{Policy: func() *PolicyEngine { return pe }}
+		if !a.IsProtectedIdentity("holder") {
+			t.Errorf("holder of %s not protected", c)
+		}
+		if a.IsProtectedIdentity("builder") {
+			t.Errorf("%s: ordinary agent protected", c)
+		}
 	}
 }
