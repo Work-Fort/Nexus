@@ -1991,3 +1991,42 @@ func (n *RaftNode) markPeerOK(p PeerConfig, queued int) {
 	}
 	n.markPeer(p, true, nil)
 }
+
+// CaughtUp reports whether this node has applied every entry it knows is committed while
+// hearing from an elected leader, and its cluster state machine has not stopped. Before that a
+// node may be behind on replicated decisions such as API key revocations.
+func (n *RaftNode) CaughtUp() bool {
+	n.mu.Lock()
+	st := n.rn.Status()
+	applied := n.lastApplied
+	n.mu.Unlock()
+	if st.Lead == 0 || applied < st.GetCommit() {
+		return false
+	}
+	if n.clusterFSM != nil && n.clusterFSM.Stopped() != nil {
+		return false
+	}
+	return true
+}
+
+// AwaitCaughtUp waits up to max for CaughtUp, so the short lag between a follower learning a
+// commit index and applying it does not refuse requests. It reports the final state.
+func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
+	if n.CaughtUp() {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, max)
+	defer cancel()
+	tk := time.NewTicker(10 * time.Millisecond)
+	defer tk.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return n.CaughtUp()
+		case <-tk.C:
+			if n.CaughtUp() {
+				return true
+			}
+		}
+	}
+}

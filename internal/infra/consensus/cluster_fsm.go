@@ -111,8 +111,11 @@ type ClusterAPIKeyRecord struct {
 
 type raftSnapshotData struct {
 	ClusterStateSnapshot
-	APIKeys         []ClusterAPIKeyRecord   `json:"api_keys,omitempty"`
-	PolicyRevisions []ClusterPolicyRevision `json:"policy_revisions,omitempty"`
+	APIKeys []ClusterAPIKeyRecord `json:"api_keys,omitempty"`
+	// APIKeyRevocations are the revocation tombstones by key ID, kept even for keys that only
+	// exist in a node's local store.
+	APIKeyRevocations []ClusterAPIKeyRevocation `json:"api_key_revocations,omitempty"`
+	PolicyRevisions   []ClusterPolicyRevision   `json:"policy_revisions,omitempty"`
 	// RaftIDCounter is the highest Raft ID ever handed out. IDs are never reused.
 	RaftIDCounter uint64 `json:"raft_id_counter,omitempty"`
 	// AppliedIndex is the Raft index of the last entry the snapshot includes (0 in snapshots
@@ -169,6 +172,7 @@ type ClusterFSM struct {
 	observerMu     sync.RWMutex
 	policyObserver PolicyObserver
 	configObserver ConfigObserver
+	revokeObserver APIKeyRevokeObserver
 }
 
 const clusterFSMSchema = `
@@ -250,6 +254,10 @@ CREATE TABLE IF NOT EXISTS cluster_api_keys (
 	revoked_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_cluster_api_keys_hash ON cluster_api_keys(token_hash);
+CREATE TABLE IF NOT EXISTS cluster_api_key_revocations (
+	id         TEXT PRIMARY KEY,
+	revoked_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS cluster_policy_revisions (
 	revision   INTEGER PRIMARY KEY,
 	raw_policy TEXT NOT NULL,
@@ -468,6 +476,12 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) (notify func(), err error) {
 			return nil, err
 		}
 		return func() { f.notifyPolicy(rev, true) }, nil
+	case OpRevokeAPIKey:
+		rev, err := f.applyRevokeAPIKeyLocked(cmd)
+		if err != nil {
+			return nil, err
+		}
+		return func() { f.notifyAPIKeyRevoked([]ClusterAPIKeyRevocation{rev}) }, nil
 	}
 	return nil, f.applyRowLocked(cmd)
 }
@@ -707,22 +721,6 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		)
 		return err
 
-	case OpRevokeAPIKey:
-		var body struct {
-			RevokedAt string `json:"revoked_at"`
-		}
-		revokedAt := ""
-		if len(cmd.Payload) > 0 {
-			if json.Unmarshal(cmd.Payload, &body) == nil && body.RevokedAt != "" {
-				revokedAt = body.RevokedAt
-			}
-		}
-		if revokedAt == "" {
-			revokedAt = time.UnixMilli(entryMillis(cmd)).UTC().Format(time.RFC3339Nano)
-		}
-		_, err := f.x().Exec("UPDATE cluster_api_keys SET revoked_at = ? WHERE id = ?", revokedAt, cmd.Key)
-		return err
-
 	default:
 		return invalidCommand("unknown coordination op %q", cmd.Op)
 	}
@@ -743,6 +741,10 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	revocations, err := f.apiKeyRevocationsLocked()
+	if err != nil {
+		return nil, err
+	}
 	policies, err := f.policyRevisionsLocked(true)
 	if err != nil {
 		return nil, err
@@ -754,6 +756,7 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	return json.Marshal(raftSnapshotData{
 		ClusterStateSnapshot: snap,
 		APIKeys:              keys,
+		APIKeyRevocations:    revocations,
 		PolicyRevisions:      policies,
 		RaftIDCounter:        counter,
 		AppliedIndex:         f.appliedIdx,
@@ -855,6 +858,15 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	for _, c := range cfgs {
 		f.notifyConfig(c.Section, c.Body)
 	}
+	// local key stores learn every restored revocation, so a node that caught up from a
+	// snapshot marks its own stale rows revoked too
+	revs, err := f.ListAPIKeyRevocations()
+	if err != nil {
+		return err
+	}
+	if len(revs) > 0 {
+		f.notifyAPIKeyRevoked(revs)
+	}
 	return nil
 }
 
@@ -869,7 +881,7 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 	defer func() { _ = tx.Rollback() }()
 
 	defer f.nodesDirty.Store(true)
-	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_policy_revisions", "cluster_meta", "cluster_vm_names", "cluster_vm_moves"} {
+	for _, tbl := range []string{"cluster_nodes", "cluster_jobs", "cluster_vms", "cluster_drives", "cluster_networks", "cluster_config", "cluster_kv", "cluster_api_keys", "cluster_api_key_revocations", "cluster_policy_revisions", "cluster_meta", "cluster_vm_names", "cluster_vm_moves"} {
 		if _, err := tx.Exec("DELETE FROM " + tbl); err != nil {
 			return err
 		}
@@ -971,6 +983,22 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 		); err != nil {
 			return err
 		}
+	}
+
+	for _, rec := range snap.APIKeyRevocations {
+		if _, err := tx.Exec(
+			`INSERT INTO cluster_api_key_revocations(id, revoked_at) VALUES (?, ?)`,
+			rec.ID, rec.RevokedAt,
+		); err != nil {
+			return err
+		}
+	}
+	// snapshots from before tombstones existed still carry revoked keys
+	if _, err := tx.Exec(
+		`INSERT OR IGNORE INTO cluster_api_key_revocations(id, revoked_at)
+		 SELECT id, revoked_at FROM cluster_api_keys WHERE revoked_at != ''`,
+	); err != nil {
+		return err
 	}
 
 	for _, rec := range snap.PolicyRevisions {
