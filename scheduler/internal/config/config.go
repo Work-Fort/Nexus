@@ -1263,6 +1263,12 @@ type BuildsConfig struct {
 	// CombineBundleTLS: the uploader's own client certificate. Absent: auth.mtls's.
 	CombineBundleTLS *CombineBundleTLSConfig        `koanf:"combine_bundle_tls" json:"combine_bundle_tls,omitempty"`
 	Profiles         map[string]*BuildProfileConfig `koanf:"profiles" json:"profiles,omitempty"`
+	// Bootstrap-only (never stored in or read from /v1/config): the host folders build:profile
+	// holders may mount (AllowedVolumes), and the isolation and runtime a build:profile write
+	// may not go below (DefaultIsolation: none or sandbox; DefaultRuntime: "", containerd, kata).
+	AllowedVolumes   []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
+	DefaultIsolation string                `koanf:"default_isolation" json:"-"`
+	DefaultRuntime   string                `koanf:"default_runtime" json:"-"`
 }
 
 // CombineBundleTLSConfig is builds.combine_bundle_tls: the client certificate the web-bundle
@@ -1521,6 +1527,9 @@ func (c *Config) validateBuilds() error {
 		if l != domain.LaneMain && l != domain.LaneBackground {
 			return errors.New(`config: builds.quiet_lanes: "main" and "background" only`)
 		}
+	}
+	if err := c.validateAllowedVolumes(); err != nil {
+		return err
 	}
 	set := c.BuildSettings()
 	names := make([]string, 0, len(set.Profiles))

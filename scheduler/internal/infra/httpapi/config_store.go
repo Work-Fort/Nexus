@@ -44,6 +44,12 @@ func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
 
 	mux.HandleFunc("GET /v1/config/builds", ca.getSectionHandler(domain.ConfigSectionBuilds, json.RawMessage("{}")))
 	mux.HandleFunc("PUT /v1/config/builds", ca.putSectionHandler(domain.ConfigSectionBuilds))
+	// Per-profile routes: build:profile or node:admin (the auth middleware); the service refuses
+	// build:profile what only node:admin may set. Changes apply at once, without a restart.
+	mux.HandleFunc("GET /v1/config/builds/profiles", ca.listBuildProfiles)
+	mux.HandleFunc("GET /v1/config/builds/profiles/{name}", ca.getBuildProfile)
+	mux.HandleFunc("PUT /v1/config/builds/profiles/{name}", ca.putBuildProfile)
+	mux.HandleFunc("DELETE /v1/config/builds/profiles/{name}", ca.deleteBuildProfile)
 
 	mux.HandleFunc("GET /v1/config/memory", ca.getSectionHandler(domain.ConfigSectionMemory, json.RawMessage("{}")))
 	mux.HandleFunc("PUT /v1/config/memory", ca.putSectionHandler(domain.ConfigSectionMemory))
@@ -195,4 +201,45 @@ func (a *configStoreAPI) putSectionHandler(section string) http.HandlerFunc {
 		}
 		writeJSON(rw, http.StatusOK, map[string]any{"section": section, "restart_required": true})
 	}
+}
+
+func (a *configStoreAPI) listBuildProfiles(rw http.ResponseWriter, r *http.Request) {
+	profiles, err := a.svc.ListBuildProfiles(r.Context())
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"profiles": profiles})
+}
+
+func (a *configStoreAPI) getBuildProfile(rw http.ResponseWriter, r *http.Request) {
+	p, err := a.svc.GetBuildProfile(r.Context(), r.PathValue("name"))
+	if err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, p)
+}
+
+func (a *configStoreAPI) putBuildProfile(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		problem(rw, http.StatusBadRequest, "read build profile payload", err.Error())
+		return
+	}
+	if err := a.svc.PutBuildProfile(r.Context(), name, json.RawMessage(raw)); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"name": name, "restart_required": false})
+}
+
+func (a *configStoreAPI) deleteBuildProfile(rw http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if err := a.svc.DeleteBuildProfile(r.Context(), name); err != nil {
+		controlError(rw, err)
+		return
+	}
+	writeJSON(rw, http.StatusOK, map[string]any{"deleted": name, "restart_required": false})
 }

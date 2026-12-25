@@ -465,6 +465,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") {
 		return []string{CapPolicyAdmin, CapPolicyDelegate, "key:admin", "admin:keys"}, false
 	}
+	// per-profile build config: build:profile or node:admin (reads too: profiles hold env);
+	// the handler refuses build:profile what only node:admin may set
+	if reqPath == "/v1/config/builds/profiles" || strings.HasPrefix(reqPath, "/v1/config/builds/profiles/") {
+		return []string{CapBuildProfile, "node:admin"}, false
+	}
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys", CapPolicyAdmin, CapPolicyDelegate}, false
 	}

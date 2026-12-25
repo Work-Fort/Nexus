@@ -15,11 +15,15 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // Runner works through the queue: one job at a time, in priority order.
 type Runner struct {
+	// buildsBoot is the bootstrap builds block, whose allowed_volumes are checked again when a
+	// build step starts.
+	buildsBoot atomic.Pointer[config.BuildsConfig]
 	// gpuNow: the clock of the GPU status reading's cache (gpuClock); nil: the system's.
 	gpuNow func() time.Time
 	// pol is the live policy, shared with the Service; ReloadPolicy swaps it (policy.go).

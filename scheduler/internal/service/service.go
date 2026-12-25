@@ -26,6 +26,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
+	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
@@ -360,8 +361,12 @@ type Service struct {
 
 	cfgMu sync.Mutex
 	// cloudPoolsMu guards cloudPoolsObs, told about every change to cloud_pools.
-	cloudPoolsMu     sync.Mutex
-	cloudPoolsObs    []func(domain.CloudPools)
+	cloudPoolsMu  sync.Mutex
+	cloudPoolsObs []func(domain.CloudPools)
+	// buildsBoot is the bootstrap builds block (allowed_volumes and the isolation and
+	// runtime defaults), buildsObs the observers of every build profile write.
+	buildsBoot       *config.BuildsConfig
+	buildsObs        []func(json.RawMessage)
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() *auth.PolicyEngine

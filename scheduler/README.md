@@ -1558,6 +1558,38 @@ are the daemon user's own git and ssh setup: nexus never stores or sends a secre
 the commands download (crates, say) is theirs; `--locked` in the profile is the operator's
 control. Build logs and artifact names come from the repository, so ntfy never carries them.
 
+### Managing build profiles with `build:profile`
+
+`GET /v1/config/builds/profiles` and `GET`/`PUT`/`DELETE /v1/config/builds/profiles/{name}`
+manage one profile at a time. They need `build:profile` or `node:admin`, and a change applies
+at once, without a restart (running builds keep what they resolved). `PUT /v1/config/builds`,
+which holds `workspace_root`, `slots` and the Combine upload settings, stays `node:admin`.
+
+Without `node:admin`, a profile must have an `image` and may not set `wrapper`, `devices`,
+`gpus`, `secrets` or `capabilities`, a network other than `""` or `none`, a runtime other than
+`""`, `containerd`, `kata` or `cloud:<pool>`, an isolation or runtime below the node's default,
+or a mount the allowlist below does not grant that profile. A profile that already holds any of
+these can be changed or deleted only by `node:admin`.
+
+The allowlist and the defaults are read from the configuration file only, never from
+`/v1/config`:
+
+```yaml
+scheduler:
+  builds:
+    default_isolation: sandbox   # none (default) or sandbox
+    default_runtime: kata        # "" (default), containerd or kata
+    allowed_volumes:
+      - host_path: /srv/build-cache
+        read_only: true          # default true: the mount must end in :ro
+        allow_subpaths: true     # folders below host_path may be mounted too
+        profiles: [app, docs]    # the profiles allowed to use it (required)
+```
+
+`/`, `/etc`, `/usr`, `/boot`, `/root`, `/run`, home folders and the containerd and Nexus state
+folders (and their parents) are always refused. Symlinks are resolved first, and the resolved
+folder is checked when a profile is saved and again when a build step starts.
+
 ### What the runner does with a build
 
 Up to `builds.slots` builds run at once, beside the main lane and the background lane, in the

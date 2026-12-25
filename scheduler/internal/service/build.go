@@ -391,6 +391,9 @@ func (r *Runner) buildCommand(ctx context.Context, job *domain.Job, i int, cmd *
 	for _, v := range prof.Volumes {
 		vols = append(vols, domain.ExpandBuild(v, vals))
 	}
+	if err := r.buildsBoot.Load().CheckLaunchVolumes(prof.Name, vols); err != nil {
+		return err
+	}
 
 	argv := make([]string, 0, len(prof.Wrapper)+len(stepArgv))
 	if len(prof.Wrapper) > 0 {
