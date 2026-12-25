@@ -521,6 +521,10 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
 	case reqPath == "/v1/drives" || strings.HasPrefix(reqPath, "/v1/drives/"):
 		return []string{"drive:create"}, false
+	case method == http.MethodPost && reqPath == "/v1/devices":
+		// Defining a host device chooses the host path: node admins only.
+		// Attaching an already-defined one needs device:attach.
+		return []string{"node:admin"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
 		return []string{"device:attach"}, false
 	case strings.HasPrefix(reqPath, "/v1/remote-devices/") && strings.HasSuffix(reqPath, "/lease") &&

@@ -86,7 +86,7 @@ var routeCapabilities = map[string][]string{
 	"DELETE /v1/drive-snapshot-schedules/{id}": {"drive:snapshot-admin", "node:admin"},
 
 	"GET /v1/devices":              {read},
-	"POST /v1/devices":             {"device:attach"},
+	"POST /v1/devices":             {"node:admin"},
 	"GET /v1/devices/{id}":         {read},
 	"DELETE /v1/devices/{id}":      {"device:attach"},
 	"POST /v1/devices/{id}/attach": {"device:attach"},

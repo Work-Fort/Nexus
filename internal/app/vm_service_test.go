@@ -4153,3 +4153,35 @@ type failingStartRuntime struct{ *mockRuntime }
 func (*failingStartRuntime) Start(context.Context, string, ...domain.CreateOpt) error {
 	return errors.New("agent create container: Read-only file system (os error 30)")
 }
+
+func TestVMService_AttachPredefinedDevice(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{
+		"nexus": [
+			{"principals": ["agent-attach"], "capabilities": ["vm:launch", "device:attach"], "limits": {}}
+		]
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, _, _, devStore := newSvcWithDevices()
+	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-attach", AuthMethod: "apikey"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "attach-vm"})
+	if err != nil {
+		t.Fatalf("CreateVM: %v", err)
+	}
+	// device:attach attaches a device a node admin defined.
+	devStore.devices["null-dev"] = &domain.Device{ID: "null-dev", Name: "null-dev", HostPath: "/dev/null"}
+	if err := svc.AttachDevice(ctx, "null-dev", vm.ID); err != nil {
+		t.Fatalf("attach predefined device: %v", err)
+	}
+	// A dangerous mapping defined before the guard is not attached.
+	devStore.devices["mem-dev"] = &domain.Device{ID: "mem-dev", Name: "mem-dev", HostPath: "/dev/mem"}
+	if err := svc.AttachDevice(ctx, "mem-dev", vm.ID); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("attach /dev/mem: err = %v, want ErrForbidden", err)
+	}
+	// device:attach alone does not define devices.
+	if _, err := svc.CreateDevice(ctx, domain.CreateDeviceParams{Name: "n", HostPath: "/dev/null", ContainerPath: "/dev/x", Permissions: "rw"}); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("CreateDevice with device:attach: err = %v, want ErrForbidden", err)
+	}
+}

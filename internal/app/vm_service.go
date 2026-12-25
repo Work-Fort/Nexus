@@ -61,6 +61,10 @@ type VMServiceConfig struct {
 	// restricted host share it has is treated when its container starts or is
 	// rebuilt (the host-share-start-check setting); empty = warn.
 	HostShareStartCheck domain.HostShareStartCheckMode
+	// DangerousDeviceAllow names host device paths (such as /dev/mem or a
+	// raw disk) that may be defined despite the dangerous-device guard. It
+	// comes from the bootstrap config only (devices-allow-dangerous).
+	DangerousDeviceAllow []string
 }
 
 // rootCheck is the daemon's vm-root-check mode.
@@ -2572,8 +2576,14 @@ func (s *VMService) CreateDevice(ctx context.Context, params domain.CreateDevice
 	if s.deviceStore == nil {
 		return nil, fmt.Errorf("devices not enabled: %w", domain.ErrValidation)
 	}
+	if err := s.checkDefineDevice(ctx); err != nil {
+		return nil, err
+	}
 	params, err := normalizeDevice(params)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkDangerousDevice(params.HostPath, s.config.DangerousDeviceAllow); err != nil {
 		return nil, err
 	}
 	if !domain.IsCDIDevice(params.HostPath) {
@@ -2667,6 +2677,11 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	}
 	if d.VMID != "" {
 		return fmt.Errorf("device already attached to VM %s: %w", d.VMID, domain.ErrDeviceAttached)
+	}
+	// A mapping defined before the guard, or whose allowlist entry was since
+	// removed, is not attached.
+	if err := checkDangerousDevice(d.HostPath, s.config.DangerousDeviceAllow); err != nil {
+		return err
 	}
 	if pe := s.currentPolicy(); pe != nil {
 		if p, ok := auth.PrincipalFromContext(ctx); ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback") {

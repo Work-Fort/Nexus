@@ -67,6 +67,9 @@ func ParseRoute(method, path string) Route {
 		r := Route{kind: routeRemote, caps: []string{"device:attach"}}
 		if segs[1] == "drives" {
 			r.caps = []string{"drive:create"}
+		} else if len(segs) == 2 && method == http.MethodPost {
+			// Defining a host device chooses the host path: node admins only.
+			r.caps = []string{auth.CapNodeAdmin}
 		}
 		if len(segs) == 4 && method == http.MethodPost && (segs[3] == "attach" || segs[3] == "detach") {
 			r.ref, r.attachment, r.attach, r.changes = segs[2], segs[1], segs[3] == "attach", true

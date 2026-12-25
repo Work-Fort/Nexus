@@ -268,6 +268,8 @@ const (
 	// CapNodeOperate runs routine node operations (daemon restart, config reload, cordon,
 	// drain) without node:admin's configuration powers.
 	CapNodeOperate = "node:operate"
+	// CapDeviceAttach attaches host devices to VMs.
+	CapDeviceAttach = "device:attach"
 )
 
 // protectedCapabilities are the capabilities, besides "*" and policy:admin, that only the
@@ -286,6 +288,7 @@ var protectedCapabilities = []string{
 	CapAdminKeys,
 	CapPolicyDelegate,
 	CapDeviceUse,
+	CapDeviceAttach,
 }
 
 // grantsCapability reports whether rule grants capability c by name.

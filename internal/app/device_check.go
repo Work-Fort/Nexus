@@ -2,10 +2,13 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cdi"
@@ -99,4 +102,98 @@ func isGPUDevicePath(hostPath string) bool {
 		}
 	}
 	return false
+}
+
+// dangerousDevicePaths are host device nodes that hand a VM the host's memory,
+// I/O ports, firmware or CPU registers. No one may define them unless the
+// bootstrap config allowlists them by path (devices-allow-dangerous).
+var dangerousDevicePaths = []string{"/dev/mem", "/dev/kmem", "/dev/port", "/dev/nvram", "/dev/snapshot"}
+
+// dangerousDevicePrefixes name raw disks, partitions, device-mapper and loop
+// devices, and SCSI or NVMe passthrough nodes, which are refused even when
+// they are missing on this host (a later hotplug would make them live).
+var dangerousDevicePrefixes = []string{
+	"/dev/sd", "/dev/hd", "/dev/vd", "/dev/xvd", "/dev/nvme", "/dev/mmcblk", "/dev/loop",
+	"/dev/dm-", "/dev/md", "/dev/nbd", "/dev/zram", "/dev/sr", "/dev/sg", "/dev/rbd",
+	"/dev/disk/", "/dev/mapper/", "/dev/block/", "/dev/bsg/", "/dev/cpu/",
+}
+
+// memMajor is the character major of /dev/mem (minor 1), /dev/kmem (2) and
+// /dev/port (4), so a copy made with mknod elsewhere is caught too.
+const memMajor = 1
+
+// devStat is replaced in tests: it reports whether path is a block device and,
+// for a character device, its major and minor numbers.
+var devStat = func(path string) (block, char bool, major, minor uint32, err error) {
+	var st unix.Stat_t
+	if err := unix.Stat(path, &st); err != nil {
+		return false, false, 0, 0, err
+	}
+	switch st.Mode & unix.S_IFMT {
+	case unix.S_IFBLK:
+		return true, false, 0, 0, nil
+	case unix.S_IFCHR:
+		dev := uint64(st.Rdev) //nolint:unconvert // Rdev's width differs by platform
+		return false, true, unix.Major(dev), unix.Minor(dev), nil
+	}
+	return false, false, 0, 0, nil
+}
+
+// checkDangerousDevice refuses host paths that expose host memory, I/O ports or
+// raw block storage, unless allow names the path (or what it links to). CDI
+// devices are defined by the host's CDI specs and are not checked here.
+func checkDangerousDevice(hostPath string, allow []string) error {
+	if domain.IsCDIDevice(hostPath) {
+		return nil
+	}
+	clean := filepath.Clean(strings.TrimSpace(hostPath))
+	paths := []string{clean}
+	if target, err := evalSymlinks(clean); err == nil && target != clean {
+		paths = append(paths, target)
+	}
+	for _, a := range allow {
+		a = filepath.Clean(strings.TrimSpace(a))
+		for _, p := range paths {
+			if a == p {
+				return nil
+			}
+		}
+	}
+	refuse := func(why string) error {
+		return fmt.Errorf("host_path %q is %s; only a path named in the bootstrap config's devices-allow-dangerous may be defined: %w",
+			hostPath, why, domain.ErrForbidden)
+	}
+	for _, p := range paths {
+		for _, d := range dangerousDevicePaths {
+			if p == d {
+				return refuse("a host memory, port or firmware device")
+			}
+		}
+		for _, prefix := range dangerousDevicePrefixes {
+			if strings.HasPrefix(p, prefix) {
+				return refuse("a raw block, storage passthrough or CPU register device")
+			}
+		}
+	}
+	block, char, major, minor, err := devStat(clean)
+	if err != nil {
+		return nil // a missing path is refused or warned about by the caller
+	}
+	if block {
+		return refuse("a block device")
+	}
+	if char && major == memMajor && (minor == 1 || minor == 2 || minor == 4) {
+		return refuse("a host memory or port device")
+	}
+	return nil
+}
+
+// checkDefineDevice checks that the caller may define a host device mapping:
+// policy-bound callers need node:admin, because they choose the host path.
+func (s *VMService) checkDefineDevice(ctx context.Context) error {
+	p, pe := s.CallerPolicy(ctx)
+	if pe != nil && !isNodeAdmin(pe, p) {
+		return fmt.Errorf("defining a host device needs node:admin: %w", domain.ErrForbidden)
+	}
+	return nil
 }
