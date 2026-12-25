@@ -12,6 +12,7 @@ import (
 	// Register the message types the lists name.
 	_ "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	_ "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	_ "github.com/Work-Fort/Proto/gen/go/workfort/policy/v1"
 )
 
 var routeDirs = []string{"../infra/httpapi", "../../scheduler/internal/infra/httpapi"}

@@ -1775,8 +1775,42 @@ A delegated admin also may not:
 - widen the `vm_scope` an identity or group already has for one of those
   capabilities, by a rule or by a group membership. A new narrow `vm_scope`,
   such as `{"owner": "self"}` for a new agent's own VMs, stays allowed;
+- widen the limits a principal already had: a larger or unlimited (`0`) cap,
+  or turning `gpu`, `allow_do_not_reap` or `allow_root` on, by changing its rule
+  or adding another rule naming it. Narrowing stays allowed, and a newly
+  onboarded principal may get any limits except `allow_root`;
 - change or remove an entry of the policy's top-level `tests` array (adding one
   stays allowed).
+
+**Shared policy API (`workfort.policy.v1`).** The same revision store is also
+served at `/v1/policy/shared` in the shared WorkFort policy contract (ProtoJSON
+`workfort.policy.v1` messages), with the same admin tiers and checks:
+
+| Method | Path | Does |
+|--------|------|------|
+| `GET` | `/v1/policy/shared` | the active snapshot: revision, `hujson` and the structured `policy` (revision 0 when none is stored) |
+| `PUT` | `/v1/policy/shared` | save `draft.hujson` with `base_revision` (or `If-Match`): 200 saved, 409 stale revision, 422 invalid, 403 when a delegated admin's diff touches the super-admin tier (nothing is saved) |
+| `POST` | `/v1/policy/shared/validate` | the same checks for the caller's tier, never saves |
+| `POST` | `/v1/policy/shared/eval` | may `principal` hold `permission` (all known capabilities when empty), under the active policy or a `draft` |
+| `GET` | `/v1/policy/shared/capabilities` | every capability, `privileged` for those only super-admins may grant |
+| `GET` | `/v1/policy/shared/revisions`, `/revisions/{revision}` | revision history (`?before=&limit=`) and snapshots |
+| `POST` | `/v1/policy/shared/rollback` | super-admins only: save an earlier revision again |
+
+Structured drafts (`draft.policy`) are refused with 422: Nexus rules carry
+limits and scopes the structured form cannot express, so send HuJSON.
+
+`nexus policy group` and `nexus policy rule` edit groups and rules through this
+API. Each edit reads the policy, applies the change, saves it with the revision
+it read and, on 409, reads again and retries (up to three times):
+
+```sh
+nexus policy group list
+nexus policy group add-member agents agent2 --note "onboard agent2"
+nexus policy rule list
+nexus policy rule add --principal group:agents --capability vm:launch \
+  --json '{"vm_scope": {"owner": "self"}, "limits": {"max_vms": 2}}'
+nexus policy rule delete 3
+```
 
 ```yaml
 auth:
