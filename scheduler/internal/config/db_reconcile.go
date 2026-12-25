@@ -334,6 +334,11 @@ func overlayDBSections(ctx context.Context, store domain.ConfigStore, cfg *Confi
 		if err := json.Unmarshal(raw, &builds); err != nil {
 			return nil, false, false, fmt.Errorf("config db builds: %w", err)
 		}
+		if cfg.Builds != nil { // bootstrap-only keys stay the config file's
+			builds.AllowedVolumes = cfg.Builds.AllowedVolumes
+			builds.DefaultIsolation = cfg.Builds.DefaultIsolation
+			builds.DefaultRuntime = cfg.Builds.DefaultRuntime
+		}
 		cfg.Builds = &builds
 		overlaid = append(overlaid, domain.ConfigSectionBuilds)
 	}
@@ -556,6 +561,11 @@ func ValidateSnapshot(bootstrap *Config, snap domain.DBConfigSnapshot) error {
 		var builds BuildsConfig
 		if err := json.Unmarshal(snap.Builds, &builds); err != nil {
 			return fmt.Errorf("builds: %w", err)
+		}
+		if bootstrap.Builds != nil {
+			builds.AllowedVolumes = bootstrap.Builds.AllowedVolumes
+			builds.DefaultIsolation = bootstrap.Builds.DefaultIsolation
+			builds.DefaultRuntime = bootstrap.Builds.DefaultRuntime
 		}
 		copyCfg.Builds = &builds
 	}

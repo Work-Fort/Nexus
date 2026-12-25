@@ -734,6 +734,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}})
 	linkSvc.Store(svc)
+	// build profile writes by build:profile holders are bounded by the bootstrap builds block
+	svc.SetBuildsBootstrap(cfg.Builds)
 	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
 	// apply or snapshot restore) without a restart
 	svc.OnCloudPoolsChange(func(pools domain.CloudPools) {
