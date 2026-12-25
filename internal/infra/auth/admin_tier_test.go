@@ -19,7 +19,7 @@ const tierPolicy = `{
 	"nexus": [
 		{"principals": ["group:root"], "capabilities": ["*"]},
 		{"principals": ["group:ops"], "capabilities": ["policy:delegate", "key:admin"]},
-		{"principals": ["group:agents"], "capabilities": ["vm:launch"]},
+		{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},
 	],
 }`
 
@@ -65,11 +65,11 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 	edit := func(old, new string) string { return strings.Replace(tierPolicy, old, new, 1) }
 	ok := []string{
 		edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`),
-		edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch", "build:submit"]},`),
-		edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["newbot"], "capabilities": ["vm:exec"]},`),
+		edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch", "build:submit"]},`),
+		edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}, {"principals": ["newbot"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:exec"]},`),
 	}
 	for i, n := range ok {
-		if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(n), nil); err != nil {
+		if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(n), nil, nil); err != nil {
 			t.Errorf("allowed change %d refused: %v", i, err)
 		}
 	}
@@ -81,7 +81,7 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 		"grant image:import":  edit(`["vm:launch"]}`, `["vm:launch", "image:import"]}`),
 		"edit super rule":     edit(`{"principals": ["group:root"], "capabilities": ["*"]},`, `{"principals": ["group:root", "opsbot"], "capabilities": ["*"]},`),
 		"add acl":             edit(`"nexus": [`, `"acls": [{"action": "allow", "src": ["opsbot"], "methods": ["*"], "paths": ["*"]}], "nexus": [`),
-		"rule naming root":    edit(`{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["kaz"], "capabilities": ["vm:exec"]},`),
+		"rule naming root":    edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}, {"principals": ["kaz"], "capabilities": ["vm:exec"]},`),
 		"move kaz to agents":  edit(`"agents": ["builder"]`, `"agents": ["builder", "kaz"]`),
 		"group named as root": edit(`"agents": ["builder"],`, `"agents": ["builder"], "kaz": ["opsbot"],`),
 		// padded / spaced spellings the policy engine resolves to "root"
@@ -104,16 +104,16 @@ func TestCheckDelegatedPolicyChange(t *testing.T) {
 			old = n
 			n = strings.Replace(n, `"agents": ["builder"]`, `"agents": ["builder", "opsbot"]`, 1)
 		}
-		if err := CheckDelegatedPolicyChange([]byte(old), []byte(n), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+		if err := CheckDelegatedPolicyChange([]byte(old), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
 		}
 	}
 	// bootstrap admins are protected too
 	withBG := edit(`"agents": ["builder"]`, `"agents": ["builder", "breakglass"]`)
-	if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(withBG), []string{"breakglass"}); !errors.Is(err, ErrDelegatedPolicyChange) {
+	if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(withBG), []string{"breakglass"}, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 		t.Errorf("bootstrap membership change err = %v", err)
 	}
-	if err := CheckDelegatedPolicyChange(nil, []byte(tierPolicy), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+	if err := CheckDelegatedPolicyChange(nil, []byte(tierPolicy), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 		t.Errorf("seed err = %v", err)
 	}
 }
@@ -248,8 +248,8 @@ func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
 		t.Run(c, func(t *testing.T) {
 			t.Parallel()
 			base := strings.Replace(tierPolicy, `"agents": ["builder"],`, `"agents": ["builder"], "strong": ["s1", "group:inner"], "inner": ["s2"],`, 1)
-			base = strings.Replace(base, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`,
-				`{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["group:strong"], "capabilities": ["`+c+`"]},`, 1)
+			base = strings.Replace(base, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`,
+				`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}, {"principals": ["group:strong"], "capabilities": ["`+c+`"]},`, 1)
 			if _, err := ParsePolicy([]byte(base)); err != nil {
 				t.Fatal(err)
 			}
@@ -260,7 +260,7 @@ func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
 				}
 				return strings.Replace(base, old, new, 1)
 			}
-			if err := CheckDelegatedPolicyChange([]byte(base), []byte(edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`)), nil); err != nil {
+			if err := CheckDelegatedPolicyChange([]byte(base), []byte(edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`)), nil, nil); err != nil {
 				t.Errorf("ordinary group change refused: %v", err)
 			}
 			for name, n := range map[string]string{
@@ -271,7 +271,7 @@ func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
 				"join the group":            edit(`"strong": ["s1", "group:inner"]`, `"strong": ["s1", "group:inner", "builder"]`),
 				"join a nested group":       edit(`"inner": ["s2"]`, `"inner": ["s2", "builder"]`),
 			} {
-				if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+				if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 					t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
 				}
 			}

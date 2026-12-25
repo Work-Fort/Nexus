@@ -39,7 +39,7 @@ const adminTestPolicy = `{
 	"nexus": [
 		{"principals": ["group:root"], "capabilities": ["*"]},
 		{"principals": ["group:ops"], "capabilities": ["policy:delegate", "key:admin"]},
-		{"principals": ["group:agents"], "capabilities": ["vm:launch"]},
+		{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},
 	],
 }`
 
@@ -473,7 +473,7 @@ func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
 	held := `"vm:launch"`
 	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"} {
 		held += `, "` + capability + `"`
-		grant := strings.Replace(adminTestPolicy, `"capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
+		grant := strings.Replace(adminTestPolicy, `"vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
 		if grant == adminTestPolicy {
 			t.Fatal("grant edit did not apply")
 		}
