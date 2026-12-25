@@ -25,6 +25,24 @@ type AllowedVolumeConfig struct {
 
 func (a AllowedVolumeConfig) readOnly() bool { return a.ReadOnly == nil || *a.ReadOnly }
 
+// coversLexically reports whether host (cleaned, unresolved) is the entry's folder or, with
+// allow_subpaths, below it.
+func (a AllowedVolumeConfig) coversLexically(host string) bool {
+	entry := filepath.Clean(Expand(a.HostPath))
+	return host == entry || (a.AllowSubpaths && under(host, entry))
+}
+
+// containsResolved reports whether resolved (a symlink-resolved host folder) is the entry's
+// symlink-resolved folder or, with allow_subpaths, below it.
+func (a AllowedVolumeConfig) containsResolved(resolved string) bool {
+	entry, err := filepath.EvalSymlinks(filepath.Clean(Expand(a.HostPath)))
+	if err != nil {
+		return false
+	}
+	entry = filepath.Clean(entry)
+	return resolved == entry || (a.AllowSubpaths && under(resolved, entry))
+}
+
 // ErrNeedsNodeAdmin marks a build profile change that only node:admin may make.
 var ErrNeedsNodeAdmin = errors.New("needs node:admin")
 
@@ -147,12 +165,7 @@ func (b *BuildsConfig) volumeAllowed(name, v string) error {
 				listed = true
 			}
 		}
-		entry, err := filepath.EvalSymlinks(filepath.Clean(Expand(a.HostPath)))
-		if err != nil {
-			continue
-		}
-		match := filepath.Clean(entry) == resolved || (a.AllowSubpaths && under(resolved, entry))
-		if !match {
+		if !a.containsResolved(resolved) {
 			continue
 		}
 		if !listed {
@@ -227,9 +240,11 @@ func (b *BuildsConfig) ProfileNeedsNodeAdmin(name string, pc *BuildProfileConfig
 }
 
 // CheckLaunchVolumes re-checks, when a build of profile name starts, every expanded volume
-// that the bootstrap allowlist covers: its host folder's symlinks are resolved again, so a
-// link swapped after the profile was saved cannot reach a refused folder. Volumes the allowlist
-// does not cover were set by node:admin and are left alone.
+// that the bootstrap allowlist covers: its host folder's symlinks are resolved again, and the
+// resolved folder must be mountable and still inside an allowlist entry that covers the volume
+// (the same containment check as at save time), so a link swapped after the profile was saved
+// can reach neither a refused folder nor any folder outside the allowlist. Volumes the
+// allowlist does not cover were set by node:admin and are left alone.
 func (b *BuildsConfig) CheckLaunchVolumes(name string, vols []string) error {
 	if b == nil || len(b.AllowedVolumes) == 0 {
 		return nil
@@ -240,18 +255,28 @@ func (b *BuildsConfig) CheckLaunchVolumes(name string, vols []string) error {
 			continue
 		}
 		clean := filepath.Clean(host)
-		covered := false
+		var covering []AllowedVolumeConfig
 		for _, a := range b.AllowedVolumes {
-			entry := filepath.Clean(Expand(a.HostPath))
-			if clean == entry || (a.AllowSubpaths && under(clean, entry)) {
-				covered = true
+			if a.coversLexically(clean) {
+				covering = append(covering, a)
 			}
 		}
-		if !covered {
+		if len(covering) == 0 {
 			continue
 		}
-		if _, err := CheckMountableHostPath(host); err != nil {
+		resolved, err := CheckMountableHostPath(host)
+		if err != nil {
 			return fmt.Errorf("build profile %s: volume %q: %w", name, v, err)
+		}
+		contained := false
+		for _, a := range covering {
+			if a.containsResolved(resolved) {
+				contained = true
+				break
+			}
+		}
+		if !contained {
+			return fmt.Errorf("build profile %s: volume %q: resolves to %s, outside builds.allowed_volumes", name, v, resolved)
 		}
 	}
 	return nil

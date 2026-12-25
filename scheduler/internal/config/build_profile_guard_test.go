@@ -54,6 +54,39 @@ func TestCheckLaunchVolumesResolvesSymlinksAgain(t *testing.T) {
 	}
 }
 
+func TestCheckLaunchVolumesRefusesSymlinkOutsideAllowlist(t *testing.T) {
+	root := t.TempDir()
+	allowed := filepath.Join(root, "allowed")
+	outside := filepath.Join(root, "outside")
+	data := filepath.Join(allowed, "data")
+	for _, d := range []string{allowed, outside, data} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := &BuildsConfig{AllowedVolumes: []AllowedVolumeConfig{{HostPath: allowed, AllowSubpaths: true, Profiles: []string{"app"}}}}
+	vols := []string{data + ":/data:ro"}
+	if err := b.CheckLaunchVolumes("app", vols); err != nil {
+		t.Fatal(err)
+	}
+	// swapped for a link to a mountable folder that the allowlist does not grant
+	if err := os.Remove(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CheckMountableHostPath(data); err != nil {
+		t.Fatalf("precondition: target should be mountable: %v", err)
+	}
+	if err := b.CheckLaunchVolumes("app", vols); err == nil || !strings.Contains(err.Error(), "outside builds.allowed_volumes") {
+		t.Fatalf("at launch: %v, want refused as outside the allowlist", err)
+	}
+	if why := b.ProfileNeedsNodeAdmin("app", &BuildProfileConfig{Image: "img:1", Volumes: vols}); len(why) == 0 {
+		t.Fatal("at save: want refused")
+	}
+}
+
 func TestValidateAllowedVolumes(t *testing.T) {
 	c := &Config{Builds: &BuildsConfig{AllowedVolumes: []AllowedVolumeConfig{{HostPath: "/etc", Profiles: []string{"app"}}}}}
 	if err := c.validateAllowedVolumes(); err == nil {
