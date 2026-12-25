@@ -194,8 +194,20 @@ func TestAdminPolicy_StandaloneLifecycleAndTiers(t *testing.T) {
 	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"breakglass"}`); code != http.StatusForbidden {
 		t.Fatalf("delegated key for bootstrap admin = %d, want 403", code)
 	}
-	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`); code != http.StatusCreated {
-		t.Fatalf("delegated key for agent = %d, want 201", code)
+	// delegated admins may not issue keys for any other identity, ordinary agents included
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key for agent = %d, want 403", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys/register", js, `{"identity":"agent2","sha256":"`+strings.Repeat("ab", 32)+`"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key register for agent = %d, want 403", code)
+	}
+	// ... but may revoke an ordinary agent's key
+	code, agentKey := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"agent2"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("super-admin key for agent = %d, want 201", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+agentKey["id"].(string), "", ""); code != http.StatusOK {
+		t.Fatalf("delegated revoke of agent key = %d, want 200", code)
 	}
 	code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"kaz"}`)
 	if code != http.StatusCreated {
@@ -533,12 +545,15 @@ func TestAdminPolicy_DelegatedKeysRefusedForStrongHolders(t *testing.T) {
 			t.Fatalf("super-admin revoke of %s holder key = %d", capability, code)
 		}
 	}
-	// ordinary agents stay delegated-manageable
-	code, created := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`)
-	if code != http.StatusCreated {
-		t.Fatalf("delegated key for agent = %d, want 201", code)
+	// ordinary agents: only the super-admin issues their keys; a delegated admin may revoke them
+	if code, _ := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`); code != http.StatusForbidden {
+		t.Fatalf("delegated key for agent = %d, want 403", code)
 	}
-	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+created["id"].(string), "", ""); code >= 300 {
-		t.Fatalf("delegated revoke of agent key = %d", code)
+	code, created := c.do("nxk_kaz", http.MethodPost, "/v1/admin/keys", js, `{"identity":"builder"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("super-admin key for agent = %d, want 201", code)
+	}
+	if code, _ := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+created["id"].(string), "", ""); code != http.StatusOK {
+		t.Fatalf("delegated revoke of agent key = %d, want 200", code)
 	}
 }
