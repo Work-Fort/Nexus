@@ -548,7 +548,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		keyVal  *storeAPIKeyValidator
 	)
 	if store != nil {
-		keyVal = newStoreAPIKeyValidator(store)
+		keyVal = newStoreAPIKeyValidator(store, cfg.Cluster != nil && cfg.Cluster.Consensus != nil && cfg.Cluster.Consensus.Enabled)
 		apiKeys = keyVal
 	}
 	// The runtime authorization policy lives in the database (replicated through the ClusterFSM
@@ -593,10 +593,17 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	if raftNode != nil {
 		defer func() { _ = raftNode.Close() }()
-		if keyVal != nil && raftNode.ClusterFSM() != nil {
-			keyVal.SetClusterFSM(raftNode.ClusterFSM())
+		if keyVal != nil {
+			keyVal.SetRaftNode(raftNode)
 		}
 		if fsm := raftNode.ClusterFSM(); fsm != nil {
+			// every node marks its local copies of revoked keys revoked too, both when a
+			// revocation applies and when a snapshot restores
+			if store != nil {
+				fsm.SetAPIKeyRevokeObserver(func(revs []consensus.ClusterAPIKeyRevocation) {
+					markLocalKeysRevoked(store, revs, log)
+				})
+			}
 			// every node hot-swaps its policy engine when a revision applies or a snapshot restores
 			fsm.SetPolicyObserver(func(rev consensus.ClusterPolicyRevision, ok bool) {
 				if !ok {
@@ -1235,61 +1242,54 @@ func runConsensusTick(ctx context.Context, rn *consensus.RaftNode, interval time
 
 type storeAPIKeyValidator struct {
 	store domain.APIKeyStore
-	fsm   atomic.Pointer[consensus.ClusterFSM]
+	// requireRaft is set when consensus is enabled: until the Raft node is attached and caught
+	// up, every key is refused (a stale local row may have been revoked meanwhile).
+	requireRaft bool
+	raft        atomic.Pointer[consensus.RaftNode]
 }
 
-func newStoreAPIKeyValidator(store domain.APIKeyStore) *storeAPIKeyValidator {
+func newStoreAPIKeyValidator(store domain.APIKeyStore, requireRaft bool) *storeAPIKeyValidator {
 	if store == nil {
 		return nil
 	}
-	return &storeAPIKeyValidator{store: store}
+	return &storeAPIKeyValidator{store: store, requireRaft: requireRaft}
 }
 
-func (v *storeAPIKeyValidator) SetClusterFSM(fsm *consensus.ClusterFSM) {
-	if v == nil || fsm == nil {
+func (v *storeAPIKeyValidator) SetRaftNode(rn *consensus.RaftNode) {
+	if v == nil || rn == nil || rn.ClusterFSM() == nil {
 		return
 	}
-	v.fsm.Store(fsm)
+	v.raft.Store(rn)
 }
 
 func (v *storeAPIKeyValidator) ValidateAPIKey(ctx context.Context, rawToken string) (auth.Principal, error) {
-	if v == nil || !strings.HasPrefix(rawToken, auth.KeyPrefix) || len(rawToken) <= len(auth.KeyPrefix) {
+	if v == nil {
 		return auth.Principal{}, auth.ErrInvalidAPIKey
 	}
-	now := time.Now().UTC()
-	hash := auth.HashAPIKey(rawToken)
-	if fsm := v.fsm.Load(); fsm != nil {
-		if cr, found, err := fsm.GetAPIKeyByHash(hash); err == nil && found {
-			if strings.TrimSpace(cr.RevokedAt) != "" {
-				return auth.Principal{}, auth.ErrInvalidAPIKey
-			}
-			expiresAt, err := time.Parse(time.RFC3339Nano, cr.ExpiresAt)
-			if err != nil {
-				expiresAt, err = time.Parse(time.RFC3339, cr.ExpiresAt)
-			}
-			if err != nil || !now.Before(expiresAt) {
-				return auth.Principal{}, auth.ErrInvalidAPIKey
-			}
-			return auth.Principal{
-				Subject:    cr.Identity,
-				AuthMethod: "apikey",
-			}, nil
+	var cluster service.ClusterKeyState
+	var ready func() bool
+	if rn := v.raft.Load(); rn != nil {
+		cluster, ready = rn.ClusterFSM(), func() bool { return rn.AwaitCaughtUp(ctx, service.CatchUpWait) }
+	} else if v.requireRaft {
+		return auth.Principal{}, auth.ErrInvalidAPIKey
+	}
+	return service.ValidateAPIKeyToken(ctx, v.store, cluster, ready, time.Now().UTC(), rawToken)
+}
+
+// markLocalKeysRevoked records replicated revocations in the node's local key store. Keys the
+// store does not hold are skipped.
+func markLocalKeysRevoked(store domain.APIKeyStore, revs []consensus.ClusterAPIKeyRevocation, log *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, rev := range revs {
+		at, err := time.Parse(time.RFC3339Nano, rev.RevokedAt)
+		if err != nil {
+			at = time.Now().UTC()
+		}
+		if err := store.RevokeAPIKey(ctx, rev.ID, at); err != nil && !errors.Is(err, domain.ErrNotFound) {
+			log.Error("mark replicated api key revocation locally", "key_id", rev.ID, "err", err)
 		}
 	}
-	if v.store == nil {
-		return auth.Principal{}, auth.ErrInvalidAPIKey
-	}
-	rec, err := v.store.GetAPIKeyByHash(ctx, hash)
-	if err != nil {
-		return auth.Principal{}, auth.ErrInvalidAPIKey
-	}
-	if rec.RevokedAt != nil || !now.Before(rec.ExpiresAt) {
-		return auth.Principal{}, auth.ErrInvalidAPIKey
-	}
-	return auth.Principal{
-		Subject:    rec.Identity,
-		AuthMethod: "apikey",
-	}, nil
 }
 
 func bootstrapAdmins(cfg *config.Config) []string {

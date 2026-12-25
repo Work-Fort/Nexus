@@ -10,6 +10,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	scheddomain "github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 func TestServiceAPIKeys_CreateValidateListRevoke(t *testing.T) {
@@ -80,5 +81,13 @@ func TestServiceAPIKeys_RegisterValidateRevoke(t *testing.T) {
 	}
 	if _, err := e.svc.ValidateAPIKey(ctx, rawTok); !errors.Is(err, auth.ErrInvalidAPIKey) {
 		t.Fatalf("ValidateAPIKey after revoke = %v, want ErrInvalidAPIKey", err)
+	}
+}
+
+func TestServiceAPIKeys_RevokeUnknownIsNotFound(t *testing.T) {
+	e := newEnv(t)
+	e.build()
+	if err := e.svc.RevokeAPIKey(context.Background(), "key-doesnotexist"); !errors.Is(err, scheddomain.ErrNotFound) {
+		t.Fatalf("RevokeAPIKey unknown = %v, want ErrNotFound", err)
 	}
 }

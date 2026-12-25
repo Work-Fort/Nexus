@@ -29,7 +29,7 @@ func RegisterAdminKeysWithTransport(mux *http.ServeMux, svc *service.Service, ra
 // boundary when authority is set: delegated operations admins may manage agents' keys but may
 // not mint, register or revoke keys of protected super-admin identities.
 func RegisterAdminKeysWithAuthority(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode, peerTransport http.RoundTripper, authority *auth.AdminAuthority) {
-	ak := &adminKeysAPI{svc: svc, authority: authority}
+	ak := &adminKeysAPI{svc: svc, authority: authority, raft: raftNode}
 	wrap := func(h http.Handler) http.Handler {
 		if authority == nil {
 			return h
@@ -39,12 +39,52 @@ func RegisterAdminKeysWithAuthority(mux *http.ServeMux, svc *service.Service, ra
 	mux.Handle("POST /v1/admin/keys", wrap(LeaderForward(http.HandlerFunc(ak.create), raftNode, peerTransport)))
 	mux.Handle("POST /v1/admin/keys/register", wrap(LeaderForward(http.HandlerFunc(ak.register), raftNode, peerTransport)))
 	mux.Handle("GET /v1/admin/keys", wrap(http.HandlerFunc(ak.list)))
-	mux.Handle("DELETE /v1/admin/keys/{id}", wrap(LeaderForward(http.HandlerFunc(ak.revoke), raftNode, peerTransport)))
+	mux.Handle("DELETE /v1/admin/keys/{id}", wrap(ak.revokeLocalFirst(LeaderForward(http.HandlerFunc(ak.revoke), raftNode, peerTransport))))
 }
 
 type adminKeysAPI struct {
 	svc       *service.Service
 	authority *auth.AdminAuthority
+	raft      *consensus.RaftNode
+}
+
+// HeaderLocalKeyRevoked marks a revocation a follower forwards after revoking the key in its own
+// local store, so the leader records the cluster tombstone although it has no row for the key.
+const HeaderLocalKeyRevoked = "X-Nexus-Local-Key-Revoked"
+
+// revokeLocalFirst runs on the node that received the revocation, before any forward to the
+// leader: a key held in this node's local store is revoked here at once and the forwarded
+// request says so, so pre-Raft keys only a follower holds are revoked cluster-wide.
+func (a *adminKeysAPI) revokeLocalFirst(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(HeaderForwardedBy) != "" {
+			next.ServeHTTP(rw, r)
+			return
+		}
+		// only this node decides whether it holds the key
+		r.Header.Del(HeaderLocalKeyRevoked)
+		if a.raft == nil {
+			next.ServeHTTP(rw, r)
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		k, found, err := a.svc.LocalAPIKey(r.Context(), id)
+		if err != nil {
+			controlError(rw, err)
+			return
+		}
+		if found {
+			if a.protectedIdentity(rw, r, k.Identity) {
+				return
+			}
+			if _, err := a.svc.RevokeLocalAPIKey(r.Context(), id); err != nil {
+				controlError(rw, err)
+				return
+			}
+			r.Header.Set(HeaderLocalKeyRevoked, "1")
+		}
+		next.ServeHTTP(rw, r)
+	})
 }
 
 // protectedIdentity refuses a delegated admin acting on a super-admin identity's keys.
@@ -168,7 +208,18 @@ func (a *adminKeysAPI) revoke(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := a.svc.RevokeAPIKey(r.Context(), id); err != nil {
+	knownElsewhere := false
+	if r.Header.Get(HeaderForwardedBy) != "" && r.Header.Get(HeaderLocalKeyRevoked) == "1" {
+		// only another cluster node, or a super-admin whose own credentials the follower passed
+		// on, may vouch that a node held and revoked the key; from anyone else (a delegated admin
+		// above all: the leader has no row to run the protected-identity check on) the header
+		// would revoke arbitrary or protected keys cluster-wide and hide a 404
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if (ok && p.IsClusterPeer()) || (a.authority != nil && adminFromContext(r.Context()).tier == auth.TierSuper) {
+			knownElsewhere = true
+		}
+	}
+	if err := a.svc.RevokeAPIKeyKnown(r.Context(), id, knownElsewhere); err != nil {
 		controlError(rw, err)
 		return
 	}

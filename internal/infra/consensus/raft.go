@@ -435,6 +435,16 @@ type RaftNode struct {
 	witnessElapsed   int
 	closed           bool
 
+	// The read gate (guarded by mu): after start and after every leader or term change the node
+	// asks the leader for its commit index with one read-index request and is not caught up
+	// until the answer arrived and that index is applied.
+	gateLead, gateTerm uint64
+	gateKey            string // pending read-index request, "" when none
+	gateAskedAt        time.Time
+	gateIndex          uint64
+	gateReady          bool
+	readSeq            uint64
+
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
 
@@ -1052,14 +1062,25 @@ func (n *RaftNode) Tick(ctx context.Context) {
 			n.witnessElapsed++
 			if n.witnessElapsed >= 10 {
 				_ = n.rn.ForgetLeader()
+				// Reset the read gate now, under the same lock: a heartbeat arriving before the
+				// next CaughtUp call would restore the same leader and term and hide the loss.
+				n.resetGateLocked(0, 0)
 			}
 			return false
 		}
 		n.rn.Tick()
+		if n.rn.Status().Lead == 0 {
+			// The voter lost its leader on this tick (election timeout or PreVote); reset the
+			// gate before draining, where a heartbeat from the old leader could hide the loss.
+			n.resetGateLocked(0, 0)
+		}
 		return true
 	}()
 	if shouldDrain {
 		_ = n.drainMessages(ctx)
+		if _, asked := n.caughtUp(); asked {
+			_ = n.drainMessages(ctx)
+		}
 	}
 }
 
@@ -1411,6 +1432,12 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 			return drainStepResult{}, err
 		}
 		batchEntries = rd.Entries
+	}
+
+	for _, rs := range rd.ReadStates {
+		if n.gateKey != "" && string(rs.RequestCtx) == n.gateKey {
+			n.gateIndex, n.gateReady, n.gateKey = rs.Index, true, ""
+		}
 	}
 
 	confChanged := false
@@ -1990,4 +2017,85 @@ func (n *RaftNode) markPeerOK(p PeerConfig, queued int) {
 		return
 	}
 	n.markPeer(p, true, nil)
+}
+
+// gateRetry is how long a read-index request may stay unanswered before it is sent again: the
+// leader drops it while it has not yet committed an entry in its term, and messages get lost.
+const gateRetry = 500 * time.Millisecond
+
+// CaughtUp reports whether this node may trust its replicated state, such as API key
+// revocations. A follower's commit index from heartbeats is clamped by the leader to what the
+// follower has replicated, so a node back from being offline can look up to date while missing
+// committed entries. So after start and after every leader or term change the node asks the
+// leader for its commit index once (Raft read index, ReadOnlySafe) and CaughtUp stays false
+// until that answer arrived and the index is applied; after that the local check is enough.
+func (n *RaftNode) CaughtUp() bool {
+	ok, _ := n.caughtUp()
+	return ok
+}
+
+// caughtUp is CaughtUp also reporting whether it just queued a read-index request, which the
+// caller should send by draining.
+func (n *RaftNode) caughtUp() (ok, asked bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return false, false
+	}
+	st := n.rn.Status()
+	if st.Lead == 0 {
+		n.resetGateLocked(0, 0)
+		return false, false
+	}
+	if st.Lead != n.gateLead || st.GetTerm() != n.gateTerm {
+		n.resetGateLocked(st.Lead, st.GetTerm())
+	}
+	if !n.gateReady {
+		if n.gateKey == "" || time.Since(n.gateAskedAt) >= gateRetry {
+			n.readSeq++
+			n.gateKey = fmt.Sprintf("gate/%s/%d/%d", n.id, st.GetTerm(), n.readSeq)
+			n.gateAskedAt = time.Now()
+			n.rn.ReadIndex([]byte(n.gateKey))
+			asked = true
+		}
+		return false, asked
+	}
+	if n.lastApplied < n.gateIndex || n.lastApplied < st.GetCommit() {
+		return false, false
+	}
+	if n.clusterFSM != nil && n.clusterFSM.Stopped() != nil {
+		return false, false
+	}
+	return true, false
+}
+
+func (n *RaftNode) resetGateLocked(lead, term uint64) {
+	n.gateLead, n.gateTerm = lead, term
+	n.gateKey, n.gateIndex, n.gateReady = "", 0, false
+}
+
+// AwaitCaughtUp waits up to max for CaughtUp, sending the read-index request it needs, so the
+// short lag after start or a leader change does not refuse requests. It reports the final state
+// and fails closed.
+func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, max)
+	defer cancel()
+	tk := time.NewTicker(10 * time.Millisecond)
+	defer tk.Stop()
+	for {
+		ok, asked := n.caughtUp()
+		if ok {
+			return true
+		}
+		if asked {
+			_ = n.drainMessages(ctx)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			ok, _ := n.caughtUp()
+			return ok
+		case <-tk.C:
+		}
+	}
 }
