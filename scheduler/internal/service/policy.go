@@ -36,6 +36,18 @@ type PolicyWrite struct {
 	DryRun bool
 	// Tier is the caller's admin tier: delegated admins may not touch the super-admin tier.
 	Tier auth.AdminTier
+	// CallerNames are the names a policy may use for the caller (auth.AdminCallerNames), so a
+	// delegated admin may not change a rule or group that applies to itself.
+	CallerNames []string
+}
+
+// callerNames returns CallerNames plus Actor.
+func (w PolicyWrite) callerNames() []string {
+	out := append([]string(nil), w.CallerNames...)
+	if a := strings.TrimSpace(w.Actor); a != "" {
+		out = append(out, a)
+	}
+	return out
 }
 
 // PolicySetResult reports a stored (or, for a dry run, validated) revision.
@@ -153,7 +165,7 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 		return PolicySetResult{}, fmt.Errorf("active revision is %d, expected %d: %w", latest, *w.ExpectedRevision, domain.ErrPolicyConflict)
 	}
 	if w.Tier == auth.TierDelegated {
-		if err := auth.CheckDelegatedPolicyChange([]byte(active.RawPolicy), raw, s.bootstrapAdmins); err != nil {
+		if err := auth.CheckDelegatedPolicyChange([]byte(active.RawPolicy), raw, s.bootstrapAdmins, w.callerNames()); err != nil {
 			return PolicySetResult{}, &domain.ForbiddenError{Reason: "delegated admins may not change the super-admin tier: " + err.Error()}
 		}
 	}

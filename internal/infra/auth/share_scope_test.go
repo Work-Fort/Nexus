@@ -162,8 +162,8 @@ func TestHostShareAccessForOwner(t *testing.T) {
 func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
 	t.Parallel()
 	base := strings.Replace(tierPolicy, `"agents": ["builder"],`, `"agents": ["builder"], "sharers": ["s1", "group:inner"], "inner": ["s2"], "other": ["s1"],`, 1)
-	base = strings.Replace(base, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`,
-		`{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["group:sharers"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["accounts/a"]}},`, 1)
+	base = strings.Replace(base, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`,
+		`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}, {"principals": ["group:sharers"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["accounts/a"]}},`, 1)
 	if _, err := ParsePolicy([]byte(base)); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
 		"ordinary group":         edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`),
 		"group listing a sharer": edit(`"other": ["s1"]`, `"other": ["s1", "s9"]`),
 	} {
-		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil); err != nil {
+		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); err != nil {
 			t.Errorf("%s: refused: %v", name, err)
 		}
 	}
@@ -194,7 +194,7 @@ func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
 		"delete the group":      edit(`"sharers": ["s1", "group:inner"], `, ``),
 		"padded group key":      edit(`"other": ["s1"],`, `"other": ["s1"], "sharers ": ["builder"],`),
 	} {
-		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
 		}
 	}

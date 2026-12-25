@@ -1740,6 +1740,23 @@ change a rule granting `*` or `policy:admin`, change a rule or a group naming a
 super-admin (or a group nested in such a group), or mint, register or revoke an
 API key of a super-admin identity. Such requests get 403.
 
+A delegated admin also may not:
+
+- add, remove or change a rule or group that applies to any admin of either tier
+  (themselves included), before or after the change. That covers a rule naming
+  an admin by name, email, group (nested or written `group:<name>`) or `*`, and a
+  group an admin belongs to, such as by adding an admin to a group;
+- turn `limits.allow_root` on, by a rule or by adding a member to a group such a
+  rule names (turning it off stays allowed);
+- add, remove or change a rule granting `vm:exec`, `vm:launch`, `vm:delete` or
+  `vm:logs` without a `vm_scope` (which covers every VM), or change a group it
+  names;
+- widen the `vm_scope` an identity or group already has for one of those
+  capabilities, by a rule or by a group membership. A new narrow `vm_scope`,
+  such as `{"owner": "self"}` for a new agent's own VMs, stays allowed;
+- change or remove an entry of the policy's top-level `tests` array (adding one
+  stays allowed).
+
 ```yaml
 auth:
   require_auth: true

@@ -22,6 +22,9 @@ const (
 	HeaderAdminTier = "X-Nexus-Admin-Tier"
 	// HeaderAdminActor carries the original caller's identity alongside HeaderAdminTier.
 	HeaderAdminActor = "X-Nexus-Admin-Actor"
+	// HeaderAdminNames carries the original caller's policy names (a JSON array, see
+	// auth.AdminCallerNames) alongside HeaderAdminTier.
+	HeaderAdminNames = "X-Nexus-Admin-Names"
 )
 
 type adminCtxKey struct{}
@@ -29,6 +32,7 @@ type adminCtxKey struct{}
 type adminCaller struct {
 	tier  auth.AdminTier
 	actor string
+	names []string
 }
 
 // resolveAdminCaller decides the caller's admin tier and identity. A request from a cluster
@@ -42,10 +46,16 @@ func resolveAdminCaller(r *http.Request, authority *auth.AdminAuthority) adminCa
 			if c.actor == "" {
 				c.actor = p.Subject
 			}
+			if raw := r.Header.Get(HeaderAdminNames); raw != "" {
+				_ = json.Unmarshal([]byte(raw), &c.names)
+			}
 			return c
 		}
 	}
 	c := adminCaller{tier: authority.Tier(p, ok)}
+	if ok {
+		c.names = auth.AdminCallerNames(p)
+	}
 	switch {
 	case !ok:
 		c.actor = "local"
@@ -69,6 +79,12 @@ func withAdmin(next http.Handler, authority *auth.AdminAuthority) http.Handler {
 		r = r.WithContext(context.WithValue(r.Context(), adminCtxKey{}, c))
 		r.Header.Set(HeaderAdminTier, c.tier.String())
 		r.Header.Set(HeaderAdminActor, c.actor)
+		r.Header.Del(HeaderAdminNames)
+		if len(c.names) > 0 {
+			if b, err := json.Marshal(c.names); err == nil {
+				r.Header.Set(HeaderAdminNames, string(b))
+			}
+		}
 		next.ServeHTTP(rw, r)
 	})
 }
@@ -234,7 +250,7 @@ func (a *adminPolicyAPI) rollback(rw http.ResponseWriter, r *http.Request) {
 
 func (a *adminPolicyAPI) store(rw http.ResponseWriter, r *http.Request, w service.PolicyWrite, do func(service.PolicyWrite) (service.PolicySetResult, error)) {
 	c := adminFromContext(r.Context())
-	w.Tier, w.Actor = c.tier, c.actor
+	w.Tier, w.Actor, w.CallerNames = c.tier, c.actor, c.names
 	res, err := do(w)
 	if err != nil {
 		policyError(rw, err)

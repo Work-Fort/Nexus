@@ -195,8 +195,17 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //     drive:snapshot-admin, node:admin, vm:privileged, image:import, build:profile,
 //     node:operate, key:admin, admin:keys, policy:delegate or device:use), or change a group
 //     such a rule names (or a group reachable from it). Delegated admins therefore cannot
-//     widen their own tier either.
-func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
+//     widen their own tier either,
+//   - add, remove or change any rule that applies to an admin of either tier (a holder of "*",
+//     policy:admin, policy:delegate, key:admin or admin:keys, a bootstrap admin, or the caller,
+//     named by caller: see AdminCallerNames), before or after the change, by name, group,
+//     "group:" spelling or "*", nor change a group such an admin belongs to,
+//   - turn limits.allow_root on (turning it off stays allowed),
+//   - add, remove or change a rule granting vm:exec, vm:launch, vm:delete or vm:logs without a
+//     vm_scope, change a group it names, or widen the vm_scope an identity or group already
+//     had for one of them (a new narrow vm_scope stays allowed), or
+//   - change or remove a policy assertion test (adding one stays allowed).
+func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, caller []string) error {
 	if len(strings.TrimSpace(string(oldRaw))) == 0 {
 		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
 	}
@@ -254,7 +263,16 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error
 			return fmt.Errorf("group %q grants %s (super-admin tier): %w", g, c, ErrDelegatedPolicyChange)
 		}
 	}
-	return nil
+	if err := checkRule2(oldDoc, newDoc, bootstrap, caller); err != nil {
+		return err
+	}
+	if err := checkAllowRoot(oldDoc, newDoc); err != nil {
+		return err
+	}
+	if err := checkVMScopes(oldDoc, newDoc); err != nil {
+		return err
+	}
+	return checkPolicyTests(oldRaw, newRaw)
 }
 
 // Strong capabilities that only the super-admin tier may grant.

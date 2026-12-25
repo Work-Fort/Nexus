@@ -36,12 +36,12 @@ func TestDelegatedAdminCannotGrantSnapshotAdmin(t *testing.T) {
 		"drop the rule":   edit(`{"principals": ["group:snapadmin"], "capabilities": ["drive:snapshot-admin"]},`, ``),
 	}
 	for name, n := range refused {
-		if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(n), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+		if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
 		}
 	}
 	ok := edit(`"agents":    ["builder"]`, `"agents":    ["builder", "tester"]`)
-	if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(ok), nil); err != nil {
+	if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(ok), nil, nil); err != nil {
 		t.Errorf("ordinary change refused: %v", err)
 	}
 }
