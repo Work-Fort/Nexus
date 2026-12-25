@@ -107,7 +107,9 @@ func init() {
 	sched.SetLiveMetadataBlock(liveMetadataBlock)
 
 	rootCmd.AddGroup(&cobra.Group{ID: "vm", Title: "VM commands:"})
-	rootCmd.AddCommand(newDaemonCmd(), newPolicyCmd(), newKeyCmd(), newPodmanSandboxCmd(), newPodmanSandboxHoldCmd(), newSkillsCmd())
+	policyCmd := newPolicyCmd()
+	policyCmd.AddCommand(sched.PolicyCommands()...)
+	rootCmd.AddCommand(newDaemonCmd(), policyCmd, newKeyCmd(), newPodmanSandboxCmd(), newPodmanSandboxHoldCmd(), newSkillsCmd())
 	for _, c := range []*cobra.Command{newExportCmd(), newImportCmd()} {
 		c.GroupID = "vm"
 		rootCmd.AddCommand(c)

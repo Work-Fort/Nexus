@@ -56,7 +56,7 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		policy := cfg.effectivePolicy()
 		enforceAuth := cfg.OIDC != nil || cfg.MTLS.Enabled || policy != nil || cfg.RequireAuth
 		if !enforceAuth {
-			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/")) && (!isLoopbackRemote(r.RemoteAddr) || hasProxyForwardHeaders(r)) {
+			if (r.URL.Path == "/v1/admin" || strings.HasPrefix(r.URL.Path, "/v1/admin/") || isSharedPolicyPath(r.URL.Path)) && (!isLoopbackRemote(r.RemoteAddr) || hasProxyForwardHeaders(r)) {
 				// a webhook subscription's owner may replay it and read its deliveries
 				// with its API key (the handler checks the ownership)
 				if cfg.APIKeys != nil && webhookOwnerRoute(r.Method, r.URL.Path) {
@@ -252,4 +252,10 @@ func writeAuthError(rw http.ResponseWriter, status int, title, detail string) {
 		"title":  title,
 		"detail": detail,
 	})
+}
+
+// isSharedPolicyPath reports whether p is under the shared policy API, which is admin-only
+// like /v1/admin.
+func isSharedPolicyPath(p string) bool {
+	return p == "/v1/policy/shared" || strings.HasPrefix(p, "/v1/policy/shared/")
 }

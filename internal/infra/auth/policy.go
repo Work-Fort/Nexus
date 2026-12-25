@@ -462,7 +462,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	}
 	// runtime policy: super-admins (policy:admin) and delegated operations admins
 	// (policy:delegate, key:admin); the handler enforces the tier boundary
-	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") {
+	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") ||
+		reqPath == "/v1/policy/shared" || strings.HasPrefix(reqPath, "/v1/policy/shared/") {
 		return []string{CapPolicyAdmin, CapPolicyDelegate, "key:admin", "admin:keys"}, false
 	}
 	// per-profile build config: build:profile or node:admin (reads too: profiles hold env);

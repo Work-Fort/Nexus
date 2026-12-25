@@ -109,6 +109,7 @@ func RegisterAdminPolicyWithTransport(mux *http.ServeMux, svc *service.Service, 
 	mux.Handle("GET /v1/admin/policy/revisions/{revision}", guard(ap.revision))
 	mux.Handle("PUT /v1/admin/policy", write(ap.put))
 	mux.Handle("POST /v1/admin/policy/rollback", write(ap.rollback))
+	registerSharedPolicy(mux, ap, guard, write)
 }
 
 type adminPolicyAPI struct{ svc *service.Service }
