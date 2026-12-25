@@ -41,13 +41,16 @@ type PolicyWrite struct {
 	CallerNames []string
 }
 
-// callerNames returns CallerNames plus Actor.
+// callerNames returns CallerNames, or Actor when no names were given (a write forwarded by a
+// node that does not send them yet).
 func (w PolicyWrite) callerNames() []string {
-	out := append([]string(nil), w.CallerNames...)
-	if a := strings.TrimSpace(w.Actor); a != "" {
-		out = append(out, a)
+	if len(w.CallerNames) > 0 {
+		return w.CallerNames
 	}
-	return out
+	if a := strings.TrimSpace(w.Actor); a != "" {
+		return []string{a}
+	}
+	return nil
 }
 
 // PolicySetResult reports a stored (or, for a dry run, validated) revision.
