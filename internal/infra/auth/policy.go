@@ -451,6 +451,15 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if reqPath == "/v1/admin/webhooks" || strings.HasPrefix(reqPath, "/v1/admin/webhooks/") {
 		return []string{"node:admin"}, false
 	}
+	// routine node operations: node:operate, without node:admin's configuration powers
+	if method == http.MethodPost && isNodeOperateRoute(reqPath) {
+		caps := []string{CapNodeOperate, CapNodeAdmin}
+		if reqPath == "/v1/admin/reload" {
+			// super-admins keep the reload they had as admins; the handler checks the same
+			caps = append(caps, CapPolicyAdmin)
+		}
+		return caps, false
+	}
 	// runtime policy: super-admins (policy:admin) and delegated operations admins
 	// (policy:delegate, key:admin); the handler enforces the tier boundary
 	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") {
@@ -529,6 +538,19 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"node:admin"}, false
 	}
 }
+
+// nodeOperateRoutes are the routine node operations node:operate allows (POST only): a daemon
+// restart, a config reload, cordon/uncordon and drain. Every other node, config, storage,
+// cluster and daemon-stop route stays node:admin only.
+var nodeOperateRoutes = map[string]bool{
+	"/v1/daemon/restart": true,
+	"/v1/admin/reload":   true,
+	"/v1/node/cordon":    true,
+	"/v1/node/drain":     true,
+}
+
+// isNodeOperateRoute reports whether reqPath is one of nodeOperateRoutes.
+func isNodeOperateRoute(reqPath string) bool { return nodeOperateRoutes[reqPath] }
 
 func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 	ids := map[string]bool{}

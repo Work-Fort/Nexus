@@ -265,7 +265,8 @@ const (
 	CapImageImport = "image:import"
 	// CapBuildProfile defines or changes build profiles.
 	CapBuildProfile = "build:profile"
-	// CapNodeOperate operates a node (away/back, taints, cordon, drain).
+	// CapNodeOperate runs routine node operations (daemon restart, config reload, cordon,
+	// drain) without node:admin's configuration powers.
 	CapNodeOperate = "node:operate"
 )
 
