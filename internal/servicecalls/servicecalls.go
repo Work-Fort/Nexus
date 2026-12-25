@@ -92,6 +92,16 @@ var Typed = map[string]Route{
 	"POST /v1/remote-devices/{id}/lease":   {Callers: []string{scope}, Request: "workfort.nexus.v1.LeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"PATCH /v1/remote-devices/{id}/lease":  {Callers: []string{scope}, Request: "workfort.nexus.v1.ExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/remote-devices/{id}/lease": {Callers: []string{scope}},
+	// Shared policy editor (workfort.policy.v1). The handlers decode and encode
+	// the generated types with Proto's wire helpers.
+	"GET /v1/policy/shared":                      {Callers: []string{scope}, Response: "workfort.policy.v1.GetPolicyResponse", Writer: WriterWire},
+	"PUT /v1/policy/shared":                      {Callers: []string{scope}, Request: "workfort.policy.v1.ReplacePolicyRequest", Response: "workfort.policy.v1.ReplacePolicyResponse", Writer: WriterWire},
+	"POST /v1/policy/shared/validate":            {Callers: []string{scope}, Request: "workfort.policy.v1.ValidatePolicyRequest", Response: "workfort.policy.v1.ValidatePolicyResponse", Writer: WriterWire},
+	"POST /v1/policy/shared/eval":                {Callers: []string{scope}, Request: "workfort.policy.v1.EvalPolicyRequest", Response: "workfort.policy.v1.EvalPolicyResponse", Writer: WriterWire},
+	"GET /v1/policy/shared/capabilities":         {Callers: []string{scope}, Response: "workfort.policy.v1.ListCapabilitiesResponse", Writer: WriterWire},
+	"GET /v1/policy/shared/revisions":            {Callers: []string{scope}, Response: "workfort.policy.v1.ListPolicyRevisionsResponse", Writer: WriterWire},
+	"GET /v1/policy/shared/revisions/{revision}": {Callers: []string{scope}, Response: "workfort.policy.v1.GetPolicyRevisionResponse", Writer: WriterWire},
+	"POST /v1/policy/shared/rollback":            {Callers: []string{scope}, Request: "workfort.policy.v1.RollbackPolicyRequest", Response: "workfort.policy.v1.RollbackPolicyResponse", Writer: WriterWire},
 }
 
 // Gaps are routes other services call that have no Proto type yet, with the

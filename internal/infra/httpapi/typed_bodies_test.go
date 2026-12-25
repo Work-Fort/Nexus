@@ -212,7 +212,14 @@ func TestTypedBodiesUnknownAndInvalid(t *testing.T) {
 
 // schedulerRequests are typed request routes the scheduler API serves; its
 // own tests check them (scheduler/internal/infra/httpapi).
-var schedulerRequests = map[string]bool{"POST /v1/jobs": true}
+var schedulerRequests = map[string]bool{
+	"POST /v1/jobs": true,
+	// shared policy API (scheduler/internal/infra/httpapi/shared_policy.go)
+	"PUT /v1/policy/shared":           true,
+	"POST /v1/policy/shared/validate": true,
+	"POST /v1/policy/shared/eval":     true,
+	"POST /v1/policy/shared/rollback": true,
+}
 
 // muxRequests are typed request routes served on the plain mux, whose
 // handlers decode the generated type themselves (remote_devices.go).

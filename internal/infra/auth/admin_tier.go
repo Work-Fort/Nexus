@@ -201,6 +201,8 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //     named by caller: see AdminCallerNames), before or after the change, by name, group,
 //     "group:" spelling or "*", nor change a group such an admin belongs to,
 //   - turn limits.allow_root on (turning it off stays allowed),
+//   - widen the limits a principal some rule already named had (see checkLimitsWiden;
+//     narrowing stays allowed, and a newly onboarded principal may get any limits),
 //   - add, remove or change a rule granting vm:exec, vm:launch, vm:delete or vm:logs without a
 //     vm_scope, change a group it names, or widen the vm_scope an identity or group already
 //     had for one of them (a new narrow vm_scope stays allowed), or
@@ -267,6 +269,9 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, caller []strin
 		return err
 	}
 	if err := checkAllowRoot(oldDoc, newDoc); err != nil {
+		return err
+	}
+	if err := checkLimitsWiden(oldDoc, newDoc); err != nil {
 		return err
 	}
 	if err := checkVMScopes(oldDoc, newDoc); err != nil {
@@ -408,6 +413,9 @@ func rulesGranting(doc PolicyDocument, c string) []string {
 func normIdentity(s string) string {
 	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "group:"))
 }
+
+// DecodePolicyDocument decodes a HuJSON policy document without validating it.
+func DecodePolicyDocument(raw []byte) (PolicyDocument, error) { return decodePolicyDocument(raw) }
 
 func decodePolicyDocument(raw []byte) (PolicyDocument, error) {
 	std, err := hujson.Standardize(append([]byte(nil), raw...))

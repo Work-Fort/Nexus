@@ -610,3 +610,13 @@ func selectByLabels(cmd *cobra.Command, args []string, m *apiclient.Machines, ur
 	*target, err = apiclient.OneMachine(ms, text)
 	return err
 }
+
+// PolicyCommands returns the nexus policy subcommands that talk to the daemon's shared
+// policy API ("group" and "rule"), wired to the client flags and configuration.
+func (c *CLI) PolicyCommands() []*cobra.Command {
+	cmds := client.SharedPolicyCommands(c.base)
+	for _, cmd := range cmds {
+		c.clientCmd(cmd)
+	}
+	return cmds
+}

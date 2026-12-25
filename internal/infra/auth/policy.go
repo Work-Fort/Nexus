@@ -326,6 +326,12 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		return NexusPolicyLimits{GPU: true, AllowRoot: true}, false
 	}
 	identities := e.expandIdentities(p)
+	return mergeMatchingLimits(e.nexusRules, func(r NexusPolicyRule) bool { return matchSrc(r.Principals, identities) })
+}
+
+// mergeMatchingLimits merges the limits of every rule match accepts, as EffectiveLimits
+// describes; the delegated-tier limits guard uses it too, so both read limits the same way.
+func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bool) (NexusPolicyLimits, bool) {
 	var (
 		matched   bool
 		merged    NexusPolicyLimits
@@ -339,8 +345,8 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 		// do-not-reap, so an unrelated rule's unset (0) caps can't lift it.
 		persist persistentMerge
 	)
-	for _, rule := range e.nexusRules {
-		if !matchSrc(rule.Principals, identities) {
+	for _, rule := range rules {
+		if !match(rule) {
 			continue
 		}
 		persist.add(rule.Limits)
@@ -462,7 +468,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	}
 	// runtime policy: super-admins (policy:admin) and delegated operations admins
 	// (policy:delegate, key:admin); the handler enforces the tier boundary
-	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") {
+	if reqPath == "/v1/admin/policy" || strings.HasPrefix(reqPath, "/v1/admin/policy/") ||
+		reqPath == "/v1/policy/shared" || strings.HasPrefix(reqPath, "/v1/policy/shared/") {
 		return []string{CapPolicyAdmin, CapPolicyDelegate, "key:admin", "admin:keys"}, false
 	}
 	// per-profile build config: build:profile or node:admin (reads too: profiles hold env);
