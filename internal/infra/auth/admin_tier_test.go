@@ -235,3 +235,40 @@ func TestAdminAuthorityEmptyPolicyWithBootstrapAdmins(t *testing.T) {
 		t.Errorf("loopback on empty policy = %s, want super", got)
 	}
 }
+
+func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
+	t.Parallel()
+	for _, c := range []string{CapNodeAdmin, CapVMPrivileged, CapImageImport, CapBuildProfile, CapNodeOperate, CapHostShareAttach, CapDriveSnapshotAdmin} {
+		t.Run(c, func(t *testing.T) {
+			t.Parallel()
+			base := strings.Replace(tierPolicy, `"agents": ["builder"],`, `"agents": ["builder"], "strong": ["s1", "group:inner"], "inner": ["s2"],`, 1)
+			base = strings.Replace(base, `{"principals": ["group:agents"], "capabilities": ["vm:launch"]},`,
+				`{"principals": ["group:agents"], "capabilities": ["vm:launch"]}, {"principals": ["group:strong"], "capabilities": ["`+c+`"]},`, 1)
+			if _, err := ParsePolicy([]byte(base)); err != nil {
+				t.Fatal(err)
+			}
+			edit := func(old, new string) string {
+				t.Helper()
+				if !strings.Contains(base, old) {
+					t.Fatalf("edit target %q not in policy", old)
+				}
+				return strings.Replace(base, old, new, 1)
+			}
+			if err := CheckDelegatedPolicyChange([]byte(base), []byte(edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`)), nil); err != nil {
+				t.Errorf("ordinary group change refused: %v", err)
+			}
+			for name, n := range map[string]string{
+				"grant to an ordinary rule": edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "`+c+`"]},`),
+				"add a new rule":            edit(`"nexus": [`, `"nexus": [{"principals": ["builder"], "capabilities": ["`+c+`"]},`),
+				"widen its principals":      edit(`["group:strong"]`, `["group:strong", "builder"]`),
+				"remove the rule":           edit(`, {"principals": ["group:strong"], "capabilities": ["`+c+`"]}`, ``),
+				"join the group":            edit(`"strong": ["s1", "group:inner"]`, `"strong": ["s1", "group:inner", "builder"]`),
+				"join a nested group":       edit(`"inner": ["s2"]`, `"inner": ["s2", "builder"]`),
+			} {
+				if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil); !errors.Is(err, ErrDelegatedPolicyChange) {
+					t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
+				}
+			}
+		})
+	}
+}

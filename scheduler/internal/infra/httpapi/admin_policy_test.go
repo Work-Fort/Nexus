@@ -437,3 +437,48 @@ func TestAdminPolicy_MTLSPeerForwardKeepsDelegatedTier(t *testing.T) {
 		t.Fatalf("agent cert delegated write = %d %v, want 201 updated_by opsbot", code, body)
 	}
 }
+
+func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
+	holder := &auth.StorePolicyHolder{}
+	bootstrap := []string{"breakglass"}
+	svc := newPolicyService(t, nil, holder, bootstrap)
+	authority := &auth.AdminAuthority{Policy: holder.Engine, BootstrapAdmins: bootstrap}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+	keys := testKeys{"nxk_bg": "breakglass", "nxk_kaz": "kaz", "nxk_ops": "opsbot"}
+	h := auth.Middleware(auth.MiddlewareConfig{
+		APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true, BootstrapAdmins: bootstrap,
+	}, mux)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+	const js = "application/json"
+
+	if code, body := c.do("nxk_bg", http.MethodPut, "/v1/admin/policy", js, putEnvelope(adminTestPolicy, nil)); code != http.StatusCreated {
+		t.Fatalf("seed = %d %v", code, body)
+	}
+	held := `"vm:launch"`
+	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate"} {
+		held += `, "` + capability + `"`
+		grant := strings.Replace(adminTestPolicy, `"capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
+		if grant == adminTestPolicy {
+			t.Fatal("grant edit did not apply")
+		}
+		if code, _ := c.do("nxk_ops", http.MethodPut, "/v1/admin/policy", js, putEnvelope(grant, nil)); code != http.StatusForbidden {
+			t.Fatalf("delegated grant of %s = %d, want 403", capability, code)
+		}
+		// the super-admin tier may grant it ...
+		if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(grant, nil)); code != http.StatusCreated {
+			t.Fatalf("super-admin grant of %s = %d %v, want 201", capability, code, body)
+		}
+		// ... but a delegated admin may not widen who holds it
+		widen := strings.Replace(grant, `"agents": ["builder"]`, `"agents": ["builder", "agent2"]`, 1)
+		if code, _ := c.do("nxk_ops", http.MethodPut, "/v1/admin/policy", js, putEnvelope(widen, nil)); code != http.StatusForbidden {
+			t.Fatalf("delegated widening of %s holders = %d, want 403", capability, code)
+		}
+	}
+	// the super-admin tier still manages them: revoke all again
+	if code, body := c.do("nxk_kaz", http.MethodPut, "/v1/admin/policy", js, putEnvelope(adminTestPolicy, nil)); code != http.StatusCreated {
+		t.Fatalf("super-admin revoke = %d %v, want 201", code, body)
+	}
+}
