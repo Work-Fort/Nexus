@@ -230,7 +230,7 @@ type Deps struct {
 	Bundles *bundles.Store
 	// APIKeys stores revocable hashed nxk_ agent/service keys (defaults to Store if Store implements APIKeyStore).
 	APIKeys domain.APIKeyStore
-	// AuthPolicy returns the policy whose job_scope limits apply to callers; nil: none do.
+	// AuthPolicy returns the policy whose job_scope and image_scope limits apply to callers; nil: none do.
 	AuthPolicy func() *auth.PolicyEngine
 	// PolicyStore stores runtime authorization policy revisions when Raft consensus is off
 	// (defaults to Store if it implements PolicyStore). With consensus on, the ClusterFSM does.

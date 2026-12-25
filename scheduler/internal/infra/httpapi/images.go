@@ -44,7 +44,7 @@ func (a *imageAPI) pull(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Async {
-		task, err := a.svc.StartPullImage(body.Ref)
+		task, err := a.svc.StartPullImage(r.Context(), body.Ref)
 		if err != nil {
 			controlError(rw, err)
 			return
@@ -74,7 +74,7 @@ func (a *imageAPI) sync(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Async {
-		task, err := a.svc.StartSyncImageFromPeer(body.Peer, body.Ref, body.Link)
+		task, err := a.svc.StartSyncImageFromPeer(r.Context(), body.Peer, body.Ref, body.Link)
 		if err != nil {
 			controlError(rw, err)
 			return

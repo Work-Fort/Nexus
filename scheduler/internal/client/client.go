@@ -210,3 +210,32 @@ func (c *Client) JSON(ctx context.Context, method, path string, body []byte, out
 	}
 	return nil
 }
+
+// Upload sends a request whose body is streamed from r, with no time limit (the caller's
+// context ends it): for a large upload such as an image archive. It returns the response
+// body. Answers of 400 and above become an *APIError.
+func (c *Client) Upload(ctx context.Context, method, path, contentType string, r io.Reader) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, r)
+	if err != nil {
+		return nil, err
+	}
+	if tok := BearerToken(); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, Explain(c.base, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, apiError(resp, b)
+	}
+	return b, nil
+}

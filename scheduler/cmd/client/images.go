@@ -4,8 +4,10 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"text/tabwriter"
 
@@ -18,7 +20,7 @@ import (
 func imageCmd(base func() string) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "image",
-		Short: "List, pull, and peer-sync container images through the Nexus daemon",
+		Short: "List, pull, import, and peer-sync container images through the Nexus daemon",
 	}
 
 	var listJSON bool
@@ -79,6 +81,44 @@ func imageCmd(base func() string) *cobra.Command {
 	}
 	pull.Flags().BoolVar(&pullAsync, "async", false, "run pull in background and print task ID")
 	pull.Flags().BoolVar(&pullJSON, "json", false, "print raw JSON")
+
+	var importJSON bool
+	importCmd := &cobra.Command{
+		Use:   "import FILE|-",
+		Short: "Load an OCI or Docker image archive into the daemon host's image store",
+		Long: `Load an uncompressed OCI or Docker image archive (from "podman save",
+"docker save" or "buildah push oci-archive:...") into the daemon host's image
+store. "-" reads the archive from standard input.
+
+The call uses the client's usual connection settings (client certificate,
+token), so no raw certificates are passed to curl. It needs image:import or
+node:admin; an image_scope limits image:import to some repositories, and
+then every image in the archive must have a full name in one of them.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var src io.Reader = cmd.InOrStdin()
+			if args[0] != "-" {
+				f, err := os.Open(args[0])
+				if err != nil {
+					return err
+				}
+				defer func() { _ = f.Close() }()
+				src = f
+			}
+			b, err := api.New(base()).Upload(cmd.Context(), http.MethodPost, "/v1/images/import", "application/x-tar", src)
+			if err != nil {
+				return err
+			}
+			return writeJSONOrLine(cmd, b, importJSON, func() string {
+				var res domain.ImagePullResult
+				if json.Unmarshal(b, &res) == nil && res.Ref != "" {
+					return fmt.Sprintf("imported %s (%s)", res.Ref, res.ID)
+				}
+				return strings.TrimSpace(string(b))
+			})
+		},
+	}
+	importCmd.Flags().BoolVar(&importJSON, "json", false, "print raw JSON")
 
 	var syncPeer, syncLink string
 	var syncAsync, syncJSON bool
@@ -174,6 +214,6 @@ func imageCmd(base func() string) *cobra.Command {
 	}
 	task.Flags().BoolVar(&taskJSON, "json", false, "print raw JSON")
 
-	root.AddCommand(list, pull, syncCmd, tasks, task)
+	root.AddCommand(list, pull, importCmd, syncCmd, tasks, task)
 	return root
 }
