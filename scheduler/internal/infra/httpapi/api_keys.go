@@ -208,7 +208,14 @@ func (a *adminKeysAPI) revoke(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	knownElsewhere := r.Header.Get(HeaderForwardedBy) != "" && r.Header.Get(HeaderLocalKeyRevoked) == "1"
+	knownElsewhere := false
+	if r.Header.Get(HeaderForwardedBy) != "" && r.Header.Get(HeaderLocalKeyRevoked) == "1" {
+		// only another cluster node may vouch that it held and revoked the key; from any other
+		// caller the header would record tombstones for arbitrary IDs and hide a 404
+		if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.IsClusterPeer() {
+			knownElsewhere = true
+		}
+	}
 	if err := a.svc.RevokeAPIKeyKnown(r.Context(), id, knownElsewhere); err != nil {
 		controlError(rw, err)
 		return

@@ -435,6 +435,11 @@ type RaftNode struct {
 	witnessElapsed   int
 	closed           bool
 
+	// readWaits holds pending read-index requests keyed by request context; a resolved entry
+	// carries the leader's commit index. Guarded by mu.
+	readWaits map[string]*readWait
+	readSeq   uint64
+
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
 
@@ -1413,6 +1418,12 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 		batchEntries = rd.Entries
 	}
 
+	for _, rs := range rd.ReadStates {
+		if w, ok := n.readWaits[string(rs.RequestCtx)]; ok {
+			w.index, w.done = rs.Index, true
+		}
+	}
+
 	confChanged := false
 	for _, entry := range rd.CommittedEntries {
 		switch entry.GetType() {
@@ -1992,9 +2003,17 @@ func (n *RaftNode) markPeerOK(p PeerConfig, queued int) {
 	n.markPeer(p, true, nil)
 }
 
-// CaughtUp reports whether this node has applied every entry it knows is committed while
-// hearing from an elected leader, and its cluster state machine has not stopped. Before that a
-// node may be behind on replicated decisions such as API key revocations.
+type readWait struct {
+	index uint64
+	done  bool
+}
+
+// CaughtUp reports whether this node hears from an elected leader, has applied every entry it
+// knows is committed, and its cluster state machine has not stopped. It is only a local
+// necessary condition: a follower's commit index from heartbeats is clamped to what it has
+// replicated, so a lagging follower can look caught up. Use AwaitCaughtUp, which confirms the
+// leader's commit index with a read-index round trip, before trusting replicated decisions
+// such as API key revocations.
 func (n *RaftNode) CaughtUp() bool {
 	n.mu.Lock()
 	st := n.rn.Status()
@@ -2009,24 +2028,86 @@ func (n *RaftNode) CaughtUp() bool {
 	return true
 }
 
-// AwaitCaughtUp waits up to max for CaughtUp, so the short lag between a follower learning a
-// commit index and applying it does not refuse requests. It reports the final state.
-func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
-	if n.CaughtUp() {
-		return true
+// requestReadIndex asks the leader, through Raft's read-index protocol (ReadOnlySafe: the leader
+// confirms its leadership with a heartbeat quorum), for its current commit index. It returns
+// the request key to wait on, or "" when no leader is known.
+func (n *RaftNode) requestReadIndex() string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed || n.rn.Status().Lead == 0 {
+		return ""
 	}
+	n.readSeq++
+	key := fmt.Sprintf("ri/%s/%d", n.id, n.readSeq)
+	if n.readWaits == nil {
+		n.readWaits = make(map[string]*readWait)
+	}
+	n.readWaits[key] = &readWait{}
+	n.rn.ReadIndex([]byte(key))
+	return key
+}
+
+func (n *RaftNode) readIndexResult(key string) (uint64, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	w, ok := n.readWaits[key]
+	if !ok || !w.done {
+		return 0, false
+	}
+	return w.index, true
+}
+
+func (n *RaftNode) dropReadIndex(key string) {
+	n.mu.Lock()
+	delete(n.readWaits, key)
+	n.mu.Unlock()
+}
+
+func (n *RaftNode) appliedAtLeast(idx uint64) bool {
+	n.mu.Lock()
+	applied := n.lastApplied
+	n.mu.Unlock()
+	if applied < idx {
+		return false
+	}
+	return n.clusterFSM == nil || n.clusterFSM.Stopped() == nil
+}
+
+// AwaitCaughtUp waits up to max until this node has applied everything the leader had
+// committed when asked: it obtains the leader's commit index with a read-index request (never
+// trusting the follower's own, possibly clamped, commit index) and waits until the local state
+// machine has applied up to it. It fails closed: without a leader, a read-index answer, or the
+// entries applied in time it reports false.
+func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
 	ctx, cancel := context.WithTimeout(ctx, max)
 	defer cancel()
 	tk := time.NewTicker(10 * time.Millisecond)
 	defer tk.Stop()
+	key := ""
+	defer func() {
+		if key != "" {
+			n.dropReadIndex(key)
+		}
+	}()
+	var target uint64
+	resolved := false
 	for {
+		if key == "" {
+			key = n.requestReadIndex()
+			if key != "" {
+				_ = n.drainMessages(ctx)
+			}
+		}
+		if key != "" && !resolved {
+			target, resolved = n.readIndexResult(key)
+		}
+		if resolved && n.appliedAtLeast(target) && n.CaughtUp() {
+			return true
+		}
 		select {
 		case <-ctx.Done():
-			return n.CaughtUp()
+			return false
 		case <-tk.C:
-			if n.CaughtUp() {
-				return true
-			}
 		}
 	}
 }

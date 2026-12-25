@@ -59,10 +59,9 @@ func newKeyNode(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux) keyNod
 	inner := http.NewServeMux()
 	httpapi.RegisterAdminKeysWithTransport(inner, svc, rn, auth.NewPeerTokenTransport(http.DefaultTransport, "peer-secret"))
 	inner.HandleFunc("GET /probe", func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(http.StatusOK) })
-	// admin routes skip sign-in here (the revocation logic is under test, not the admin tier);
-	// /probe stands for any route signed in with an API key
-	mux.Handle("/v1/admin/", inner)
-	mux.Handle("/", auth.Middleware(auth.MiddlewareConfig{APIKeys: svc, AllowLoopback: true, PeerToken: "peer-secret"}, inner))
+	// every route signs in: the test client is a loopback caller, forwards between nodes carry
+	// the peer token, and /probe stands for any route signed in with an API key
+	mux.Handle("/", auth.Middleware(auth.MiddlewareConfig{APIKeys: svc, AllowLoopback: true, RequireAuth: true, PeerToken: "peer-secret"}, inner))
 	return keyNode{svc: svc, store: store}
 }
 
@@ -255,5 +254,22 @@ func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
 		if code, _ := c.do("", http.MethodDelete, "/v1/admin/keys/key-doesnotexist", "", ""); code != http.StatusNotFound {
 			t.Fatalf("DELETE unknown on %s = %d, want 404", c.url, code)
 		}
+	}
+
+	// a caller that is not a cluster peer cannot vouch for a follower-local revocation: forged
+	// forwarding headers neither record a tombstone nor hide the 404
+	req, _ := http.NewRequest(http.MethodDelete, srvLead.URL+"/v1/admin/keys/key-forged", nil)
+	req.Header.Set(httpapi.HeaderForwardedBy, "fol")
+	req.Header.Set(httpapi.HeaderLocalKeyRevoked, "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("forged local-revoked DELETE = %d, want 404", resp.StatusCode)
+	}
+	if _, found, _ := rnLead.ClusterFSM().APIKeyRevocation("key-forged"); found {
+		t.Fatal("forged header recorded a cluster tombstone")
 	}
 }
