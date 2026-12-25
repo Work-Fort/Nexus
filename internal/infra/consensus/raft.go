@@ -1062,10 +1062,18 @@ func (n *RaftNode) Tick(ctx context.Context) {
 			n.witnessElapsed++
 			if n.witnessElapsed >= 10 {
 				_ = n.rn.ForgetLeader()
+				// Reset the read gate now, under the same lock: a heartbeat arriving before the
+				// next CaughtUp call would restore the same leader and term and hide the loss.
+				n.resetGateLocked(0, 0)
 			}
 			return false
 		}
 		n.rn.Tick()
+		if n.rn.Status().Lead == 0 {
+			// The voter lost its leader on this tick (election timeout or PreVote); reset the
+			// gate before draining, where a heartbeat from the old leader could hide the loss.
+			n.resetGateLocked(0, 0)
+		}
 		return true
 	}()
 	if shouldDrain {
