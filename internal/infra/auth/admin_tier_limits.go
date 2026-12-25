@@ -7,94 +7,84 @@ import (
 )
 
 // checkLimitsWiden refuses a delegated change that widens the limits an existing principal
-// already had: for every principal named by a rule in both documents, the limits merged over
-// the rules naming it directly (0 = unlimited wins, else the largest value; boolean gates are
-// OR'd) may not grow. A principal no rule named before (onboarding) may get any limits except
-// allow_root, which checkAllowRoot guards.
+// already had. For every identity or group named anywhere in either document, the limits
+// merged over every rule that applies to it (directly, through the groups that contain it,
+// transitively, or by "*"), merged exactly as the policy engine does, may not grow when it
+// is matched both before and after the change. A principal no rule applied to before
+// (onboarding) may get any limits except allow_root, which checkAllowRoot guards.
 func checkLimitsWiden(oldDoc, newDoc PolicyDocument) error {
-	oldL, newL := limitsByPrincipal(oldDoc), limitsByPrincipal(newDoc)
-	names := make([]string, 0, len(newL))
-	for n := range newL {
-		names = append(names, n)
+	names := map[string]bool{}
+	for _, doc := range []PolicyDocument{oldDoc, newDoc} {
+		for g, members := range doc.Groups {
+			addNames(names, g)
+			addNames(names, members...)
+		}
+		for _, r := range doc.Nexus {
+			addNames(names, r.Principals...)
+		}
 	}
-	sort.Strings(names)
-	for _, n := range names {
-		before, ok := oldL[n]
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	for _, n := range sorted {
+		before, ok := effectiveLimits(oldDoc, n)
 		if !ok {
 			continue
 		}
-		if field := widenedLimit(before, newL[n]); field != "" {
+		after, ok := effectiveLimits(newDoc, n)
+		if !ok {
+			continue
+		}
+		if field := widenedLimit(before, after); field != "" {
 			return fmt.Errorf("widening limits.%s for %q: %w", field, n, ErrDelegatedPolicyChange)
 		}
 	}
 	return nil
 }
 
-func limitsByPrincipal(doc PolicyDocument) map[string]NexusPolicyLimits {
-	out := map[string]NexusPolicyLimits{}
-	for _, r := range doc.Nexus {
-		for _, p := range r.Principals {
-			n := normIdentity(p)
-			if n == "" {
-				continue
-			}
-			if cur, ok := out[n]; ok {
-				out[n] = mergeLimits(cur, r.Limits)
-			} else {
-				out[n] = r.Limits
-			}
-		}
-	}
-	return out
-}
-
-// mergeLimitValue merges two caps where 0 means unlimited.
-func mergeLimitValue(a, b int) int {
-	if a == 0 || b == 0 {
-		return 0
-	}
-	return max(a, b)
-}
-
-func mergeLimits(a, b NexusPolicyLimits) NexusPolicyLimits {
-	a.MaxVMs = mergeLimitValue(a.MaxVMs, b.MaxVMs)
-	a.MaxCores = mergeLimitValue(a.MaxCores, b.MaxCores)
-	a.MaxMemoryGiB = mergeLimitValue(a.MaxMemoryGiB, b.MaxMemoryGiB)
-	a.MaxStorageGiB = mergeLimitValue(a.MaxStorageGiB, b.MaxStorageGiB)
-	a.MaxIdleMinutes = mergeLimitValue(a.MaxIdleMinutes, b.MaxIdleMinutes)
-	a.MaxDurationMinutes = mergeLimitValue(a.MaxDurationMinutes, b.MaxDurationMinutes)
-	a.StoppedTTLSec = mergeLimitValue(a.StoppedTTLSec, b.StoppedTTLSec)
-	a.MaxPersistentVMs = mergeLimitValue(a.MaxPersistentVMs, b.MaxPersistentVMs)
-	a.MaxPersistentCores = mergeLimitValue(a.MaxPersistentCores, b.MaxPersistentCores)
-	a.MaxPersistentMemoryGiB = mergeLimitValue(a.MaxPersistentMemoryGiB, b.MaxPersistentMemoryGiB)
-	a.GPU = a.GPU || b.GPU
-	a.AllowDoNotReap = a.AllowDoNotReap || b.AllowDoNotReap
-	a.AllowRoot = a.AllowRoot || b.AllowRoot
-	return a
+// effectiveLimits merges the limits of every rule in doc that applies to name, directly,
+// through the groups that contain it (transitively) or by "*".
+func effectiveLimits(doc PolicyDocument, name string) (NexusPolicyLimits, bool) {
+	in := groupsContaining(map[string]bool{name: true}, doc)
+	return mergeMatchingLimits(doc.Nexus, func(r NexusPolicyRule) bool { return appliesTo(r, in) })
 }
 
 // widenedLimit names the first limit that grows from before to after, or "".
 func widenedLimit(before, after NexusPolicyLimits) string {
+	// caps where 0 means unlimited
 	grew := func(b, a int) bool { return b > 0 && (a == 0 || a > b) }
-	ints := []struct {
+	type capField struct {
 		name string
 		b, a int
-	}{
+	}
+	ints := []capField{
 		{"max_vms", before.MaxVMs, after.MaxVMs},
 		{"max_cores", before.MaxCores, after.MaxCores},
 		{"max_memory_gib", before.MaxMemoryGiB, after.MaxMemoryGiB},
 		{"max_storage_gib", before.MaxStorageGiB, after.MaxStorageGiB},
 		{"max_idle_minutes", before.MaxIdleMinutes, after.MaxIdleMinutes},
 		{"max_duration_minutes", before.MaxDurationMinutes, after.MaxDurationMinutes},
-		{"stopped_ttl_sec", before.StoppedTTLSec, after.StoppedTTLSec},
-		{"max_persistent_vms", before.MaxPersistentVMs, after.MaxPersistentVMs},
-		{"max_persistent_cores", before.MaxPersistentCores, after.MaxPersistentCores},
-		{"max_persistent_memory_gib", before.MaxPersistentMemoryGiB, after.MaxPersistentMemoryGiB},
+	}
+	// The persistent sub-ceilings only mean something while do-not-reap is allowed; a first
+	// allow_do_not_reap is caught below.
+	if before.AllowDoNotReap && after.AllowDoNotReap {
+		ints = append(ints,
+			capField{"max_persistent_vms", before.MaxPersistentVMs, after.MaxPersistentVMs},
+			capField{"max_persistent_cores", before.MaxPersistentCores, after.MaxPersistentCores},
+			capField{"max_persistent_memory_gib", before.MaxPersistentMemoryGiB, after.MaxPersistentMemoryGiB},
+		)
 	}
 	for _, f := range ints {
 		if grew(f.b, f.a) {
 			return f.name
 		}
+	}
+	// stopped_ttl_sec: 0 is the daemon default, not unlimited, and rules merge by the largest
+	// value, so only a larger value widens.
+	if after.StoppedTTLSec > before.StoppedTTLSec {
+		return "stopped_ttl_sec"
 	}
 	switch {
 	case !before.GPU && after.GPU:

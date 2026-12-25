@@ -27,6 +27,9 @@ const sharedPolicyPath = "/v1/policy/shared"
 // policy keeps changing underneath it (409).
 const sharedPolicySaveAttempts = 3
 
+// errRuleMoved reports that a 409 retry found the rule an index named moved or changed.
+var errRuleMoved = errors.New("policy rule moved or changed")
+
 // sharedSnapshot is the part of a workfort.policy.v1 GetPolicyResponse the CLI reads.
 type sharedSnapshot struct {
 	Snapshot struct {
@@ -340,6 +343,30 @@ func policyRuleCmd(base func() string) *cobra.Command {
 		return i, nil
 	}
 
+	// pinned returns an index lookup for one edit: on its first call it records the rule at
+	// INDEX, and on the calls a 409 retry makes it refuses when a concurrent edit moved or
+	// changed that rule, so a retry never overwrites or deletes a different rule.
+	pinned := func() func(doc *policyDoc, s string) (int, error) {
+		var seen []byte
+		return func(doc *policyDoc, s string) (int, error) {
+			i, err := index(doc, s)
+			if seen == nil {
+				if err != nil {
+					return 0, err
+				}
+				seen, err = json.Marshal(doc.Nexus[i])
+				return i, err
+			}
+			if err == nil {
+				var cur []byte
+				if cur, err = json.Marshal(doc.Nexus[i]); err == nil && string(cur) == string(seen) {
+					return i, nil
+				}
+			}
+			return 0, fmt.Errorf("rule %s changed while saving (the policy was edited concurrently); check nexus policy rule list and retry: %w", s, errRuleMoved)
+		}
+	}
+
 	get := &cobra.Command{Use: "get INDEX", Short: "Print one rule as JSON", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			doc, _, err := readSharedPolicy(cmd, base)
@@ -401,8 +428,9 @@ func policyRuleCmd(base func() string) *cobra.Command {
 		}}
 	set := &cobra.Command{Use: "set INDEX", Short: "Replace a rule (fields not given keep their values)", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			lookup := pinned()
 			return save(cmd, "set rule "+args[0], func(doc *policyDoc) error {
-				i, err := index(doc, args[0])
+				i, err := lookup(doc, args[0])
 				if err != nil {
 					return err
 				}
@@ -425,8 +453,9 @@ func policyRuleCmd(base func() string) *cobra.Command {
 		}}
 	del := &cobra.Command{Use: "delete INDEX", Short: "Delete a rule", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			lookup := pinned()
 			return save(cmd, "delete rule "+args[0], func(doc *policyDoc) error {
-				i, err := index(doc, args[0])
+				i, err := lookup(doc, args[0])
 				if err != nil {
 					return err
 				}

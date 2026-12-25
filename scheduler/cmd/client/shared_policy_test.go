@@ -4,6 +4,7 @@ package client
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,8 @@ type fakeSharedPolicy struct {
 	hujson    string
 	conflicts int
 	puts      int
+	// writer, if set, is the concurrent writer's edit applied with each conflict
+	writer func(string) string
 }
 
 func (f *fakeSharedPolicy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -48,6 +51,9 @@ func (f *fakeSharedPolicy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.conflicts > 0 {
 			f.conflicts--
 			f.rev++
+			if f.writer != nil {
+				f.hujson = f.writer(f.hujson)
+			}
 		}
 		if req.BaseRevision != strconv.FormatInt(f.rev, 10) {
 			w.Header().Set("Content-Type", "application/problem+json")
@@ -140,5 +146,50 @@ func TestSharedPolicyGroupAndRuleCLI(t *testing.T) {
 	f.conflicts = sharedPolicySaveAttempts
 	if _, err := run("group", "set", "crew", "worker"); err == nil || !strings.Contains(err.Error(), "kept changing") {
 		t.Fatalf("persistent conflict = %v", err)
+	}
+}
+
+// TestSharedPolicyRuleRetryKeepsIndex checks that a 409 retry of rule set or delete INDEX
+// refuses when the concurrent edit moved or changed the rule at INDEX, and goes ahead when
+// the rule is still there.
+func TestSharedPolicyRuleRetryKeepsIndex(t *testing.T) {
+	const policy = `{"nexus": [
+		{"principals": ["a"], "capabilities": ["vm:read"]},
+		{"principals": ["b"], "capabilities": ["vm:read"]},
+	]}`
+	run := func(f *fakeSharedPolicy, args ...string) error {
+		srv := httptest.NewServer(f)
+		defer srv.Close()
+		cmd := SharedPolicyCommands(func() string { return srv.URL })[1]
+		cmd.SetOut(io.Discard)
+		cmd.SetArgs(args)
+		return cmd.Execute()
+	}
+	// the concurrent writer inserts a rule at the front, shifting "a" to index 1
+	shift := func(s string) string {
+		return strings.Replace(s, `{"principals": ["a"]`, `{"principals": ["z"], "capabilities": ["vm:read"]},
+		{"principals": ["a"]`, 1)
+	}
+	for _, args := range [][]string{{"delete", "0"}, {"set", "0", "--capability", "vm:logs"}} {
+		f := &fakeSharedPolicy{rev: 1, hujson: policy, conflicts: 1, writer: shift}
+		if err := run(f, args...); !errors.Is(err, errRuleMoved) {
+			t.Fatalf("%v after a shifting concurrent edit: err = %v, want errRuleMoved", args, err)
+		}
+		if f.puts != 1 {
+			t.Fatalf("%v: puts = %d, want no second save", args, f.puts)
+		}
+		if !strings.Contains(f.hujson, `["z"]`) || !strings.Contains(f.hujson, `["a"]`) || strings.Contains(f.hujson, "vm:logs") {
+			t.Fatalf("%v clobbered the concurrent edit: %s", args, f.hujson)
+		}
+	}
+	// a concurrent edit elsewhere leaves rule 0 in place: the retry saves
+	f := &fakeSharedPolicy{rev: 1, hujson: policy, conflicts: 1, writer: func(s string) string {
+		return strings.Replace(s, `["b"]`, `["c"]`, 1)
+	}}
+	if err := run(f, "delete", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.hujson, `"a"`) || !strings.Contains(f.hujson, `"c"`) {
+		t.Fatalf("delete after unrelated edit = %s", f.hujson)
 	}
 }
