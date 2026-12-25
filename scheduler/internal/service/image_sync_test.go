@@ -124,7 +124,7 @@ func TestServicePullAndAsyncTasks(t *testing.T) {
 		t.Fatalf("unexpected pull result: %+v", res)
 	}
 
-	task, err := svc.StartPullImage("ghcr.io/example/async:1.0")
+	task, err := svc.StartPullImage(context.Background(), "ghcr.io/example/async:1.0")
 	if err != nil {
 		t.Fatalf("StartPullImage: %v", err)
 	}

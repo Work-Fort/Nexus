@@ -65,6 +65,9 @@ type NexusPolicyRule struct {
 	// ShareScope limits the rule's host-share:attach to some host shares.
 	// nil = all restricted shares.
 	ShareScope *ShareScope `json:"share_scope,omitempty"`
+	// ImageScope limits the rule's image:import to some image repositories.
+	// nil = all repositories.
+	ImageScope *ImageScope `json:"image_scope,omitempty"`
 }
 
 // PolicyDocument is the JSON/HuJSON authorization policy configuration.
@@ -179,6 +182,9 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		if err := checkShareScope(rule); err != nil {
 			return nil, fmt.Errorf("nexus[%d]: %w", i, err)
 		}
+		if err := checkImageScope(rule); err != nil {
+			return nil, fmt.Errorf("nexus[%d]: %w", i, err)
+		}
 		nexusRules[i] = NexusPolicyRule{
 			Principals:   append([]string(nil), rule.Principals...),
 			Capabilities: append([]string(nil), rule.Capabilities...),
@@ -186,6 +192,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 			VMScope:      rule.VMScope,
 			JobScope:     rule.JobScope,
 			ShareScope:   rule.ShareScope,
+			ImageScope:   rule.ImageScope,
 		}
 	}
 
@@ -510,6 +517,10 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return nil, true
 	case reqPath == "/v1/remote-devices" || strings.HasPrefix(reqPath, "/v1/remote-devices/"):
 		return []string{"device:use", "device:attach"}, false
+	case method == http.MethodPost && (reqPath == "/v1/images/import" || reqPath == "/v1/images/pull" || reqPath == "/v1/images/sync"):
+		// Loading images: image:import, which an image_scope limits to some
+		// repositories (the handlers check the scope); node:admin as before.
+		return []string{CapImageImport, "node:admin"}, false
 	case reqPath == "/v1/jobs" || strings.HasPrefix(reqPath, "/v1/jobs/") || strings.HasPrefix(reqPath, "/v1/bundles"):
 		return []string{"build:submit"}, false
 	case reqPath == "/v1/templates" || strings.HasPrefix(reqPath, "/v1/templates/") || reqPath == "/v1/networks" || strings.HasPrefix(reqPath, "/v1/networks/"):

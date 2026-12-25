@@ -80,7 +80,7 @@ func checkScopeKeys(std []byte) error {
 	if err := json.Unmarshal(std, &top); err != nil {
 		return fmt.Errorf("decode policy document: %w", err)
 	}
-	for _, key := range []string{"job_scope", "share_scope"} {
+	for _, key := range []string{"job_scope", "share_scope", "image_scope"} {
 		if _, ok := top[key]; ok {
 			return fmt.Errorf("%s belongs in a nexus rule, not at the top level", key)
 		}
@@ -97,8 +97,8 @@ func checkScopeKeys(std []byte) error {
 			if !strings.Contains(strings.ToLower(key), "scope") {
 				continue
 			}
-			if !allowed || (key != "vm_scope" && key != "job_scope" && key != "share_scope") {
-				return fmt.Errorf("%s: unknown key %q (vm_scope, job_scope and share_scope belong in a nexus rule)", where, key)
+			if !allowed || (key != "vm_scope" && key != "job_scope" && key != "share_scope" && key != "image_scope") {
+				return fmt.Errorf("%s: unknown key %q (vm_scope, job_scope, share_scope and image_scope belong in a nexus rule)", where, key)
 			}
 			if string(bytes.TrimSpace(val)) == "null" {
 				return fmt.Errorf("%s: %s must not be null", where, key)
@@ -166,7 +166,7 @@ func grantsAll(rule NexusPolicyRule) bool {
 func (e *PolicyEngine) checkScopesSparePeers() error {
 	anyPeer := e.expandIdentities(Principal{AuthMethod: "mtls", Groups: []string{groupClusterPeers}})
 	for i, rule := range e.nexusRules {
-		if (rule.VMScope == nil && rule.JobScope == nil && rule.ShareScope == nil) || !matchSrc(rule.Principals, anyPeer) {
+		if (rule.VMScope == nil && rule.JobScope == nil && rule.ShareScope == nil && rule.ImageScope == nil) || !matchSrc(rule.Principals, anyPeer) {
 			continue
 		}
 		key := "vm_scope"
@@ -174,6 +174,8 @@ func (e *PolicyEngine) checkScopesSparePeers() error {
 		case rule.VMScope != nil:
 		case rule.JobScope != nil:
 			key = "job_scope"
+		case rule.ImageScope != nil:
+			key = "image_scope"
 		default:
 			key = "share_scope"
 		}

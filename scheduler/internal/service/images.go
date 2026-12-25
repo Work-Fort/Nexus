@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -44,16 +45,22 @@ func (s *Service) PullImage(ctx context.Context, ref string) (domain.ImagePullRe
 	if err := domain.ValidateImageRef(ref); err != nil {
 		return domain.ImagePullResult{}, err
 	}
+	if err := s.mayLoadImage(ctx, ref); err != nil {
+		return domain.ImagePullResult{}, err
+	}
 	return mgr.PullImage(ctx, ref)
 }
 
 // StartPullImage validates ref and launches a background image pull task.
-func (s *Service) StartPullImage(ref string) (*domain.ImageTask, error) {
+func (s *Service) StartPullImage(ctx context.Context, ref string) (*domain.ImageTask, error) {
 	mgr, err := s.requireImages()
 	if err != nil {
 		return nil, err
 	}
 	if err := domain.ValidateImageRef(ref); err != nil {
+		return nil, err
+	}
+	if err := s.mayLoadImage(ctx, ref); err != nil {
 		return nil, err
 	}
 	return s.startImageTask("pull", ref, "", "", func(ctx context.Context) (domain.ImagePullResult, error) {
@@ -78,6 +85,19 @@ func (s *Service) ImportImage(ctx context.Context, r io.Reader) (domain.ImagePul
 	mgr, err := s.requireImages()
 	if err != nil {
 		return domain.ImagePullResult{}, err
+	}
+	if a := s.imageAccess(ctx); !a.All() {
+		// A limited caller's archive is spooled and its image names checked
+		// before anything is loaded.
+		f, err := spoolScopedImport(a, r)
+		if err != nil {
+			return domain.ImagePullResult{}, err
+		}
+		defer func() {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}()
+		r = f
 	}
 	return mgr.ImportImage(ctx, r)
 }
@@ -173,6 +193,9 @@ func (s *Service) SyncImageFromPeer(ctx context.Context, peerName, ref, linkName
 	if err := domain.ValidateImageRef(ref); err != nil {
 		return domain.ImagePullResult{}, err
 	}
+	if err := s.mayLoadImage(ctx, ref); err != nil {
+		return domain.ImagePullResult{}, err
+	}
 	peerBase, err := s.ResolvePeerImageURL(ctx, peerName, linkName)
 	if err != nil {
 		return domain.ImagePullResult{}, err
@@ -207,11 +230,14 @@ func (s *Service) SyncImageFromPeer(ctx context.Context, peerName, ref, linkName
 }
 
 // StartSyncImageFromPeer validates inputs and runs SyncImageFromPeer in the background.
-func (s *Service) StartSyncImageFromPeer(peerName, ref, linkName string) (*domain.ImageTask, error) {
+func (s *Service) StartSyncImageFromPeer(ctx context.Context, peerName, ref, linkName string) (*domain.ImageTask, error) {
 	if _, err := s.requireImages(); err != nil {
 		return nil, err
 	}
 	if err := domain.ValidateImageRef(ref); err != nil {
+		return nil, err
+	}
+	if err := s.mayLoadImage(ctx, ref); err != nil {
 		return nil, err
 	}
 	if _, err := s.ResolvePeerImageURL(context.Background(), peerName, linkName); err != nil {

@@ -54,7 +54,7 @@ func addImageTools(s *server.MCPServer, svc *service.Service) {
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		ref := req.GetString("ref", "")
 		if req.GetBool("async", false) {
-			return controlMCPResult(svc.StartPullImage(ref))
+			return controlMCPResult(svc.StartPullImage(ctx, ref))
 		}
 		return controlMCPResult(svc.PullImage(ctx, ref))
 	})
@@ -70,7 +70,7 @@ func addImageTools(s *server.MCPServer, svc *service.Service) {
 		peer := req.GetString("peer", "")
 		link := req.GetString("link", "")
 		if req.GetBool("async", false) {
-			return controlMCPResult(svc.StartSyncImageFromPeer(peer, ref, link))
+			return controlMCPResult(svc.StartSyncImageFromPeer(ctx, peer, ref, link))
 		}
 		return controlMCPResult(svc.SyncImageFromPeer(ctx, peer, ref, link))
 	})
