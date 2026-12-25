@@ -30,6 +30,13 @@ type keyNode struct {
 // newKeyNode serves the admin key routes plus a /probe endpoint behind API key sign-in.
 func newKeyNode(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux) keyNode {
 	t.Helper()
+	return newKeyNodeWith(t, rn, mux, nil, nil)
+}
+
+// newKeyNodeWith is newKeyNode enforcing admin tiers when authority is set: callers sign in with
+// keys (static test keys), and the policy comes from authority.
+func newKeyNodeWith(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux, authority *auth.AdminAuthority, keys auth.APIKeyValidator) keyNode {
+	t.Helper()
 	dir := t.TempDir()
 	store, err := sqlite.Open("")
 	if err != nil {
@@ -57,7 +64,16 @@ func newKeyNode(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux) keyNod
 		})
 	}
 	inner := http.NewServeMux()
-	httpapi.RegisterAdminKeysWithTransport(inner, svc, rn, auth.NewPeerTokenTransport(http.DefaultTransport, "peer-secret"))
+	peerRT := auth.NewPeerTokenTransport(http.DefaultTransport, "peer-secret")
+	if authority != nil {
+		httpapi.RegisterAdminKeysWithAuthority(inner, svc, rn, peerRT, authority)
+		mux.Handle("/", auth.Middleware(auth.MiddlewareConfig{
+			APIKeys: keys, PolicyProvider: authority.Policy, BootstrapAdmins: authority.BootstrapAdmins,
+			RequireAuth: true, PeerToken: "peer-secret",
+		}, inner))
+		return keyNode{svc: svc, store: store}
+	}
+	httpapi.RegisterAdminKeysWithTransport(inner, svc, rn, peerRT)
 	inner.HandleFunc("GET /probe", func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(http.StatusOK) })
 	// every route signs in: the test client is a loopback caller, forwards between nodes carry
 	// the peer token, and /probe stands for any route signed in with an API key
@@ -137,12 +153,21 @@ func TestAdminKeys_StandaloneRevokeAndNotFound(t *testing.T) {
 	}
 }
 
-func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
+type keyCluster struct {
+	lead, fol       keyNode
+	rnLead, rnFol   *consensus.RaftNode
+	srvLead, srvFol *httptest.Server
+}
+
+// newKeyCluster builds a leader and a follower over HTTP; start elects the leader and keeps
+// both ticking until ctx ends.
+func newKeyCluster(t *testing.T, authority *auth.AdminAuthority, keys auth.APIKeyValidator) keyCluster {
+	t.Helper()
 	dir := t.TempDir()
 	muxLead, muxFol := http.NewServeMux(), http.NewServeMux()
 	srvLead, srvFol := httptest.NewServer(muxLead), httptest.NewServer(muxFol)
-	defer srvLead.Close()
-	defer srvFol.Close()
+	t.Cleanup(srvLead.Close)
+	t.Cleanup(srvFol.Close)
 	peers := []consensus.PeerConfig{
 		{ID: "lead", Addr: srvLead.URL, Role: consensus.RoleVoter},
 		{ID: "fol", Addr: srvFol.URL, Role: consensus.RoleVoter},
@@ -159,21 +184,17 @@ func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
 		return rn
 	}
 	rnLead, rnFol := mkRaft("lead"), mkRaft("fol")
-	lead := newKeyNode(t, rnLead, muxLead)
-	fol := newKeyNode(t, rnFol, muxFol)
 	muxLead.Handle("/v1/raft/", rnLead.Handler())
 	muxFol.Handle("/v1/raft/", rnFol.Handler())
-
-	// a pre-Raft key held only in the follower's local store, before the cluster is up: the
-	// follower has not caught up with Raft, so it refuses the key
-	folID, folToken := seedLocalKey(t, fol.store, "agent-legacy")
-	if code := probe(t, srvFol.URL, folToken); code != http.StatusUnauthorized {
-		t.Fatalf("sign-in before raft caught up = %d, want 401", code)
+	return keyCluster{
+		lead: newKeyNodeWith(t, rnLead, muxLead, authority, keys), fol: newKeyNodeWith(t, rnFol, muxFol, authority, keys),
+		rnLead: rnLead, rnFol: rnFol, srvLead: srvLead, srvFol: srvFol,
 	}
+}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if won, err := rnLead.StartElection(ctx); err != nil || !won {
+func (c keyCluster) start(t *testing.T, ctx context.Context) {
+	t.Helper()
+	if won, err := c.rnLead.StartElection(ctx); err != nil || !won {
 		t.Fatalf("StartElection = (%v, %v)", won, err)
 	}
 	go func() {
@@ -184,15 +205,31 @@ func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
 			case <-ctx.Done():
 				return
 			case <-tk.C:
-				rnLead.Tick(ctx)
-				rnFol.Tick(ctx)
+				c.rnLead.Tick(ctx)
+				c.rnFol.Tick(ctx)
 			}
 		}
 	}()
 	waitFor(t, "follower to see the leader and catch up", func() bool {
-		_, addr, _ := rnFol.LeaderAddr()
-		return addr == srvLead.URL && rnFol.CaughtUp()
+		_, addr, _ := c.rnFol.LeaderAddr()
+		return addr == c.srvLead.URL && c.rnFol.CaughtUp()
 	})
+}
+
+func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
+	kc := newKeyCluster(t, nil, nil)
+	lead, fol, rnLead, srvLead, srvFol := kc.lead, kc.fol, kc.rnLead, kc.srvLead, kc.srvFol
+
+	// a pre-Raft key held only in the follower's local store, before the cluster is up: the
+	// follower has not caught up with Raft, so it refuses the key
+	folID, folToken := seedLocalKey(t, fol.store, "agent-legacy")
+	if code := probe(t, srvFol.URL, folToken); code != http.StatusUnauthorized {
+		t.Fatalf("sign-in before raft caught up = %d, want 401", code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	kc.start(t, ctx)
 	if code := probe(t, srvFol.URL, folToken); code != http.StatusOK {
 		t.Fatalf("follower-local key sign-in = %d, want 200", code)
 	}
@@ -272,4 +309,59 @@ func TestAdminKeys_RaftRevocationReachesEveryStore(t *testing.T) {
 	if _, found, _ := rnLead.ClusterFSM().APIKeyRevocation("key-forged"); found {
 		t.Fatal("forged header recorded a cluster tombstone")
 	}
+}
+
+// The leader trusts a forwarded "revoked locally" note only from a cluster peer or a
+// super-admin. A delegated admin's forged note neither records a tombstone nor hides the 404 (the
+// leader has no row to run the protected-identity check on); a super-admin whose own bearer
+// token the follower passes on revokes a follower-local key cluster-wide.
+func TestAdminKeys_LocalRevokedNoteNeedsPeerOrSuperAdmin(t *testing.T) {
+	eng, err := auth.ParsePolicy([]byte(adminTestPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &auth.AdminAuthority{Policy: func() *auth.PolicyEngine { return eng }}
+	keys := testKeys{"nxk_kaz": "kaz", "nxk_ops": "opsbot"}
+	kc := newKeyCluster(t, authority, keys)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	kc.start(t, ctx)
+
+	del := func(url, key, id string, forged bool) int {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodDelete, url+"/v1/admin/keys/"+id, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		if forged {
+			req.Header.Set(httpapi.HeaderForwardedBy, "fol")
+			req.Header.Set(httpapi.HeaderLocalKeyRevoked, "1")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// a delegated admin sends the note straight to the leader for a key only the follower holds
+	folID, _ := seedLocalKey(t, kc.fol.store, "kaz")
+	if code := del(kc.srvLead.URL, "nxk_ops", folID, true); code != http.StatusNotFound {
+		t.Fatalf("delegated forged note = %d, want 404", code)
+	}
+	if _, found, _ := kc.rnLead.ClusterFSM().APIKeyRevocation(folID); found {
+		t.Fatal("delegated forged note recorded a cluster tombstone")
+	}
+	if k, _, _ := kc.fol.svc.LocalAPIKey(context.Background(), folID); k.RevokedAt != nil {
+		t.Fatal("delegated forged note revoked the follower's local key")
+	}
+
+	// a super-admin revokes a follower-local key through the follower
+	agentID, _ := seedLocalKey(t, kc.fol.store, "agent-legacy")
+	if code := del(kc.srvFol.URL, "nxk_kaz", agentID, false); code != http.StatusOK {
+		t.Fatalf("super-admin DELETE via follower = %d, want 200", code)
+	}
+	waitFor(t, "leader tombstone", func() bool {
+		_, found, _ := kc.rnLead.ClusterFSM().APIKeyRevocation(agentID)
+		return found
+	})
 }

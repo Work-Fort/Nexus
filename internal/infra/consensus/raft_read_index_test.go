@@ -26,10 +26,10 @@ func (d dropAppendsTo) Send(ctx context.Context, peer PeerConfig, msg *raftpb.Me
 	return d.inner.Send(ctx, peer, msg)
 }
 
-// A follower's commit index from heartbeats is clamped to what it has replicated, so a lagging
-// follower can see applied >= commit while the leader has committed more. AwaitCaughtUp must
-// confirm the leader's commit index (read index) and refuse until those entries are applied.
-func TestRaft_AwaitCaughtUpUsesLeaderCommitNotClampedHeartbeat(t *testing.T) {
+// A node back from being offline hears heartbeats whose commit index the leader clamps to what
+// the node holds, so its own check looks up to date while it misses committed entries. The
+// read gate must keep it not caught up until it applied the leader's commit index.
+func TestRaft_RestartedFollowerNotCaughtUpUntilLeaderCommitApplied(t *testing.T) {
 	t.Parallel()
 	net := NewInMemNetwork()
 	peers := []PeerConfig{{ID: "lead", Role: RoleVoter}, {ID: "f1", Role: RoleVoter}, {ID: "lag", Role: RoleVoter}}
@@ -56,30 +56,45 @@ func TestRaft_AwaitCaughtUpUsesLeaderCommitNotClampedHeartbeat(t *testing.T) {
 	if _, err := lead.Propose(ctx, CoordinationCommand{Op: OpEnqueueJob, JobID: "a"}); err != nil {
 		t.Fatalf("Propose a: %v", err)
 	}
-	tick := func() {
-		for _, n := range []*RaftNode{lead, f1, lag} {
+	tick := func(nodes ...*RaftNode) {
+		for _, n := range nodes {
 			n.Tick(ctx)
 		}
 	}
-	tick()
+	tick(lead, f1, lag)
 	if !lag.AwaitCaughtUp(ctx, 2*time.Second) {
 		t.Fatal("lag not caught up while fully connected")
 	}
 
-	dropping.Store(true)
+	// lag goes offline; the cluster commits b without it
+	_ = lag.Close()
+	net.Isolate("lag")
 	if _, err := lead.Propose(ctx, CoordinationCommand{Op: OpEnqueueJob, JobID: "b"}); err != nil {
 		t.Fatalf("Propose b: %v", err)
 	}
-	tick()
-	if _, ok := lag.FSM().Job("b"); ok {
-		t.Fatal("lag applied b although appends to it are dropped")
+
+	// lag restarts: heartbeats reach it, appends do not
+	dropping.Store(true)
+	lag = mk("lag")
+	net.Reconnect("lag")
+	sawLeader := false
+	for range 30 {
+		tick(lead, f1, lag)
+		if _, addr, _ := lag.LeaderAddr(); addr != "" || lag.rn.Status().Lead != 0 {
+			sawLeader = true
+		}
+		if lag.CaughtUp() {
+			t.Fatal("restarted lag reports caught up while missing committed entries")
+		}
 	}
-	// the window: heartbeats keep lag's known commit at what it holds, so the local check passes
-	if !lag.CaughtUp() {
-		t.Log("lag's local check already refuses; the read-index path is still asserted below")
+	if !sawLeader {
+		t.Fatal("restarted lag never heard from the leader")
 	}
 	if lag.AwaitCaughtUp(ctx, 300*time.Millisecond) {
-		t.Fatal("AwaitCaughtUp = true on a follower missing committed entries")
+		t.Fatal("AwaitCaughtUp = true on a restarted follower missing committed entries")
+	}
+	if _, ok := lag.FSM().Job("b"); ok {
+		t.Fatal("lag applied b although appends to it are dropped")
 	}
 
 	dropping.Store(false)
@@ -88,7 +103,7 @@ func TestRaft_AwaitCaughtUpUsesLeaderCommitNotClampedHeartbeat(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("lag never caught up after appends resumed")
 		}
-		tick()
+		tick(lead, f1, lag)
 	}
 	if _, ok := lag.FSM().Job("b"); !ok {
 		t.Fatal("caught-up lag has not applied b")

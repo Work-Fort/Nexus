@@ -210,9 +210,12 @@ func (a *adminKeysAPI) revoke(rw http.ResponseWriter, r *http.Request) {
 	}
 	knownElsewhere := false
 	if r.Header.Get(HeaderForwardedBy) != "" && r.Header.Get(HeaderLocalKeyRevoked) == "1" {
-		// only another cluster node may vouch that it held and revoked the key; from any other
-		// caller the header would record tombstones for arbitrary IDs and hide a 404
-		if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.IsClusterPeer() {
+		// only another cluster node, or a super-admin whose own credentials the follower passed
+		// on, may vouch that a node held and revoked the key; from anyone else (a delegated admin
+		// above all: the leader has no row to run the protected-identity check on) the header
+		// would revoke arbitrary or protected keys cluster-wide and hide a 404
+		p, ok := auth.PrincipalFromContext(r.Context())
+		if (ok && p.IsClusterPeer()) || (a.authority != nil && adminFromContext(r.Context()).tier == auth.TierSuper) {
 			knownElsewhere = true
 		}
 	}

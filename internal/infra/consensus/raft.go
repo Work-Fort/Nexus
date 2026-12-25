@@ -435,10 +435,15 @@ type RaftNode struct {
 	witnessElapsed   int
 	closed           bool
 
-	// readWaits holds pending read-index requests keyed by request context; a resolved entry
-	// carries the leader's commit index. Guarded by mu.
-	readWaits map[string]*readWait
-	readSeq   uint64
+	// The read gate (guarded by mu): after start and after every leader or term change the node
+	// asks the leader for its commit index with one read-index request and is not caught up
+	// until the answer arrived and that index is applied.
+	gateLead, gateTerm uint64
+	gateKey            string // pending read-index request, "" when none
+	gateAskedAt        time.Time
+	gateIndex          uint64
+	gateReady          bool
+	readSeq            uint64
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -1065,6 +1070,9 @@ func (n *RaftNode) Tick(ctx context.Context) {
 	}()
 	if shouldDrain {
 		_ = n.drainMessages(ctx)
+		if _, asked := n.caughtUp(); asked {
+			_ = n.drainMessages(ctx)
+		}
 	}
 }
 
@@ -1419,8 +1427,8 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 	}
 
 	for _, rs := range rd.ReadStates {
-		if w, ok := n.readWaits[string(rs.RequestCtx)]; ok {
-			w.index, w.done = rs.Index, true
+		if n.gateKey != "" && string(rs.RequestCtx) == n.gateKey {
+			n.gateIndex, n.gateReady, n.gateKey = rs.Index, true, ""
 		}
 	}
 
@@ -2003,110 +2011,82 @@ func (n *RaftNode) markPeerOK(p PeerConfig, queued int) {
 	n.markPeer(p, true, nil)
 }
 
-type readWait struct {
-	index uint64
-	done  bool
+// gateRetry is how long a read-index request may stay unanswered before it is sent again: the
+// leader drops it while it has not yet committed an entry in its term, and messages get lost.
+const gateRetry = 500 * time.Millisecond
+
+// CaughtUp reports whether this node may trust its replicated state, such as API key
+// revocations. A follower's commit index from heartbeats is clamped by the leader to what the
+// follower has replicated, so a node back from being offline can look up to date while missing
+// committed entries. So after start and after every leader or term change the node asks the
+// leader for its commit index once (Raft read index, ReadOnlySafe) and CaughtUp stays false
+// until that answer arrived and the index is applied; after that the local check is enough.
+func (n *RaftNode) CaughtUp() bool {
+	ok, _ := n.caughtUp()
+	return ok
 }
 
-// CaughtUp reports whether this node hears from an elected leader, has applied every entry it
-// knows is committed, and its cluster state machine has not stopped. It is only a local
-// necessary condition: a follower's commit index from heartbeats is clamped to what it has
-// replicated, so a lagging follower can look caught up. Use AwaitCaughtUp, which confirms the
-// leader's commit index with a read-index round trip, before trusting replicated decisions
-// such as API key revocations.
-func (n *RaftNode) CaughtUp() bool {
+// caughtUp is CaughtUp also reporting whether it just queued a read-index request, which the
+// caller should send by draining.
+func (n *RaftNode) caughtUp() (ok, asked bool) {
 	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed {
+		return false, false
+	}
 	st := n.rn.Status()
-	applied := n.lastApplied
-	n.mu.Unlock()
-	if st.Lead == 0 || applied < st.GetCommit() {
-		return false
+	if st.Lead == 0 {
+		n.resetGateLocked(0, 0)
+		return false, false
+	}
+	if st.Lead != n.gateLead || st.GetTerm() != n.gateTerm {
+		n.resetGateLocked(st.Lead, st.GetTerm())
+	}
+	if !n.gateReady {
+		if n.gateKey == "" || time.Since(n.gateAskedAt) >= gateRetry {
+			n.readSeq++
+			n.gateKey = fmt.Sprintf("gate/%s/%d/%d", n.id, st.GetTerm(), n.readSeq)
+			n.gateAskedAt = time.Now()
+			n.rn.ReadIndex([]byte(n.gateKey))
+			asked = true
+		}
+		return false, asked
+	}
+	if n.lastApplied < n.gateIndex || n.lastApplied < st.GetCommit() {
+		return false, false
 	}
 	if n.clusterFSM != nil && n.clusterFSM.Stopped() != nil {
-		return false
+		return false, false
 	}
-	return true
+	return true, false
 }
 
-// requestReadIndex asks the leader, through Raft's read-index protocol (ReadOnlySafe: the leader
-// confirms its leadership with a heartbeat quorum), for its current commit index. It returns
-// the request key to wait on, or "" when no leader is known.
-func (n *RaftNode) requestReadIndex() string {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.closed || n.rn.Status().Lead == 0 {
-		return ""
-	}
-	n.readSeq++
-	key := fmt.Sprintf("ri/%s/%d", n.id, n.readSeq)
-	if n.readWaits == nil {
-		n.readWaits = make(map[string]*readWait)
-	}
-	n.readWaits[key] = &readWait{}
-	n.rn.ReadIndex([]byte(key))
-	return key
+func (n *RaftNode) resetGateLocked(lead, term uint64) {
+	n.gateLead, n.gateTerm = lead, term
+	n.gateKey, n.gateIndex, n.gateReady = "", 0, false
 }
 
-func (n *RaftNode) readIndexResult(key string) (uint64, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	w, ok := n.readWaits[key]
-	if !ok || !w.done {
-		return 0, false
-	}
-	return w.index, true
-}
-
-func (n *RaftNode) dropReadIndex(key string) {
-	n.mu.Lock()
-	delete(n.readWaits, key)
-	n.mu.Unlock()
-}
-
-func (n *RaftNode) appliedAtLeast(idx uint64) bool {
-	n.mu.Lock()
-	applied := n.lastApplied
-	n.mu.Unlock()
-	if applied < idx {
-		return false
-	}
-	return n.clusterFSM == nil || n.clusterFSM.Stopped() == nil
-}
-
-// AwaitCaughtUp waits up to max until this node has applied everything the leader had
-// committed when asked: it obtains the leader's commit index with a read-index request (never
-// trusting the follower's own, possibly clamped, commit index) and waits until the local state
-// machine has applied up to it. It fails closed: without a leader, a read-index answer, or the
-// entries applied in time it reports false.
+// AwaitCaughtUp waits up to max for CaughtUp, sending the read-index request it needs, so the
+// short lag after start or a leader change does not refuse requests. It reports the final state
+// and fails closed.
 func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
 	ctx, cancel := context.WithTimeout(ctx, max)
 	defer cancel()
 	tk := time.NewTicker(10 * time.Millisecond)
 	defer tk.Stop()
-	key := ""
-	defer func() {
-		if key != "" {
-			n.dropReadIndex(key)
-		}
-	}()
-	var target uint64
-	resolved := false
 	for {
-		if key == "" {
-			key = n.requestReadIndex()
-			if key != "" {
-				_ = n.drainMessages(ctx)
-			}
-		}
-		if key != "" && !resolved {
-			target, resolved = n.readIndexResult(key)
-		}
-		if resolved && n.appliedAtLeast(target) && n.CaughtUp() {
+		ok, asked := n.caughtUp()
+		if ok {
 			return true
+		}
+		if asked {
+			_ = n.drainMessages(ctx)
+			continue
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			ok, _ := n.caughtUp()
+			return ok
 		case <-tk.C:
 		}
 	}
