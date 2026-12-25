@@ -193,9 +193,9 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //   - change the membership of any group a protected identity belongs to,
 //   - add, remove or change any rule granting a protected capability (host-share:attach,
 //     drive:snapshot-admin, node:admin, vm:privileged, image:import, build:profile,
-//     node:operate, key:admin, admin:keys or policy:delegate), or change a group such a rule
-//     names (or a group reachable from it). Delegated admins therefore cannot widen their own
-//     tier either.
+//     node:operate, key:admin, admin:keys, policy:delegate or device:use), or change a group
+//     such a rule names (or a group reachable from it). Delegated admins therefore cannot
+//     widen their own tier either.
 func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap []string) error {
 	if len(strings.TrimSpace(string(oldRaw))) == 0 {
 		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
@@ -271,7 +271,8 @@ const (
 
 // protectedCapabilities are the capabilities, besides "*" and policy:admin, that only the
 // super-admin tier may grant or widen: a delegated admin may not add, remove or change a
-// rule granting one, nor change the groups such rules name.
+// rule granting one, nor change the groups such rules name. device:use is protected because
+// it lets its holder act for another identity's principal.
 var protectedCapabilities = []string{
 	CapHostShareAttach,
 	CapDriveSnapshotAdmin,
@@ -283,6 +284,7 @@ var protectedCapabilities = []string{
 	CapKeyAdmin,
 	CapAdminKeys,
 	CapPolicyDelegate,
+	CapDeviceUse,
 }
 
 // grantsCapability reports whether rule grants capability c by name.
