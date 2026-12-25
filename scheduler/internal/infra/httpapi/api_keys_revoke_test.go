@@ -23,7 +23,7 @@ import (
 
 type keyNode struct {
 	svc   *service.Service
-	store *sqlite.Store
+	store domain.APIKeyStore
 	srv   *httptest.Server
 }
 
@@ -66,7 +66,7 @@ func newKeyNode(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux) keyNod
 	return keyNode{svc: svc, store: store}
 }
 
-func seedLocalKey(t *testing.T, store *sqlite.Store, identity string) (id, token string) {
+func seedLocalKey(t *testing.T, store domain.APIKeyStore, identity string) (id, token string) {
 	t.Helper()
 	raw, hash, err := auth.GenerateAPIKey()
 	if err != nil {
