@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // CapabilityDeviceUse is the capability checked for a lease.
@@ -84,11 +85,13 @@ func authzTLS(cfg HiveAuthzConfig) (*tls.Config, error) {
 	}
 	out := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cert != "" {
-		pair, err := tls.LoadX509KeyPair(cert, key)
+		// Reloaded from disk when renewed, so a long-running daemon never presents an
+		// expired client certificate.
+		src, err := auth.NewClientCertSource(cert, key)
 		if err != nil {
 			return nil, fmt.Errorf("authz: load client certificate: %w", err)
 		}
-		out.Certificates = []tls.Certificate{pair}
+		out.GetClientCertificate = src.GetClientCertificate
 	}
 	if ca != "" {
 		pem, err := os.ReadFile(ca)

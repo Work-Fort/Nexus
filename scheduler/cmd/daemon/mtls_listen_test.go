@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
 	"math/big"
@@ -115,7 +116,7 @@ func TestMTLSListenerBesidePlain(t *testing.T) {
 	}
 	// require_client_cert is off, yet the dedicated listener still needs a certificate.
 	noCert := cliTLS.Clone()
-	noCert.Certificates = nil
+	noCert.GetClientCertificate = nil
 	anon := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: noCert}}
 	if got, err := get(anon, "https://"+mtlsLn.Addr().String()+"/v1/x"); err == nil {
 		t.Fatalf("client without a certificate got %q, want a handshake error", got)
@@ -149,7 +150,77 @@ func TestResolveClientTLSFlagsAndEnv(t *testing.T) {
 	t.Setenv(rootconfig.EnvClientKey, cliKey)
 	t.Setenv(rootconfig.EnvCACert, ca)
 	c, err := rootconfig.ResolveClientTLS(rootconfig.ClientTLSOptions{})
-	if err != nil || c == nil || len(c.Certificates) != 1 || c.RootCAs == nil {
+	if err != nil || c == nil || c.GetClientCertificate == nil || c.RootCAs == nil {
 		t.Fatalf("env files: got %+v, %v", c, err)
+	}
+}
+
+// ResolveClientTLS presents a renewed client certificate on new connections without being
+// called again, so long-running commands keep working across renewals.
+func TestResolveClientTLSReloadsRenewedCertificate(t *testing.T) {
+	dir, dir2 := t.TempDir(), t.TempDir()
+	ca, srvCert, srvKey, cliCert, cliKey := mkCerts(t, dir)
+	_, _, _, cliCert2, cliKey2 := mkCerts(t, dir2)
+	pair, err := tls.LoadX509KeyPair(srvCert, srvKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientAuth: tls.RequireAnyClientCert,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(hex.EncodeToString(r.TLS.PeerCertificates[0].Raw)))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() { _ = srv.Close() }()
+
+	live, liveKey := filepath.Join(dir, "live.crt"), filepath.Join(dir, "live.key")
+	t0 := time.Now().Add(-time.Hour)
+	install := func(c, k string, mod time.Time) string {
+		t.Helper()
+		for _, f := range [][2]string{{c, live}, {k, liveKey}} {
+			b, err := os.ReadFile(f[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(f[1], b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(f[1], mod, mod); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, _ := os.ReadFile(c)
+		blk, _ := pem.Decode(b)
+		return hex.EncodeToString(blk.Bytes)
+	}
+	want := install(cliCert, cliKey, t0)
+	cfg, err := rootconfig.ResolveClientTLS(rootconfig.ClientTLSOptions{CertFile: live, KeyFile: liveKey, CAFile: ca})
+	if err != nil || cfg == nil {
+		t.Fatalf("ResolveClientTLS: %v %v", cfg, err)
+	}
+	tr := &http.Transport{TLSClientConfig: cfg}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: tr}
+	presented := func() string {
+		t.Helper()
+		tr.CloseIdleConnections() // a renewal applies to new connections
+		resp, err := client.Get("https://" + ln.Addr().String() + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if presented() != want {
+		t.Fatal("first connection did not present the installed certificate")
+	}
+	want = install(cliCert2, cliKey2, t0.Add(time.Minute))
+	if presented() != want {
+		t.Fatal("renewed client certificate not presented on a new connection")
 	}
 }

@@ -212,9 +212,12 @@ func TestMTLS_HandshakeAllowedPeersAndMiddleware(t *testing.T) {
 	}))
 
 	srv := httptest.NewUnstartedServer(h)
-	srv.TLS = srvTLS
-	srv.StartTLS()
+	// Serve srvTLS exactly as the daemon does (ServeTLS keeps GetCertificate in charge);
+	// httptest's StartTLS would add its own static certificate.
+	srv.Listener = tls.NewListener(srv.Listener, srvTLS)
+	srv.Start()
 	defer srv.Close()
+	srvURL := "https://" + srv.Listener.Addr().String()
 
 	// Trusted client cert can reach /v1/raft/msg -> 200 OK with PeerID.
 	cliTLS, err := ClientTLSConfig(MTLSConfig{Enabled: true, CAFile: caFile, CertFile: cliCert, KeyFile: cliKey})
@@ -222,7 +225,7 @@ func TestMTLS_HandshakeAllowedPeersAndMiddleware(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cliTLS}}
-	resp, err := client.Post(srv.URL+"/v1/raft/msg", "application/json", nil)
+	resp, err := client.Post(srvURL+"/v1/raft/msg", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("mTLS trusted peer /v1/raft/msg: status=%v err=%v", respStatus(resp), err)
 	}
@@ -234,7 +237,7 @@ func TestMTLS_HandshakeAllowedPeersAndMiddleware(t *testing.T) {
 	}
 
 	// Policy denies trusted mTLS peer on non-Raft path -> 403 Forbidden.
-	resp, err = client.Get(srv.URL + "/v1/vms")
+	resp, err = client.Get(srvURL + "/v1/vms")
 	if err != nil || resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for peer on /v1/vms, got status=%v err=%v", respStatus(resp), err)
 	}
@@ -246,12 +249,12 @@ func TestMTLS_HandshakeAllowedPeersAndMiddleware(t *testing.T) {
 		RootCAs:      cliTLS.RootCAs,
 		Certificates: []tls.Certificate{roguePair},
 	}}}
-	if _, err := badClient.Post(srv.URL+"/v1/raft/msg", "application/json", nil); err == nil {
+	if _, err := badClient.Post(srvURL+"/v1/raft/msg", "application/json", nil); err == nil {
 		t.Fatal("expected rogue client certificate TLS handshake to fail")
 	}
 
 	// Exempt /healthz works even without client certificate policy blocking.
-	resp, err = client.Get(srv.URL + "/healthz")
+	resp, err = client.Get(srvURL + "/healthz")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("/healthz exempt check failed: status=%v err=%v", respStatus(resp), err)
 	}
