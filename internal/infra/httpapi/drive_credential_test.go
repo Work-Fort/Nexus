@@ -96,7 +96,11 @@ func newFakeIssuer(t *testing.T, clk *fakeClock) *fakeIssuer {
 		issued: map[string]*hivev1.IssuedAgentCertificate{}}
 }
 
-func (f *fakeIssuer) Capability() app.CSRIssuerCapability { f.mu.Lock(); defer f.mu.Unlock(); return f.cap }
+func (f *fakeIssuer) Capability() app.CSRIssuerCapability {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.cap
+}
 
 func (f *fakeIssuer) sign(csrPEM string) (*hivev1.IssuedAgentCertificate, error) {
 	b, _ := pem.Decode([]byte(csrPEM))
