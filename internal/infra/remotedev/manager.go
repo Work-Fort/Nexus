@@ -630,8 +630,13 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	if bindIP == "" {
 		bindIP = "127.0.0.1"
 	}
+	w := m.endpointWriter()
+	if w != nil && g.vmID != "" && g.vmInst == "" {
+		// A VM whose run is prepared but not yet recorded as running.
+		g.vmInst = w.LiveInstance(g.vmID)
+	}
 	var issued func(string) bool
-	if w := m.endpointWriter(); w != nil && g.vmID != "" {
+	if w != nil && g.vmID != "" {
 		issued = func(ep string) bool { return w.Issued(g.vmID, g.vmInst, ep) }
 	}
 	ln, err := listenFresh(m.opts.Listen, bindIP, issued)
@@ -643,6 +648,11 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	port := 0
 	if addr != nil {
 		port = addr.Port
+	}
+	if g.vmID != "" {
+		// Bound is issued: never handed to another lease of this run, even
+		// if this one rolls back or its snapshot is never written.
+		w.MarkIssued(g.vmID, g.vmInst, net.JoinHostPort(bindIP, strconv.Itoa(port)))
 	}
 	gen, err := m.opts.Generations.Next()
 	if err != nil {
@@ -678,6 +688,11 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		m.teardown(l, "device disconnected")
 		return nil, domain.ErrRemoteDeviceNotFound
 	}
+	if w != nil && l.vmID != "" && l.vmInstance == "" {
+		// Checked under m.mu, so a run prepared meanwhile either sees this
+		// lease in its binder or is seen here.
+		l.vmInstance = w.LiveInstance(l.vmID)
+	}
 	d.lease = l
 	m.leases[l.id] = l
 	if g.ttl > 0 {
@@ -685,7 +700,12 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 	tun := d.tun
 	view := l.view()
+	vmInst := l.vmInstance
 	m.mu.Unlock()
+	if l.vmID != "" {
+		// Not under m.mu: the writer calls its sources under its run lock.
+		w.MarkIssued(l.vmID, vmInst, l.endpoint)
+	}
 
 	go m.acceptLoop(l)
 	tun.sendLeaseUpdated(d.id, &view)
@@ -846,6 +866,24 @@ func (m *Manager) SetEndpointWriter(w *EndpointWriter) {
 	m.mu.Unlock()
 	if w != nil {
 		w.AddSource(m.vmEndpoints)
+		w.AddRunBinder(m.BindVMInstance)
+	}
+}
+
+// BindVMInstance binds the local leases on vmID that have no VM run yet
+// (taken before the VM started) to the run instanceID, so every later
+// callback of theirs names that run. Leases end when a VM stops, so such a
+// lease always belongs to the VM's next run.
+func (m *Manager) BindVMInstance(vmID, instanceID string) {
+	if vmID == "" || instanceID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, l := range m.leases {
+		if !l.closed && l.remote == nil && l.vmID == vmID && l.vmInstance == "" {
+			l.vmInstance = instanceID
+		}
 	}
 }
 
@@ -858,21 +896,23 @@ func (m *Manager) endpointWriter() *EndpointWriter {
 // notifyEndpoints republishes the snapshot of l's VM, if l is a lease on a VM
 // this node runs. m.mu must not be held.
 func (m *Manager) notifyEndpoints(l *lease) {
-	if l.vmID == "" || l.remote != nil {
+	m.mu.Lock()
+	w, vmID, inst, local := m.epw, l.vmID, l.vmInstance, l.remote == nil
+	m.mu.Unlock()
+	if vmID == "" || !local || inst == "" {
 		return
 	}
-	m.endpointWriter().Notify(l.vmID, l.vmInstance)
+	w.Notify(vmID, inst)
 }
 
-// vmEndpoints is the EndpointSource of committed local leases on a VM run: a
-// lease granted before the VM ran (at create) belongs to its first run, since
-// leases end when a VM stops.
+// vmEndpoints is the EndpointSource of committed local leases on a VM run.
+// Leases granted before the run began are bound to it by BindVMInstance.
 func (m *Manager) vmEndpoints(vmID, instanceID string) []*nexusv1.RemoteDeviceEndpoint {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []*nexusv1.RemoteDeviceEndpoint
 	for _, l := range m.leases {
-		if l.closed || l.remote != nil || l.vmID != vmID || l.endpoint == "" || (l.vmInstance != "" && l.vmInstance != instanceID) {
+		if l.closed || l.remote != nil || l.vmID != vmID || l.endpoint == "" || l.vmInstance != instanceID {
 			continue
 		}
 		out = append(out, endpointView(l.id, l.dev.kind, l.endpoint, l.expiresAt))

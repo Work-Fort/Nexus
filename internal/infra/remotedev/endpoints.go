@@ -51,7 +51,12 @@ type EndpointWriter struct {
 	mu      sync.Mutex
 	runs    map[string]*endpointRun // by vm id
 	sources []EndpointSource
+	binders []RunBinder
 }
+
+// RunBinder binds the leases a source holds for vmID without a VM run (taken
+// before the VM started, at create) to the run instanceID that just began.
+type RunBinder func(vmID, instanceID string)
 
 type endpointRun struct {
 	mu       sync.Mutex
@@ -78,6 +83,14 @@ func NewEndpointWriter(root string, log *slog.Logger) *EndpointWriter {
 func (w *EndpointWriter) AddSource(src EndpointSource) {
 	w.mu.Lock()
 	w.sources = append(w.sources, src)
+	w.mu.Unlock()
+}
+
+// AddRunBinder adds a binder Prepare calls once a new run is live, before
+// it publishes the run's first active set.
+func (w *EndpointWriter) AddRunBinder(b RunBinder) {
+	w.mu.Lock()
+	w.binders = append(w.binders, b)
 	w.mu.Unlock()
 }
 
@@ -133,6 +146,12 @@ func (w *EndpointWriter) Prepare(vmID, instanceID string) (string, error) {
 		return "", fmt.Errorf("remote device endpoints for vm %s: %w", vmID, err)
 	}
 	run.mu.Unlock()
+	w.mu.Lock()
+	binders := append([]RunBinder(nil), w.binders...)
+	w.mu.Unlock()
+	for _, b := range binders {
+		b(vmID, instanceID)
+	}
 	if err := w.Refresh(vmID, instanceID); err != nil {
 		w.log.Warn("remote device endpoints not published", "vm", vmID, "err", err)
 	}
@@ -193,21 +212,40 @@ func (w *EndpointWriter) Remove(vmID string) {
 	}
 }
 
-// run returns vmID's live run if instanceID names it; an empty instanceID
-// names the live run.
+// run returns vmID's live run if instanceID names it. An empty instanceID
+// names no run: every callback must carry the run it is for.
 func (w *EndpointWriter) run(vmID, instanceID string) (*endpointRun, []EndpointSource, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	run := w.runs[vmID]
-	if run == nil || (instanceID != "" && instanceID != run.instance) {
+	if run == nil || instanceID == "" || instanceID != run.instance {
 		return nil, nil, fmt.Errorf("vm %s run %q: %w", vmID, instanceID, ErrStaleVMInstance)
 	}
 	return run, append([]EndpointSource(nil), w.sources...), nil
 }
 
+// LiveInstance returns the instance of vmID's live run, or "" when none is
+// prepared.
+func (w *EndpointWriter) LiveInstance(vmID string) string {
+	if w == nil {
+		return ""
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if run := w.runs[vmID]; run != nil {
+		return run.instance
+	}
+	return ""
+}
+
 // Refresh republishes vmID's snapshot from the sources if its active set
-// changed. A callback naming another run than the live one is rejected with
-// ErrStaleVMInstance; an empty instanceID names the live run.
+// changed. A callback naming another run than the live one, or no run, is
+// rejected with ErrStaleVMInstance.
+//
+// A callback carries no state of its own: the snapshot is rebuilt from the
+// sources' current committed leases, so a delayed callback of a lease that
+// ended (even of the same run) can never bring it back or overwrite a
+// replacement lease.
 func (w *EndpointWriter) Refresh(vmID, instanceID string) error {
 	if vmID == "" {
 		return nil
@@ -226,6 +264,11 @@ func (w *EndpointWriter) Refresh(vmID, instanceID string) error {
 		eps = append(eps, src(vmID, run.instance)...)
 	}
 	sort.Slice(eps, func(i, j int) bool { return eps[i].GetLeaseId() < eps[j].GetLeaseId() })
+	// Issued before the write is tried: even if it fails, the endpoints are
+	// never given to another lease of this run.
+	for _, ep := range eps {
+		run.issued[ep.GetEndpoint()] = true
+	}
 	key := endpointsKey(eps)
 	if key == run.last {
 		return nil
@@ -234,9 +277,6 @@ func (w *EndpointWriter) Refresh(vmID, instanceID string) error {
 		return fmt.Errorf("remote device endpoints for vm %s: %w", vmID, err)
 	}
 	run.last = key
-	for _, ep := range eps {
-		run.issued[ep.GetEndpoint()] = true
-	}
 	return nil
 }
 
@@ -251,9 +291,27 @@ func (w *EndpointWriter) Notify(vmID, instanceID string) {
 	}
 }
 
-// Issued reports whether endpoint was published to vmID's live run (the run
-// instanceID names, or the live one when empty). Within one run an endpoint
-// is never given to another lease.
+// MarkIssued records that endpoint was bound for a lease of vmID's run
+// instanceID, so it is never given to another lease of that run, even when
+// the lease never commits or its snapshot is never written. It is a no-op
+// for a run that is not live.
+func (w *EndpointWriter) MarkIssued(vmID, instanceID, endpoint string) {
+	if w == nil || vmID == "" || endpoint == "" {
+		return
+	}
+	run, _, err := w.run(vmID, instanceID)
+	if err != nil {
+		return
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if !run.gone {
+		run.issued[endpoint] = true
+	}
+}
+
+// Issued reports whether endpoint was bound or published for vmID's live run
+// instanceID. Within one run an endpoint is never given to another lease.
 func (w *EndpointWriter) Issued(vmID, instanceID, endpoint string) bool {
 	if w == nil || vmID == "" {
 		return false
@@ -269,7 +327,7 @@ func (w *EndpointWriter) Issued(vmID, instanceID, endpoint string) bool {
 
 // Revision returns the revision last written for vmID's live run, or 0.
 func (w *EndpointWriter) Revision(vmID string) uint64 {
-	run, _, err := w.run(vmID, "")
+	run, _, err := w.run(vmID, w.LiveInstance(vmID))
 	if err != nil {
 		return 0
 	}

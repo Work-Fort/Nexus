@@ -490,6 +490,8 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
 			keepMem = true
 			log.Warn("crash monitor: stop unrecorded task", "id", vm.ID, "err", stopErr)
+		} else {
+			s.removeRemoteDeviceRuntime(vm.ID)
 		}
 		return fmt.Errorf("store update: %w", err)
 	}

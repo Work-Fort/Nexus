@@ -258,11 +258,24 @@ func TestEndpointsBridgeHostLifecycleAndPendingNotPublished(t *testing.T) {
 		}
 	}
 	mu.Unlock()
+	// Bound and confirmed, but the device node has not committed: not
+	// published.
+	if s, raw := readSnapshot(t, w, "vm1"); s.GetRevision() != 1 || len(s.GetEndpoints()) != 0 {
+		t.Fatalf("bridge published before the device node's commit: %s", raw)
+	}
+	if !w.Issued("vm1", "vm1@a", endpoint) {
+		t.Fatal("bound endpoint not marked issued before its commit")
+	}
+
+	// commit: the device node's first update after the bind
+	if _, err := h.Update(ctx, "rdl_2", 2, "vm1", "vm1@a", spec.ExpiresAt, "node-a"); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
 	s, raw := readSnapshot(t, w, "vm1")
 	revs.next(s)
-	if len(s.GetEndpoints()) != 1 || s.GetEndpoints()[0].GetEndpoint() != endpoint || s.GetEndpoints()[0].GetKind() != "adb" ||
+	if s.GetRevision() != 2 || len(s.GetEndpoints()) != 1 || s.GetEndpoints()[0].GetEndpoint() != endpoint || s.GetEndpoints()[0].GetKind() != "adb" ||
 		s.GetEndpoints()[0].GetLeaseId() != "rdl_2" || s.GetEndpoints()[0].GetExpiresAt() == "" {
-		t.Fatalf("after bind: %s", raw)
+		t.Fatalf("after commit: %s", raw)
 	}
 	if strings.Contains(raw, spec.BridgeToken) || strings.Contains(raw, "rdev_1") || strings.Contains(raw, "node-a") {
 		t.Fatalf("snapshot leaks private fields: %s", raw)
@@ -289,6 +302,26 @@ func TestEndpointsBridgeHostLifecycleAndPendingNotPublished(t *testing.T) {
 	}
 	if fw.count() != 0 {
 		t.Fatal("firewall rule left behind")
+	}
+
+	// A bridge bound but rolled back before its commit never appears.
+	before := revs.last
+	a.mu.Lock()
+	a.reserved["rdl_3"] = 3
+	a.mu.Unlock()
+	spec = testSpec("rdl_3", 3, "vm1", "vm1@a")
+	rolled, err := h.Create(ctx, spec, "node-a")
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := h.Delete(ctx, "rdl_3", 3, "vm1", "vm1@a", "node-a", "bridge commit failed"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if s, raw := readSnapshot(t, w, "vm1"); s.GetRevision() != before || len(s.GetEndpoints()) != 0 {
+		t.Fatalf("rolled-back bridge published: %s", raw)
+	}
+	if !w.Issued("vm1", "vm1@a", rolled) {
+		t.Fatal("rolled-back bridge's endpoint may be reused in this run")
 	}
 }
 
@@ -336,6 +369,9 @@ func TestEndpointsStaleInstanceCallbacksRejected(t *testing.T) {
 	a.reserved["rdl_9"] = 9
 	if _, err := h.Create(context.Background(), testSpec("rdl_9", 9, "vm1", "vm1@old"), "node-a"); err != nil {
 		t.Fatalf("create: %v", err)
+	}
+	if _, err := h.Update(context.Background(), "rdl_9", 9, "vm1", "vm1@old", time.Now().Add(time.Hour), "node-a"); err != nil {
+		t.Fatalf("commit: %v", err)
 	}
 	if s, raw := readSnapshot(t, w, "vm1"); s.GetRevision() != 1 || len(s.GetEndpoints()) != 0 {
 		t.Fatalf("old run's bridge reached the new run: %s", raw)
@@ -500,5 +536,172 @@ func TestEndpointWriterResumeContinuesRevisions(t *testing.T) {
 	}
 	if s, raw := readSnapshot(t, w2, "vm1"); s.GetRevision() != 1 || s.GetVmInstanceId() != "vm1@b" {
 		t.Fatalf("resume of another run: %s", raw)
+	}
+}
+
+func TestEndpointsCallbacksMustNameARun(t *testing.T) {
+	w := NewEndpointWriter(t.TempDir(), nil)
+	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Refresh("vm1", ""); !errors.Is(err, ErrStaleVMInstance) {
+		t.Fatalf("refresh without a run instance: %v", err)
+	}
+	w.MarkIssued("vm1", "", "127.0.0.1:1")
+	if w.Issued("vm1", "", "127.0.0.1:1") || w.Issued("vm1", "vm1@a", "127.0.0.1:1") {
+		t.Fatal("a callback without a run instance reached the live run")
+	}
+}
+
+func TestEndpointsDelayedCallbackOfEndedLeaseCannotTouchReplacement(t *testing.T) {
+	e := newEnv(t, nil)
+	w := NewEndpointWriter(t.TempDir(), nil)
+	e.m.SetEndpointWriter(w)
+	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
+	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
+		t.Fatal(err)
+	}
+	c := e.dial("alice")
+	reg := c.register(adb("A"), adb("B"))
+	ctx := context.Background()
+	l1, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[0].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.mu.Lock()
+	old := e.m.leases[l1.LeaseID]
+	e.m.mu.Unlock()
+	if err := e.m.Unlease(ctx, reg[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[1].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, wantRaw := readSnapshot(t, w, "vm1")
+	if len(want.GetEndpoints()) != 1 || want.GetEndpoints()[0].GetLeaseId() != l2.LeaseID {
+		t.Fatalf("replacement not published: %s", wantRaw)
+	}
+
+	// The ended lease's callbacks arrive late, with the same run instance.
+	e.m.notifyEndpoints(old)
+	w.Notify("vm1", "vm1@a")
+	got, raw := readSnapshot(t, w, "vm1")
+	if raw != wantRaw || got.GetRevision() != want.GetRevision() {
+		t.Fatalf("delayed callback changed the snapshot:\n%s\nwant\n%s", raw, wantRaw)
+	}
+
+	// And after the VM restarted, they are stale.
+	if _, err := w.Prepare("vm1", "vm1@b"); err != nil {
+		t.Fatal(err)
+	}
+	e.m.notifyEndpoints(old)
+	if err := w.Refresh("vm1", "vm1@a"); !errors.Is(err, ErrStaleVMInstance) {
+		t.Fatalf("old run refresh: %v", err)
+	}
+	if s, raw := readSnapshot(t, w, "vm1"); s.GetVmInstanceId() != "vm1@b" || s.GetRevision() != 1 || len(s.GetEndpoints()) != 0 {
+		t.Fatalf("old run's leases reached the new run: %s", raw)
+	}
+}
+
+func TestEndpointsLeasesWithoutRunBindToNextRun(t *testing.T) {
+	e := newEnv(t, nil)
+	w := NewEndpointWriter(t.TempDir(), nil)
+	e.m.SetEndpointWriter(w)
+	// The store has no running instance yet: create time, or boot.
+	e.m.SetVMResolver(vmResolver("vm1", ""))
+	c := e.dial("alice")
+	reg := c.register(adb("A"), adb("B"))
+	ctx := context.Background()
+	l1, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[0].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
+		t.Fatal(err)
+	}
+	e.m.mu.Lock()
+	inst := e.m.leases[l1.LeaseID].vmInstance
+	e.m.mu.Unlock()
+	if inst != "vm1@a" {
+		t.Fatalf("create-time lease bound to %q", inst)
+	}
+	// Granted while the run is prepared but not yet recorded as running.
+	l2, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[1].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, raw := readSnapshot(t, w, "vm1")
+	var got []string
+	for _, ep := range s.GetEndpoints() {
+		got = append(got, ep.GetLeaseId())
+	}
+	want := []string{l1.LeaseID, l2.LeaseID}
+	sort.Strings(want)
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("active set = %v, want %v (%s)", got, want, raw)
+	}
+
+	// Bound leases never move to a later run.
+	if _, err := w.Prepare("vm1", "vm1@b"); err != nil {
+		t.Fatal(err)
+	}
+	if s, raw := readSnapshot(t, w, "vm1"); len(s.GetEndpoints()) != 0 {
+		t.Fatalf("earlier run's leases reached the new run: %s", raw)
+	}
+}
+
+func TestEndpointsBoundEndpointNeverReusedEvenIfUnpublished(t *testing.T) {
+	var mu sync.Mutex
+	force := ""
+	listen := func(network, addr string) (net.Listener, error) {
+		mu.Lock()
+		f := force
+		force = ""
+		mu.Unlock()
+		if f != "" {
+			return net.Listen(network, f)
+		}
+		return net.Listen(network, addr)
+	}
+	e := newEnv(t, func(o *Options) { o.Listen = listen })
+	w := NewEndpointWriter(t.TempDir(), nil)
+	e.m.SetEndpointWriter(w)
+	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
+	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
+		t.Fatal(err)
+	}
+	// Every snapshot write fails from here on.
+	if err := os.RemoveAll(w.Dir("vm1")); err != nil {
+		t.Fatal(err)
+	}
+	c := e.dial("alice")
+	reg := c.register(adb("A"), adb("B"))
+	ctx := context.Background()
+	l1, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[0].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.Issued("vm1", "vm1@a", l1.Endpoint) {
+		t.Fatal("bound endpoint not issued though its snapshot was never written")
+	}
+	if err := e.m.Unlease(ctx, reg[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := net.DialTimeout("tcp", l1.Endpoint, time.Second); err == nil {
+		t.Fatal("revoked endpoint still accepts")
+	}
+	mu.Lock()
+	force = l1.Endpoint
+	mu.Unlock()
+	l2, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[1].ID, VMRef: "vm1", TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l2.Endpoint == l1.Endpoint {
+		t.Fatalf("replacement lease reuses the unpublished endpoint %s", l1.Endpoint)
+	}
+	if _, err := net.DialTimeout("tcp", l1.Endpoint, time.Second); err == nil {
+		t.Fatal("stale endpoint reaches the replacement lease")
 	}
 }

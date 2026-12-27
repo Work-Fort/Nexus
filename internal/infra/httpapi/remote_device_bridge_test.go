@@ -107,6 +107,15 @@ type testNode struct {
 
 	callersMu sync.Mutex
 	callers   []*nexusv1.PeerCallerIdentity // callers relayed to resolve-vm and bridge create
+	// intercept, when set, sees every request first; returning true means
+	// it answered the request itself.
+	intercept func(w http.ResponseWriter, r *http.Request) bool
+}
+
+func (n *testNode) setIntercept(f func(w http.ResponseWriter, r *http.Request) bool) {
+	n.callersMu.Lock()
+	n.intercept = f
+	n.callersMu.Unlock()
 }
 
 // relayedCallers are the callers n received on resolve-vm and bridge create.
@@ -146,6 +155,12 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		mux := http.NewServeMux()
 		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, nil, n.peers, host, n.vms)
 		n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n.callersMu.Lock()
+			intercept := n.intercept
+			n.callersMu.Unlock()
+			if intercept != nil && intercept(w, r) {
+				return
+			}
 			if r.Method == http.MethodPost && (r.URL.Path == "/v1/peer/remote-devices/resolve-vm" || r.URL.Path == "/v1/peer/remote-devices/bridges") {
 				b, _ := io.ReadAll(r.Body)
 				r.Body = io.NopCloser(bytes.NewReader(b))

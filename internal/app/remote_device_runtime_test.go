@@ -172,3 +172,40 @@ func TestDeleteVMRemoteDeviceRuntimeRemove(t *testing.T) {
 		t.Errorf("Remove calls = %v, want %s", got, vm.ID)
 	}
 }
+
+// A start the store could not record stops the task it started, and with it
+// ends the run its remote device runtime directory was prepared for; a task
+// that would not stop keeps it.
+func TestStartVMUnrecordedRemoteDeviceRuntimeRemove(t *testing.T) {
+	ctx := context.Background()
+	f := &fakeRemoteDeviceRuntime{}
+	rt := &hookRuntime{mockRuntime: newMockRuntime()}
+	st := &failStateStore{mockStore: newMockStore()}
+	svc := app.NewVMService(st, rt, &cni.NoopNetwork{}, app.WithRemoteDeviceEndpoints(f))
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "unrecorded", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	st.setFail(true)
+	if err := svc.StartVM(ctx, vm.ID); err == nil {
+		t.Fatal("start succeeded though the store failed")
+	}
+	if got := f.prepareCalls(); len(got) != 1 {
+		t.Fatalf("Prepare calls = %+v, want one", got)
+	}
+	if got := f.removeCalls(); !slices.Contains(got, vm.ID) {
+		t.Errorf("Remove calls = %v, want %s", got, vm.ID)
+	}
+
+	rt.mu.Lock()
+	rt.stopErr = errors.New("task will not stop")
+	rt.mu.Unlock()
+	removes := len(f.removeCalls())
+	if err := svc.StartVM(ctx, vm.ID); err == nil {
+		t.Fatal("start succeeded though the store failed")
+	}
+	if got := f.removeCalls(); len(got) != removes {
+		t.Errorf("Remove calls = %v: the directory of a still-running task was removed", got)
+	}
+}

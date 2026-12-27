@@ -1110,7 +1110,9 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
 			keepMem = true
 			log.Warn("start: stop unrecorded task, keeping its memory held", "id", vm.ID, "err", stopErr)
+			return
 		}
+		s.removeRemoteDeviceRuntime(vm.ID)
 	}
 	s.cancelRestart(vm.ID)
 	s.noteStarted(vm.ID)

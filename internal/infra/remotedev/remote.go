@@ -78,9 +78,12 @@ func (m *Manager) SetRemoteBridge(b RemoteBridge) {
 }
 
 type remoteBinding struct {
-	bind      RemoteBind
-	pending   bool
-	peerEnded bool // the VM host ended it: do not call it back
+	bind    RemoteBind
+	pending bool
+	// committing: the commit is being sent to the VM host; extensions wait
+	// so they never race it with an older expiry.
+	committing bool
+	peerEnded  bool // the VM host ended it: do not call it back
 }
 
 func newBridgeToken() (string, error) {
@@ -155,7 +158,23 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		return nil, fmt.Errorf("lease %s ended during bridge setup: %w", l.id, domain.ErrRemoteDeviceLeased)
 	}
 	l.remote.pending = false
+	l.remote.committing = true
 	l.endpoint = endpoint
+	commit := l.remote.bind
+	m.mu.Unlock()
+
+	// The commit evidence for the VM host: a PATCH it never gets for a
+	// pending reservation. Only then does it publish the endpoint to the VM.
+	if err := br.Update(ctx, commit, commit.ExpiresAt, commit.Caller); err != nil {
+		m.release(l, "bridge commit failed") // unbinds best effort, fenced
+		return nil, fmt.Errorf("commit remote device bridge: %w", err)
+	}
+	m.mu.Lock()
+	l.remote.committing = false
+	if l.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("lease %s ended during bridge commit: %w", l.id, domain.ErrRemoteDeviceLeased)
+	}
 	tun := d.tun
 	view := l.view()
 	m.mu.Unlock()
@@ -194,7 +213,7 @@ func (m *Manager) updateRemote(ctx context.Context, l *lease, exp time.Time, cal
 		m.mu.Unlock()
 		return nil
 	}
-	if r.pending {
+	if r.pending || r.committing {
 		m.mu.Unlock()
 		return fmt.Errorf("lease %s: %w", l.id, ErrRemotePending)
 	}
