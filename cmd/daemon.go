@@ -591,6 +591,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotScheduleStore(store))
+	svcOpts = append(svcOpts, app.WithKeyedStore(store))
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 	svcOpts = append(svcOpts, app.WithPublishStore(store))
 

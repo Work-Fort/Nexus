@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -75,6 +76,13 @@ func (s *VMService) resolveToChange(ctx context.Context, ref string, caps ...str
 	}
 	if err := s.checkNotRunsAs(ctx, vm); err != nil {
 		return nil, err
+	}
+	// Every change but a delete moves the revision of a VM a keyed create
+	// made, and is refused once conditional cleanup fenced it.
+	if !slices.Contains(caps, capVMDelete) {
+		if err := s.noteKeyed(ctx, domain.KeyedKindVM, vm.ID, false); err != nil {
+			return nil, err
+		}
 	}
 	return vm, nil
 }

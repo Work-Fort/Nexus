@@ -886,6 +886,9 @@ func (s *VMService) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*
 	if err != nil {
 		return nil, err
 	}
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, d.ID, false); err != nil {
+		return nil, err
+	}
 	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return nil, err
 	}

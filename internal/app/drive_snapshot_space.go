@@ -240,6 +240,9 @@ func (s *VMService) SetDriveSnapshotSpace(ctx context.Context, ref string, bytes
 	if err != nil {
 		return nil, err
 	}
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, d.ID, false); err != nil {
+		return nil, err
+	}
 	p, pe := s.CallerPolicy(ctx)
 	if !pe.DriveSnapshotAdminAccess(p).Allows(d.Owner, d.Tags) {
 		return nil, errDriveOutOfScope(d, []string{auth.CapDriveSnapshotAdmin})

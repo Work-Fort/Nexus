@@ -126,6 +126,9 @@ func (s *VMService) SetDriveOwner(ctx context.Context, ref, owner string, tags [
 	if err != nil {
 		return nil, err
 	}
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, d.ID, false); err != nil {
+		return nil, err
+	}
 	if err := s.driveStore.UpdateDriveOwner(ctx, d.ID, owner, tags); err != nil {
 		return nil, fmt.Errorf("store drive owner: %w", err)
 	}

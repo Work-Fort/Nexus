@@ -32,6 +32,7 @@ type CreateVMInput struct {
 	Body struct {
 		Owner            string              `json:"owner,omitempty" doc:"Explicit owner principal (defaults to authenticated caller)"`
 		Name             string              `json:"name" doc:"VM name"`
+		IdempotencyKey   string              `json:"idempotency_key,omitempty" doc:"Only on POST /v1/keyed/vms; refused here"`
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
 		ProjectID        string              `json:"project_id,omitempty" doc:"Opaque ID of the Hive project the VM belongs to; stands beside owner and does not replace it"`
@@ -235,11 +236,12 @@ type ExecVMInput struct {
 
 type CreateDriveInput struct {
 	Body struct {
-		Owner     string   `json:"owner,omitempty" doc:"Owning principal identity"`
-		Name      string   `json:"name" doc:"Drive name"`
-		Size      string   `json:"size" doc:"Size (e.g. 1G, 500Mi)"`
-		MountPath string   `json:"mount_path" doc:"Mount path inside VM"`
-		Tags      []string `json:"tags,omitempty" doc:"Drive tags; with the owner they decide which vm_scope covers the drive"`
+		Owner          string   `json:"owner,omitempty" doc:"Owning principal identity"`
+		Name           string   `json:"name" doc:"Drive name"`
+		IdempotencyKey string   `json:"idempotency_key,omitempty" doc:"Only on POST /v1/keyed/drives; refused here"`
+		Size           string   `json:"size" doc:"Size (e.g. 1G, 500Mi)"`
+		MountPath      string   `json:"mount_path" doc:"Mount path inside VM"`
+		Tags           []string `json:"tags,omitempty" doc:"Drive tags; with the owner they decide which vm_scope covers the drive"`
 	}
 }
 
@@ -965,6 +967,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerPrometheusRoutes(api, svc)
 	registerOwnershipRoutes(api, svc)
 	registerPublishRoutes(api, svc)
+	registerKeyedRoutes(api, svc)
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
@@ -1023,6 +1026,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 		"/v1/networks",
 		"/v1/networks/",
 		"/v1/vpn/",
+		// Keyed creates and conditional cleanup run on this node.
+		"/v1/keyed/",
 		// Prometheus discovery lists this node's VMs; it is never forwarded.
 		"GET /v1/sd/prometheus",
 		// This node's endpoint publishing; never forwarded.
@@ -1075,85 +1080,10 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"VMs"},
 	}, func(ctx context.Context, input *CreateVMInput) (*VMOutput, error) {
-		var dnsCfg *domain.DNSConfig
-		if input.Body.DNS != nil {
-			dnsCfg = &domain.DNSConfig{
-				Servers: input.Body.DNS.Servers,
-				Search:  input.Body.DNS.Search,
-			}
+		if input.Body.IdempotencyKey != "" {
+			return nil, errKeyOnLegacyCreate("/v1/keyed/vms")
 		}
-
-		var rootSize int64
-		if input.Body.RootSize != "" {
-			sz, err := bytesize.Parse(input.Body.RootSize)
-			if err != nil {
-				return nil, huma.NewError(http.StatusBadRequest, err.Error())
-			}
-			rootSize = int64(sz)
-		}
-		secretFiles, err := toSecretFiles(input.Body.SecretFiles)
-		if err != nil {
-			return nil, mapDomainError(err)
-		}
-
-		// 0 means "not given" for both fields, so a create can't set
-		// memory_mib: 0 against a non-zero memory_gib.
-		var memMiBIn, memGiBIn *int
-		if input.Body.MemoryMiB != 0 {
-			memMiBIn = &input.Body.MemoryMiB
-		}
-		if input.Body.MemoryGiB != 0 {
-			memGiBIn = &input.Body.MemoryGiB
-		}
-		resolved, err := domain.ResolveMemoryMiB(memMiBIn, memGiBIn)
-		if err != nil {
-			domain.WipeSecretFiles(secretFiles)
-			return nil, huma.NewError(http.StatusBadRequest, err.Error())
-		}
-		memoryMiB := 0
-		if resolved != nil {
-			memoryMiB = *resolved
-		}
-
-		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{
-			Owner:            input.Body.Owner,
-			Name:             input.Body.Name,
-			Tags:             input.Body.Tags,
-			Labels:           input.Body.Labels,
-			ProjectID:        input.Body.ProjectID,
-			Endpoints:        input.Body.Endpoints,
-			User:             input.Body.User,
-			AdditionalGIDs:   input.Body.AdditionalGIDs,
-			AllowRoot:        input.Body.AllowRoot,
-			AllowRootReason:  input.Body.AllowRootReason,
-			Image:            input.Body.Image,
-			Runtime:          input.Body.Runtime,
-			NetworkID:        input.Body.NetworkID,
-			DNSConfig:        dnsCfg,
-			RootSize:         rootSize,
-			Cores:            input.Body.Cores,
-			MemoryMiB:        memoryMiB,
-			IdleTimeoutSec:   input.Body.IdleTimeoutSec,
-			StoppedTTLSec:    input.Body.StoppedTTLSec,
-			StopGraceSec:     input.Body.StopGraceSec,
-			RunsAs:           input.Body.RunsAs,
-			MaxDurationSec:   input.Body.MaxDurationSec,
-			RestartPolicy:    domain.RestartPolicy(input.Body.RestartPolicy),
-			RestartStrategy:  domain.RestartStrategy(input.Body.RestartStrategy),
-			RestartMaxTries:  input.Body.RestartMaxTries,
-			HealthCheck:      input.Body.HealthCheck,
-			Shell:            input.Body.Shell,
-			Init:             input.Body.Init,
-			NestedContainers: input.Body.NestedContainers,
-			TemplateName:     input.Body.Template,
-			Env:              input.Body.Env,
-			Shares:           input.Body.Shares,
-			Principal:        input.Body.Principal,
-			RemoteDevices:    toRemoteDeviceSelectors(input.Body.RemoteDevices),
-
-			SecretFiles:          secretFiles,
-			SecretFilesOnRestart: domain.SecretsOnRestart(input.Body.SecretFilesOn),
-		})
+		vm, err := createVMFromInput(ctx, svc, input)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
@@ -1645,6 +1575,9 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		DefaultStatus: http.StatusCreated,
 		Tags:          []string{"Drives"},
 	}, func(ctx context.Context, input *CreateDriveInput) (*DriveOutput, error) {
+		if input.Body.IdempotencyKey != "" {
+			return nil, errKeyOnLegacyCreate("/v1/keyed/drives")
+		}
 		d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
 			Owner:     input.Body.Owner,
 			Name:      input.Body.Name,
@@ -2304,5 +2237,88 @@ func registerSnapshotRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return &struct{ Body vmResponse }{Body: vmToResponse(svc, vm)}, nil
+	})
+}
+
+// createVMFromInput creates the VM a create body describes.
+func createVMFromInput(ctx context.Context, svc *app.VMService, input *CreateVMInput) (*domain.VM, error) {
+	var dnsCfg *domain.DNSConfig
+	if input.Body.DNS != nil {
+		dnsCfg = &domain.DNSConfig{
+			Servers: input.Body.DNS.Servers,
+			Search:  input.Body.DNS.Search,
+		}
+	}
+
+	var rootSize int64
+	if input.Body.RootSize != "" {
+		sz, err := bytesize.Parse(input.Body.RootSize)
+		if err != nil {
+			return nil, huma.NewError(http.StatusBadRequest, err.Error())
+		}
+		rootSize = int64(sz)
+	}
+	secretFiles, err := toSecretFiles(input.Body.SecretFiles)
+	if err != nil {
+		return nil, mapDomainError(err)
+	}
+
+	// 0 means "not given" for both fields, so a create can't set
+	// memory_mib: 0 against a non-zero memory_gib.
+	var memMiBIn, memGiBIn *int
+	if input.Body.MemoryMiB != 0 {
+		memMiBIn = &input.Body.MemoryMiB
+	}
+	if input.Body.MemoryGiB != 0 {
+		memGiBIn = &input.Body.MemoryGiB
+	}
+	resolved, err := domain.ResolveMemoryMiB(memMiBIn, memGiBIn)
+	if err != nil {
+		domain.WipeSecretFiles(secretFiles)
+		return nil, huma.NewError(http.StatusBadRequest, err.Error())
+	}
+	memoryMiB := 0
+	if resolved != nil {
+		memoryMiB = *resolved
+	}
+
+	return svc.CreateVM(ctx, domain.CreateVMParams{
+		Owner:            input.Body.Owner,
+		Name:             input.Body.Name,
+		Tags:             input.Body.Tags,
+		Labels:           input.Body.Labels,
+		ProjectID:        input.Body.ProjectID,
+		Endpoints:        input.Body.Endpoints,
+		User:             input.Body.User,
+		AdditionalGIDs:   input.Body.AdditionalGIDs,
+		AllowRoot:        input.Body.AllowRoot,
+		AllowRootReason:  input.Body.AllowRootReason,
+		Image:            input.Body.Image,
+		Runtime:          input.Body.Runtime,
+		NetworkID:        input.Body.NetworkID,
+		DNSConfig:        dnsCfg,
+		RootSize:         rootSize,
+		Cores:            input.Body.Cores,
+		MemoryMiB:        memoryMiB,
+		IdleTimeoutSec:   input.Body.IdleTimeoutSec,
+		StoppedTTLSec:    input.Body.StoppedTTLSec,
+		StopGraceSec:     input.Body.StopGraceSec,
+		RunsAs:           input.Body.RunsAs,
+		MaxDurationSec:   input.Body.MaxDurationSec,
+		RestartPolicy:    domain.RestartPolicy(input.Body.RestartPolicy),
+		RestartStrategy:  domain.RestartStrategy(input.Body.RestartStrategy),
+		RestartMaxTries:  input.Body.RestartMaxTries,
+		HealthCheck:      input.Body.HealthCheck,
+		Shell:            input.Body.Shell,
+		Init:             input.Body.Init,
+		NestedContainers: input.Body.NestedContainers,
+		TemplateName:     input.Body.Template,
+		Env:              input.Body.Env,
+		Shares:           input.Body.Shares,
+		Principal:        input.Body.Principal,
+		RemoteDevices:    toRemoteDeviceSelectors(input.Body.RemoteDevices),
+
+		SecretFiles:          secretFiles,
+		SecretFilesOnRestart: domain.SecretsOnRestart(input.Body.SecretFilesOn),
 	})
 }
