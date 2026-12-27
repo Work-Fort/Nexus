@@ -53,10 +53,7 @@ func RunAssertionTests(raw []byte, e *PolicyEngine) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", label, err)
 		}
-		p := Principal{Subject: who, AuthMethod: "apikey"}
-		if strings.Contains(who, "@") {
-			p.Email = who
-		}
+		p := assertionPrincipal(who)
 		holds := func(perm string) bool {
 			if ok, _ := e.CheckCapability(p, perm); !ok {
 				return false
@@ -81,6 +78,21 @@ func RunAssertionTests(raw []byte, e *PolicyEngine) error {
 		return fmt.Errorf("%w: %s", ErrAssertionFailed, strings.Join(failures, "; "))
 	}
 	return nil
+}
+
+// assertionPrincipal builds the principal a test names. "oidc:<sub>" is a person
+// authenticated by OIDC with the provider-assigned subject, so the policy's oidc:
+// rules match it and "owner: self" compares against the bare sub, as for a real
+// token. Any other name is an agent or peer by name.
+func assertionPrincipal(who string) Principal {
+	if strings.HasPrefix(who, OIDCIdentityPrefix) {
+		return Principal{Subject: strings.TrimPrefix(who, OIDCIdentityPrefix), AuthMethod: "oidc", SubjectClaim: "sub"}
+	}
+	p := Principal{Subject: who, AuthMethod: "apikey"}
+	if strings.Contains(who, "@") {
+		p.Email = who
+	}
+	return p
 }
 
 func assertionResource(res map[string]string) (string, []string, error) {
