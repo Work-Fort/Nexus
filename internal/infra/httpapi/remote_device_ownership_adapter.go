@@ -72,3 +72,12 @@ func mapOwnershipErr(err error) error {
 	}
 	return err
 }
+
+// CutoverActive reports whether the replicated cutover is active.
+func (a *RemoteDeviceOwnershipAdapter) CutoverActive() bool {
+	if a == nil || a.Cutover == nil {
+		return false
+	}
+	c, err := a.Cutover()
+	return err == nil && c.State == consensus.RemoteDeviceCutoverActive
+}

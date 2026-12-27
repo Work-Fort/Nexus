@@ -4,6 +4,7 @@ package remotedev
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -235,5 +236,39 @@ func TestReleaseStaleOwnedAfterRestart(t *testing.T) {
 	}
 	if !own.row(DeviceKey("alice", "adb", "live")).Active {
 		t.Fatal("live session released")
+	}
+}
+
+type activeOwnership struct {
+	*fakeOwnership
+	active bool
+}
+
+func (a *activeOwnership) CutoverActive() bool { return a.active }
+
+// After the cutover, a targeted call without expected_registration_epoch is
+// refused, and one naming an older registration is stale.
+func TestCheckRegistrationEpochAfterCutover(t *testing.T) {
+	e := newEnv(t, nil)
+	own := &activeOwnership{fakeOwnership: newFakeOwnership()}
+	e.m.SetOwnership(own, "node-a")
+	c := e.dial("alice")
+	id := c.register(adb("s1"))[0].ID
+	epoch := e.m.RegistrationEpoch(id)
+	if epoch == 0 {
+		t.Fatal("no registration epoch")
+	}
+	if err := e.m.CheckRegistrationEpoch(id, 0); err != nil {
+		t.Fatalf("zero epoch before the cutover: %v", err)
+	}
+	own.active = true
+	if err := e.m.CheckRegistrationEpoch(id, 0); !errors.Is(err, ErrEpochRequired) {
+		t.Fatalf("zero epoch after the cutover: %v", err)
+	}
+	if err := e.m.CheckRegistrationEpoch(id, epoch+1); !errors.Is(err, ErrStaleEpoch) {
+		t.Fatalf("stale epoch: %v", err)
+	}
+	if err := e.m.CheckRegistrationEpoch(id, epoch); err != nil {
+		t.Fatalf("matching epoch: %v", err)
 	}
 }

@@ -332,3 +332,53 @@ func (m *Manager) ReleaseStaleOwned(ctx context.Context, rows []OwnedRow) int {
 	}
 	return left
 }
+
+// CutoverActiveReporter is optionally implemented by an Ownership that knows whether the
+// replicated cutover is active (irreversible).
+type CutoverActiveReporter interface {
+	CutoverActive() bool
+}
+
+// CheckRegistrationEpoch enforces the targeted-call epoch rules on the device node: an epoch
+// that does not match the device's live registration is stale (ErrStaleEpoch), and once the
+// cutover is active a zero epoch is refused (ErrEpochRequired). Without ownership it allows all.
+func (m *Manager) CheckRegistrationEpoch(deviceID string, epoch uint64) error {
+	m.mu.Lock()
+	own := m.own
+	d, ok := m.devices[deviceID]
+	cur := uint64(0)
+	if ok {
+		cur = d.epoch
+	}
+	m.mu.Unlock()
+	if own == nil {
+		return nil
+	}
+	active := false
+	if r, ok := own.(CutoverActiveReporter); ok {
+		active = r.CutoverActive()
+	}
+	if epoch == 0 {
+		if active {
+			return ErrEpochRequired
+		}
+		return nil
+	}
+	if ok && cur != epoch {
+		return ErrStaleEpoch
+	}
+	return nil
+}
+
+// ErrEpochRequired refuses a targeted call without expected_registration_epoch after the cutover.
+var ErrEpochRequired = errors.New("expected_registration_epoch is required")
+
+// RegistrationEpoch is device id's live cluster registration epoch (0 without ownership).
+func (m *Manager) RegistrationEpoch(id string) uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d, ok := m.devices[id]; ok {
+		return d.epoch
+	}
+	return 0
+}

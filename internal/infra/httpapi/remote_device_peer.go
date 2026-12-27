@@ -208,6 +208,7 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 		}
 		rec := &nexusv1.LocalRemoteDeviceRecord{Device: d, OwnerNodeId: selfID}
 		rec.ActiveLeaseId, rec.ActiveLeaseGeneration = mgr.ActiveLease(d.GetId())
+		rec.RegistrationEpoch = mgr.RegistrationEpoch(d.GetId())
 		out = append(out, rec)
 	}
 	return out
@@ -578,6 +579,9 @@ func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Con
 			body = &nexusv1.LeaseRemoteDeviceRequest{}
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		l, err := leaseRemoteDevice(ctx, mgr, policy, id, body, authorization)
 		if err != nil {
 			writePeerLeaseError(w, id, err)
@@ -604,6 +608,9 @@ func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Co
 			return
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		body := &nexusv1.ExtendRemoteDeviceLeaseRequest{}
 		if req.GetRequest() != nil {
 			body = proto.Clone(req.GetRequest()).(*nexusv1.ExtendRemoteDeviceLeaseRequest)
@@ -643,6 +650,9 @@ func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.C
 			return
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		if err := mgr.UnleaseFenced(ctx, id, req.GetLeaseId(), req.GetLeaseGeneration(), mayEndLease(ctx, policy)); err != nil {
 			writePeerLeaseError(w, id, err)
 			return
@@ -741,4 +751,18 @@ func remoteDeviceQueryTargets(ctx context.Context, peers RemoteDevicePeers, devi
 	}
 	slices.Sort(ids)
 	return ids, nil
+}
+
+// checkPeerEpoch enforces expected_registration_epoch on a targeted peer lease call: 400 when
+// missing after the cutover, 409 STALE_REGISTRATION_EPOCH when it names another registration.
+func checkPeerEpoch(w http.ResponseWriter, mgr *remotedev.Manager, id string, epoch uint64) bool {
+	switch err := mgr.CheckRegistrationEpoch(id, epoch); {
+	case err == nil:
+		return true
+	case errors.Is(err, remotedev.ErrEpochRequired):
+		writePeerError(w, rdpValidation, "expected_registration_epoch is required")
+	default:
+		writePeerError(w, rdpStaleEpoch, "expected_registration_epoch does not match the device's registration")
+	}
+	return false
 }
