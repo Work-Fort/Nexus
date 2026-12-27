@@ -22,6 +22,8 @@ type OwnershipRow struct {
 	OwnerNodeID string
 	SessionID   string
 	Epoch       uint64
+	// ProjectionRevision is the committed lease projection revision.
+	ProjectionRevision uint64
 }
 
 // Ownership is the cluster ownership port (the leader's /ownership/* routes behind a
@@ -35,6 +37,9 @@ type Ownership interface {
 	Claim(ctx context.Context, req *nexusv1.ClaimRemoteDeviceOwnershipRequest) (*nexusv1.ClaimRemoteDeviceOwnershipResponse, error)
 	Release(ctx context.Context, req *nexusv1.ReleaseRemoteDeviceOwnershipRequest) error
 	Renew(ctx context.Context, req *nexusv1.RenewRemoteDeviceOwnershipRequest) error
+	// SyncLeaseProjection commits the lease projection (nil Lease clears it) with
+	// projection_revision CAS and returns the committed revision.
+	SyncLeaseProjection(ctx context.Context, req *nexusv1.SyncRemoteDeviceLeaseProjectionRequest) (uint64, error)
 }
 
 // ErrAlreadyOwned refuses a claim of a device another node owns.
@@ -382,3 +387,87 @@ func (m *Manager) RegistrationEpoch(id string) uint64 {
 	}
 	return 0
 }
+
+// ErrStaleProjection reports a lease projection CAS that lost to a newer revision.
+var ErrStaleProjection = errors.New("stale_projection_revision")
+
+// projectionClearAttempts bounds the retries of a lease projection clear.
+const projectionClearAttempts = 8
+
+// syncProjection commits the caller-safe projection of l (view) for d, serialized per device and
+// ordered by projection_revision. Without ownership (or for an unclaimed device) it is a no-op. A
+// CAS lost to a revision this node did not see is re-read once; anything not committed fails
+// closed with ErrUnavailable.
+func (m *Manager) syncProjection(ctx context.Context, d *device, l *lease, view *domain.RemoteDeviceLease) error {
+	return m.syncProjectionWhile(ctx, d, view, nil)
+}
+
+// syncProjectionWhile is syncProjection that first checks still (when set) under the device's
+// projection lock and does nothing when it is false.
+func (m *Manager) syncProjectionWhile(ctx context.Context, d *device, view *domain.RemoteDeviceLease, still func() bool) error {
+	own, self, _ := m.ownership()
+	if own == nil || d.epoch == 0 {
+		return nil
+	}
+	d.projMu.Lock()
+	defer d.projMu.Unlock()
+	if still != nil && !still() {
+		return nil
+	}
+	var lp *nexusv1.RemoteDeviceLease
+	if view != nil {
+		lp = LeaseProto(*view)
+		lp.Endpoint = "" // caller-safe: never the bridge endpoint
+	}
+	cctx, cancel := context.WithTimeout(ctx, ownershipCallBudget)
+	defer cancel()
+	for attempt := 0; attempt < 2; attempt++ {
+		rev, err := own.SyncLeaseProjection(cctx, &nexusv1.SyncRemoteDeviceLeaseProjectionRequest{
+			DeviceKey: d.key, DeviceId: d.id, OwnerNodeId: self, SessionId: d.session,
+			ExpectedRegistrationEpoch: d.epoch, ExpectedProjectionRevision: d.projRev, Lease: lp,
+		})
+		if err == nil {
+			d.projRev = rev
+			return nil
+		}
+		if !errors.Is(err, ErrStaleProjection) || attempt > 0 {
+			return fmt.Errorf("%w: lease projection not committed: %v", domain.ErrUnavailable, err)
+		}
+		row, ok, rerr := own.Read(cctx, d.key)
+		if rerr != nil || !ok || !row.Active || row.SessionID != d.session {
+			return fmt.Errorf("%w: lease projection not committed: %v", domain.ErrUnavailable, err)
+		}
+		d.projRev = row.ProjectionRevision
+	}
+	return fmt.Errorf("%w: lease projection not committed", domain.ErrUnavailable)
+}
+
+// clearProjection clears d's lease projection after its lease ended, retrying with backoff until
+// it commits, a newer lease superseded it (that lease's sync owns the projection now), or the
+// session no longer owns the device. Serialized with grants, so a delayed clear can never erase
+// a newer lease.
+func (m *Manager) clearProjection(d *device) {
+	backoff := 100 * time.Millisecond
+	for attempt := 0; attempt < projectionClearAttempts; attempt++ {
+		m.mu.Lock()
+		superseded := d.lease != nil
+		m.mu.Unlock()
+		if superseded {
+			return
+		}
+		err := m.syncProjectionWhile(context.Background(), d, nil, func() bool {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			return d.lease == nil
+		})
+		if err == nil || errors.Is(err, ErrStaleEpoch) {
+			return
+		}
+		time.Sleep(backoff)
+		if backoff *= 2; backoff > 5*time.Second {
+			backoff = 5 * time.Second
+		}
+	}
+	m.opts.Log.Warn("remote device lease projection clear not committed", "device", d.id)
+}
+

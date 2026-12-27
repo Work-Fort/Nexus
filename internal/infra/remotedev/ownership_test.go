@@ -20,10 +20,14 @@ type fakeOwnership struct {
 	releases int
 	renews   int
 	failKey  map[string]error
+	// projections by key: the committed lease (nil cleared) and revision
+	proj     map[string]*nexusv1.RemoteDeviceLease
+	projRev  map[string]uint64
+	syncErr  error
 }
 
 func newFakeOwnership() *fakeOwnership {
-	return &fakeOwnership{rows: map[string]*OwnershipRow{}, failKey: map[string]error{}}
+	return &fakeOwnership{rows: map[string]*OwnershipRow{}, failKey: map[string]error{}, proj: map[string]*nexusv1.RemoteDeviceLease{}, projRev: map[string]uint64{}}
 }
 
 func (f *fakeOwnership) Enabled() bool { return true }
@@ -85,6 +89,31 @@ func (f *fakeOwnership) Renew(_ context.Context, req *nexusv1.RenewRemoteDeviceO
 		return ErrStaleEpoch
 	}
 	return nil
+}
+
+func (f *fakeOwnership) SyncLeaseProjection(_ context.Context, req *nexusv1.SyncRemoteDeviceLeaseProjectionRequest) (uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.syncErr != nil {
+		return 0, f.syncErr
+	}
+	r, ok := f.rows[req.GetDeviceKey()]
+	if !ok || !r.Active || r.SessionID != req.GetSessionId() || r.Epoch != req.GetExpectedRegistrationEpoch() {
+		return 0, ErrStaleEpoch
+	}
+	if f.projRev[req.GetDeviceKey()] != req.GetExpectedProjectionRevision() {
+		return 0, ErrStaleProjection
+	}
+	f.projRev[req.GetDeviceKey()]++
+	r.ProjectionRevision = f.projRev[req.GetDeviceKey()]
+	f.proj[req.GetDeviceKey()] = req.GetLease()
+	return f.projRev[req.GetDeviceKey()], nil
+}
+
+func (f *fakeOwnership) projection(key string) (*nexusv1.RemoteDeviceLease, uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.proj[key], f.projRev[key]
 }
 
 func (f *fakeOwnership) row(key string) OwnershipRow {
@@ -270,5 +299,56 @@ func TestCheckRegistrationEpochAfterCutover(t *testing.T) {
 	}
 	if err := e.m.CheckRegistrationEpoch(id, epoch); err != nil {
 		t.Fatalf("matching epoch: %v", err)
+	}
+}
+
+// A grant commits its caller-safe projection before answering; the end of the
+// lease clears it, ordered by revision, so a later lease is never erased. A
+// grant whose projection cannot commit is rolled back (503).
+func TestLeaseProjectionOrderedAndFailClosed(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	e.m.SetOwnership(own, "node-a")
+	c := e.dial("alice")
+	id := c.register(adb("s1"))[0].ID
+	key := DeviceKey("alice", "adb", "s1")
+	ctx := context.Background()
+	l1, err := e.m.Lease(ctx, LeaseRequest{DeviceID: id, Lessee: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, rev := own.projection(key)
+	if p == nil || p.GetLeaseId() != l1.LeaseID || p.GetEndpoint() != "" || rev != 1 {
+		t.Fatalf("projection after grant = %v rev %d", p, rev)
+	}
+	if err := e.m.Unlease(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { p, _ := own.projection(key); return p == nil }, "projection cleared")
+	l2, err := e.m.Lease(ctx, LeaseRequest{DeviceID: id, Lessee: "carol"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a delayed clear for lease 1 arriving now must not erase lease 2
+	e.m.mu.Lock()
+	d := e.m.devices[id]
+	e.m.mu.Unlock()
+	e.m.clearProjection(d)
+	if p, _ := own.projection(key); p == nil || p.GetLeaseId() != l2.LeaseID {
+		t.Fatalf("delayed clear erased lease 2: %v", p)
+	}
+	if err := e.m.Unlease(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() bool { p, _ := own.projection(key); return p == nil }, "projection cleared")
+	// quorum loss: the grant is rolled back and fails closed
+	own.mu.Lock()
+	own.syncErr = errors.New("no quorum")
+	own.mu.Unlock()
+	if _, err := e.m.Lease(ctx, LeaseRequest{DeviceID: id, Lessee: "dave"}); err == nil {
+		t.Fatal("grant answered without a committed projection")
+	}
+	if l, _ := e.m.ActiveLease(id); l != "" {
+		t.Fatalf("grant not rolled back: %s", l)
 	}
 }

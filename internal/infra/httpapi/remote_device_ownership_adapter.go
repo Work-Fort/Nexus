@@ -41,7 +41,7 @@ func (a *RemoteDeviceOwnershipAdapter) Read(ctx context.Context, key string) (re
 	if err != nil || !ok {
 		return remotedev.OwnershipRow{}, ok, err
 	}
-	return remotedev.OwnershipRow{Active: row.Active, DeviceID: row.DeviceID, OwnerNodeID: row.OwnerNodeID, SessionID: row.SessionID, Epoch: row.RegistrationEpoch}, true, nil
+	return remotedev.OwnershipRow{Active: row.Active, DeviceID: row.DeviceID, OwnerNodeID: row.OwnerNodeID, SessionID: row.SessionID, Epoch: row.RegistrationEpoch, ProjectionRevision: row.ProjectionRevision}, true, nil
 }
 
 func (a *RemoteDeviceOwnershipAdapter) Claim(ctx context.Context, req *nexusv1.ClaimRemoteDeviceOwnershipRequest) (*nexusv1.ClaimRemoteDeviceOwnershipResponse, error) {
@@ -58,6 +58,11 @@ func (a *RemoteDeviceOwnershipAdapter) Renew(ctx context.Context, req *nexusv1.R
 	return mapOwnershipErr(err)
 }
 
+func (a *RemoteDeviceOwnershipAdapter) SyncLeaseProjection(ctx context.Context, req *nexusv1.SyncRemoteDeviceLeaseProjectionRequest) (uint64, error) {
+	rev, err := a.Client.SyncLeaseProjection(ctx, req)
+	return rev, mapOwnershipErr(err)
+}
+
 // mapOwnershipErr turns typed peer errors into the manager's sentinels, keeping the cause.
 func mapOwnershipErr(err error) error {
 	var pe *PeerError
@@ -69,6 +74,8 @@ func mapOwnershipErr(err error) error {
 		return fmt.Errorf("%w: %v", remotedev.ErrAlreadyOwned, err)
 	case rdpStaleEpoch:
 		return fmt.Errorf("%w: %v", remotedev.ErrStaleEpoch, err)
+	case nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_PROJECTION_REVISION:
+		return fmt.Errorf("%w: %v", remotedev.ErrStaleProjection, err)
 	}
 	return err
 }

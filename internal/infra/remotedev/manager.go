@@ -129,6 +129,10 @@ type device struct {
 	key     string
 	session string
 	epoch   uint64
+	// projMu serializes this device's lease projection updates; projRev is
+	// the last committed projection_revision (guarded by projMu).
+	projMu  sync.Mutex
+	projRev uint64
 }
 
 type lease struct {
@@ -397,8 +401,15 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 		return domain.RemoteDeviceLease{}, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return l.view(), nil
+	view := l.view()
+	m.mu.Unlock()
+	// Replicate the caller-safe projection before answering; without a
+	// committed projection the grant is rolled back (fail closed).
+	if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
+		m.release(l, "lease projection not committed")
+		return domain.RemoteDeviceLease{}, err
+	}
+	return view, nil
 }
 
 // ExtendRequest moves the expiry of a device's lease.
@@ -464,14 +475,23 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 			return domain.RemoteDeviceLease{}, err
 		}
 	}
+	exp := m.opts.Now().UTC().Add(ttl)
+	if !req.ExpiresAt.IsZero() {
+		exp = req.ExpiresAt.UTC()
+	}
+	// Replicate the extended projection first: an extension the cluster
+	// did not commit is refused (503) and leaves the lease as is.
+	m.mu.Lock()
+	next := l.view()
+	m.mu.Unlock()
+	next.ExpiresAt = &exp
+	if err := m.syncProjection(ctx, d, l, &next); err != nil {
+		return domain.RemoteDeviceLease{}, err
+	}
 	m.mu.Lock()
 	if d.lease != l || l.closed {
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", l.id, req.DeviceID, domain.ErrRemoteDeviceLeased)
-	}
-	exp := m.opts.Now().UTC().Add(ttl)
-	if !req.ExpiresAt.IsZero() {
-		exp = req.ExpiresAt.UTC()
 	}
 	l.expiresAt = &exp
 	if l.timer != nil {
@@ -748,6 +768,7 @@ func (m *Manager) release(l *lease, reason string) {
 	if connected {
 		tun.sendLeaseUpdated(d.id, nil)
 	}
+	go m.clearProjection(d)
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
 }
 
