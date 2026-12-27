@@ -231,6 +231,13 @@ var muxRequests = map[string]bool{
 	"POST /v1/peer/remote-devices/{id}/lease":   true,
 	"PATCH /v1/peer/remote-devices/{id}/lease":  true,
 	"DELETE /v1/peer/remote-devices/{id}/lease": true,
+	// cross-node lease bridges (remote_device_bridge.go)
+	"POST /v1/peer/remote-devices/resolve-vm":                true,
+	"POST /v1/peer/remote-devices/bridges":                   true,
+	"PATCH /v1/peer/remote-devices/bridges/{lease_id}":       true,
+	"DELETE /v1/peer/remote-devices/bridges/{lease_id}":      true,
+	"POST /v1/peer/remote-devices/leases/{lease_id}/confirm": true,
+	"DELETE /v1/peer/remote-devices/leases/{lease_id}":       true,
 }
 
 // Every field of each typed request is a key its handler reads, so no field a

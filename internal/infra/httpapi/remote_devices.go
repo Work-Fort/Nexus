@@ -131,8 +131,8 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceLease(mgr, policy))
 	// PATCH and DELETE /v1/peer/remote-devices/{id}/lease share their shape
 	// with the bridge routes (bridges/{lease_id}, leases/{lease_id}), which
-	// ServeMux cannot tell apart: one pattern dispatches on the segments.
-	// Device IDs never are "bridges" or "leases" and lease IDs never "lease".
+	// ServeMux refuses to register side by side. Device IDs are never
+	// "bridges" or "leases".
 	extend := handlePeerRemoteDeviceExtend(mgr, policy)
 	unlease := handlePeerRemoteDeviceUnlease(mgr, policy)
 	var bridgeUpdate, bridgeDelete http.HandlerFunc
@@ -144,35 +144,27 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 	leaseEnded := handlePeerLeaseEnded(mgr)
 	mux.HandleFunc("POST /v1/peer/remote-devices/leases/{lease_id}/confirm", handlePeerLeaseConfirm(mgr))
 	mux.Handle("GET /v1/peer/remote-devices/leases/{lease_id}/stream", withoutDeadlines(http.HandlerFunc(handlePeerLeaseStream(mgr))))
-	mux.HandleFunc("PATCH /v1/peer/remote-devices/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
-		a, b := r.PathValue("a"), r.PathValue("b")
-		switch {
-		case a == "bridges" && bridgeUpdate != nil:
-			r.SetPathValue("lease_id", b)
-			bridgeUpdate(w, r)
-		case b == "lease" && a != "bridges":
-			r.SetPathValue("id", a)
-			extend(w, r)
+	// The bridge contract routes share their shape with these: two sub-muxes
+	// hold them apart, and one pattern per method picks the sub-mux by the
+	// first segment.
+	leaseSub, bridgeSub := http.NewServeMux(), http.NewServeMux()
+	leaseSub.HandleFunc("PATCH /v1/peer/remote-devices/{id}/lease", extend)
+	leaseSub.HandleFunc("DELETE /v1/peer/remote-devices/{id}/lease", unlease)
+	if bridgeUpdate != nil {
+		bridgeSub.HandleFunc("PATCH /v1/peer/remote-devices/bridges/{lease_id}", bridgeUpdate)
+		bridgeSub.HandleFunc("DELETE /v1/peer/remote-devices/bridges/{lease_id}", bridgeDelete)
+	}
+	bridgeSub.HandleFunc("DELETE /v1/peer/remote-devices/leases/{lease_id}", leaseEnded)
+	dispatch := func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("first") {
+		case "bridges", "leases":
+			bridgeSub.ServeHTTP(w, r)
 		default:
-			http.NotFound(w, r)
+			leaseSub.ServeHTTP(w, r)
 		}
-	})
-	mux.HandleFunc("DELETE /v1/peer/remote-devices/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
-		a, b := r.PathValue("a"), r.PathValue("b")
-		switch {
-		case a == "bridges" && bridgeDelete != nil:
-			r.SetPathValue("lease_id", b)
-			bridgeDelete(w, r)
-		case a == "leases":
-			r.SetPathValue("lease_id", b)
-			leaseEnded(w, r)
-		case b == "lease" && a != "bridges":
-			r.SetPathValue("id", a)
-			unlease(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	})
+	}
+	mux.HandleFunc("PATCH /v1/peer/remote-devices/{first}/{second}", dispatch)
+	mux.HandleFunc("DELETE /v1/peer/remote-devices/{first}/{second}", dispatch)
 }
 
 // callerHas reports whether the authenticated caller holds one of caps. Without
