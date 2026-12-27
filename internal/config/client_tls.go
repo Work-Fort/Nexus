@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
+
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // Environment variables naming the CLI's mutual-TLS client files when the
@@ -50,11 +52,13 @@ func ResolveClientTLS(opts ClientTLSOptions) (*tls.Config, error) {
 	}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if certFile != "" {
-		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+		// Reloaded from disk when renewed, so long-running commands (mcp-bridge)
+		// never present an expired client certificate.
+		src, err := auth.NewClientCertSource(certFile, keyFile)
 		if err != nil {
 			return nil, fmt.Errorf("load client certificate: %w", err)
 		}
-		cfg.Certificates = []tls.Certificate{cert}
+		cfg.GetClientCertificate = src.GetClientCertificate
 	}
 	if caFile != "" {
 		pem, err := os.ReadFile(caFile)

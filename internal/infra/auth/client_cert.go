@@ -12,10 +12,12 @@ import (
 	"time"
 )
 
-// ClientCertSource serves a client certificate loaded from a certificate and key file,
-// reloading the pair when either file changes on disk, so renewals need no restart. It is
-// checked on every new TLS connection (tls.Config.GetClientCertificate). A pair that fails
-// to load after a change keeps the last good certificate in use until a good pair appears.
+// ClientCertSource serves a certificate loaded from a certificate and key file, reloading
+// the pair when either file changes on disk, so renewals need no restart. It is checked on
+// every new TLS connection, as a client (tls.Config.GetClientCertificate) or as a server
+// (tls.Config.GetCertificate). A pair that fails to load after a change keeps the last good
+// certificate in use, and the change is retried on the next handshake until a good pair
+// appears.
 type ClientCertSource struct {
 	certFile, keyFile string
 
@@ -25,9 +27,13 @@ type ClientCertSource struct {
 	keyMod  fileStamp
 }
 
+// fileStamp identifies one version of a file: its modification time, size and identity
+// (device and inode, compared with os.SameFile), so an atomic rename that replaces the
+// file within the same timestamp tick and with the same length still counts as a change.
 type fileStamp struct {
 	mod  time.Time
 	size int64
+	fi   os.FileInfo
 }
 
 func stampOf(path string) (fileStamp, error) {
@@ -35,7 +41,15 @@ func stampOf(path string) (fileStamp, error) {
 	if err != nil {
 		return fileStamp{}, err
 	}
-	return fileStamp{mod: fi.ModTime(), size: fi.Size()}, nil
+	return fileStamp{mod: fi.ModTime(), size: fi.Size(), fi: fi}, nil
+}
+
+// same reports whether a and b describe the same version of a file.
+func (a fileStamp) same(b fileStamp) bool {
+	if a.fi == nil || b.fi == nil {
+		return false
+	}
+	return a.mod.Equal(b.mod) && a.size == b.size && os.SameFile(a.fi, b.fi)
 }
 
 // NewClientCertSource loads certFile and keyFile once and fails when the pair does not load.
@@ -78,8 +92,10 @@ func (s *ClientCertSource) Certificate() (*tls.Certificate, error) {
 	defer s.mu.Unlock()
 	cs, cerr := stampOf(s.certFile)
 	ks, kerr := stampOf(s.keyFile)
-	if cerr == nil && kerr == nil && (cs != s.certMod || ks != s.keyMod) {
-		// A failed reload (for example a half-written renewal) keeps the last good pair.
+	if cerr == nil && kerr == nil && (!cs.same(s.certMod) || !ks.same(s.keyMod)) {
+		// A failed reload (for example a half-written renewal, or a new certificate
+		// whose key is not written yet) keeps the last good pair and leaves the stamps
+		// as they were, so the next handshake tries again.
 		_ = s.load()
 	}
 	if s.cert == nil {
@@ -90,6 +106,12 @@ func (s *ClientCertSource) Certificate() (*tls.Certificate, error) {
 
 // GetClientCertificate is a tls.Config.GetClientCertificate callback.
 func (s *ClientCertSource) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	return s.Certificate()
+}
+
+// GetCertificate is a tls.Config.GetCertificate callback, for servers. Leave
+// tls.Config.Certificates empty so crypto/tls always asks it.
+func (s *ClientCertSource) GetCertificate(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 	return s.Certificate()
 }
 
