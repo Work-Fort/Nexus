@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -108,11 +110,41 @@ type ConditionalDeleteVMInput struct {
 }
 
 type conditionalDeleteBody struct {
-	IdempotencyKey         string `json:"idempotency_key"`
-	DriveID                string `json:"drive_id,omitempty"`
-	VMID                   string `json:"vm_id,omitempty"`
-	ExpectedIdempotencyKey string `json:"expected_idempotency_key"`
-	ExpectedRevision       int64  `json:"expected_revision" doc:"Revision CreateDriveResponse or CreateVmResponse returned; a JSON string in ProtoJSON"`
+	IdempotencyKey         string     `json:"idempotency_key"`
+	DriveID                string     `json:"drive_id,omitempty"`
+	VMID                   string     `json:"vm_id,omitempty"`
+	ExpectedIdempotencyKey string     `json:"expected_idempotency_key"`
+	ExpectedRevision       protoInt64 `json:"expected_revision" doc:"Revision CreateDriveResponse or CreateVmResponse returned: a ProtoJSON int64, a JSON string (\"1\") or a number (1)"`
+}
+
+// protoInt64 is a ProtoJSON int64: it decodes from a JSON string ("1"), as
+// ProtoJSON writes int64, or from a JSON number (1).
+type protoInt64 int64
+
+// UnmarshalJSON accepts a JSON string or number holding an int64.
+func (v *protoInt64) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var str string
+		if err := json.Unmarshal(b, &str); err != nil {
+			return err
+		}
+		s = str
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return fmt.Errorf("expected_revision: not an int64: %w", err)
+	}
+	*v = protoInt64(n)
+	return nil
+}
+
+// Schema describes a ProtoJSON int64: an integer or a decimal string.
+func (protoInt64) Schema(huma.Registry) *huma.Schema {
+	return &huma.Schema{OneOf: []*huma.Schema{
+		{Type: huma.TypeInteger, Format: "int64"},
+		{Type: huma.TypeString, Pattern: "^-?[0-9]+$"},
+	}}
 }
 
 // ConditionalDeleteDriveOutput is ConditionalDeleteDriveResponse.
@@ -141,14 +173,20 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		Tags:          []string{"Drives"},
 	}, func(ctx context.Context, input *CreateDriveInput) (*KeyedDriveOutput, error) {
 		key := input.Body.IdempotencyKey
+		owner, err := svc.KeyedOwner(ctx, input.Body.Owner)
+		if err != nil {
+			return nil, mapKeyedError(err)
+		}
 		norm := input.Body
 		norm.IdempotencyKey = ""
+		norm.Owner = owner
 		hash, err := requestHash(norm)
 		if err != nil {
 			return nil, mapKeyedError(err)
 		}
 		rec, _, err := svc.KeyedCreate(ctx, app.KeyedCreateParams{
-			Owner: input.Body.Owner, Operation: "create-drive", Kind: domain.KeyedKindDrive, Key: key, RequestHash: hash,
+			Owner: owner, Operation: "create-drive", Kind: domain.KeyedKindDrive, Key: key, RequestHash: hash,
+			Tags: input.Body.Tags,
 		}, func(ctx context.Context) (string, error) {
 			d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{
 				Owner: input.Body.Owner, Name: input.Body.Name, Size: input.Body.Size,
@@ -185,8 +223,16 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		Tags:          []string{"VMs"},
 	}, func(ctx context.Context, input *CreateVMInput) (*KeyedVMOutput, error) {
 		key := input.Body.IdempotencyKey
+		owner, err := svc.KeyedOwner(ctx, input.Body.Owner)
+		if err != nil {
+			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
+				domain.WipeSecretFiles(files)
+			}
+			return nil, mapKeyedError(err)
+		}
 		norm := input.Body
 		norm.IdempotencyKey = ""
+		norm.Owner = owner
 		// Secret content stays out of the stored request: a replay with other
 		// content is not a conflict and returns the first VM.
 		norm.SecretFiles = make([]secretFileBody, len(input.Body.SecretFiles))
@@ -200,7 +246,8 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		}
 		created := false
 		rec, _, err := svc.KeyedCreate(ctx, app.KeyedCreateParams{
-			Owner: input.Body.Owner, Operation: "create-vm", Kind: domain.KeyedKindVM, Key: key, RequestHash: hash,
+			Owner: owner, Operation: "create-vm", Kind: domain.KeyedKindVM, Key: key, RequestHash: hash,
+			Tags: input.Body.Tags,
 		}, func(ctx context.Context) (string, error) {
 			created = true
 			vm, err := createVMFromInput(ctx, svc, input)
@@ -271,11 +318,11 @@ func conditionalDelete(ctx context.Context, svc *app.VMService, kind, pathID, bo
 	if bodyID != "" && bodyID != pathID {
 		return false, newCodedError(http.StatusBadRequest, "validation", "the ID in the body differs from the path")
 	}
-	rev := body.ExpectedRevision
+	rev := int64(body.ExpectedRevision)
 	if rev <= 0 {
 		return false, newCodedError(http.StatusBadRequest, "validation", "expected_revision is required")
 	}
-	gone, err := svc.ConditionalDelete(ctx, kind, pathID, body.ExpectedIdempotencyKey, rev)
+	gone, err := svc.ConditionalDelete(ctx, kind, pathID, body.IdempotencyKey, body.ExpectedIdempotencyKey, rev)
 	if err != nil {
 		return false, mapKeyedError(err)
 	}

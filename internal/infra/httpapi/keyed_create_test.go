@@ -292,7 +292,7 @@ func TestKeyedConditionalDeleteVM(t *testing.T) {
 func TestKeyedContractVectors(t *testing.T) {
 	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/Work-Fort/Proto").Output()
 	if err != nil {
-		t.Skipf("Proto module not found: %v", err)
+		t.Fatalf("Proto module not found: %v", err)
 	}
 	raw, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(out)), "contract-tests", "project_provisioning.json"))
 	if err != nil {

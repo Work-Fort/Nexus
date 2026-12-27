@@ -3,8 +3,11 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,11 +69,87 @@ func (s *VMService) noteKeyed(ctx context.Context, kind, id string, used bool) e
 
 // KeyedCreateParams describe one keyed create.
 type KeyedCreateParams struct {
+	// Owner is the effective owner (see KeyedOwner).
 	Owner       string
 	Operation   string
 	Kind        string
 	Key         string
 	RequestHash string
+	// Tags are the requested tags, checked again on replay.
+	Tags []string
+}
+
+// KeyedOwner resolves the owner a create would give the resource, the way
+// CreateDrive and CreateVM do: an empty owner is the authenticated caller,
+// and under a policy only node admins may name another owner. The replay key
+// and the request hash use it, so "" and the caller's own name are one key.
+func (s *VMService) KeyedOwner(ctx context.Context, requested string) (string, error) {
+	owner := strings.TrimSpace(requested)
+	principal, remote, pe := s.policyCaller(ctx)
+	if owner == "" && remote && principal.Subject != "" {
+		owner = principal.Subject
+	}
+	if pe != nil {
+		return policyOwner(pe, principal, requested)
+	}
+	return owner, nil
+}
+
+// authorizeKeyedReplay checks again, against current policy, that the
+// caller may create this resource: rights revoked since the first call
+// refuse the replay.
+func (s *VMService) authorizeKeyedReplay(ctx context.Context, p KeyedCreateParams) error {
+	switch p.Kind {
+	case domain.KeyedKindDrive:
+		return s.authorizeNewDrive(ctx, p.Owner, p.Tags)
+	case domain.KeyedKindVM:
+		return s.authorizeNewVM(ctx, p.Owner, p.Tags)
+	}
+	return fmt.Errorf("unknown kind %q: %w", p.Kind, domain.ErrValidation)
+}
+
+// keyedLockMap holds one mutex per replay key while it is in use; entries
+// go away when their last user unlocks, so the map never grows over uptime.
+type keyedLockMap struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock takes the mutex of key and returns its unlock.
+func (m *keyedLockMap) lock(key string) func() {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = map[string]*keyedLock{}
+	}
+	l := m.locks[key]
+	if l == nil {
+		l = &keyedLock{}
+		m.locks[key] = l
+	}
+	l.refs++
+	m.mu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.mu.Lock()
+		l.refs--
+		if l.refs == 0 {
+			delete(m.locks, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// size reports how many keys hold a lock entry (tests).
+func (m *keyedLockMap) size() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.locks)
 }
 
 // KeyedCreate runs create at most once per replay key. A replay of the same
@@ -86,9 +165,7 @@ func (s *VMService) KeyedCreate(ctx context.Context, p KeyedCreateParams, create
 	// One create per replay key at a time in this process: a concurrent
 	// replay waits and then sees the outcome.
 	lockKey := strings.Join([]string{caller, p.Owner, p.Operation, p.Key}, "\x00")
-	mu, _ := s.keyedLocks.LoadOrStore(lockKey, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	defer s.keyedLocks.lock(lockKey)()
 
 	existing, err := s.keyed.ReserveKeyed(ctx, &domain.KeyedRecord{
 		Caller: caller, Owner: p.Owner, Operation: p.Operation, Key: p.Key,
@@ -105,6 +182,9 @@ func (s *VMService) KeyedCreate(ctx context.Context, p KeyedCreateParams, create
 			return nil, false, ErrOutcomeUnknown
 		case existing.Status == domain.KeyedRemoved:
 			return nil, false, ErrKeyedResourceGone
+		}
+		if err := s.authorizeKeyedReplay(ctx, p); err != nil {
+			return nil, false, err
 		}
 		return existing, true, nil
 	}
@@ -142,13 +222,60 @@ func noEffect(err error) bool {
 // its revision is still expectedRevision and it was never used. Checks and
 // a fence against new uses happen in one store transaction before anything
 // is removed; a failed check changes nothing.
-func (s *VMService) ConditionalDelete(ctx context.Context, kind, id, expectedKey string, expectedRevision int64) (alreadyRemoved bool, err error) {
+//
+// cleanupKey is the cleanup's own idempotency key, kept per caller with the
+// resource ID, expected key and expected revision: the same key with the same
+// inputs replays (already_removed once removed), with other inputs it is
+// ErrIdempotencyConflict.
+func (s *VMService) ConditionalDelete(ctx context.Context, kind, id, cleanupKey, expectedKey string, expectedRevision int64) (alreadyRemoved bool, err error) {
 	if s.keyed == nil {
 		return false, fmt.Errorf("keyed creates are not enabled: %w", domain.ErrUnavailable)
 	}
 	if id == "" || expectedKey == "" || expectedRevision <= 0 {
 		return false, fmt.Errorf("resource ID, expected_idempotency_key and expected_revision are required: %w", domain.ErrValidation)
 	}
+	if strings.TrimSpace(cleanupKey) == "" || len(cleanupKey) > MaxIdempotencyKeyLen {
+		return false, fmt.Errorf("idempotency_key is required, at most %d characters: %w", MaxIdempotencyKeyLen, domain.ErrValidation)
+	}
+	caller := KeyedCaller(ctx)
+	op := "conditional-delete-" + kind
+	sum := sha256.Sum256([]byte(strings.Join([]string{kind, id, expectedKey, strconv.FormatInt(expectedRevision, 10)}, "\x00")))
+	hash := hex.EncodeToString(sum[:])
+	defer s.keyedLocks.lock(strings.Join([]string{caller, "", op, cleanupKey}, "\x00"))()
+	existing, err := s.keyed.ReserveKeyed(ctx, &domain.KeyedRecord{
+		Caller: caller, Operation: op, Key: cleanupKey, RequestHash: hash,
+		Kind: keyedCleanupKind(kind), CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", err, domain.ErrUnavailable)
+	}
+	if existing != nil && existing.RequestHash != hash {
+		return false, ErrIdempotencyConflict
+	}
+	if existing != nil && existing.Status == domain.KeyedCreated {
+		// This cleanup removed the resource already.
+		return true, nil
+	}
+	// A pending record is a cleanup that did not finish: checks and removal
+	// are safe to run again.
+	gone, err := s.conditionalDelete(ctx, kind, id, expectedKey, expectedRevision)
+	if err != nil {
+		if existing == nil {
+			_ = s.keyed.ReleaseKeyed(context.WithoutCancel(ctx), caller, "", op, cleanupKey)
+		}
+		return false, err
+	}
+	if cerr := s.keyed.CompleteKeyed(context.WithoutCancel(ctx), caller, "", op, cleanupKey, id, expectedRevision); cerr != nil {
+		return false, fmt.Errorf("%w: %w", cerr, domain.ErrUnavailable)
+	}
+	return gone, nil
+}
+
+// keyedCleanupKind is the record kind of a cleanup's own key, apart from
+// the kinds of created resources so GetKeyedByResource never finds it.
+func keyedCleanupKind(kind string) string { return "cleanup-" + kind }
+
+func (s *VMService) conditionalDelete(ctx context.Context, kind, id, expectedKey string, expectedRevision int64) (alreadyRemoved bool, err error) {
 	rec, err := s.keyed.GetKeyedByResource(ctx, kind, id)
 	if errors.Is(err, domain.ErrNotFound) {
 		// Not created by a keyed create: never removed this way.
@@ -161,7 +288,7 @@ func (s *VMService) ConditionalDelete(ctx context.Context, kind, id, expectedKey
 		return false, fmt.Errorf("%w: %w", err, domain.ErrUnavailable)
 	}
 	if rec.Status == domain.KeyedRemoved {
-		if rec.Key != expectedKey {
+		if rec.Key != expectedKey || rec.Revision != expectedRevision {
 			return false, domain.ErrKeyedChanged
 		}
 		if rec.Caller != KeyedCaller(ctx) {

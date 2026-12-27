@@ -16,14 +16,18 @@ cancelled run can remove again if nobody used or changed them.
 
 ## Replay
 
-The replay key is (authenticated caller, owner, operation, idempotency key);
-calls without an authenticated identity share the caller `local`. The record
+The replay key is (authenticated caller, effective owner, operation,
+idempotency key); calls without an authenticated identity share the caller
+`local`. The effective owner is resolved as the create would: an empty owner
+is the authenticated caller, so `""` and the caller's own name are one key. The record
 (`keyed_records`, SQLite and PostgreSQL) holds a SHA-256 of the normalized
 request, the status, the resource ID and the create revision (always `1`). The
 key is reserved before the create runs.
 
 - Same key, same request: the original drive or VM and revision, after the
-  caller is authorized to read it again.
+  caller is authorized again, against the current policy, to create it (and
+  to read it). A caller whose rights were revoked gets
+  `403 DELEGATION_DENIED`.
 - Same key, other request: `409 IDEMPOTENCY_CONFLICT`.
 - Name taken by another resource: `409 RESOURCE_NAME_TAKEN`. The key is
   released, as for every refusal that changed nothing.
@@ -50,8 +54,17 @@ the revision that create returned. In one statement it checks the key
 refused. A failed check changes nothing. After removal, the same call answers
 `already_removed: true`.
 
+The cleanup's own `idempotency_key` is kept too, per caller, with a hash of
+the resource ID, expected key and expected revision: the same cleanup key with
+the same inputs replays (`already_removed: true`), with other inputs it is
+`409 IDEMPOTENCY_CONFLICT`. A refused cleanup frees its key.
+
+`expected_revision` is read as ProtoJSON writes int64, a JSON string (`"1"`),
+or as a JSON number (`1`).
+
 ## Limits
 
 - Records are stored on the node that served the call; they are not yet
-  replicated through the cluster consensus log, and keyed routes are not
-  forwarded to a VM's owning node.
+  replicated through the cluster consensus log. Keyed creates run on the node
+  that serves them; conditional cleanup of a VM is forwarded to the VM's node
+  like `/v1/vms/{id}`.

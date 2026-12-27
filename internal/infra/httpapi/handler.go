@@ -1014,6 +1014,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	// The cluster-wide event stream fans in from peers itself; it is never
 	// forwarded as if "events" were a VM.
 	mux.Handle("GET /v1/vms/events", handleVMEvents(svc, fwd))
+	// Conditional cleanup of a VM is forwarded to the VM's node.
+	mux.Handle("POST /v1/keyed/vms/{vm_id}/conditional-delete", vmRefHandler)
 	for _, pat := range []string{
 		"/v1/drives",
 		"/v1/drives/",
