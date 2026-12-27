@@ -21,6 +21,9 @@ import (
 // SharedPolicyPath is the base of the shared workfort.policy.v1 policy API.
 const SharedPolicyPath = "/v1/policy/shared"
 
+// SharedPolicyCapability is the capability /ui/health advertises for the shared policy API.
+const SharedPolicyCapability = "workfort.policy.v1"
+
 // registerSharedPolicy mounts the shared workfort.policy.v1 policy API on the same revision
 // store and tier checks as /v1/admin/policy. Writes go to the Raft leader through write;
 // rollback is super-admin only.
@@ -125,6 +128,15 @@ func invalidReport(code, path, msg string) *policyv1.ValidationReport {
 	return &policyv1.ValidationReport{Issues: []*policyv1.ValidationIssue{{Severity: "error", Code: code, Path: path, Message: msg}}}
 }
 
+// invalidPolicyReport reports a draft the service refused: a failing assertion test is
+// "assertion_failed" on draft.tests, anything else "invalid_policy".
+func invalidPolicyReport(invalid *service.PolicyInvalidError) *policyv1.ValidationReport {
+	if invalid.Code == "assertion_failed" {
+		return invalidReport(invalid.Code, "draft.tests", invalid.Reason)
+	}
+	return invalidReport("invalid_policy", "draft", invalid.Reason)
+}
+
 func setRevisionHeaders(rw http.ResponseWriter, svc *service.Service, r *http.Request) {
 	if rev, err := svc.ActivePolicy(r.Context()); err == nil {
 		rw.Header().Set("ETag", strconv.Quote(strconv.FormatInt(rev.Revision, 10)))
@@ -177,7 +189,7 @@ func (s *sharedPolicyAPI) sharedWrite(rw http.ResponseWriter, r *http.Request, w
 	case err == nil:
 		return revisionToProto(res.PolicyRevision), true
 	case errors.As(err, &invalid):
-		writeProto(rw, http.StatusUnprocessableEntity, &policyv1.ReplacePolicyResponse{Report: invalidReport("invalid_policy", "draft", invalid.Reason)})
+		writeProto(rw, http.StatusUnprocessableEntity, &policyv1.ReplacePolicyResponse{Report: invalidPolicyReport(invalid)})
 	case errors.Is(err, domain.ErrPolicyConflict):
 		setRevisionHeaders(rw, s.svc, r)
 		policyError(rw, err)
@@ -232,7 +244,7 @@ func (s *sharedPolicyAPI) validate(rw http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		report = &policyv1.ValidationReport{Valid: true}
 	case errors.As(err, &invalid):
-		report = invalidReport("invalid_policy", "draft", invalid.Reason)
+		report = invalidPolicyReport(invalid)
 	case errors.As(err, &forbidden):
 		report = invalidReport("forbidden_change", "draft", forbidden.Reason)
 	default:
