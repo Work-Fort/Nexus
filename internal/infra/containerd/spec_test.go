@@ -365,3 +365,29 @@ func TestRefreshSpecOnStart_SecretsMount(t *testing.T) {
 		t.Fatalf("mounts = %+v", spec.Mounts)
 	}
 }
+
+// The remote device runtime directory is a read-only directory bind mount
+// (never a single file), so atomic replacement of its snapshot reaches the
+// guest, and a restart replaces the previous run's mount in place.
+func TestRefreshSpecOnStartRemoteDeviceRuntimeDir(t *testing.T) {
+	spec := &specs.Spec{Mounts: []specs.Mount{{Destination: domain.RemoteDeviceRuntimeDir, Type: "bind", Source: "/old", Options: []string{"rbind", "ro"}}}}
+	refreshSpecOnStart(spec, domain.CreateConfig{Mounts: []domain.Mount{{HostPath: "/state/vm-runtime/vm1/remote-devices",
+		ContainerPath: domain.RemoteDeviceRuntimeDir, ReadOnly: true, NoSuid: true, NoDev: true, NoExec: true}}})
+	var got []specs.Mount
+	for _, m := range spec.Mounts {
+		if m.Destination == domain.RemoteDeviceRuntimeDir {
+			got = append(got, m)
+		}
+	}
+	if len(got) != 1 || got[0].Source != "/state/vm-runtime/vm1/remote-devices" || got[0].Type != "bind" ||
+		!slices.Equal(got[0].Options, []string{"rbind", "ro", "nosuid", "nodev", "noexec"}) {
+		t.Fatalf("mounts = %+v", got)
+	}
+	spec2 := &specs.Spec{Mounts: slices.Clone(spec.Mounts)}
+	refreshSpecOnStart(spec2, domain.CreateConfig{RemoveMounts: []string{domain.RemoteDeviceRuntimeDir}})
+	for _, m := range spec2.Mounts {
+		if m.Destination == domain.RemoteDeviceRuntimeDir {
+			t.Fatal("mount kept after removal")
+		}
+	}
+}
