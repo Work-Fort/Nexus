@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -59,6 +60,10 @@ type leafOpts struct {
 	emails []string
 	uris   []*url.URL
 	eku    []x509.ExtKeyUsage
+	// unknownEKU adds unrecognized Extended Key Usage OIDs.
+	unknownEKU []asn1.ObjectIdentifier
+	// key is the leaf key; nil picks the pinned node key for a single sanA/sanB
+	// DNS SAN and a fresh key otherwise.
 	key    *ecdsa.PrivateKey
 	expiry time.Time
 }
@@ -66,11 +71,19 @@ type leafOpts struct {
 func (ca *testCA) issue(t *testing.T, o leafOpts) (*x509.Certificate, *ecdsa.PrivateKey, []byte, []byte) {
 	t.Helper()
 	key := o.key
+	if key == nil && len(o.dns) == 1 {
+		switch NormalizeDNSName(o.dns[0]) {
+		case sanA:
+			key = nodeKeyA
+		case sanB:
+			key = nodeKeyB
+		}
+	}
 	if key == nil {
-		key, _ = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		key = freshKey()
 	}
 	if o.eku == nil {
-		o.eku = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}
+		o.eku = []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}
 	}
 	if o.expiry.IsZero() {
 		o.expiry = time.Now().Add(12 * time.Hour)
@@ -79,7 +92,7 @@ func (ca *testCA) issue(t *testing.T, o leafOpts) (*x509.Certificate, *ecdsa.Pri
 		SerialNumber: nextSerial(), Subject: pkix.Name{CommonName: o.cn},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: o.expiry,
 		DNSNames: o.dns, IPAddresses: o.ips, EmailAddresses: o.emails, URIs: o.uris,
-		ExtKeyUsage: o.eku, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: o.eku, UnknownExtKeyUsage: o.unknownEKU, KeyUsage: x509.KeyUsageDigitalSignature,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 	if err != nil {
@@ -113,12 +126,33 @@ const (
 	sanB = "nexus-peer-node-b.example.net"
 )
 
+func freshKey() *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+// nodeKeyA and nodeKeyB are the pinned device-peer keys of node-a and node-b.
+var nodeKeyA, nodeKeyB = freshKey(), freshKey()
+
+// keyPin is the SPKI SHA-256 pin of key's public key.
+func keyPin(key *ecdsa.PrivateKey) string {
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	return CertSPKISHA256(&x509.Certificate{RawSubjectPublicKeyInfo: der})
+}
+
 func devicePeerCfg(peerCA *testCA) DevicePeerConfig {
 	return DevicePeerConfig{
-		Enabled:   true,
-		Roots:     peerCA.pool,
-		SANToNode: map[string]string{sanA: "node-a", sanB: "node-b"},
-		SANSuffix: "agents.example.net",
+		Enabled:     true,
+		Roots:       peerCA.pool,
+		SANToNode:   map[string]string{sanA: "node-a", sanB: "node-b"},
+		SANSuffix:   "agents.example.net",
+		NodeToSPKIs: map[string][]string{"node-a": {keyPin(nodeKeyA)}, "node-b": {keyPin(nodeKeyB)}},
 	}
 }
 
@@ -255,7 +289,7 @@ func TestDevicePeerIdentityValidationAndRotation(t *testing.T) {
 	serverFile := writeFile(t, dir, "server.crt", serverPEM)
 	_, _, c1, k1 := peerCA.issue(t, leafOpts{dns: []string{sanA}})
 	f := writeIdentity(t, dir, c1, k1)
-	cfg := DevicePeerIdentityConfig{CertFile: f.cert, KeyFile: f.key, Roots: peerCA.pool, DNSSAN: sanA, ForbiddenCertFiles: []string{serverFile, filepath.Join(dir, "missing.crt")}}
+	cfg := DevicePeerIdentityConfig{CertFile: f.cert, KeyFile: f.key, Roots: peerCA.pool, DNSSAN: sanA, AllowedSPKISHA256: []string{keyPin(nodeKeyA)}, ForbiddenCertFiles: []string{serverFile, filepath.Join(dir, "missing.crt")}}
 	id, err := NewDevicePeerIdentity(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +380,7 @@ func TestDevicePeerTransportRealMTLS(t *testing.T) {
 	dir := t.TempDir()
 	_, _, cb, kb := peerCA.issue(t, leafOpts{dns: []string{sanB}})
 	f := writeIdentity(t, dir, cb, kb)
-	id, err := NewDevicePeerIdentity(DevicePeerIdentityConfig{CertFile: f.cert, KeyFile: f.key, Roots: peerCA.pool, DNSSAN: sanB})
+	id, err := NewDevicePeerIdentity(DevicePeerIdentityConfig{CertFile: f.cert, KeyFile: f.key, Roots: peerCA.pool, DNSSAN: sanB, AllowedSPKISHA256: []string{keyPin(nodeKeyB)}})
 	if err != nil {
 		t.Fatal(err)
 	}

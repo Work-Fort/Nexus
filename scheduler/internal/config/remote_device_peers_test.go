@@ -6,6 +6,12 @@ import (
 	"testing"
 )
 
+var (
+	pinA  = strings.Repeat("a", 64)
+	pinB  = strings.Repeat("b", 64)
+	pinB2 = strings.Repeat("0123456789abcdef", 4)
+)
+
 func validDevicePeerTestConfig() *Config {
 	c := &Config{
 		Auth: &AuthConfig{MTLS: &AuthMTLSConfig{
@@ -21,8 +27,8 @@ func validDevicePeerTestConfig() *Config {
 			CertFile: "/x/peer.crt",
 			KeyFile:  "/x/peer.key",
 			Peers: map[string]RemoteDevicePeerConfig{
-				"node-a": {DNSSAN: "nexus-peer-node-a.example.net"},
-				"node-b": {DNSSAN: "nexus-peer-node-b.example.net", URLs: []string{"https://node-b.example.net:8443"}},
+				"node-a": {DNSSAN: "nexus-peer-node-a.example.net", AllowedSPKISHA256: []string{pinA}},
+				"node-b": {DNSSAN: "nexus-peer-node-b.example.net", URLs: []string{"https://node-b.example.net:8443"}, AllowedSPKISHA256: []string{pinB}},
 			},
 		},
 	}
@@ -42,6 +48,9 @@ func TestValidateRemoteDevicePeers(t *testing.T) {
 	urls := func(v ...string) func(*Config) {
 		return func(c *Config) { setPeer(c, "node-b", func(p *RemoteDevicePeerConfig) { p.URLs = v }) }
 	}
+	pins := func(id string, v ...string) func(*Config) {
+		return func(c *Config) { setPeer(c, id, func(p *RemoteDevicePeerConfig) { p.AllowedSPKISHA256 = v }) }
+	}
 	consensus := func(id string) func(*Config) {
 		return func(c *Config) { c.Cluster = &ClusterConfig{Consensus: &ConsensusConfig{NodeID: id}} }
 	}
@@ -54,6 +63,8 @@ func TestValidateRemoteDevicePeers(t *testing.T) {
 		selfEntry = "must include this node"
 		exactName = "must be an exact DNS name"
 		badURL    = "must be an https:// URL"
+		pinCount  = "must list 1 or 2 SPKI SHA-256 pins"
+		pinFormat = "must be exactly 64 lowercase hex characters"
 	)
 
 	tests := []struct {
@@ -101,6 +112,21 @@ func TestValidateRemoteDevicePeers(t *testing.T) {
 		{name: "http url", mutate: urls("http://node-b.example.net:8443"), wantErr: badURL},
 		{name: "url with user info", mutate: urls("https://user@node-b.example.net:8443"), wantErr: badURL},
 		{name: "url with query", mutate: urls("https://node-b.example.net:8443?a=b"), wantErr: badURL},
+		{name: "two distinct pins (rotation overlap)", mutate: pins("node-b", pinB, pinB2)},
+		{name: "self without pins", mutate: pins("node-a"), wantErr: pinCount},
+		{name: "self with empty pin list", mutate: pins("node-a", []string{}...), wantErr: pinCount},
+		{name: "peer without pins (no CA-only fallback)", mutate: pins("node-b"), wantErr: pinCount},
+		{name: "three pins", mutate: pins("node-b", pinB, pinB2, strings.Repeat("c", 64)), wantErr: pinCount},
+		{name: "uppercase pin", mutate: pins("node-b", strings.ToUpper(pinB2)), wantErr: pinFormat},
+		{name: "sha256: prefix", mutate: pins("node-b", "sha256:"+pinB2[7:]), wantErr: pinFormat},
+		{name: "colon separated pin", mutate: pins("node-b", "ab:"+pinB2[3:]), wantErr: pinFormat},
+		{name: "pin with whitespace", mutate: pins("node-b", " "+pinB2[1:]), wantErr: pinFormat},
+		{name: "pin with trailing whitespace", mutate: pins("node-b", pinB2+" "), wantErr: pinFormat},
+		{name: "short pin", mutate: pins("node-b", pinB2[:63]), wantErr: pinFormat},
+		{name: "non-hex pin", mutate: pins("node-b", strings.Repeat("g", 64)), wantErr: pinFormat},
+		{name: "duplicate pin within peer", mutate: pins("node-b", pinB, pinB), wantErr: "twice"},
+		{name: "pin shared across peers", mutate: pins("node-b", pinA), wantErr: "is shared by"},
+		{name: "pin shared across peers in rotation slot", mutate: pins("node-b", pinB, pinA), wantErr: "is shared by"},
 		{name: "self without urls", mutate: func(c *Config) {
 			setPeer(c, "node-a", func(p *RemoteDevicePeerConfig) { p.URLs = nil })
 		}},

@@ -3,8 +3,11 @@ package auth
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -14,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -36,6 +40,55 @@ type DevicePeerConfig struct {
 	SANToNode map[string]string
 	// SANSuffix is auth.mtls.san_suffix: a certificate naming it is an agent, never a device peer.
 	SANSuffix string
+	// NodeToSPKIs maps a node ID to its 1 or 2 allowed leaf SPKI SHA-256 pins
+	// (lowercase hex). A node with no pins is refused (never CA-only).
+	NodeToSPKIs map[string][]string
+}
+
+// CertSPKISHA256 returns the lowercase hex SHA-256 of leaf's DER SubjectPublicKeyInfo.
+func CertSPKISHA256(leaf *x509.Certificate) string {
+	sum := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
+// ValidSPKIPin reports whether pin is exactly 64 lowercase hex characters.
+func ValidSPKIPin(pin string) bool {
+	if len(pin) != 64 {
+		return false
+	}
+	for i := 0; i < len(pin); i++ {
+		c := pin[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchSPKIPin reports whether leaf's SPKI SHA-256 equals one of pins. It
+// fails closed unless pins holds 1 or 2 valid pins.
+func MatchSPKIPin(leaf *x509.Certificate, pins []string) bool {
+	if leaf == nil || len(pins) < 1 || len(pins) > 2 {
+		return false
+	}
+	got := []byte(CertSPKISHA256(leaf))
+	ok := 0
+	for _, p := range pins {
+		if !ValidSPKIPin(p) {
+			return false
+		}
+		ok |= subtle.ConstantTimeCompare(got, []byte(p))
+	}
+	return ok == 1
+}
+
+// ClientAuthOnlyEKU reports whether leaf's Extended Key Usage is exactly
+// clientAuth: no serverAuth, any or unknown usages.
+func ClientAuthOnlyEKU(leaf *x509.Certificate) error {
+	if leaf == nil || len(leaf.ExtKeyUsage) != 1 || leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth || len(leaf.UnknownExtKeyUsage) != 0 {
+		return errors.New("device-peer certificate Extended Key Usage must be clientAuth only")
+	}
+	return nil
 }
 
 // NormalizeDNSName lowercases name and strips one trailing dot.
@@ -156,6 +209,9 @@ func authenticateDevicePeer(cfg DevicePeerConfig, r *http.Request) (Principal, d
 	if !ok || strings.TrimSpace(node) == "" {
 		return Principal{}, devicePeerRejected
 	}
+	if ClientAuthOnlyEKU(leaf) != nil || !MatchSPKIPin(leaf, cfg.NodeToSPKIs[node]) {
+		return Principal{}, devicePeerRejected
+	}
 	return Principal{AuthMethod: AuthMethodDevicePeer, DevicePeerID: node}, devicePeerOK
 }
 
@@ -172,6 +228,8 @@ type DevicePeerIdentityConfig struct {
 	Roots *x509.CertPool
 	// DNSSAN is this node's configured dns_san.
 	DNSSAN string
+	// AllowedSPKISHA256 are this node's 1 or 2 pinned leaf SPKI SHA-256 digests.
+	AllowedSPKISHA256 []string
 	// ForbiddenCertFiles are other credentials (server, authz, enrollment
 	// certificates) whose public keys the device-peer certificate must not reuse.
 	// Unreadable or missing files are skipped.
@@ -189,6 +247,9 @@ type DevicePeerIdentity struct {
 	certMod time.Time
 	keyMod  time.Time
 	lastErr error
+	// gen changes whenever the served certificate is replaced or dropped, so
+	// outbound transports can close connections made with the old key.
+	gen atomic.Uint64
 }
 
 // NewDevicePeerIdentity loads and validates the local device-peer identity.
@@ -215,8 +276,9 @@ func (id *DevicePeerIdentity) load() (*tls.Certificate, time.Time, time.Time, er
 }
 
 // ValidateDevicePeerCertificate checks a local device-peer key pair: it chains
-// to cfg.Roots for client auth and is valid now, carries exactly one DNS SAN
-// equal to cfg.DNSSAN (no other SANs), and does not reuse the public key of any
+// to cfg.Roots for client auth and is valid now, has a clientAuth-only EKU,
+// carries exactly one DNS SAN equal to cfg.DNSSAN (no other SANs), has a public
+// key pinned by cfg.AllowedSPKISHA256, and does not reuse the public key of any
 // cfg.ForbiddenCertFiles certificate.
 func ValidateDevicePeerCertificate(pair *tls.Certificate, cfg DevicePeerIdentityConfig, now time.Time) error {
 	if pair == nil || len(pair.Certificate) == 0 {
@@ -235,12 +297,18 @@ func ValidateDevicePeerCertificate(pair *tls.Certificate, cfg DevicePeerIdentity
 	if err := VerifyDevicePeerChain(leaf, inter, cfg.Roots, now); err != nil {
 		return fmt.Errorf("remote_device_peers: cert_file does not verify against ca_file for client auth: %w", err)
 	}
+	if err := ClientAuthOnlyEKU(leaf); err != nil {
+		return fmt.Errorf("remote_device_peers: cert_file: %w", err)
+	}
 	san, err := singleDNSSAN(leaf)
 	if err != nil {
 		return fmt.Errorf("remote_device_peers: cert_file: %w", err)
 	}
 	if san != NormalizeDNSName(cfg.DNSSAN) {
 		return fmt.Errorf("remote_device_peers: cert_file DNS SAN %q is not this node's dns_san %q", san, NormalizeDNSName(cfg.DNSSAN))
+	}
+	if !MatchSPKIPin(leaf, cfg.AllowedSPKISHA256) {
+		return fmt.Errorf("remote_device_peers: cert_file public key (SPKI SHA-256 %s) is not pinned by this node's allowed_spki_sha256", CertSPKISHA256(leaf))
 	}
 	for _, f := range cfg.ForbiddenCertFiles {
 		if strings.TrimSpace(f) == "" {
@@ -291,6 +359,7 @@ func (id *DevicePeerIdentity) current() (*tls.Certificate, error) {
 	if !cm.Equal(id.certMod) || !km.Equal(id.keyMod) {
 		cert, ncm, nkm, err := id.load()
 		id.certMod, id.keyMod = ncm, nkm
+		id.gen.Add(1)
 		if err != nil {
 			id.lastErr = err
 			id.cert = nil // fail closed: never keep serving after a rejected rotation
@@ -304,7 +373,7 @@ func (id *DevicePeerIdentity) current() (*tls.Certificate, error) {
 		}
 		return nil, id.lastErr
 	}
-	// Re-check expiry and key separation of the served pair on every use.
+	// Re-check expiry, EKU, pin and key separation of the served pair on every use.
 	if err := ValidateDevicePeerCertificate(id.cert, id.cfg, time.Now()); err != nil {
 		return nil, err
 	}
@@ -315,6 +384,9 @@ func (id *DevicePeerIdentity) current() (*tls.Certificate, error) {
 func (id *DevicePeerIdentity) GetClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	return id.current()
 }
+
+// Generation changes every time the served certificate is reloaded or dropped.
+func (id *DevicePeerIdentity) Generation() uint64 { return id.gen.Load() }
 
 // Check reports whether a valid certificate is currently served.
 func (id *DevicePeerIdentity) Check() error {
