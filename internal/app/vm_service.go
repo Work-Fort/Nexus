@@ -145,9 +145,6 @@ type VMService struct {
 	publish        publishState
 	vpn            domain.VPNProvider
 	remoteDevices  domain.RemoteDeviceManager
-	// remoteDeviceEndpoints keeps each VM run's read-only remote device
-	// runtime directory (nil: none mounted).
-	remoteDeviceEndpoints domain.RemoteDeviceEndpointRuntime
 	config         VMServiceConfig
 	health         *HealthService
 	hostMem        domain.HostMemoryProbe
@@ -229,6 +226,10 @@ type VMService struct {
 	outbox     domain.OutboxStore
 	outboxKick chan struct{}
 	creating   sync.Map // IDs of the VMs a create is running for
+
+	// remoteDeviceEndpoints keeps each VM run's read-only remote device
+	// runtime directory (nil: none mounted).
+	remoteDeviceEndpoints domain.RemoteDeviceEndpointRuntime
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.

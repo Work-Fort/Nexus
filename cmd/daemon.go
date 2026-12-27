@@ -241,9 +241,6 @@ func reexecSelf() error {
 type vmRuntimeHandle struct {
 	svc           *app.VMService
 	remoteDevices *remotedev.Manager
-	// remoteDeviceEndpoints writes each VM run's endpoint snapshot, for
-	// local leases and the cross-node bridges this node hosts alike.
-	remoteDeviceEndpoints *remotedev.EndpointWriter
 	health        *app.HealthService
 	hostMem       domain.HostMemoryProbe
 	runtime       *ctrd.Runtime
@@ -253,6 +250,10 @@ type vmRuntimeHandle struct {
 	hostShares    []domain.HostShare // as configured
 	// remoteDeviceFW guards cross-node remote device bridges this node hosts.
 	remoteDeviceFW domain.RemoteDeviceFirewall
+
+	// remoteDeviceEndpoints writes each VM run's endpoint snapshot, for
+	// local leases and the cross-node bridges this node hosts alike.
+	remoteDeviceEndpoints *remotedev.EndpointWriter
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
