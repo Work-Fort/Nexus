@@ -112,7 +112,7 @@ type conditionalDeleteBody struct {
 	DriveID                string `json:"drive_id,omitempty"`
 	VMID                   string `json:"vm_id,omitempty"`
 	ExpectedIdempotencyKey string `json:"expected_idempotency_key"`
-	ExpectedRevision       string `json:"expected_revision" doc:"Revision CreateDriveResponse or CreateVmResponse returned; a JSON string in ProtoJSON"`
+	ExpectedRevision       int64  `json:"expected_revision" doc:"Revision CreateDriveResponse or CreateVmResponse returned; a JSON string in ProtoJSON"`
 }
 
 // ConditionalDeleteDriveOutput is ConditionalDeleteDriveResponse.
@@ -187,9 +187,13 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		key := input.Body.IdempotencyKey
 		norm := input.Body
 		norm.IdempotencyKey = ""
-		// Secret inputs stay out of the stored request: a replay with other
+		// Secret content stays out of the stored request: a replay with other
 		// content is not a conflict and returns the first VM.
-		norm.SecretFiles = nil
+		norm.SecretFiles = make([]secretFileBody, len(input.Body.SecretFiles))
+		for i, f := range input.Body.SecretFiles {
+			f.ContentB64 = ""
+			norm.SecretFiles[i] = f
+		}
 		hash, err := requestHash(norm)
 		if err != nil {
 			return nil, mapKeyedError(err)
@@ -267,8 +271,8 @@ func conditionalDelete(ctx context.Context, svc *app.VMService, kind, pathID, bo
 	if bodyID != "" && bodyID != pathID {
 		return false, newCodedError(http.StatusBadRequest, "validation", "the ID in the body differs from the path")
 	}
-	rev, err := strconv.ParseInt(body.ExpectedRevision, 10, 64)
-	if err != nil || rev <= 0 {
+	rev := body.ExpectedRevision
+	if rev <= 0 {
 		return false, newCodedError(http.StatusBadRequest, "validation", "expected_revision is required")
 	}
 	gone, err := svc.ConditionalDelete(ctx, kind, pathID, body.ExpectedIdempotencyKey, rev)
