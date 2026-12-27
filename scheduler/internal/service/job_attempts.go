@@ -2,7 +2,10 @@
 
 package service
 
-import "sync"
+import (
+	"errors"
+	"sync"
+)
 
 // jobAttempt is a job attempt prepared for remote devices other nodes own.
 type jobAttempt struct {
@@ -12,6 +15,9 @@ type jobAttempt struct {
 	// netns returns the attempt's own network namespace once it has bridges
 	// to devices other nodes own ("" otherwise); nil: none.
 	netns func() string
+	// expired: the prepared reservation was gone when the job started
+	// running while the attempt held bridges, so its steps must not run.
+	expired bool
 }
 
 // jobAttempts tracks prepared attempts by job id: the attempt is activated
@@ -46,7 +52,55 @@ func (a *jobAttempts) activate(jobID string) bool {
 	if !ok || at.activate == nil {
 		return false
 	}
-	return at.activate()
+	if at.activate() {
+		return true
+	}
+	// An attempt that held bridges whose reservation is gone (expired,
+	// fenced) fails closed: its steps would run against torn-down bridges.
+	if at.netns != nil && at.netns() != "" {
+		a.mu.Lock()
+		if cur, still := a.byJob[jobID]; still && cur.id == at.id {
+			cur.expired = true
+			a.byJob[jobID] = cur
+		}
+		a.mu.Unlock()
+	}
+	return false
+}
+
+// errAttemptExpired: the job attempt's prepared reservation ended before
+// the job started running.
+var errAttemptExpired = errors.New("remote devices: the job attempt's prepared reservation expired before the job started; its bridges are gone")
+
+// failure reports why jobID's attempt must not run steps, or nil.
+func (a *jobAttempts) failure(jobID string) error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	at, ok := a.byJob[jobID]
+	a.mu.Unlock()
+	if ok && at.expired {
+		return errAttemptExpired
+	}
+	return nil
+}
+
+// endAll ends every tracked attempt (the runner is stopping), so no
+// network namespace or remote lease outlives it.
+func (a *jobAttempts) endAll(reason string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	all := a.byJob
+	a.byJob = map[string]jobAttempt{}
+	a.mu.Unlock()
+	for _, at := range all {
+		if at.end != nil {
+			at.end(reason)
+		}
+	}
 }
 
 // end ends jobID's attempt, if any. It is idempotent.

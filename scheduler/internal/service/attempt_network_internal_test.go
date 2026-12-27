@@ -24,6 +24,10 @@ func TestAttemptStepNetwork(t *testing.T) {
 		t.Fatalf("no attempt: %v %+v", err, cmd)
 	}
 	ns = "/run/netns/job-attempt-a"
+	if err := r.attemptStepNetwork("j", &cmd); err == nil {
+		t.Fatalf("network none was replaced with the attempt namespace: %+v", cmd)
+	}
+	cmd = domain.StepCommand{Network: rootdomain.NetworkDefault}
 	if err := r.attemptStepNetwork("j", &cmd); err != nil || cmd.Network != rootdomain.NetworkNetNS || cmd.NetNSPath != ns {
 		t.Fatalf("attempt: %v %+v", err, cmd)
 	}
@@ -34,5 +38,40 @@ func TestAttemptStepNetwork(t *testing.T) {
 	host := &Runner{steps: steprun.Runner{}, attemptNetNS: func(string) string { return ns }}
 	if err := host.attemptStepNetwork("j", &domain.StepCommand{}); err == nil {
 		t.Fatal("host step accepted")
+	}
+}
+
+// An attempt that held bridges whose prepared reservation is gone when the
+// job starts running fails its steps closed; endAll ends every attempt once.
+func TestJobAttemptsExpiredAndEndAll(t *testing.T) {
+	a := &jobAttempts{byJob: map[string]jobAttempt{}}
+	ended := map[string]int{}
+	a.put("bridged", jobAttempt{id: "att_1", activate: func() bool { return false },
+		end: func(string) { ended["bridged"]++ }, netns: func() string { return "/run/netns/job-attempt-att_1" }})
+	a.put("local", jobAttempt{id: "att_2", activate: func() bool { return false },
+		end: func(string) { ended["local"]++ }, netns: func() string { return "" }})
+	a.put("live", jobAttempt{id: "att_3", activate: func() bool { return true },
+		end: func(string) { ended["live"]++ }, netns: func() string { return "/run/netns/job-attempt-att_3" }})
+	if a.activate("bridged") || a.activate("local") || !a.activate("live") {
+		t.Fatal("activate results")
+	}
+	if a.failure("bridged") == nil {
+		t.Fatal("expired bridged attempt did not fail")
+	}
+	if a.failure("local") != nil || a.failure("live") != nil {
+		t.Fatal("attempt without lost bridges failed")
+	}
+	r := &Runner{steps: containerSteps{}, attempts: a, attemptNetNS: a.netNS}
+	cmd := domain.StepCommand{}
+	if err := r.attemptStepNetwork("bridged", &cmd); err == nil || cmd.NetNSPath != "" {
+		t.Fatalf("step of an expired attempt allowed: %v %+v", err, cmd)
+	}
+	a.endAll("runner stopping")
+	a.endAll("runner stopping")
+	if ended["bridged"] != 1 || ended["local"] != 1 || ended["live"] != 1 {
+		t.Fatalf("ended %v", ended)
+	}
+	if a.failure("bridged") != nil || a.netNS("live") != "" {
+		t.Fatal("attempts left after endAll")
 	}
 }

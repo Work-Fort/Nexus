@@ -434,6 +434,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	r := newRunner(cfg, d, fsm)
 	r.remoteDevices = d.RemoteDevices
 	r.attemptNetNS = attempts.netNS
+	r.attempts = attempts
 	r.events = events
 	r.changes = changes
 	if d.Peers != nil {
@@ -913,6 +914,12 @@ func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (boo
 		Selectors: job.Spec.RemoteDevices}); err != nil {
 		s.attempts.end(job.ID, "remote device attach failed")
 		return false, err
+	}
+	// Every selector resolved on this machine: no bridge to another node
+	// needs the attempt's network namespace, so it is not held for the
+	// job's whole lifetime. (The local leases are released with the job.)
+	if s.attemptPrep != nil && s.attempts.netNS(job.ID) == "" {
+		s.attempts.end(job.ID, "local devices only")
 	}
 	return true, nil
 }

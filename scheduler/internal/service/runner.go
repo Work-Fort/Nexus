@@ -64,6 +64,9 @@ type Runner struct {
 	// attemptNetNS returns the network namespace a job attempt bridged to
 	// devices other nodes own runs in ("" when none; nil: never).
 	attemptNetNS func(jobID string) string
+	// attempts: the prepared job attempts, failed closed when expired and
+	// ended when the runner stops; nil: none.
+	attempts *jobAttempts
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -386,6 +389,9 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	r.led.Start(work, r.bgSlots(), r.buildSlots())
 	defer r.led.Stop(work)
+	// Stopping the runner ends every prepared job attempt, so no attempt's network
+	// namespace or remote leases outlive it. (Deferred before helpers.Wait: runs after it.)
+	defer r.attempts.endAll("runner stopping")
 	// The helper goroutines use the store; Run returns only after they have, so the caller
 	// can close the store as soon as Run returns. (Deferred after led.Stop: runs before it.)
 	var helpers sync.WaitGroup
@@ -2533,12 +2539,20 @@ func (r *Runner) removeStepContainer(ctx context.Context, job *domain.Job, rec *
 // cloud step) fails closed rather than run where the bridges are unreachable
 // or, worse, shared.
 func (r *Runner) attemptStepNetwork(jobID string, cmd *domain.StepCommand) error {
+	if err := r.attempts.failure(jobID); err != nil {
+		return err
+	}
 	if r.attemptNetNS == nil {
 		return nil
 	}
 	ns := r.attemptNetNS(jobID)
 	if ns == "" {
 		return nil
+	}
+	// A step that asked for no network keeps none: replacing it with the
+	// attempt's namespace would hand it network it never asked for.
+	if cmd.Network == rootdomain.NetworkNone {
+		return errors.New("remote devices: a step with network none cannot reach the job attempt's bridges to devices other nodes own")
 	}
 	csr, ok := r.steps.(containerStepRunner)
 	if !ok || !csr.RunsStepInContainer() || cmd.Remote != nil {

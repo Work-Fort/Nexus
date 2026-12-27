@@ -275,6 +275,7 @@ type fakeAttemptPrep struct {
 	mu        sync.Mutex
 	err       error
 	netns     string   // the namespace a bridged attempt joins ("" none)
+	expired   bool     // the prepared reservation is gone at activation
 	prepared  []string // job/attempt
 	activated []string
 	ended     []string // job/attempt:reason
@@ -292,7 +293,7 @@ func (f *fakeAttemptPrep) PrepareJobAttempt(_ context.Context, jobID, attemptID,
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.activated = append(f.activated, key)
-			return true
+			return !f.expired
 		}, func(reason string) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -318,7 +319,7 @@ func (f *fakeAttemptPrep) snapshot() (p, a, e []string) {
 func TestSubmitPreparesActivatesAndEndsTheJobAttempt(t *testing.T) {
 	e := newEnv(t)
 	rd := &fakeJobDevices{}
-	prep := &fakeAttemptPrep{}
+	prep := &fakeAttemptPrep{netns: "/run/netns/job-attempt-x"} // bridged to another node
 	e.rdev, e.attemptPrep = rd, prep
 	e.build()
 	job := e.submit(withRemoteDevices(e.doc("rd-att", base, 0, "fake")))
@@ -387,5 +388,62 @@ func TestAttemptStepsWithoutContainerRunnerFailClosed(t *testing.T) {
 	}
 	if _, _, ended := prep.snapshot(); len(ended) != 1 {
 		t.Fatalf("ended = %v", ended)
+	}
+}
+
+// A job whose devices all resolved on this machine (no bridge to another
+// node) does not hold the attempt's network namespace for its lifetime: the
+// attempt is ended right after the attach, and the job runs normally.
+func TestSubmitLocalOnlyDevicesReleaseTheAttemptRightAway(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	prep := &fakeAttemptPrep{}
+	e.rdev, e.attemptPrep = rd, prep
+	e.build()
+	job := e.submit(withRemoteDevices(e.doc("rd-local", base, 0, "fake")))
+	p, a, ended := prep.snapshot()
+	if len(p) != 1 || len(a) != 0 || len(ended) != 1 || ended[0] != p[0]+":local devices only" {
+		t.Fatalf("prepared = %v activated = %v ended = %v", p, a, ended)
+	}
+	e.runAll()
+	if j := e.job(job.ID); j.State != domain.JobDone {
+		t.Fatalf("state = %v (%s)", j.State, j.Run.ErrorDetail)
+	}
+	if _, _, ended := prep.snapshot(); len(ended) != 1 {
+		t.Fatalf("ended twice: %v", ended)
+	}
+}
+
+// A job attempt bridged to another node whose prepared reservation expired
+// before the job started running fails before any step starts
+// (spawn_failed) and the attempt (bridges, namespace) is ended.
+func TestAttemptExpiredBeforeRunningFailsBeforeAnyStep(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	prep := &fakeAttemptPrep{netns: "/run/netns/job-attempt-x", expired: true}
+	e.rdev, e.attemptPrep = rd, prep
+	e.build()
+	job := e.submit(withRemoteDevices(e.doc("rd-exp", base, 0, "fake")))
+	e.runAll()
+	j := e.job(job.ID)
+	if j.State != domain.JobFailed {
+		t.Fatalf("state = %v, want failed", j.State)
+	}
+	if len(j.Run.Steps) == 0 {
+		t.Fatal("no step record")
+	}
+	last := j.Run.Steps[len(j.Run.Steps)-1]
+	eq(t, "outcome", last.Outcome, domain.OutcomeSpawnFailed)
+	if !strings.Contains(j.Run.ErrorDetail, "expired") {
+		t.Fatalf("error detail %q", j.Run.ErrorDetail)
+	}
+	if _, _, ended := prep.snapshot(); len(ended) != 1 {
+		t.Fatalf("ended = %v", ended)
+	}
+	rd.mu.Lock()
+	released := slices.Clone(rd.released)
+	rd.mu.Unlock()
+	if len(released) == 0 {
+		t.Fatal("job leases not released")
 	}
 }
