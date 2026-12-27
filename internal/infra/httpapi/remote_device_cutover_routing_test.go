@@ -74,8 +74,13 @@ func TestRemoteDeviceCutoverRoutesOnlyToOwner(t *testing.T) {
 	peers.active = true
 	peers.rows = []consensus.ClusterRemoteDevice{{DeviceKey: "k1", DeviceID: id, OwnerNodeID: "a", Active: true, RegistrationEpoch: 1}}
 	before := peers.count("laptop")
+	allCalls := func() int { return peers.count("a") + peers.count("gone") + peers.count("laptop") }
+	listCalls := allCalls()
 	if code, got := doJSON(t, http.MethodGet, c.URL+"/v1/remote-devices", nil); code != http.StatusOK || len(got["devices"].([]any)) != 1 {
 		t.Fatalf("list after cutover: %d %v", code, got)
+	}
+	if n := allCalls() - listCalls; n != 0 {
+		t.Fatalf("GET /v1/remote-devices after cutover made %d peer RPCs, want 0", n)
 	}
 	code, l := doJSON(t, http.MethodPost, c.URL+"/v1/remote-devices/"+id+"/lease", map[string]any{"ttl_sec": 60})
 	if code != http.StatusOK || l["lease_id"] == "" {
@@ -100,6 +105,32 @@ func TestRemoteDeviceCutoverRoutesOnlyToOwner(t *testing.T) {
 	if code, _ := doJSON(t, http.MethodPost, c.URL+"/v1/remote-devices/rdev_lost/lease", map[string]any{"ttl_sec": 60}); code != http.StatusServiceUnavailable {
 		t.Fatalf("lease on a lost owner: %d", code)
 	}
+	// The listing answers from the replicated rows alone: a live row on an
+	// unreachable owner is listed without asking (or stalling on) it, and the
+	// replicated lease projection appears, never the bridge endpoint.
+	peers.rows = append(peers.rows, consensus.ClusterRemoteDevice{DeviceKey: "k3", DeviceID: "rdev_far", OwnerNodeID: "gone", Active: true, RegistrationEpoch: 2,
+		DeviceOwner: "bob", Kind: "usb", Serial: "SER3", ConnectedAt: 1_700_000_000_000,
+		Lease: []byte(`{"lease_id":"rlease_x","vm_id":"vm1","lessee":"bob","endpoint":"10.0.0.1:1"}`)})
+	listCalls = allCalls()
+	code, got := doJSON(t, http.MethodGet, c.URL+"/v1/remote-devices", nil)
+	if code != http.StatusOK || len(got["devices"].([]any)) != 2 {
+		t.Fatalf("list with a replicated lease: %d %v", code, got)
+	}
+	if n := allCalls() - listCalls; n != 0 {
+		t.Fatalf("listing made %d peer RPCs after cutover, want 0", n)
+	}
+	var far map[string]any
+	for _, d := range got["devices"].([]any) {
+		if d.(map[string]any)["id"] == "rdev_far" {
+			far = d.(map[string]any)
+		}
+	}
+	lease, _ := far["lease"].(map[string]any)
+	if far["owner"] != "bob" || far["serial"] != "SER3" || lease["lease_id"] != "rlease_x" || lease["endpoint"] != nil {
+		t.Fatalf("replicated row view: %v", far)
+	}
+	peers.rows = peers.rows[:len(peers.rows)-1]
+
 	// unknown device: 404 without asking anyone
 	calls := peers.count("a") + peers.count("gone") + peers.count("laptop")
 	if code, _ := doJSON(t, http.MethodPost, c.URL+"/v1/remote-devices/rdev_none/lease", map[string]any{"ttl_sec": 60}); code != http.StatusNotFound {
@@ -110,6 +141,9 @@ func TestRemoteDeviceCutoverRoutesOnlyToOwner(t *testing.T) {
 	}
 	// quorum loss: fail closed
 	peers.err = errors.New("no quorum")
+	if code, _ := doJSON(t, http.MethodGet, c.URL+"/v1/remote-devices", nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("list on quorum loss: %d", code)
+	}
 	if code, _ := doJSON(t, http.MethodPost, c.URL+"/v1/remote-devices/"+id+"/lease", map[string]any{"ttl_sec": 60}); code != http.StatusServiceUnavailable {
 		t.Fatalf("lease on quorum loss: %d", code)
 	}

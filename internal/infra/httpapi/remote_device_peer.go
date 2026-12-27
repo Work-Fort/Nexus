@@ -15,6 +15,7 @@ import (
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -400,6 +401,55 @@ func listClusterRemoteDevices(ctx context.Context, mgr *remotedev.Manager, peers
 		}
 	}
 	return out
+}
+
+// replicatedRemoteDeviceList answers the public listing from the replicated ownership once the
+// cutover is active (active == true), after a linearizable read, with zero peer RPCs: rows whose
+// advisory liveness passed are hidden, and the caller sees only what visibleRemoteDeviceRecords
+// allows. Before the cutover, or when peers cannot read the ownership, active is false and the
+// caller keeps the legacy fan-out. A failed read (quorum loss) is an error: fail closed.
+func replicatedRemoteDeviceList(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) (*nexusv1.RemoteDeviceList, bool, error) {
+	dir, ok := peers.(RemoteDeviceOwnerDirectory)
+	if !ok {
+		return nil, false, nil
+	}
+	rows, active, err := dir.ActiveRemoteDeviceRows(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", errOwnerUnavailable, err)
+	}
+	if !active {
+		return nil, false, nil
+	}
+	now := time.Now().UnixMilli()
+	recs := make([]*nexusv1.LocalRemoteDeviceRecord, 0, len(rows))
+	for _, r := range rows {
+		if !r.LiveAt(now) {
+			continue
+		}
+		recs = append(recs, &nexusv1.LocalRemoteDeviceRecord{Device: replicatedRemoteDeviceProto(r), OwnerNodeId: r.OwnerNodeID})
+	}
+	out := &nexusv1.RemoteDeviceList{Devices: []*nexusv1.RemoteDevice{}}
+	for _, rec := range visibleRemoteDeviceRecords(ctx, policy, recs) {
+		out.Devices = append(out.Devices, rec.GetDevice())
+	}
+	slices.SortFunc(out.Devices, func(a, b *nexusv1.RemoteDevice) int { return strings.Compare(a.GetId(), b.GetId()) })
+	return out, true, nil
+}
+
+// replicatedRemoteDeviceProto is the caller-safe public view of one replicated ownership row.
+// The replicated lease projection never carries the bridge endpoint; an undecodable projection
+// is omitted rather than guessed.
+func replicatedRemoteDeviceProto(r consensus.ClusterRemoteDevice) *nexusv1.RemoteDevice {
+	d := &nexusv1.RemoteDevice{Id: r.DeviceID, Kind: r.Kind, Serial: r.Serial, Label: r.Label,
+		Owner: r.DeviceOwner, ConnectedAt: rfc3339ms(r.ConnectedAt), Busy: r.Busy}
+	if len(r.Lease) > 0 && string(r.Lease) != "null" {
+		var l nexusv1.RemoteDeviceLease
+		if err := protojson.Unmarshal(r.Lease, &l); err == nil {
+			l.Endpoint = ""
+			d.Lease = &l
+		}
+	}
+	return d
 }
 
 // publicCallerIdentity is the forwarded identity of the public route's caller.

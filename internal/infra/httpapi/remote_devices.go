@@ -116,6 +116,14 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 			writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
 			return
 		}
+		if list, active, err := replicatedRemoteDeviceList(r.Context(), policy, peers); active || err != nil {
+			if err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			writeProto(w, http.StatusOK, list)
+			return
+		}
 		writeProto(w, http.StatusOK, listClusterRemoteDevices(r.Context(), mgr, peers, publicCallerIdentity(r.Context(), peers)))
 	})
 	selfID := func() string {
