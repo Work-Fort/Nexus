@@ -190,7 +190,7 @@ func (f *fakeIssuer) Renew(_ context.Context, req *hivev1.RenewAgentCertificateR
 type credEnv struct {
 	h      http.Handler
 	svc    *app.VMService
-	store  *sqlite.Store
+	store  domain.DriveCredentialStore
 	issuer *fakeIssuer
 	clock  *fakeClock
 	base   string
