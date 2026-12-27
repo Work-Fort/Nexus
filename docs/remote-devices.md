@@ -96,11 +96,16 @@ has no `lease` key), and the request bodies accept lowerCamelCase names too.
   their handlers make these checks.
 - **Acting for another identity.** `principal` on `POST /v1/vms` and on a job
   document must be empty or the authenticated caller's own subject, unless
-  the caller holds `device:use` or `node:admin`; otherwise the request is
-  refused with `403`, with or without `remote_devices`. Because `device:use`
-  permits acting for other identities, only a super admin (`policy:admin`)
-  can add, change or remove a rule that grants it, or change a group such a
-  rule names.
+  the caller holds `device:delegate` or `node:admin`; otherwise the request
+  is refused with `403`, with or without `remote_devices`, before any device
+  is leased. Personal `device:use` rights alone never let a caller act for a
+  different worker, even one Hive allows to use the device. Because
+  `device:use` and `device:delegate` permit leasing other identities' devices
+  or acting for them, only a super admin (`policy:admin`) can add, change or
+  remove a rule that grants either, or change a group such a rule names.
+  Upgrading: a service that names other principals (for example a workflow
+  service launching VMs or jobs for agents) needs `device:delegate` added to
+  its rule before this release is deployed.
 - The tunnel's `lease_updated` message carries the lease, `lent_by` included,
   on every grant, extension and end.
 - An authenticated caller may end only a lease on a device it owns, a lease

@@ -16,7 +16,8 @@ const actForPolicy = `{
 	"nexus": [
 		{"principals": ["group:root"], "capabilities": ["*"]},
 		{"principals": ["group:ops"], "capabilities": ["policy:delegate", "key:admin"]},
-		{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use"]},
+		{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use", "device:delegate"]},
+		{"principals": ["personal"], "capabilities": ["vm:launch", "device:use"]},
 		{"principals": ["nodeadmin"], "capabilities": ["node:admin"]},
 		{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},
 	],
@@ -38,6 +39,8 @@ func TestMayActFor(t *testing.T) {
 		{"builder", " builder ", true},
 		{"builder", "other", false},
 		{"service-flow", "other", true},
+		{"personal", "other", false},
+		{"personal", "personal", true},
 		{"nodeadmin", "other", true},
 		{"kaz", "other", true},
 	} {
@@ -58,7 +61,8 @@ func TestDelegatedAdminCannotGrantDeviceUse(t *testing.T) {
 	refused := map[string]string{
 		"grant to agents": edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch", "device:use"]}`),
 		"new rule":        edit(`"nexus": [`, `"nexus": [{"principals": ["opsbot"], "capabilities": ["device:use"]},`),
-		"drop the rule":   edit(`{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use"]},`, ``),
+		"drop the rule":   edit(`{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use", "device:delegate"]},`, ``),
+		"grant delegate":  edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch", "device:delegate"]}`),
 	}
 	for name, n := range refused {
 		if err := CheckDelegatedPolicyChange([]byte(actForPolicy), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {

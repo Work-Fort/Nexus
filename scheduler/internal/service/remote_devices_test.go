@@ -210,12 +210,14 @@ func TestSubmitRemoteDevicesKeepsExplicitPrincipal(t *testing.T) {
 	}
 }
 
-// Naming another identity as a job's principal needs device:use or node:admin;
-// build:submit alone may name only nobody or itself.
+// Naming another identity as a job's principal needs device:delegate or node:admin;
+// build:submit alone may name only nobody or itself, and personal device:use
+// rights never let a caller act for a different (even Hive-granted) worker.
 func TestSubmitPrincipalNeedsDeviceUse(t *testing.T) {
 	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
 		{"principals": ["agent-a"], "capabilities": ["build:submit"]},
-		{"principals": ["service-flow"], "capabilities": ["build:submit", "device:use"]},
+		{"principals": ["service-flow"], "capabilities": ["build:submit", "device:use", "device:delegate"]},
+		{"principals": ["personal"], "capabilities": ["build:submit", "device:use"]},
 		{"principals": ["admin"], "capabilities": ["node:admin"]},
 	]}`))
 	if err != nil {
@@ -229,7 +231,9 @@ func TestSubmitPrincipalNeedsDeviceUse(t *testing.T) {
 		{"submit other without devices", "agent-a", "agent-9", false, false},
 		{"submit self", "agent-a", "agent-a", true, true},
 		{"submit empty", "agent-a", "", true, true},
-		{"device:use other", "service-flow", "agent-9", true, true},
+		{"device:delegate other", "service-flow", "agent-9", true, true},
+		{"personal device:use other refused", "personal", "agent-9", true, false},
+		{"personal device:use self", "personal", "personal", true, true},
 		{"node:admin other", "admin", "agent-9", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

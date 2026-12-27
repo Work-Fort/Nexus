@@ -830,7 +830,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 }
 
 // mayActFor refuses an authenticated caller that names another identity as the job's
-// principal (the lessee of its remote device leases) without device:use or node:admin.
+// principal (the lessee of its remote device leases) without device:delegate or node:admin.
 func (s *Service) mayActFor(ctx context.Context, principal string) error {
 	caller, ok := auth.CallerFromContext(ctx)
 	if !ok {
@@ -843,7 +843,7 @@ func (s *Service) mayActFor(ctx context.Context, principal string) error {
 	if auth.MayActFor(policy, caller, principal) {
 		return nil
 	}
-	return forbidden("%q may not submit a job for principal %q (needs device:use or node:admin)", caller.Subject, strings.TrimSpace(principal))
+	return forbidden("%q may not submit a job for principal %q (needs device:delegate or node:admin)", caller.Subject, strings.TrimSpace(principal))
 }
 
 // attachRemoteDevices leases the job's remote devices before it is stored, so a device that

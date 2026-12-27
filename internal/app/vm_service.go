@@ -707,9 +707,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
 	// Naming another identity as the principal (the lessee of the VM's remote
-	// device leases) needs device:use or node:admin.
+	// device leases) needs device:delegate or node:admin; personal device:use is not enough.
 	if caller, ok := auth.CallerFromContext(ctx); ok && !auth.MayActFor(s.currentPolicy(), caller, params.Principal) {
-		return nil, fmt.Errorf("%q may not create a VM for principal %q (needs device:use or node:admin): %w",
+		return nil, fmt.Errorf("%q may not create a VM for principal %q (needs device:delegate or node:admin): %w",
 			caller.Subject, strings.TrimSpace(params.Principal), domain.ErrForbidden)
 	}
 	// Leases for an authenticated caller who named no principal are for the

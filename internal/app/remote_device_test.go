@@ -286,12 +286,14 @@ func TestCreateVMRemoteDevicesDefaultsPrincipalToCaller(t *testing.T) {
 const actForPolicy = `{
 	"nexus": [
 		{"principals": ["agent-a"], "capabilities": ["vm:launch"]},
-		{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use"]},
+		{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use", "device:delegate"]},
+		{"principals": ["personal"], "capabilities": ["vm:launch", "device:use"]},
 		{"principals": ["admin"], "capabilities": ["node:admin"]},
 	],
 }`
 
-// Naming another identity as a VM's principal needs device:use or node:admin;
+// Naming another identity as a VM's principal needs device:delegate or node:admin
+// (personal device:use rights never let a caller act for a different worker);
 // vm:launch alone may name only nobody or itself, with or without remote devices.
 func TestCreateVMPrincipalNeedsDeviceUse(t *testing.T) {
 	pe, err := auth.ParsePolicy([]byte(actForPolicy))
@@ -306,7 +308,9 @@ func TestCreateVMPrincipalNeedsDeviceUse(t *testing.T) {
 		{"launch other without devices", "agent-a", "agent-b", false, false},
 		{"launch self", "agent-a", "agent-a", true, true},
 		{"launch empty", "agent-a", "", true, true},
-		{"device:use other", "service-flow", "agent-b", true, true},
+		{"device:delegate other", "service-flow", "agent-b", true, true},
+		{"personal device:use other refused", "personal", "agent-b", true, false},
+		{"personal device:use self", "personal", "personal", true, true},
 		{"node:admin other", "admin", "agent-b", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
