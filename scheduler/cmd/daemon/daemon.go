@@ -79,11 +79,13 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 // Options lets an embedding binary mount extra HTTP routes, MCP tools, consensus hooks,
 // workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
-	ExtraRoutes           func(*http.ServeMux)
-	ExtraMCPTools         []func(*mcpserver.MCPServer)
-	ExtraMetrics          []prometheus.Collector // served on /metrics with the daemon's own
-	OnConsensusReady      func(nodeID string, rn *consensus.RaftNode)
-	WorkloadEvictor       rootdomain.WorkloadEvictor
+	ExtraRoutes      func(*http.ServeMux)
+	ExtraMCPTools    []func(*mcpserver.MCPServer)
+	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
+	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
+	WorkloadEvictor  rootdomain.WorkloadEvictor
+	// CSRIssuer reports csr_issuer in GET /v1/node/status.
+	CSRIssuer             func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
 	OnPeerTransportReady  func(rt http.RoundTripper)
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
@@ -732,7 +734,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
-		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, RemoteDevices: opts.RemoteDevices, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
+		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
 		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
 		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
 		AuthPolicy:  policyFn,

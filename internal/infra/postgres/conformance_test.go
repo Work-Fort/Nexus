@@ -23,3 +23,10 @@ func TestKeyedConformance(t *testing.T) {
 	testDSN(t)
 	storetest.RunKeyed(t, func(t *testing.T) domain.KeyedStore { return openTestStore(t) })
 }
+
+// TestDriveCredentialConformance runs the drive credential suite against
+// PostgreSQL.
+func TestDriveCredentialConformance(t *testing.T) {
+	testDSN(t)
+	storetest.RunDriveCredentials(t, func(t *testing.T) domain.DriveCredentialStore { return openTestStore(t) })
+}

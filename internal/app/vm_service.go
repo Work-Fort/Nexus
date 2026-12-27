@@ -137,6 +137,7 @@ type VMService struct {
 	driveSnapshots domain.DriveSnapshotStore
 	driveSchedules domain.DriveSnapshotScheduleStore
 	keyed          domain.KeyedStore
+	creds          *driveCredentials
 	keyedLocks     keyedLockMap
 	scheduler      driveSchedulerState
 	// snapSpace is the last measurement of each local drive's snapshot group.

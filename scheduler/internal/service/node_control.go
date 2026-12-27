@@ -53,6 +53,9 @@ type NodeStatusSnapshot struct {
 	RDMAObservations map[string]domain.NodeRDMAObservation `json:"rdma_observations,omitempty"`
 	BuildGroups      []GroupSummary                        `json:"build_groups,omitempty"`
 	Gossip           consensus.GossipSnapshot              `json:"gossip"`
+	// CSRIssuer: whether this node can enroll drive credentials; unset when
+	// the node can't.
+	CSRIssuer *rootdomain.CSRIssuerCapability `json:"csr_issuer,omitempty"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
@@ -111,6 +114,7 @@ type NodeControl struct {
 	nfsmgr             *storage.NFSManager
 	nfsSpecs           []rootdomain.NFSMountSpec
 	evictor            rootdomain.WorkloadEvictor
+	csrIssuer          func() rootdomain.CSRIssuerCapability
 	peerPool           *transport.EndpointPool
 	linkMon            *transport.LinkMonitor
 	peerStatus         PeerStatusReader
@@ -171,6 +175,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		nfsmgr:             d.NFSMgr,
 		nfsSpecs:           append([]rootdomain.NFSMountSpec(nil), d.NFSSpecs...),
 		evictor:            d.Evictor,
+		csrIssuer:          d.CSRIssuer,
 		peerPool:           d.PeerPool,
 		linkMon:            d.LinkMonitor,
 		peerStatus:         d.PeerStatusReader,
@@ -273,6 +278,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	linkMon := nc.linkMon
 	peerPool := nc.peerPool
 	recentEvicts := append([]rootdomain.MigratedWorkload(nil), nc.recentEvictions...)
+	csrFn := nc.csrIssuer
 	nc.mu.RUnlock()
 
 	var linkStatus *transport.LinkStatus
@@ -312,7 +318,14 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 		}
 	}
 
+	var csr *rootdomain.CSRIssuerCapability
+	if csrFn != nil {
+		c := csrFn()
+		csr = &c
+	}
+
 	return NodeStatusSnapshot{
+		CSRIssuer:        csr,
 		Name:             name,
 		Schedule:         sched,
 		Lend:             lendCopy,
