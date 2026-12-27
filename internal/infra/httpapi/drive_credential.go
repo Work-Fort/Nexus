@@ -163,7 +163,7 @@ func registerDriveCredentialRoutes(api huma.API, svc *app.VMService) {
 		if err := samePathID(in.DriveID, in.Body.DriveID); err != nil {
 			return nil, err
 		}
-		c, err := svc.RetireDriveCredential(ctx, in.DriveID, in.Body.EnrollmentID)
+		c, err := svc.RetireDriveCredential(ctx, in.DriveID, in.Body.EnrollmentID, in.Body.IdempotencyKey)
 		if err != nil {
 			return nil, mapCredentialError(err)
 		}

@@ -19,16 +19,21 @@ enrollment:
   renew-interval: 10m
 ```
 
-The enrollment certificate must name this node exactly (subject common name,
-a DNS SAN, or the last path segment of a URI SAN) and must not be a shared
-service certificate (`service-*`, or one listed in `shared-certs`).
+The enrollment certificate must name this node (subject common name, a DNS
+SAN equal to the node ID or whose first label is the node ID, as in
+`<node>.<domain>`, or the last path segment of a URI SAN). It must be valid
+now and carry the client authentication extended key usage. It must not be a
+shared certificate: `service-*`, one with a wildcard DNS SAN, or one listed in
+`shared-certs`. The certificate and key are read again whenever either file
+changes on disk, so rotating them needs no restart. Requests to Hive use the
+proto field names (snake_case JSON).
 `GET /v1/node/status` reports `csr_issuer`:
 
 | `unavailable_reason` | Meaning |
 |---|---|
 | `no_issuer` | `enrollment.hive-url` is not set |
-| `no_enrollment_certificate` | no usable `client-cert` / `client-key` |
-| `shared_certificate` | the certificate is shared by nodes |
+| `no_enrollment_certificate` | no usable `client-cert` / `client-key`: missing, unreadable, expired, not yet valid, or without client authentication |
+| `shared_certificate` | the certificate is shared by nodes (service name, wildcard SAN, or listed) |
 | `node_mismatch` | the certificate doesn't name this node, or the node ID isn't known yet |
 
 While unavailable, enrolling answers `503 UNAVAILABLE`.
@@ -42,7 +47,14 @@ While unavailable, enrolling answers `503 UNAVAILABLE`.
 | `POST /v1/drives/{drive_id}/credential/retire` | `RetireDriveCredentialRequest` → `RetireDriveCredentialResponse` |
 
 Refusals are `workfort.common.v1.ProvisioningError`. A request for another
-node is refused with `403 DELEGATION_DENIED` before any key is made.
+node is refused with `403 DELEGATION_DENIED` before any key is made. A drive
+that lives on another node, or whose data is offloaded to a colder tier, is
+refused with `409`. A fresh enrollment needs its `enrollment_token` (`400`
+without, before any key or record is made); only recovering a `PENDING` one
+goes without. The same `enrollment_id` under another `idempotency_key`, or
+the same `idempotency_key` for another `enrollment_id`, answers
+`409 IDEMPOTENCY_CONFLICT`. Reading needs `enrollment_id` and retiring needs
+`idempotency_key` (`400` without).
 
 ## Lifecycle
 
@@ -54,7 +66,8 @@ node is refused with `403 DELEGATION_DENIED` before any key is made.
    only.
 3. On `ENROLLED` it writes `client.crt` and `ca.crt` and moves the key to
    `client.key`, each atomically, after checking the certificate is for the
-   key.
+   key and the CA is a PEM certificate. Serial, hash and validity missing from
+   the answer are taken from the certificate itself.
 4. A lost reply leaves `PENDING`. The renewal loop (and a replayed enroll call)
    asks again with the same enrollment, node, principal, drive and request,
    and no token, so Hive returns the certificate it already issued. No second

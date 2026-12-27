@@ -63,7 +63,14 @@ type driveCredentials struct {
 	issuer CredentialIssuer
 	now    func() time.Time
 	mu     sync.Mutex
-	locks  map[string]*sync.Mutex
+	locks  map[string]*credLock
+}
+
+// credLock serializes work on one drive's credentials; entries are dropped
+// when nobody holds or waits for them.
+type credLock struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // WithDriveCredentials enables host-local drive credentials kept in store and
@@ -73,20 +80,28 @@ func WithDriveCredentials(store domain.DriveCredentialStore, issuer CredentialIs
 		if now == nil {
 			now = time.Now
 		}
-		s.creds = &driveCredentials{store: store, issuer: issuer, now: now, locks: map[string]*sync.Mutex{}}
+		s.creds = &driveCredentials{store: store, issuer: issuer, now: now, locks: map[string]*credLock{}}
 	}
 }
 
 func (dc *driveCredentials) lock(driveID string) func() {
 	dc.mu.Lock()
-	m, ok := dc.locks[driveID]
+	l, ok := dc.locks[driveID]
 	if !ok {
-		m = &sync.Mutex{}
-		dc.locks[driveID] = m
+		l = &credLock{}
+		dc.locks[driveID] = l
 	}
+	l.refs++
 	dc.mu.Unlock()
-	m.Lock()
-	return m.Unlock
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		dc.mu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(dc.locks, driveID)
+		}
+		dc.mu.Unlock()
+	}
 }
 
 // NodeID is this node's ID once consensus has set it ("" before).
@@ -136,7 +151,19 @@ func (s *VMService) credentialDrive(ctx context.Context, ref string, caps []stri
 			return nil, "", err
 		}
 	}
+	if err := s.checkLocalNode("drive "+d.Name, d.NodeID); err != nil {
+		return nil, "", err
+	}
 	return d, s.storage.VolumePath(d.Name), nil
+}
+
+// requireHot refuses a drive whose data isn't on this node's disk (offloaded
+// to a colder tier), so nothing is written to a missing drive path.
+func requireHot(d *domain.Drive) error {
+	if t := d.EffectiveTier(); t != domain.DriveTierHot {
+		return fmt.Errorf("drive %s is in the %s tier; bring it back first: %w", d.Name, t, domain.ErrInvalidState)
+	}
+	return nil
 }
 
 // EnrollDriveCredential makes a key on the drive and has its certificate
@@ -172,14 +199,19 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 	if err != nil {
 		return nil, err
 	}
+	if err := requireHot(d); err != nil {
+		return nil, err
+	}
 	unlock := s.creds.lock(d.ID)
 	defer unlock()
 
+	// The drive by name or by ID is the same request.
+	p.DriveID = d.ID
 	hash := p.hash()
 	existing, err := s.creds.store.GetDriveCredential(ctx, d.ID, p.EnrollmentID)
 	switch {
 	case err == nil:
-		if existing.RequestHash != hash {
+		if existing.IdempotencyKey != p.IdempotencyKey || existing.RequestHash != hash {
 			return nil, ErrIdempotencyConflict
 		}
 		if existing.Status != domain.DriveCredentialPending {
@@ -193,6 +225,16 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 	all, err := s.creds.store.ListDriveCredentials(ctx, d.ID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", err, domain.ErrUnavailable)
+	}
+	for _, c := range all {
+		if c.IdempotencyKey == p.IdempotencyKey && c.EnrollmentID != p.EnrollmentID {
+			return nil, ErrIdempotencyConflict
+		}
+	}
+	// A fresh enrollment needs its token; only a recovery of a PENDING one
+	// goes without. Checked before a key or a record is made.
+	if strings.TrimSpace(p.EnrollmentToken) == "" {
+		return nil, fmt.Errorf("enrollment_token is required: %w", domain.ErrValidation)
 	}
 	for _, c := range all {
 		if c.Status != domain.DriveCredentialRetired {
@@ -255,12 +297,28 @@ func (s *VMService) applyIssued(ctx context.Context, rec *domain.DriveCredential
 		if cert == nil {
 			return rec, nil
 		}
-		if err := installCredential(dir, rec.CSRPEM, cert); err != nil {
+		crt, err := installCredential(dir, rec.CSRPEM, cert)
+		if err != nil {
 			return nil, err
 		}
 		rec.Status = domain.DriveCredentialEnrolled
 		rec.CertSerial, rec.CertSHA256 = cert.GetCertSerial(), cert.GetCertSha256()
-		rec.NotBefore, rec.NotAfter = cert.GetNotBefore().AsTime().UTC(), cert.GetNotAfter().AsTime().UTC()
+		if rec.CertSerial == "" {
+			rec.CertSerial = crt.SerialNumber.Text(16)
+		}
+		if rec.CertSHA256 == "" {
+			sum := sha256.Sum256(crt.Raw)
+			rec.CertSHA256 = hex.EncodeToString(sum[:])
+		}
+		// The certificate itself is the fallback for missing metadata, so the
+		// renewal schedule always has a lifetime.
+		rec.NotBefore, rec.NotAfter = crt.NotBefore.UTC(), crt.NotAfter.UTC()
+		if ts := cert.GetNotBefore(); ts != nil && ts.AsTime().Unix() > 0 {
+			rec.NotBefore = ts.AsTime().UTC()
+		}
+		if ts := cert.GetNotAfter(); ts != nil && ts.AsTime().Unix() > 0 {
+			rec.NotAfter = ts.AsTime().UTC()
+		}
 		if renewal {
 			rec.LastRenewedAt = s.creds.now().UTC()
 		}
@@ -298,6 +356,9 @@ func (s *VMService) GetDriveCredential(ctx context.Context, driveRef, enrollment
 	if s.creds == nil {
 		return nil, fmt.Errorf("drive credentials not enabled: %w", domain.ErrIssuerUnavailable)
 	}
+	if strings.TrimSpace(enrollmentID) == "" {
+		return nil, fmt.Errorf("enrollment_id is required: %w", domain.ErrValidation)
+	}
 	d, _, err := s.credentialDrive(ctx, driveRef, driveReadCaps)
 	if err != nil {
 		return nil, err
@@ -308,9 +369,14 @@ func (s *VMService) GetDriveCredential(ctx context.Context, driveRef, enrollment
 // RetireDriveCredential stops renewal on this node and removes the
 // credential from the drive. It doesn't revoke the certificate. A drive whose
 // credentials are all retired counts as unused for conditional cleanup.
-func (s *VMService) RetireDriveCredential(ctx context.Context, driveRef, enrollmentID string) (*domain.DriveCredential, error) {
+func (s *VMService) RetireDriveCredential(ctx context.Context, driveRef, enrollmentID, idempotencyKey string) (*domain.DriveCredential, error) {
 	if s.creds == nil {
 		return nil, fmt.Errorf("drive credentials not enabled: %w", domain.ErrIssuerUnavailable)
+	}
+	for name, v := range map[string]string{"idempotency_key": idempotencyKey, "enrollment_id": enrollmentID} {
+		if strings.TrimSpace(v) == "" {
+			return nil, fmt.Errorf("%s is required: %w", name, domain.ErrValidation)
+		}
 	}
 	d, dir, err := s.credentialDrive(ctx, driveRef, driveChangeCaps)
 	if err != nil {
@@ -392,8 +458,8 @@ func (s *VMService) RenewDriveCredentials(ctx context.Context) {
 }
 
 func (s *VMService) reconcileCredential(ctx context.Context, c *domain.DriveCredential) {
-	_, dir, err := s.credentialDrive(ctx, c.DriveID, nil)
-	if err != nil {
+	d, dir, err := s.credentialDrive(ctx, c.DriveID, nil)
+	if err != nil || requireHot(d) != nil {
 		return
 	}
 	unlock := s.creds.lock(c.DriveID)
@@ -408,8 +474,11 @@ func (s *VMService) reconcileCredential(ctx context.Context, c *domain.DriveCred
 }
 
 func (s *VMService) renewCredential(ctx context.Context, c *domain.DriveCredential) error {
-	_, dir, err := s.credentialDrive(ctx, c.DriveID, nil)
+	d, dir, err := s.credentialDrive(ctx, c.DriveID, nil)
 	if err != nil {
+		return err
+	}
+	if err := requireHot(d); err != nil {
 		return err
 	}
 	unlock := s.creds.lock(c.DriveID)
@@ -549,23 +618,54 @@ func pendingKeyMatches(dir, csrPEM string) bool {
 
 // installCredential puts cert and its CA on the drive and moves the pending
 // key in place. The certificate must be for the stored request's key; a
-// recovery after the key moved finds it as client.key.
-func installCredential(dir, csrPEM string, cert *hivev1.IssuedAgentCertificate) error {
+// recovery after the key moved finds it as client.key. It returns the parsed
+// certificate.
+func installCredential(dir, csrPEM string, cert *hivev1.IssuedAgentCertificate) (*x509.Certificate, error) {
 	csr, err := parseCSR(csrPEM)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	blk, _ := pem.Decode([]byte(cert.GetCertificatePem()))
 	if blk == nil {
-		return fmt.Errorf("issued certificate is not PEM: %w", domain.ErrValidation)
+		return nil, fmt.Errorf("issued certificate is not PEM: %w", domain.ErrValidation)
 	}
 	crt, err := x509.ParseCertificate(blk.Bytes)
 	if err != nil {
-		return fmt.Errorf("issued certificate: %w", err)
+		return nil, fmt.Errorf("issued certificate: %w", err)
 	}
 	if !samePublic(crt.PublicKey, csr.PublicKey) {
-		return fmt.Errorf("issued certificate is not for this node's key: %w", domain.ErrValidation)
+		return nil, fmt.Errorf("issued certificate is not for this node's key: %w", domain.ErrValidation)
 	}
+	// An empty or malformed CA never replaces ca.crt.
+	if !hasPEMCertificate(cert.GetCaPem()) {
+		return nil, fmt.Errorf("issued CA is not a PEM certificate: %w", domain.ErrValidation)
+	}
+	if err := writeCredentialFiles(dir, csr, cert); err != nil {
+		return nil, err
+	}
+	return crt, nil
+}
+
+// hasPEMCertificate reports whether s holds at least one parseable PEM
+// certificate.
+func hasPEMCertificate(s string) bool {
+	rest := []byte(s)
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			return false
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		if _, err := x509.ParseCertificate(blk.Bytes); err == nil {
+			return true
+		}
+	}
+}
+
+func writeCredentialFiles(dir string, csr *x509.CertificateRequest, cert *hivev1.IssuedAgentCertificate) error {
 	pending := filepath.Join(dir, credentialPendingFile)
 	keyPath := filepath.Join(dir, CredentialKeyFile)
 	if pub, err := readKeyPublic(pending); err == nil && samePublic(pub, csr.PublicKey) {

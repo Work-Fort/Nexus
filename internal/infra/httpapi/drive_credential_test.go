@@ -78,6 +78,8 @@ type fakeIssuer struct {
 	// persisted, when set, is checked at the first sign call.
 	persisted func() bool
 	sawSaved  bool
+	// stripMeta answers certificates without serial, hash or validity.
+	stripMeta bool
 }
 
 func newFakeIssuer(t *testing.T, clk *fakeClock) *fakeIssuer {
@@ -115,6 +117,10 @@ func (f *fakeIssuer) sign(csrPEM string) (*hivev1.IssuedAgentCertificate, error)
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, f.caCert, csr.PublicKey, f.caKey)
 	if err != nil {
 		return nil, err
+	}
+	if f.stripMeta {
+		return &hivev1.IssuedAgentCertificate{
+			CertificatePem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), CaPem: f.caPEM}, nil
 	}
 	sum := sha256.Sum256(der)
 	return &hivev1.IssuedAgentCertificate{
@@ -191,6 +197,7 @@ type credEnv struct {
 	h      http.Handler
 	svc    *app.VMService
 	store  domain.DriveCredentialStore
+	sql    *sqlite.Store
 	issuer *fakeIssuer
 	clock  *fakeClock
 	base   string
@@ -212,7 +219,7 @@ func newCredEnv(t *testing.T) *credEnv {
 		app.WithSecretFS(&memSecretFS{files: map[string][]domain.SecretFile{}}))
 	health := app.NewHealthService()
 	health.Start(context.Background())
-	return &credEnv{h: httpapi.NewHandler(svc, health), svc: svc, store: store, issuer: iss, clock: clk, base: base}
+	return &credEnv{h: httpapi.NewHandler(svc, health), svc: svc, store: store, sql: store, issuer: iss, clock: clk, base: base}
 }
 
 // keyedDrive makes a drive with a keyed create and returns its ID.
@@ -484,5 +491,128 @@ func TestDriveCredentialRetireEnablesConditionalCleanup(t *testing.T) {
 	}
 	if got := condDelete(e.h, "drives", id, "k-drv", "1"); got.Code != http.StatusOK {
 		t.Fatalf("cleanup after retire: %d %s", got.Code, got.Body)
+	}
+}
+
+// A fresh enrollment without a token is refused before a key or a record is
+// made; recovering a PENDING one goes without.
+func TestDriveCredentialFreshEnrollNeedsToken(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	rec := keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", ""))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(filepath.Join(e.base, "drv-sec", "client.key.pending")); !os.IsNotExist(err) {
+		t.Fatal("a key was made")
+	}
+	if _, err := e.store.GetDriveCredential(context.Background(), id, "enr-1"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("a record was made: %v", err)
+	}
+	if len(e.issuer.signCalls) != 0 {
+		t.Fatal("issuer was called")
+	}
+	// Lost reply, then the caller retries without the token: recovered.
+	e.issuer.onSign = "lost"
+	keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use"))
+	again := keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", ""))
+	if mustCred(t, again, again.Body.Bytes(), http.StatusOK).Credential.Status != "DRIVE_CREDENTIAL_STATUS_ENROLLED" || e.issuer.issues != 1 {
+		t.Fatalf("recovery: %s", again.Body)
+	}
+}
+
+func TestDriveCredentialIdempotencyConflicts(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	// By name first, then by ID: the same request.
+	byName := strings.Replace(enrollBody(id, "node-1", "example-single-use"), `"drive_id":"`+id+`"`, `"drive_id":"drv-sec"`, 1)
+	first := keyedDo(e.h, "", "POST", "/v1/drives/drv-sec/credential", byName)
+	mustCred(t, first, first.Body.Bytes(), http.StatusOK)
+	byID := keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use"))
+	mustCred(t, byID, byID.Body.Bytes(), http.StatusOK)
+	// Same enrollment under another key.
+	otherKey := strings.Replace(enrollBody(id, "node-1", "x"), `"k-enr"`, `"k-other"`, 1)
+	expectCode(t, keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", otherKey), http.StatusConflict, "IDEMPOTENCY_CONFLICT")
+	// Same key for another enrollment.
+	otherEnr := strings.Replace(enrollBody(id, "node-1", "x"), `"enr-1"`, `"enr-2"`, 1)
+	expectCode(t, keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", otherEnr), http.StatusConflict, "IDEMPOTENCY_CONFLICT")
+	if e.issuer.issues != 1 {
+		t.Fatalf("issues=%d", e.issuer.issues)
+	}
+}
+
+func TestDriveCredentialRequiredFields(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use"))
+	if rec := keyedDo(e.h, "", "GET", "/v1/drives/"+id+"/credential", ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("get without enrollment_id: %d %s", rec.Code, rec.Body)
+	}
+	if rec := keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential/retire", `{"enrollment_id":"enr-1"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("retire without idempotency_key: %d %s", rec.Code, rec.Body)
+	}
+	if c, _ := e.store.GetDriveCredential(context.Background(), id, "enr-1"); c.Status != domain.DriveCredentialEnrolled {
+		t.Fatalf("status %s", c.Status)
+	}
+}
+
+// Enrolling writes only to a drive whose data is on this node's disk.
+func TestDriveCredentialColdDriveRefused(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	if err := e.sql.UpdateDriveTier(context.Background(), id, domain.DriveTierCold, e.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	expectCode(t, keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use")),
+		http.StatusConflict, "RESOURCE_IN_USE")
+	if len(e.issuer.signCalls) != 0 {
+		t.Fatal("issuer was called")
+	}
+}
+
+// A malformed CA in an answer never replaces ca.crt.
+func TestDriveCredentialBadCAKeepsInstalled(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use"))
+	dir := filepath.Join(e.base, "drv-sec")
+	caBefore, _ := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	crtBefore, _ := os.ReadFile(filepath.Join(dir, "client.crt"))
+	before, _ := e.store.GetDriveCredential(context.Background(), id, "enr-1")
+	e.issuer.caPEM = "not a certificate"
+	e.clock.Add(17 * time.Hour)
+	e.svc.RenewDriveCredentials(context.Background())
+	caAfter, _ := os.ReadFile(filepath.Join(dir, "ca.crt"))
+	crtAfter, _ := os.ReadFile(filepath.Join(dir, "client.crt"))
+	if string(caAfter) != string(caBefore) || string(crtAfter) != string(crtBefore) {
+		t.Fatal("credential files replaced by an answer with a bad CA")
+	}
+	after, _ := e.store.GetDriveCredential(context.Background(), id, "enr-1")
+	if after.CertSerial != before.CertSerial || after.Status != domain.DriveCredentialEnrolled {
+		t.Fatalf("after: %+v", after)
+	}
+}
+
+// Missing metadata in the answer comes from the certificate itself, so the
+// renewal schedule still works.
+func TestDriveCredentialMetadataFallback(t *testing.T) {
+	e := newCredEnv(t)
+	id := e.keyedDrive(t)
+	e.issuer.stripMeta = true
+	rec := keyedDo(e.h, "", "POST", "/v1/drives/"+id+"/credential", enrollBody(id, "node-1", "example-single-use"))
+	mustCred(t, rec, rec.Body.Bytes(), http.StatusOK)
+	c, _ := e.store.GetDriveCredential(context.Background(), id, "enr-1")
+	crtPEM, _ := os.ReadFile(filepath.Join(e.base, "drv-sec", "client.crt"))
+	b, _ := pem.Decode(crtPEM)
+	crt, _ := x509.ParseCertificate(b.Bytes)
+	sum := sha256.Sum256(crt.Raw)
+	if c.CertSerial != crt.SerialNumber.Text(16) || c.CertSHA256 != hex.EncodeToString(sum[:]) ||
+		!c.NotBefore.Equal(crt.NotBefore) || !c.NotAfter.Equal(crt.NotAfter) {
+		t.Fatalf("metadata = %+v", c)
+	}
+	e.clock.Add(17 * time.Hour)
+	e.svc.RenewDriveCredentials(context.Background())
+	if len(e.issuer.renews) != 1 {
+		t.Fatalf("renews=%d", len(e.issuer.renews))
 	}
 }
