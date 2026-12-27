@@ -47,6 +47,25 @@ func (r *revisions) next(s *nexusv1.RemoteDeviceEndpointSnapshot) {
 	r.last = s.GetRevision()
 }
 
+// newTestEndpointWriter returns a writer whose runs end before its directory
+// is removed, so late callbacks never write into a directory being deleted.
+func newTestEndpointWriter(t *testing.T) *EndpointWriter {
+	t.Helper()
+	w := NewEndpointWriter(t.TempDir(), nil)
+	t.Cleanup(func() {
+		w.mu.Lock()
+		var ids []string
+		for id := range w.runs {
+			ids = append(ids, id)
+		}
+		w.mu.Unlock()
+		for _, id := range ids {
+			w.Remove(id)
+		}
+	})
+	return w
+}
+
 func vmResolver(id, inst string) VMResolver {
 	return func(_ context.Context, ref string) (VMNetwork, error) {
 		if ref != id {
@@ -57,7 +76,7 @@ func vmResolver(id, inst string) VMResolver {
 }
 
 func TestEndpointWriterPrepareWritesEmptySnapshot(t *testing.T) {
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	dir, err := w.Prepare("vm1", "vm1@a")
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +116,7 @@ func TestEndpointWriterPrepareWritesEmptySnapshot(t *testing.T) {
 
 func TestEndpointsLocalLeaseLifecycle(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
@@ -181,7 +200,7 @@ func TestEndpointsLocalLeaseLifecycle(t *testing.T) {
 
 func TestEndpointsCreateTimeLeasesPublishedBeforeBoot(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	c := e.dial("alice")
 	c.register(adb("A"))
@@ -203,7 +222,7 @@ func TestEndpointsBridgeHostLifecycleAndPendingNotPublished(t *testing.T) {
 	vms := &fakeBridgeVMs{vms: map[string]BridgeVM{}}
 	fw := &fakeBridgeFirewall{allowed: map[string]domain.RemoteDeviceForward{}}
 	a := &fakeDeviceNode{reserved: map[string]uint64{}, ended: make(chan string, 16)}
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	var mu sync.Mutex
 	var seenDuringConfirm []int
 	h, err := NewBridgeHost(BridgeHostOptions{
@@ -327,7 +346,7 @@ func TestEndpointsBridgeHostLifecycleAndPendingNotPublished(t *testing.T) {
 
 func TestEndpointsStaleInstanceCallbacksRejected(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@old"))
 	if _, err := w.Prepare("vm1", "vm1@old"); err != nil {
@@ -392,7 +411,7 @@ func TestEndpointsRevocationIndependentOfFileAndNoPortReuse(t *testing.T) {
 		return net.Listen(network, addr)
 	}
 	e := newEnv(t, func(o *Options) { o.Listen = listen })
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
@@ -459,7 +478,7 @@ func TestEndpointsRevocationIndependentOfFileAndNoPortReuse(t *testing.T) {
 
 func TestEndpointsMissedEventsRecoverFromLatestSnapshot(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
@@ -540,7 +559,7 @@ func TestEndpointWriterResumeContinuesRevisions(t *testing.T) {
 }
 
 func TestEndpointsCallbacksMustNameARun(t *testing.T) {
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +574,7 @@ func TestEndpointsCallbacksMustNameARun(t *testing.T) {
 
 func TestEndpointsDelayedCallbackOfEndedLeaseCannotTouchReplacement(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
@@ -606,7 +625,7 @@ func TestEndpointsDelayedCallbackOfEndedLeaseCannotTouchReplacement(t *testing.T
 
 func TestEndpointsLeasesWithoutRunBindToNextRun(t *testing.T) {
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	// The store has no running instance yet: create time, or boot.
 	e.m.SetVMResolver(vmResolver("vm1", ""))
@@ -665,7 +684,7 @@ func TestEndpointsBoundEndpointNeverReusedEvenIfUnpublished(t *testing.T) {
 		return net.Listen(network, addr)
 	}
 	e := newEnv(t, func(o *Options) { o.Listen = listen })
-	w := NewEndpointWriter(t.TempDir(), nil)
+	w := newTestEndpointWriter(t)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {

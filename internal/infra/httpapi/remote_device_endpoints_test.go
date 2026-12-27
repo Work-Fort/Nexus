@@ -42,6 +42,8 @@ func TestRemoteDeviceEndpointsPublishedOnVMHostAfterCommit(t *testing.T) {
 	if _, err := w.Prepare("vm-b", "inst-1"); err != nil {
 		t.Fatal(err)
 	}
+	// Ends the run before its directory is removed and the nodes close.
+	t.Cleanup(func() { w.Remove("vm-b") })
 	_, id := connectDevice(t, a, "SER-EP")
 
 	// What B shows the VM when A's commit arrives, before B handles it.
@@ -103,6 +105,8 @@ func TestRemoteDeviceEndpointsFailedCommitNeverPublished(t *testing.T) {
 	if _, err := w.Prepare("vm-b", "inst-1"); err != nil {
 		t.Fatal(err)
 	}
+	// Ends the run before its directory is removed and the nodes close.
+	t.Cleanup(func() { w.Remove("vm-b") })
 	_, id := connectDevice(t, a, "SER-EP2")
 	var mu sync.Mutex
 	var leaseID string
