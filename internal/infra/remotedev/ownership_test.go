@@ -198,3 +198,42 @@ func TestUnverifiedTeardownBlocksRelease(t *testing.T) {
 		t.Fatalf("%d releases without verified teardown", n)
 	}
 }
+
+// After a restart, rows this node owns under a dead session are released once
+// their cleanup obligations are clear; rows of live sessions are kept.
+func TestReleaseStaleOwnedAfterRestart(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	obls, err := OpenObligationStore("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.SetObligations(obls)
+	e.m.SetOwnership(own, "node-a")
+	c := e.dial("alice")
+	c.register(adb("live"))
+	liveRow := own.row(DeviceKey("alice", "adb", "live"))
+	own.rows["k-old"] = &OwnershipRow{Active: true, DeviceID: "rdev_old", OwnerNodeID: "node-a", SessionID: "rds_dead", Epoch: 2}
+	own.rows["k-busy"] = &OwnershipRow{Active: true, DeviceID: "rdev_busy", OwnerNodeID: "node-a", SessionID: "rds_dead2", Epoch: 5}
+	if err := obls.Record(CleanupObligation{DeviceKey: "k-busy", SessionID: "rds_dead2", RegistrationEpoch: 5, DeviceID: "rdev_busy",
+		LeaseID: "rdl_9", LeaseGeneration: 1, VMNodeID: "node-b", VMID: "vm1", VMInstanceID: "i1"}); err != nil {
+		t.Fatal(err)
+	}
+	rows := []OwnedRow{
+		{DeviceKey: DeviceKey("alice", "adb", "live"), DeviceID: liveRow.DeviceID, SessionID: liveRow.SessionID, Epoch: liveRow.Epoch},
+		{DeviceKey: "k-old", DeviceID: "rdev_old", SessionID: "rds_dead", Epoch: 2},
+		{DeviceKey: "k-busy", DeviceID: "rdev_busy", SessionID: "rds_dead2", Epoch: 5},
+	}
+	if left := e.m.ReleaseStaleOwned(context.Background(), rows); left != 1 {
+		t.Fatalf("left = %d", left)
+	}
+	if own.row("k-old").Active {
+		t.Fatal("stale row not released")
+	}
+	if !own.row("k-busy").Active {
+		t.Fatal("row with unverified teardown released")
+	}
+	if !own.row(DeviceKey("alice", "adb", "live")).Active {
+		t.Fatal("live session released")
+	}
+}

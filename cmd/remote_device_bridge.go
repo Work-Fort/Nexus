@@ -132,6 +132,7 @@ func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd *
 	mgr := vmRT.remoteDevices
 	if mgr != nil {
 		mgr.SetOwnership(&httpapi.RemoteDeviceOwnershipAdapter{Client: client, Cutover: fsm.RemoteDeviceCutoverState}, nodeID)
+		go releaseStaleOwnedDevices(ctx, mgr, rn, nodeID)
 	}
 	be := httpapi.RaftOwnershipBackend{Node: rn}
 	drv := &remotedev.CutoverDriver{
@@ -161,4 +162,41 @@ func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd *
 		NewID: func() string { return "rdc_" + nxid.New() },
 	}
 	go drv.Run(ctx, 5*time.Second)
+}
+
+// releaseStaleOwnedDevices releases, after a restart, the devices this node
+// still owns in the cluster under a previous run's sessions, each once its
+// cleanup obligations are verified clear, so a clean restart does not strand
+// them. It retries with backoff (capped at 30s) until none is left.
+func releaseStaleOwnedDevices(ctx context.Context, mgr *remotedev.Manager, rn *consensus.RaftNode, nodeID string) {
+	fsm := rn.ClusterFSM()
+	backoff := time.Second
+	for {
+		left := 1
+		if _, err := rn.LinearizableRead(ctx, 5*time.Second); err == nil {
+			if rows, err := fsm.RemoteDevices(); err == nil {
+				var owned []remotedev.OwnedRow
+				for _, r := range rows {
+					if r.Active && r.OwnerNodeID == nodeID {
+						owned = append(owned, remotedev.OwnedRow{DeviceKey: r.DeviceKey, DeviceID: r.DeviceID, SessionID: r.SessionID, Epoch: r.RegistrationEpoch})
+					}
+				}
+				left = 0
+				if len(owned) > 0 {
+					left = mgr.ReleaseStaleOwned(ctx, owned)
+				}
+			}
+		}
+		if left == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff *= 2; backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+	}
 }

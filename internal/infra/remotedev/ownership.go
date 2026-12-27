@@ -289,3 +289,46 @@ func (m *Manager) dropDevice(d *device, reason string) {
 		t.sendError("unavailable", "device "+d.id+" unregistered: "+reason)
 	}
 }
+
+// OwnedRow is one active ownership row recorded for this node.
+type OwnedRow struct {
+	DeviceKey string
+	DeviceID  string
+	SessionID string
+	Epoch     uint64
+}
+
+// ReleaseStaleOwned releases rows this node owns in the cluster under a session that is not live
+// here (a previous process run, or a tunnel that went away without a verified release). A row is
+// released only once no cleanup obligation for its session is outstanding. It returns how many
+// rows are left owned.
+func (m *Manager) ReleaseStaleOwned(ctx context.Context, rows []OwnedRow) int {
+	own, self, obls := m.ownership()
+	if own == nil {
+		return len(rows)
+	}
+	m.mu.Lock()
+	live := map[string]bool{}
+	for t := range m.conns {
+		live[t.session] = true
+	}
+	m.mu.Unlock()
+	left := 0
+	for _, r := range rows {
+		if live[r.SessionID] {
+			continue
+		}
+		if obls != nil && obls.Pending(r.DeviceKey, r.SessionID) {
+			left++
+			continue
+		}
+		err := own.Release(ctx, &nexusv1.ReleaseRemoteDeviceOwnershipRequest{
+			DeviceKey: r.DeviceKey, DeviceId: r.DeviceID, OwnerNodeId: self, SessionId: r.SessionID,
+			ExpectedRegistrationEpoch: r.Epoch, Reason: "owner restarted",
+		})
+		if err != nil && !errors.Is(err, ErrStaleEpoch) {
+			left++
+		}
+	}
+	return left
+}
