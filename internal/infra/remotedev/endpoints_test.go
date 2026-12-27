@@ -51,7 +51,16 @@ func (r *revisions) next(s *nexusv1.RemoteDeviceEndpointSnapshot) {
 // is removed, so late callbacks never write into a directory being deleted.
 func newTestEndpointWriter(t *testing.T) *EndpointWriter {
 	t.Helper()
-	w := NewEndpointWriter(t.TempDir(), nil)
+	return newTestEndpointWriterAt(t, t.TempDir())
+}
+
+// newTestEndpointWriterAt is newTestEndpointWriter over an existing root.
+// Its runs end in a cleanup registered now, so call it after anything whose
+// own cleanup could still deliver callbacks (newEnv closes its tunnels then):
+// cleanups run last-registered first, and a late callback then finds no run.
+func newTestEndpointWriterAt(t *testing.T, root string) *EndpointWriter {
+	t.Helper()
+	w := NewEndpointWriter(root, nil)
 	t.Cleanup(func() {
 		w.mu.Lock()
 		var ids []string
@@ -527,7 +536,7 @@ func TestEndpointsMissedEventsRecoverFromLatestSnapshot(t *testing.T) {
 func TestEndpointWriterResumeContinuesRevisions(t *testing.T) {
 	root := t.TempDir()
 	e := newEnv(t, nil)
-	w := NewEndpointWriter(root, nil)
+	w := newTestEndpointWriterAt(t, root)
 	e.m.SetEndpointWriter(w)
 	e.m.SetVMResolver(vmResolver("vm1", "vm1@a"))
 	if _, err := w.Prepare("vm1", "vm1@a"); err != nil {
@@ -541,7 +550,7 @@ func TestEndpointWriterResumeContinuesRevisions(t *testing.T) {
 	before, _ := readSnapshot(t, w, "vm1")
 
 	// A new daemon: the leases are gone, the VM run is not.
-	w2 := NewEndpointWriter(root, nil)
+	w2 := newTestEndpointWriterAt(t, root)
 	if err := w2.Resume("vm1", "vm1@a"); err != nil {
 		t.Fatal(err)
 	}
