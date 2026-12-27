@@ -346,6 +346,12 @@ func TestDevicePeerIdentityValidationAndRotation(t *testing.T) {
 // both the peer CA and the agents CA.
 func devicePeerServer(t *testing.T, peerCA, agentsCA *testCA, serverDNS string, h http.Handler) *httptest.Server {
 	t.Helper()
+	return devicePeerServerH2(t, peerCA, agentsCA, serverDNS, h, false)
+}
+
+// devicePeerServerH2 is devicePeerServer with HTTP/2 optionally enabled.
+func devicePeerServerH2(t *testing.T, peerCA, agentsCA *testCA, serverDNS string, h http.Handler, h2 bool) *httptest.Server {
+	t.Helper()
 	_, _, sc, sk := peerCA.issue(t, leafOpts{dns: []string{serverDNS}, eku: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}})
 	pair, err := tls.X509KeyPair(sc, sk)
 	if err != nil {
@@ -356,6 +362,7 @@ func devicePeerServer(t *testing.T, peerCA, agentsCA *testCA, serverDNS string, 
 	both.AddCert(agentsCA.cert)
 	srv := httptest.NewUnstartedServer(Middleware(MiddlewareConfig{MTLS: MTLSConfig{Enabled: true}, PeerToken: "tok", DevicePeers: devicePeerCfg(peerCA)}, h))
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientCAs: both, ClientAuth: tls.VerifyClientCertIfGiven}
+	srv.EnableHTTP2 = h2
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv
@@ -440,4 +447,51 @@ func TestDevicePeerTransportRealMTLS(t *testing.T) {
 	if _, err := NewDevicePeerTransport(id, peerCA.pool, []DevicePeerEndpoint{{URL: "http://node-a.example.net:8377"}}); err == nil {
 		t.Fatal("http endpoint must be refused at build")
 	}
+}
+
+// TestDevicePeerTLSConfigForForcesHTTP11 checks that TLSConfigFor offers only
+// ALPN http/1.1, also after RoundTrip ran over HTTP/2 and net/http added "h2"
+// to the endpoint transport's shared TLS config.
+func TestDevicePeerTLSConfigForForcesHTTP11(t *testing.T) {
+	peerCA, agentsCA := newTestCA(t, "peer-ca"), newTestCA(t, "agents-ca")
+	var proto int
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proto = r.ProtoMajor
+		w.WriteHeader(http.StatusOK)
+	})
+	srv := devicePeerServerH2(t, peerCA, agentsCA, "node-a.example.net", h, true)
+	dir := t.TempDir()
+	_, _, cb, kb := peerCA.issue(t, leafOpts{dns: []string{sanB}})
+	f := writeIdentity(t, dir, cb, kb)
+	id, err := NewDevicePeerIdentity(DevicePeerIdentityConfig{CertFile: f.cert, KeyFile: f.key, Roots: peerCA.pool, DNSSAN: sanB, AllowedSPKISHA256: []string{keyPin(nodeKeyB)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewDevicePeerTransport(id, peerCA.pool, []DevicePeerEndpoint{{URL: srv.URL, ServerName: "node-a.example.net"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wss, _ := url.Parse("wss://" + strings.TrimPrefix(srv.URL, "https://") + "/v1/peer/remote-devices/leases/l1/stream")
+	check := func(when string) {
+		t.Helper()
+		cfg, err := rt.TLSConfigFor(wss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.NextProtos) != 1 || cfg.NextProtos[0] != "http/1.1" {
+			t.Fatalf("%s: NextProtos = %q, want [http/1.1]", when, cfg.NextProtos)
+		}
+	}
+	check("before any request")
+	client := &http.Client{Transport: rt, CheckRedirect: NoRedirect}
+	resp, err := client.Post(srv.URL+"/v1/peer/remote-devices/attach", "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 2 || proto != 2 {
+		t.Fatalf("RoundTrip: status %d proto %d server proto %d, want 200 over HTTP/2", resp.StatusCode, resp.ProtoMajor, proto)
+	}
+	check("after an HTTP/2 RoundTrip")
 }

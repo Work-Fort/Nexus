@@ -441,6 +441,8 @@ func (f *clusterVMForwarder) DialPeerWebSocket(ctx context.Context, peer, path s
 		if t, ok := cur.(*http.Transport); ok {
 			if t.TLSClientConfig != nil {
 				dialer.TLSClientConfig = t.TLSClientConfig.Clone()
+				// net/http may have added "h2"; WebSockets need HTTP/1.1.
+				dialer.TLSClientConfig.NextProtos = []string{"http/1.1"}
 			}
 			break
 		}

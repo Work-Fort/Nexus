@@ -155,6 +155,10 @@ func (t *DevicePeerTransport) transportFor(u *url.URL) (*http.Transport, error) 
 
 // TLSConfigFor returns a clone of the TLS client configuration for the
 // configured endpoint u (https:// or wss://), for WebSocket dialers.
+//
+// The clone always offers only ALPN "http/1.1": net/http fills the shared
+// TLSClientConfig.NextProtos with "h2" after the first HTTP/2 request, and a
+// WebSocket handshake that negotiates h2 fails.
 func (t *DevicePeerTransport) TLSConfigFor(u *url.URL) (*tls.Config, error) {
 	tr, err := t.transportFor(u)
 	if err != nil {
@@ -163,7 +167,9 @@ func (t *DevicePeerTransport) TLSConfigFor(u *url.URL) (*tls.Config, error) {
 	if err := t.syncIdentity(); err != nil {
 		return nil, err
 	}
-	return tr.TLSClientConfig.Clone(), nil
+	cfg := tr.TLSClientConfig.Clone()
+	cfg.NextProtos = []string{"http/1.1"}
+	return cfg, nil
 }
 
 // ErrDevicePeerRedirect is returned for any redirect a device peer answers with.

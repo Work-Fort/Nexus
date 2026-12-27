@@ -93,8 +93,16 @@ type deviceNode struct {
 	srv *httptest.Server
 	fwd *clusterVMForwarder
 
-	mu   sync.Mutex
-	seen []string // "<path> <DevicePeerID>" per authenticated request
+	mu    sync.Mutex
+	seen  []string // "<path> <DevicePeerID>" per authenticated request
+	h2    int      // authenticated non-stream requests served over HTTP/2
+	other int      // authenticated non-stream requests served over HTTP/1.x
+}
+
+func (n *deviceNode) protos() (h2, other int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.h2, n.other
 }
 
 func (n *deviceNode) record(path, peer string) {
@@ -151,6 +159,13 @@ func (n *deviceNode) handler() http.Handler {
 			return
 		}
 		n.record(r.URL.Path, p.DevicePeerID)
+		n.mu.Lock()
+		if r.ProtoMajor == 2 {
+			n.h2++
+		} else {
+			n.other++
+		}
+		n.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	})
 }
@@ -209,6 +224,10 @@ func TestDevicePeerTwoWayRealMTLS(t *testing.T) {
 			MTLS: auth.MTLSConfig{Enabled: true}, PeerToken: "tok", DevicePeers: dpCfg,
 		}, n.handler()))
 		n.srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{pair}, ClientCAs: listenerCAs, ClientAuth: tls.VerifyClientCertIfGiven}
+		// HTTP/2 on, as on a live daemon: CallPeer negotiates h2 and net/http
+		// adds "h2" to the shared TLS config, which WebSocket dials must not
+		// inherit.
+		n.srv.EnableHTTP2 = true
 		n.srv.StartTLS()
 		t.Cleanup(n.srv.Close)
 		nodes[id] = n
@@ -286,7 +305,15 @@ func TestDevicePeerTwoWayRealMTLS(t *testing.T) {
 	if code := call(b, "node-a", http.MethodDelete, "/v1/peer/remote-devices/leases/l1", ""); code != http.StatusOK {
 		t.Fatalf("B -> A lease delete: %d", code)
 	}
-	// B -> A and A -> B WebSocket streams over real mTLS, no peer token.
+	// Every CallPeer above ran over HTTP/2 in both directions, before any
+	// WebSocket dial.
+	for _, n := range []*deviceNode{a, b} {
+		if h2, other := n.protos(); h2 == 0 || other != 0 {
+			t.Fatalf("%s CallPeer protocols: h2=%d other=%d, want HTTP/2 only", n.id, h2, other)
+		}
+	}
+	// B -> A and A -> B WebSocket streams over real mTLS, no peer token,
+	// forcing ALPN http/1.1 against the HTTP/2-enabled servers.
 	for _, tc := range []struct {
 		from *deviceNode
 		to   *deviceNode
