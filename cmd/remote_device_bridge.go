@@ -86,6 +86,9 @@ func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *re
 		return bridge.ResolveVM(ctx, ref)
 	})
 	mgr.SetVMReleaseHook(host.ReleaseVM)
+	// This node is the sole writer of its VMs' endpoint snapshots, bridged
+	// leases included.
+	host.SetEndpointWriter(vmRT.remoteDeviceEndpoints)
 	vmRT.cleanups = append(vmRT.cleanups, host.Close)
 	return host
 }

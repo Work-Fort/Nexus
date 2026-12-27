@@ -145,6 +145,9 @@ type VMService struct {
 	publish        publishState
 	vpn            domain.VPNProvider
 	remoteDevices  domain.RemoteDeviceManager
+	// remoteDeviceEndpoints keeps each VM run's read-only remote device
+	// runtime directory (nil: none mounted).
+	remoteDeviceEndpoints domain.RemoteDeviceEndpointRuntime
 	config         VMServiceConfig
 	health         *HealthService
 	hostMem        domain.HostMemoryProbe
@@ -302,6 +305,38 @@ func WithRemoteDevices(m domain.RemoteDeviceManager) func(*VMService) {
 	return func(s *VMService) { s.remoteDevices = m }
 }
 
+// WithRemoteDeviceEndpoints sets the keeper of each VM run's read-only
+// remote device runtime directory (mounted at domain.RemoteDeviceRuntimeDir),
+// where running VMs discover leases lent to them after they started.
+func WithRemoteDeviceEndpoints(r domain.RemoteDeviceEndpointRuntime) func(*VMService) {
+	return func(s *VMService) { s.remoteDeviceEndpoints = r }
+}
+
+// newRunStart returns the start time of a new VM run, at the precision every
+// store keeps, so the run instance derived from it before boot matches the
+// one derived from the stored VM afterwards.
+func newRunStart() time.Time {
+	return time.Now().UTC().Truncate(time.Millisecond)
+}
+
+// remoteDeviceRuntimeOpts prepares the VM run's remote device runtime
+// directory with an empty endpoint snapshot and returns its read-only
+// directory mount (never a single-file mount, so atomic replacement reaches
+// runc and Kata guests alike).
+func (s *VMService) remoteDeviceRuntimeOpts(vm *domain.VM, startedAt time.Time) []domain.CreateOpt {
+	if s.remoteDeviceEndpoints == nil {
+		return nil
+	}
+	dir, err := s.remoteDeviceEndpoints.Prepare(vm.ID, domain.VMRunInstanceID(vm.ID, startedAt))
+	if err != nil {
+		log.Warn("start: prepare remote device runtime directory", "id", vm.ID, "err", err)
+		return []domain.CreateOpt{domain.WithoutMounts(domain.RemoteDeviceRuntimeDir)}
+	}
+	return []domain.CreateOpt{domain.WithMounts([]domain.Mount{{
+		HostPath: dir, ContainerPath: domain.RemoteDeviceRuntimeDir, ReadOnly: true, NoSuid: true, NoDev: true, NoExec: true,
+	}})}
+}
+
 // containerEnv is the env a VM's container gets: the VM's own, plus the
 // endpoints of the remote devices it leases now, plus NEXUS_VM_ID set to the
 // VM's own ID. Neither the lease env nor NEXUS_VM_ID is stored, so the lease
@@ -327,6 +362,27 @@ func (s *VMService) containerEnv(vm *domain.VM) map[string]string {
 func (s *VMService) releaseRemoteDevices(ctx context.Context, vmID string) {
 	if s.remoteDevices != nil {
 		s.remoteDevices.ReleaseVM(ctx, vmID)
+	}
+	s.removeRemoteDeviceRuntime(vmID)
+}
+
+// resumeRemoteDeviceRuntime takes over the remote device runtime directory
+// of a VM run that outlived a daemon restart, continuing its revisions. The
+// leases of the run ended with the daemon, so the next snapshot is empty.
+func (s *VMService) resumeRemoteDeviceRuntime(vm *domain.VM) {
+	if s.remoteDeviceEndpoints == nil || vm.StartedAt == nil {
+		return
+	}
+	if err := s.remoteDeviceEndpoints.Resume(vm.ID, domain.VMRunInstanceID(vm.ID, *vm.StartedAt)); err != nil {
+		log.Warn("reconnect: resume remote device runtime directory", "id", vm.ID, "err", err)
+	}
+}
+
+// removeRemoteDeviceRuntime deletes the VM's remote device runtime directory:
+// the run it was prepared for ended or never started.
+func (s *VMService) removeRemoteDeviceRuntime(vmID string) {
+	if s.remoteDeviceEndpoints != nil {
+		s.remoteDeviceEndpoints.Remove(vmID)
 	}
 }
 
@@ -1040,12 +1096,13 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	}
 	defer releaseDrives()
 
-	startOpts, err := s.buildStartOpts(ctx, vm)
+	startOpts, startedAt, err := s.buildStartOpts(ctx, vm)
 	if err != nil {
 		return err
 	}
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		s.releaseSecretMount(ctx, vm.ID)
+		s.removeRemoteDeviceRuntime(vm.ID)
 		return fmt.Errorf("%w: start: %w", domain.ErrRuntimeFailed, err)
 	}
 	unrecorded := func() {
@@ -1064,7 +1121,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 		}
 		vm.StopHold, vm.DrainDeadline = false, nil
 	}
-	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, startedAt); err != nil {
 		unrecorded()
 		return fmt.Errorf("store update: %w", err)
 	}
@@ -1124,10 +1181,15 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 // and metrics mounts after daemon restarts or network migrations. It fails if
 // the VM may not have one of its host shares (any more): the container's spec
 // still has the mount, so the VM must not start.
-func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain.CreateOpt, error) {
+//
+// It also returns the start time of the new run, which the caller records as
+// the VM's start: the run's remote device runtime directory is prepared for
+// the instance derived from it before boot.
+func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain.CreateOpt, time.Time, error) {
+	startedAt := newRunStart()
 	shareMounts, err := s.hostShareMountsForVM(vm)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	var startOpts []domain.CreateOpt
 	if vm.Name != "" {
@@ -1183,6 +1245,7 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain
 	if len(shareMounts) > 0 {
 		startOpts = append(startOpts, domain.WithMounts(shareMounts))
 	}
+	startOpts = append(startOpts, s.remoteDeviceRuntimeOpts(vm, startedAt)...)
 	// Always pass a non-nil env, even an empty one, so the runtime rebuilds the
 	// container env and drops variables the user has since removed.
 	env := s.containerEnv(vm)
@@ -1211,9 +1274,9 @@ func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain
 	// Last, so nothing can fail after the secret files are on the host.
 	secretOpts, err := s.secretStartOpts(ctx, vm)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	return append(startOpts, secretOpts...), nil
+	return append(startOpts, secretOpts...), startedAt, nil
 }
 
 func isKataRuntime(runtime string) bool {

@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -55,6 +57,8 @@ type BridgeSpec struct {
 	VMInstanceID string
 	BridgeToken  string
 	ExpiresAt    time.Time
+	// DeviceKind is the device's kind ("adb"), published to the VM.
+	DeviceKind string
 }
 
 func (s BridgeSpec) sameBinding(o BridgeSpec) bool {
@@ -95,6 +99,7 @@ type BridgeHost struct {
 	bridges  map[string]*hostBridge // by lease id
 	fences   map[string]uint64      // device node + device -> highest generation seen
 	creating map[string]bool        // fence keys with a create in flight
+	epw      *EndpointWriter
 }
 
 type hostBridge struct {
@@ -252,7 +257,11 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 		h.teardown(b, "superseded by a newer lease generation", false)
 	}
 
-	ln, err := h.opts.Listen("tcp", net.JoinHostPort(vm.Gateway, "0"))
+	var issued func(string) bool
+	if w := h.endpointWriter(); w != nil {
+		issued = func(ep string) bool { return w.Issued(spec.VMID, spec.VMInstanceID, ep) }
+	}
+	ln, err := listenFresh(h.opts.Listen, vm.Gateway, issued)
 	if err != nil {
 		return "", fmt.Errorf("%w: listen for remote device bridge: %w", domain.ErrUnavailable, err)
 	}
@@ -275,6 +284,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	h.armTimerLocked(b)
 	h.mu.Unlock()
 	go h.acceptLoop(b)
+	h.notifyEndpoints(spec)
 	h.opts.Log.Info("remote device bridge bound", "lease", spec.LeaseID, "generation", spec.Generation, "device", spec.DeviceID, "vm", spec.VMID, "endpoint", b.endpoint)
 	return b.endpoint, nil
 }
@@ -343,6 +353,7 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 	h.armTimerLocked(b)
 	spec := b.spec
 	h.mu.Unlock()
+	h.notifyEndpoints(spec)
 	return spec, nil
 }
 
@@ -433,6 +444,7 @@ func (h *BridgeHost) teardown(b *hostBridge, reason string, notify bool) {
 		}
 		cancel()
 	}
+	h.notifyEndpoints(b.spec)
 	h.opts.Log.Info("remote device bridge torn down", "lease", b.spec.LeaseID, "generation", b.spec.Generation, "reason", reason)
 	if notify && h.opts.NotifyEnded != nil {
 		spec := b.spec
@@ -511,11 +523,51 @@ func sameIP(a, b string) bool {
 	return ia != nil && ib != nil && ia.Equal(ib)
 }
 
+// SetEndpointWriter makes w publish the endpoints of the bridges bound on
+// this node, and is told of every bind, update and teardown.
+func (h *BridgeHost) SetEndpointWriter(w *EndpointWriter) {
+	h.mu.Lock()
+	h.epw = w
+	h.mu.Unlock()
+	if w != nil {
+		w.AddSource(h.vmEndpoints)
+	}
+}
+
+func (h *BridgeHost) endpointWriter() *EndpointWriter {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epw
+}
+
+// notifyEndpoints republishes the snapshot of spec's VM run; a callback for
+// an earlier run is dropped. h.mu must not be held.
+func (h *BridgeHost) notifyEndpoints(spec BridgeSpec) {
+	h.endpointWriter().Notify(spec.VMID, spec.VMInstanceID)
+}
+
+// vmEndpoints is the EndpointSource of bound bridges: only bridges the device
+// node confirmed and this node bound, never a create in flight.
+func (h *BridgeHost) vmEndpoints(vmID, instanceID string) []*nexusv1.RemoteDeviceEndpoint {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []*nexusv1.RemoteDeviceEndpoint
+	for _, b := range h.bridges {
+		if b.closed || b.spec.VMID != vmID || b.spec.VMInstanceID != instanceID {
+			continue
+		}
+		var exp *time.Time
+		if !b.spec.ExpiresAt.IsZero() {
+			e := b.spec.ExpiresAt
+			exp = &e
+		}
+		out = append(out, endpointView(b.spec.LeaseID, b.spec.DeviceKind, b.endpoint, exp))
+	}
+	return out
+}
+
 // VMInstanceID derives a live VM instance ID from the VM's ID and the start
 // time of its current run, so every start, restart or recreate changes it.
 func VMInstanceID(vmID string, startedAt time.Time) string {
-	if vmID == "" || startedAt.IsZero() {
-		return ""
-	}
-	return vmID + "@" + strconv.FormatInt(startedAt.UnixNano(), 36)
+	return domain.VMRunInstanceID(vmID, startedAt)
 }

@@ -121,11 +121,13 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			s.touchActivity(vm.ID)
 			s.noteStarted(vm.ID) // up since now at the latest
 			if vm.State != domain.VMStateRunning {
-				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+				now := newRunStart()
+				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, now); err != nil {
 					log.Error("reconnect: update state", "id", vm.ID, "err", err)
 					continue
 				}
 				vm.State = domain.VMStateRunning
+				vm.StartedAt = &now
 				// Only an explicit start runs a held VM; the daemon died before
 				// it could record one.
 				if vm.StopHold {
@@ -145,6 +147,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			} else if vm.Health.Restarting {
 				s.endHealthRestart(vm.ID) // it never got as far as the stop
 			}
+			s.resumeRemoteDeviceRuntime(vm)
 			reconnected++
 			log.Info("reconnected running vm", "id", vm.ID, "name", vm.Name)
 			continue
@@ -228,14 +231,16 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					}
 				}
 				// Cold drives are staged back first, and stay hot while it starts.
+				var startedAt time.Time
 				releaseDrives, err := s.holdAttachedDrivesHot(ctx, vm.ID)
 				if err == nil {
 					defer releaseDrives()
 					var startOpts []domain.CreateOpt
-					startOpts, err = s.buildStartOpts(ctx, vm)
+					startOpts, startedAt, err = s.buildStartOpts(ctx, vm)
 					if err == nil {
 						if err = s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 							s.releaseSecretMount(ctx, vm.ID)
+							s.removeRemoteDeviceRuntime(vm.ID)
 						}
 					}
 				}
@@ -245,7 +250,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					s.markRestoreStopped(ctx, vm)
 					return
 				}
-				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+				if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, startedAt); err != nil {
 					log.Error("restore: update state", "id", vm.ID, "err", err)
 					return
 				}
