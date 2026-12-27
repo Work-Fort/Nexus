@@ -160,7 +160,11 @@ func (o *RemoteDeviceOwnershipRoutes) admit(w http.ResponseWriter, r *http.Reque
 		return nil
 	}
 	role, known := be.NodeRole(nodeID)
-	if known && role == consensus.RoleWitness {
+	if !known {
+		writePeerError(w, rdpUnauthorized, field+" is not a known cluster node")
+		return nil
+	}
+	if role == consensus.RoleWitness {
 		writePeerError(w, rdpUnauthorized, "witness nodes cannot own remote devices")
 		return nil
 	}

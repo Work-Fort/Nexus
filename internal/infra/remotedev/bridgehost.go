@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -99,8 +100,31 @@ type BridgeHost struct {
 	bridges  map[string]*hostBridge // by lease id
 	fences   map[string]uint64      // device node + device -> highest generation seen
 	creating map[string]bool        // fence keys with a create in flight
-	epw      *EndpointWriter
+	// deleted holds durable DELETE fences: a DELETE for a lease that is not
+	// (or no longer) bound records its exact tuple here, so a create that
+	// arrives later for that tuple never binds. Keyed by deleteKey.
+	deleted map[string]deleteFence
+	epw     *EndpointWriter
 }
+
+// deleteFence is a persisted DELETE fence. Node B does not need to know the
+// device id: the fence is keyed by the authenticated peer and the path lease
+// id, and records the generation and VM instance the DELETE named.
+type deleteFence struct {
+	Peer         string `json:"peer"`
+	LeaseID      string `json:"lease_id"`
+	Generation   uint64 `json:"generation"`
+	VMID         string `json:"vm_id"`
+	VMInstanceID string `json:"vm_instance_id"`
+	At           int64  `json:"at_unix_ms"`
+}
+
+// deleteFenceRetention bounds how long a DELETE fence is kept. A create for
+// that lease delayed longer than this would also have to pass the device
+// node's confirm, which refuses a lease it already ended.
+const deleteFenceRetention = 7 * 24 * time.Hour
+
+func deleteKey(peer, leaseID string) string { return peer + "\x00" + leaseID }
 
 type hostBridge struct {
 	spec     BridgeSpec
@@ -110,7 +134,10 @@ type hostBridge struct {
 	fwd      *domain.RemoteDeviceForward
 	timer    *time.Timer
 	conns    map[net.Conn]struct{}
-	closed   bool
+	// wg tracks the accept loop and every socket goroutine, so a verified
+	// DELETE can join them before it answers 204.
+	wg     sync.WaitGroup
+	closed bool
 	// committed: the device node committed the lease (its first PATCH after
 	// the bind). Only committed bridges are published to the VM.
 	committed bool
@@ -127,7 +154,7 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}}
+	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}}
 	if opts.FencePath != "" {
 		b, err := os.ReadFile(opts.FencePath)
 		switch {
@@ -138,8 +165,69 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 		case !errors.Is(err, os.ErrNotExist):
 			return nil, fmt.Errorf("remote device bridge fences: %w", err)
 		}
+		b, err = os.ReadFile(h.deletedPath())
+		switch {
+		case err == nil:
+			var list []deleteFence
+			if err := json.Unmarshal(b, &list); err != nil {
+				return nil, fmt.Errorf("remote device bridge delete fences: %w", err)
+			}
+			for _, d := range list {
+				h.deleted[deleteKey(d.Peer, d.LeaseID)] = d
+			}
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("remote device bridge delete fences: %w", err)
+		}
 	}
 	return h, nil
+}
+
+func (h *BridgeHost) deletedPath() string {
+	if h.opts.FencePath == "" {
+		return ""
+	}
+	return strings.TrimSuffix(h.opts.FencePath, ".json") + "-deleted.json"
+}
+
+// saveDeletedLocked persists the DELETE fences atomically, pruning expired
+// ones. h.mu must be held.
+func (h *BridgeHost) saveDeletedLocked() error {
+	cutoff := h.opts.Now().Add(-deleteFenceRetention).UnixMilli()
+	list := make([]deleteFence, 0, len(h.deleted))
+	for k, d := range h.deleted {
+		if d.At < cutoff {
+			delete(h.deleted, k)
+			continue
+		}
+		list = append(list, d)
+	}
+	path := h.deletedPath()
+	if path == "" {
+		return nil
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// deleteFencedLocked reports whether a DELETE fence refuses spec from
+// transportPeer. h.mu must be held.
+func (h *BridgeHost) deleteFencedLocked(spec BridgeSpec, transportPeer string) bool {
+	peer := transportPeer
+	if peer == "" {
+		peer = spec.DeviceNodeID
+	}
+	d, ok := h.deleted[deleteKey(peer, spec.LeaseID)]
+	return ok && spec.Generation <= d.Generation
 }
 
 func fenceKey(node, device string) string { return node + "\x00" + device }
@@ -195,7 +283,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 			return "", ErrBridgeUnauthorizedPeer
 		}
 	}
-	if spec.Generation <= h.fences[key] {
+	if spec.Generation <= h.fences[key] || h.deleteFencedLocked(spec, transportPeer) {
 		h.mu.Unlock()
 		return "", ErrBridgeStaleGeneration
 	}
@@ -240,7 +328,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	// Fence first: once this generation is seen, no older or equal create
 	// may bind, even after this bridge is torn down.
 	h.mu.Lock()
-	if spec.Generation <= h.fences[key] {
+	if spec.Generation <= h.fences[key] || h.deleteFencedLocked(spec, transportPeer) {
 		h.mu.Unlock()
 		return "", ErrBridgeStaleGeneration
 	}
@@ -286,8 +374,19 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	}
 
 	h.mu.Lock()
+	if h.deleteFencedLocked(spec, transportPeer) {
+		// A DELETE overtook this create while it was binding: it never binds.
+		h.bridges[spec.LeaseID] = b
+		b.wg.Add(1)
+		h.mu.Unlock()
+		go h.acceptLoop(b)
+		h.teardown(b, "deleted before the bind completed", false)
+		b.wg.Wait()
+		return "", ErrBridgeStaleGeneration
+	}
 	h.bridges[spec.LeaseID] = b
 	h.armTimerLocked(b)
+	b.wg.Add(1)
 	h.mu.Unlock()
 	go h.acceptLoop(b)
 	// Not published yet: the bind precedes the device node's commit, which
@@ -367,16 +466,63 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 	return spec, nil
 }
 
-// Delete tears a bridge down on the device node's request (fenced).
+// Delete tears a bridge down on the device node's request and answers only
+// once teardown is verified: it is serialized with Create, it durably fences
+// the exact (peer, lease id, generation, VM instance) tuple so a create that
+// arrives later (or is still in flight) never binds, and it joins every
+// stream goroutine of the bridge before returning nil (204 No Content). It is
+// idempotent: a repeated DELETE, or one that arrives before the create,
+// returns nil too once the fence is persisted.
 func (h *BridgeHost) Delete(_ context.Context, leaseID string, gen uint64, vmID, instance, transportPeer, reason string) error {
-	b, err := h.lookupPinned(leaseID, gen, vmID, instance, transportPeer)
-	if err != nil {
-		return err
+	if leaseID == "" || gen == 0 || vmID == "" || instance == "" {
+		return ErrBridgeValidation
+	}
+	h.mu.Lock()
+	b, ok := h.bridges[leaseID]
+	if ok && !b.closed {
+		if transportPeer != "" && transportPeer != b.spec.DeviceNodeID {
+			h.mu.Unlock()
+			return ErrBridgeUnauthorizedPeer
+		}
+		if gen != b.spec.Generation {
+			// Only the exact generation tears a live bridge down.
+			h.mu.Unlock()
+			return ErrBridgeStaleGeneration
+		}
+		if vmID != b.spec.VMID || instance != b.spec.VMInstanceID {
+			h.mu.Unlock()
+			return ErrBridgeVMInstance
+		}
+	} else {
+		b = nil
+	}
+	peer := transportPeer
+	if peer == "" && b != nil {
+		peer = b.spec.DeviceNodeID
+	}
+	dk := deleteKey(peer, leaseID)
+	prev, had := h.deleted[dk]
+	if !had || gen >= prev.Generation {
+		h.deleted[dk] = deleteFence{Peer: peer, LeaseID: leaseID, Generation: gen, VMID: vmID, VMInstanceID: instance, At: h.opts.Now().UnixMilli()}
+		if err := h.saveDeletedLocked(); err != nil {
+			if had {
+				h.deleted[dk] = prev
+			} else {
+				delete(h.deleted, dk)
+			}
+			h.mu.Unlock()
+			return fmt.Errorf("%w: persist bridge delete fence: %w", domain.ErrUnavailable, err)
+		}
+	}
+	h.mu.Unlock()
+	if b == nil {
+		return nil
 	}
 	if reason == "" {
 		reason = "lease ended on the device node"
 	}
 	h.teardown(b, reason, false)
+	b.wg.Wait()
 	return nil
 }
 
@@ -467,12 +613,17 @@ func (h *BridgeHost) teardown(b *hostBridge, reason string, notify bool) {
 }
 
 func (h *BridgeHost) acceptLoop(b *hostBridge) {
+	defer b.wg.Done()
 	for {
 		c, err := b.ln.Accept()
 		if err != nil {
 			return
 		}
-		go h.serveConn(b, c)
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			h.serveConn(b, c)
+		}()
 	}
 }
 
