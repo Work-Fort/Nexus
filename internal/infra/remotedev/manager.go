@@ -133,6 +133,10 @@ type device struct {
 	// the last committed projection_revision (guarded by projMu).
 	projMu  sync.Mutex
 	projRev uint64
+	// streamWG counts this device's local stream goroutines (handleConn and
+	// pumpToTCP); Add only under m.mu while the device is registered, so a
+	// Wait after unregistering joins every one of them.
+	streamWG sync.WaitGroup
 }
 
 type lease struct {

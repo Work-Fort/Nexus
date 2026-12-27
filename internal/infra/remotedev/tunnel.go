@@ -120,6 +120,11 @@ type tunnel struct {
 
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// streamWG counts the local stream goroutines (handleConn and pumpToTCP)
+	// of this tunnel's devices; Add only under m.mu while the device is
+	// registered, so cleanup's Wait joins every one before the cluster release.
+	streamWG sync.WaitGroup
 }
 
 func devKey(kind, serial string) string { return kind + "\x00" + serial }
@@ -179,6 +184,9 @@ func (t *tunnel) cleanup() {
 	for _, s := range streams {
 		s.close("tunnel disconnected", sideBridge, false)
 	}
+	// Join every local stream goroutine: no stream of this session is still
+	// running when the cluster releases its devices.
+	t.streamWG.Wait()
 	// Local teardown is joined; release in the cluster only what is verified quiesced.
 	m.releaseDevices(owned, "tunnel disconnected")
 }
@@ -368,6 +376,14 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 
 	for _, l := range ended {
 		m.release(l, "device unregistered")
+	}
+	// Join the local streams of the unregistered and moved devices before the
+	// cluster releases them (moved ones are released by the claim below).
+	for _, d := range dropped {
+		d.streamWG.Wait()
+	}
+	for _, d := range moved {
+		d.streamWG.Wait()
 	}
 	m.releaseDevices(dropped, "device unregistered")
 
@@ -605,6 +621,13 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	t.streams[s.id] = s
 	l.streams[s.id] = s
 	devID := l.dev.id
+	dev := l.dev
+	// Counted under m.mu while the device is registered (checked above), so a
+	// cleanup that unregistered it first never misses this goroutine.
+	t.streamWG.Add(1)
+	dev.streamWG.Add(1)
+	defer t.streamWG.Done()
+	defer dev.streamWG.Done()
 	m.mu.Unlock()
 
 	if err := t.send(&nexusv1.RemoteDeviceStreamOpenFrame{Type: msgStreamOpen, StreamId: s.id, DeviceId: devID}); err != nil {
@@ -623,7 +646,13 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 		return
 	}
 
-	go s.pumpToTCP()
+	t.streamWG.Add(1)
+	dev.streamWG.Add(1)
+	go func() {
+		defer t.streamWG.Done()
+		defer dev.streamWG.Done()
+		s.pumpToTCP()
+	}()
 	s.pumpFromTCP()
 }
 
