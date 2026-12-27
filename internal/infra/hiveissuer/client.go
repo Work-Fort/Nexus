@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -51,67 +52,160 @@ type Config struct {
 	NodeID func() string
 	// Timeout bounds one call (default 30s).
 	Timeout time.Duration
+	// Now is the clock for certificate validity (default time.Now).
+	Now func() time.Time
 }
 
 // Client is an app.CredentialIssuer for Hive.
 type Client struct {
-	cfg    Config
+	cfg Config
+	// http is nil when there is no usable issuer (reason in issuerReason).
+	http         *http.Client
+	issuerReason string
+
+	mu    sync.Mutex
+	stamp certStamp
+	cert  *loadedCert
+}
+
+// certStamp identifies one version of the enrollment cert and key on disk.
+type certStamp struct {
+	certMod, keyMod   time.Time
+	certSize, keySize int64
+}
+
+// loadedCert is the enrollment certificate as last read from disk.
+type loadedCert struct {
+	pair   tls.Certificate
 	leaf   *x509.Certificate
-	reason string
-	http   *http.Client
+	reason string // a static reason the certificate is unusable
 }
 
 var _ app.CredentialIssuer = (*Client)(nil)
 
-// New loads the enrollment certificate. A missing or unusable certificate is
-// not an error: the capability reports why enrolling is unavailable.
+// New prepares the client. A missing or unusable certificate is not an error:
+// the capability reports why enrolling is unavailable. The enrollment
+// certificate is read again whenever it changes on disk, so rotating it needs
+// no restart.
 func New(cfg Config) *Client {
-	c := &Client{cfg: cfg}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 30 * time.Second
-		c.cfg.Timeout = cfg.Timeout
 	}
-	switch {
-	case strings.TrimSpace(cfg.HiveURL) == "":
-		c.reason = "no_issuer"
-		return c
-	case cfg.ClientCert == "" || cfg.ClientKey == "":
-		c.reason = "no_enrollment_certificate"
-		return c
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
-	pair, err := tls.LoadX509KeyPair(cfg.ClientCert, cfg.ClientKey)
-	if err != nil || len(pair.Certificate) == 0 {
-		c.reason = "no_enrollment_certificate"
+	c := &Client{cfg: cfg}
+	if strings.TrimSpace(cfg.HiveURL) == "" {
+		c.issuerReason = "no_issuer"
 		return c
 	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		c.reason = "no_enrollment_certificate"
-		return c
-	}
-	c.leaf = leaf
-	for _, p := range cfg.SharedCerts {
-		if sharedMatches(p, pair.Certificate[0]) {
-			c.reason = "shared_certificate"
-			return c
-		}
-	}
-	tcfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	tcfg := &tls.Config{MinVersion: tls.VersionTLS12, GetClientCertificate: c.clientCertificate}
 	if cfg.CACert != "" {
 		pemData, err := os.ReadFile(cfg.CACert)
 		if err != nil {
-			c.reason = "no_issuer"
+			c.issuerReason = "no_issuer"
 			return c
 		}
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM(pemData) {
-			c.reason = "no_issuer"
+			c.issuerReason = "no_issuer"
 			return c
 		}
 		tcfg.RootCAs = pool
 	}
 	c.http = &http.Client{Timeout: cfg.Timeout, Transport: &http.Transport{TLSClientConfig: tcfg, Proxy: http.ProxyFromEnvironment}}
 	return c
+}
+
+// current returns the enrollment certificate, reading it again when the cert
+// or key file changed since the last read.
+func (c *Client) current() *loadedCert {
+	if c.cfg.ClientCert == "" || c.cfg.ClientKey == "" {
+		return &loadedCert{reason: "no_enrollment_certificate"}
+	}
+	ci, cerr := os.Stat(c.cfg.ClientCert)
+	ki, kerr := os.Stat(c.cfg.ClientKey)
+	if cerr != nil || kerr != nil {
+		return &loadedCert{reason: "no_enrollment_certificate"}
+	}
+	st := certStamp{certMod: ci.ModTime(), keyMod: ki.ModTime(), certSize: ci.Size(), keySize: ki.Size()}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cert != nil && c.stamp == st {
+		return c.cert
+	}
+	c.cert, c.stamp = c.load(), st
+	return c.cert
+}
+
+// load reads and statically checks the enrollment certificate.
+func (c *Client) load() *loadedCert {
+	pair, err := tls.LoadX509KeyPair(c.cfg.ClientCert, c.cfg.ClientKey)
+	if err != nil || len(pair.Certificate) == 0 {
+		return &loadedCert{reason: "no_enrollment_certificate"}
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return &loadedCert{reason: "no_enrollment_certificate"}
+	}
+	lc := &loadedCert{pair: pair, leaf: leaf}
+	switch {
+	case !hasClientAuth(leaf):
+		lc.reason = "no_enrollment_certificate"
+	case isServiceIdentity(leaf) || hasWildcard(leaf):
+		lc.reason = "shared_certificate"
+	default:
+		for _, p := range c.cfg.SharedCerts {
+			if sharedMatches(p, pair.Certificate[0]) {
+				lc.reason = "shared_certificate"
+				break
+			}
+		}
+	}
+	return lc
+}
+
+// usable reports why lc can't be used now ("" when it can).
+func (c *Client) usable(lc *loadedCert) string {
+	if lc.reason != "" {
+		return lc.reason
+	}
+	now := c.cfg.Now()
+	if now.Before(lc.leaf.NotBefore) || now.After(lc.leaf.NotAfter) {
+		return "no_enrollment_certificate"
+	}
+	return ""
+}
+
+// clientCertificate presents the current enrollment certificate, or none when
+// it is unusable (Hive then refuses the handshake).
+func (c *Client) clientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+	lc := c.current()
+	if c.usable(lc) != "" {
+		return &tls.Certificate{}, nil
+	}
+	pair := lc.pair
+	return &pair, nil
+}
+
+func hasClientAuth(leaf *x509.Certificate) bool {
+	for _, u := range leaf.ExtKeyUsage {
+		if u == x509.ExtKeyUsageClientAuth {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWildcard: a wildcard DNS SAN names many hosts, so the certificate is
+// shared, never one node's own.
+func hasWildcard(leaf *x509.Certificate) bool {
+	for _, n := range leaf.DNSNames {
+		if strings.Contains(n, "*") {
+			return true
+		}
+	}
+	return false
 }
 
 func sharedMatches(file string, der []byte) bool {
@@ -138,22 +232,21 @@ func sharedMatches(file string, der []byte) bool {
 }
 
 // Capability reports whether this node can enroll: an issuer, its own
-// enrollment certificate (not a shared one) naming this node exactly.
+// currently valid client-auth enrollment certificate (not a shared one)
+// naming this node.
 func (c *Client) Capability() app.CSRIssuerCapability {
-	if c.reason != "" {
-		return app.CSRIssuerCapability{UnavailableReason: c.reason}
+	if c.issuerReason != "" {
+		return app.CSRIssuerCapability{UnavailableReason: c.issuerReason}
+	}
+	lc := c.current()
+	if r := c.usable(lc); r != "" {
+		return app.CSRIssuerCapability{UnavailableReason: r}
 	}
 	node := ""
 	if c.cfg.NodeID != nil {
 		node = c.cfg.NodeID()
 	}
-	if node == "" {
-		return app.CSRIssuerCapability{UnavailableReason: "node_mismatch"}
-	}
-	if isServiceIdentity(c.leaf) {
-		return app.CSRIssuerCapability{UnavailableReason: "shared_certificate"}
-	}
-	if !CertNamesNode(c.leaf, node) {
+	if node == "" || !CertNamesNode(lc.leaf, node) {
 		return app.CSRIssuerCapability{UnavailableReason: "node_mismatch"}
 	}
 	return app.CSRIssuerCapability{Available: true, NodeID: node}
@@ -173,14 +266,24 @@ func isServiceIdentity(leaf *x509.Certificate) bool {
 	return false
 }
 
-// CertNamesNode reports whether leaf names node exactly: as its subject
-// common name, a DNS SAN, or the last path segment of a URI SAN.
+// CertNamesNode reports whether leaf names node: as its subject common name,
+// a DNS SAN (exactly, or as the first label of a non-wildcard FQDN such as
+// "<node>.<domain>"), or the last path segment of a URI SAN.
 func CertNamesNode(leaf *x509.Certificate, node string) bool {
+	if node == "" {
+		return false
+	}
 	if leaf.Subject.CommonName == node {
 		return true
 	}
 	for _, n := range leaf.DNSNames {
+		if strings.Contains(n, "*") {
+			continue
+		}
 		if n == node {
+			return true
+		}
+		if first, _, ok := strings.Cut(n, "."); ok && first == node {
 			return true
 		}
 	}
@@ -209,9 +312,13 @@ func (c *Client) Renew(ctx context.Context, req *hivev1.RenewAgentCertificateReq
 // request (which may hold the enrollment token) is never logged.
 func (c *Client) call(ctx context.Context, route string, req, out proto.Message) error {
 	if c.http == nil {
-		return fmt.Errorf("csr issuer unavailable: %s", c.reason)
+		return fmt.Errorf("csr issuer unavailable: %s", c.issuerReason)
 	}
-	body, err := protojson.Marshal(req)
+	if r := c.usable(c.current()); r != "" {
+		return fmt.Errorf("csr issuer unavailable: %s", r)
+	}
+	// WorkFort provisioning HTTP contracts use the proto field names.
+	body, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(req)
 	if err != nil {
 		return err
 	}
