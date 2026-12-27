@@ -51,7 +51,7 @@ the device node with the peer-only `POST /v1/peer/remote-devices/{id}/attach`
 or the owner-lend shortcut. The device node, in order:
 
 1. checks the single hop: `caller.origin_node_id`, `target_node_id` and the
-   authenticated mTLS transport peer must be the same node (`403
+   authenticated device-peer mTLS transport peer (see below) must be the same node (`403
    UNAUTHORIZED_PEER`);
 2. checks `expected_registration_epoch` (`409` when stale, `400` when missing
    after the cutover);
@@ -88,6 +88,65 @@ attempts are never visible to interactive hot-lend. A newer attempt, the
 reservation's expiry, a failed store, cancel or the attempt's end tears its
 bridges down and ends the device node's leases. Each job submission with
 `remote_devices` gets a fresh attempt id.
+
+### Device-peer mTLS transport (`remote_device_peers`)
+
+With authentication on, every cross-node remote-device RPC
+(`/v1/peer/remote-devices/*`: `/attach`, `/bridges`, `/leases/{id}/confirm`,
+`DELETE /leases/{id}`, the `/leases/{id}/stream` WebSocket, `/resolve-vm` and
+`/query`) travels only over a dedicated per-node mTLS transport. It is
+separate from Raft (`cluster.consensus.peers`), the cluster peer pool and the
+peer token, and a device-peer certificate grants nothing else.
+
+The section is bootstrap configuration only (never stored in the database or
+shown by an API):
+
+```yaml
+scheduler:
+  auth:
+    mtls:
+      enabled: true          # required: an mTLS listener
+  remote_device_peers:
+    enabled: true
+    ca_file: /etc/nexus/device-peer-ca.crt          # issuer of device-peer client certs
+    server_ca_file: /etc/nexus/device-peer-srv.crt  # optional: verifies peer servers (default: ca_file)
+    cert_file: /etc/nexus/device-peer.crt           # this node's dedicated client cert
+    key_file: /etc/nexus/device-peer.key
+    peers:
+      node-a:                                       # this node: dns_san only
+        dns_san: nexus-peer-node-a.example.net
+      node-b:
+        dns_san: nexus-peer-node-b.example.net
+        urls: ["https://node-b.example.net:8443"]
+        server_name: ""                              # optional TLS name override for IP URLs
+```
+
+- **Inbound:** a client certificate is a device peer only when it verifies
+  against `ca_file` (not just the listener's broader client CAs) for client
+  auth and carries exactly one DNS SAN (no CN fallback, no wildcard, no IP,
+  URI or email SAN) that maps to a node. Such a caller may use only
+  `/v1/peer/remote-devices/`; every other path answers `403`, whatever the
+  policy says, and policy, capabilities and bootstrap admins never grant it
+  anything. A certificate from `ca_file`, or one carrying a mapped `dns_san`
+  from another CA, that fails these checks is refused outright: it never
+  falls back to `cluster:peers` or the peer token. Certificates naming
+  `auth.mtls.san_suffix` stay agent certificates.
+- **Outbound:** calls use only the configured `https://` URLs, TLS 1.3, the
+  server roots and standard hostname checks, never send the peer token or a
+  bearer header, and refuse redirects. A node absent from `peers` fails
+  closed (`503`); the cluster directory never changes these endpoints.
+- **Own certificate:** at start and on every rotation, `cert_file` must chain
+  to `ca_file` for client auth, be currently valid, carry exactly this node's
+  `dns_san`, and not be (by path or public key) the server, authz or
+  enrollment certificate. A rotation that fails is refused and nothing is
+  served until a valid pair is in place.
+- **Startup checks:** a disabled section with fields set, a missing self
+  entry, duplicate (case-insensitive) or wildcard `dns_san`, a `dns_san`
+  matching `auth.mtls.san_suffix`, or a non-`https://` URL refuse startup.
+- **Disabled:** with authentication on, cross-node remote devices are off
+  (`503`); the peer routes never accept the peer token or `cluster:peers`
+  node certificates. Devices on the node the client talks to, Raft and all
+  other APIs keep working.
 
 ## Discovery and standalone leases
 

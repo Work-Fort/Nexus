@@ -14,6 +14,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
@@ -32,6 +34,46 @@ type clusterVMForwarder struct {
 	rn     *consensus.RaftNode
 	pool   *transport.EndpointPool
 	rt     http.RoundTripper
+	// devicePool and deviceRT are the dedicated remote-device peer transport
+	// (remote_device_peers). deviceAuthOn reports, live, whether authentication is on, so the
+	// /v1/peer/remote-devices/ calls go only over deviceRT and fail closed
+	// without it (never over pool/rt or the peer token).
+	devicePool   *transport.EndpointPool
+	deviceRT     *auth.DevicePeerTransport
+	deviceAuthOn func() bool
+}
+
+// SetDevicePeerTransport installs the dedicated remote-device peer transport.
+// authOn is evaluated on every call (nil means authentication is off), so a
+// runtime database policy turns cross-node remote devices fail-closed at once.
+func (f *clusterVMForwarder) SetDevicePeerTransport(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn func() bool) {
+	f.mu.Lock()
+	f.devicePool, f.deviceRT, f.deviceAuthOn = pool, rt, authOn
+	f.mu.Unlock()
+}
+
+// devicePeerRoute returns the pool and client for the remote-device peer
+// RPCs to peer: the dedicated device-peer transport when configured; the
+// legacy peer pool only when authentication is off; else ErrUnavailable.
+func (f *clusterVMForwarder) devicePeerRoute(peer string) (*transport.EndpointPool, http.RoundTripper, *auth.DevicePeerTransport, string, error) {
+	f.mu.RLock()
+	selfID, pool, rt := f.selfID, f.pool, f.rt
+	dPool, dRT, authOnFn := f.devicePool, f.deviceRT, f.deviceAuthOn
+	f.mu.RUnlock()
+	authOn := authOnFn != nil && authOnFn()
+	if dRT != nil && dPool != nil {
+		if !dPool.Known(peer) || len(dPool.URLs(peer)) == 0 {
+			return nil, nil, nil, "", fmt.Errorf("%w: node %q is not a configured remote_device_peers peer", domain.ErrUnavailable, peer)
+		}
+		return dPool, dRT, dRT, selfID, nil
+	}
+	if authOn {
+		return nil, nil, nil, "", fmt.Errorf("%w: cross-node remote devices need remote_device_peers", domain.ErrUnavailable)
+	}
+	if pool == nil {
+		return nil, nil, nil, "", fmt.Errorf("peer pool not initialized")
+	}
+	return pool, rt, nil, selfID, nil
 }
 
 func newClusterVMForwarder() *clusterVMForwarder {
@@ -94,6 +136,34 @@ func (f *clusterVMForwarder) Peers() []string {
 	fsm := f.fsm
 	selfID := f.selfID
 	f.mu.RUnlock()
+	return f.peersFrom(pool, fsm, selfID)
+}
+
+// RemoteDevicePeerIDs lists the other nodes remote-device discovery fans out
+// to: the remote_device_peers nodes when that transport is configured, none
+// when authentication is on without it (cross-node remote devices fail
+// closed), else the same nodes as Peers.
+func (f *clusterVMForwarder) RemoteDevicePeerIDs() []string {
+	f.mu.RLock()
+	pool, fsm, selfID := f.pool, f.fsm, f.selfID
+	if f.deviceRT != nil && f.devicePool != nil {
+		pool = f.devicePool
+	} else if f.deviceAuthOn != nil && f.deviceAuthOn() {
+		pool = nil
+	}
+	f.mu.RUnlock()
+	return f.peersFrom(pool, fsm, selfID)
+}
+
+// remoteDevicePeerView is the forwarder as the remote-device routes see it:
+// Peers lists the remote-device peers (RemoteDevicePeerIDs), every other
+// method is the forwarder's.
+type remoteDevicePeerView struct{ *clusterVMForwarder }
+
+// Peers lists the remote-device peers.
+func (v remoteDevicePeerView) Peers() []string { return v.RemoteDevicePeerIDs() }
+
+func (f *clusterVMForwarder) peersFrom(pool *transport.EndpointPool, fsm *consensus.ClusterFSM, selfID string) []string {
 	if pool == nil {
 		return nil
 	}
@@ -326,17 +396,16 @@ func (t *forwardedByTransport) RoundTrip(req *http.Request) (*http.Response, err
 // transport and returns the answer's body and status. It serves the peer-only
 // /v1/peer/remote-devices routes.
 func (f *clusterVMForwarder) CallPeer(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error) {
-	f.mu.RLock()
-	selfID := f.selfID
-	pool := f.pool
-	rt := f.rt
-	f.mu.RUnlock()
-	if pool == nil {
-		return nil, 0, fmt.Errorf("peer pool not initialized")
+	pool, rt, dRT, selfID, err := f.devicePeerRoute(peer)
+	if err != nil {
+		return nil, 0, err
 	}
 	client := &http.Client{
 		Transport: &forwardedByTransport{base: rt, from: selfID},
 		Timeout:   vmPeerProbeTimeout,
+	}
+	if dRT != nil {
+		client.CheckRedirect = auth.NoRedirect
 	}
 	resp, _, err := pool.Do(ctx, client, peer, method, path, body, "application/json")
 	if err != nil {
@@ -355,17 +424,16 @@ func (f *clusterVMForwarder) CallPeer(ctx context.Context, peer, method, path st
 // token, trying the peer's endpoints in failover order. It serves the
 // lease-bound remote device streams.
 func (f *clusterVMForwarder) DialPeerWebSocket(ctx context.Context, peer, path string) (*websocket.Conn, error) {
-	f.mu.RLock()
-	selfID := f.selfID
-	pool := f.pool
-	rt := f.rt
-	f.mu.RUnlock()
-	if pool == nil {
-		return nil, fmt.Errorf("peer pool not initialized")
+	pool, rt, dRT, selfID, err := f.devicePeerRoute(peer)
+	if err != nil {
+		return nil, err
 	}
 	header := http.Header{}
 	header.Set(httpapi.HeaderForwardedBy, selfID)
 	dialer := websocket.Dialer{HandshakeTimeout: vmPeerProbeTimeout, Proxy: nil}
+	if dRT != nil {
+		return dialDevicePeerWebSocket(ctx, dialer, dRT, pool.URLs(peer), path, header, peer)
+	}
 	for cur := rt; cur != nil; {
 		if a, ok := cur.(interface{ ApplyPeerAuth(http.Header) }); ok {
 			a.ApplyPeerAuth(header)
@@ -406,6 +474,40 @@ func (f *clusterVMForwarder) DialPeerWebSocket(ctx context.Context, peer, path s
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("peer %s has no endpoints", peer)
+	}
+	return nil, lastErr
+}
+
+// dialDevicePeerWebSocket dials path on the configured https:// endpoints of
+// peer over the dedicated device-peer TLS configuration only (wss://, no peer
+// token, no redirects: a non-101 answer fails the dial).
+func dialDevicePeerWebSocket(ctx context.Context, dialer websocket.Dialer, rt *auth.DevicePeerTransport, urls []string, path string, header http.Header, peer string) (*websocket.Conn, error) {
+	var lastErr error
+	for _, base := range urls {
+		u, err := url.Parse(strings.TrimRight(base, "/") + path)
+		if err != nil || u.Scheme != "https" {
+			lastErr = fmt.Errorf("%w: device-peer endpoint %q must be https", domain.ErrUnavailable, base)
+			continue
+		}
+		u.Scheme = "wss"
+		tlsCfg, err := rt.TLSConfigFor(u)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		d := dialer
+		d.TLSClientConfig = tlsCfg
+		ws, resp, err := d.DialContext(ctx, u.String(), header)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			return ws, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: peer %s has no device-peer endpoints", domain.ErrUnavailable, peer)
 	}
 	return nil, lastErr
 }

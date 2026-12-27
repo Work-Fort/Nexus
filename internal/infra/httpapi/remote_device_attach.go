@@ -73,7 +73,7 @@ func validatePeerAttach(req *nexusv1.PeerAttachRemoteDeviceRequest, deviceID str
 	}
 	origin := req.GetCaller().GetOriginNodeId()
 	tid := transportPeerID(transport)
-	// With authentication on, only an mTLS transport names a verified node.
+	// With authentication on, only a device-peer mTLS transport names a verified node.
 	authOn := transport.AuthMethod != ""
 	if origin != req.GetTargetNodeId() || (authOn && tid == "") || (tid != "" && req.GetTargetNodeId() != tid) {
 		return b, auth.Principal{}, 0, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER,

@@ -98,15 +98,18 @@ func writePeerError(w http.ResponseWriter, code nexusv1.RemoteDevicePeerErrorCod
 }
 
 // peerTransport returns the authenticated transport peer of r and whether r may
-// use the peer-only routes: a cluster peer (cluster:peers mTLS or the peer
-// token). Only with auth disabled (no principal at all) may any caller.
-// Loopback, OIDC users, agent certificates and API keys may not.
+// use the peer-only routes: only a node authenticated by its dedicated
+// remote-device peer certificate (device_peer_mtls). Only with auth disabled
+// (no principal at all) may any caller. The shared peer token, cluster:peers
+// node certificates, loopback, OIDC users, agent certificates and API keys may
+// not, also when remote_device_peers is disabled: disabling it disables
+// cross-node remote devices rather than falling back to legacy peer auth.
 func peerTransport(r *http.Request) (auth.Principal, bool) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		return auth.Principal{}, true
 	}
-	if p.IsClusterPeer() {
+	if p.IsDevicePeer() {
 		return p, true
 	}
 	return p, false
@@ -137,11 +140,12 @@ func forwardedCaller(ctx context.Context) (*nexusv1.PeerCallerIdentity, bool) {
 	return c, ok && c != nil
 }
 
-// transportPeerID is the authenticated node ID of the transport peer, empty
-// when the transport does not name one (auth disabled, loopback, peer token).
+// transportPeerID is the authenticated node ID of the transport peer: the
+// device-peer certificate's mapped node, empty for anything else (auth
+// disabled, or a principal the peer routes refuse).
 func transportPeerID(p auth.Principal) string {
-	if p.AuthMethod == "mtls" {
-		return p.PeerID
+	if p.IsDevicePeer() {
+		return p.DevicePeerID
 	}
 	return ""
 }

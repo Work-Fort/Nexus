@@ -198,7 +198,7 @@ func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*
 				}
 			}
 			if peer := r.Header.Get(hdrTestPeer); peer != "" {
-				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "node:" + peer, AuthMethod: "mtls", PeerID: peer, Groups: []string{"cluster:peers"}}))
+				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: peer}))
 			} else if sub := r.Header.Get("X-Test-Subject"); sub != "" {
 				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: sub, AuthMethod: r.Header.Get("X-Test-Auth-Method")}))
 			} else {

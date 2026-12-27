@@ -23,6 +23,9 @@ type MiddlewareConfig struct {
 	// BootstrapAdmins are protected super-admins (subjects, emails or "group:<token group>")
 	// allowed every request whatever the policy says, so a policy can never lock them out.
 	BootstrapAdmins []string
+	// DevicePeers is the dedicated remote-device peer mTLS identity map
+	// (remote_device_peers). Its principals reach only /v1/peer/remote-devices/.
+	DevicePeers DevicePeerConfig
 }
 
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/v1/health/leader", "/ui/", "/ui/*"}
@@ -117,6 +120,17 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		}
 
 		ctx := WithPrincipal(r.Context(), p)
+		if p.AuthMethod == AuthMethodDevicePeer {
+			// Hard fence: a device peer reaches only the peer remote-device routes,
+			// whatever the policy says (none, or a wildcard rule). The handler
+			// re-evaluates the forwarded caller against the policy.
+			if !p.IsDevicePeer() || !IsDevicePeerRoute(r.URL.Path) {
+				writeAuthError(rw, http.StatusForbidden, "forbidden", "device-peer certificates may only call "+DevicePeerRoutePrefix)
+				return
+			}
+			next.ServeHTTP(rw, r.WithContext(ctx))
+			return
+		}
 		if policy != nil {
 			allowed, reason := policy.Evaluate(p, r.Method, r.URL.Path)
 			if !allowed && IsBootstrapAdmin(cfg.BootstrapAdmins, p) {
@@ -137,6 +151,12 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 }
 
 func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool, string) {
+	switch p, outcome := authenticateDevicePeer(cfg.DevicePeers, r); outcome {
+	case devicePeerOK:
+		return p, true, ""
+	case devicePeerRejected:
+		return Principal{}, false, "device-peer certificate refused"
+	}
 	if cfg.MTLS.Enabled {
 		if p, ok := ExtractMTLSPrincipalWithConfig(r, cfg.MTLS); ok {
 			return p, true, ""

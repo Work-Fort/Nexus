@@ -85,10 +85,19 @@ type Options struct {
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor  rootdomain.WorkloadEvictor
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
-	CSRIssuer             func() rootdomain.CSRIssuerCapability
-	OnPeerPoolReady       func(pool *transport.EndpointPool)
-	OnPeerTransportReady  func(rt http.RoundTripper)
-	OnPolicyProviderReady func(func() *auth.PolicyEngine)
+	CSRIssuer            func() rootdomain.CSRIssuerCapability
+	OnPeerPoolReady      func(pool *transport.EndpointPool)
+	OnPeerTransportReady func(rt http.RoundTripper)
+	// OnDevicePeerReady receives the dedicated remote-device peer transport
+	// (remote_device_peers): its own endpoint pool and mTLS transport, both nil
+	// when disabled, and a live check of whether authentication is on (then a nil
+	// transport means cross-node remote devices fail closed).
+	OnDevicePeerReady func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn func() bool)
+	// DevicePeerReservedCredentials are the cert/key files of this node's other
+	// credentials (enrollment, authz): the device-peer cert and key may neither be
+	// those files nor reuse their certificates' public keys.
+	DevicePeerReservedCredentials []string
+	OnPolicyProviderReady         func(func() *auth.PolicyEngine)
 	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
 	OnRuntimePolicyLoaded func()
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
@@ -576,6 +585,16 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	peerRT := auth.NewPeerTokenTransport(basePeerRT, peerToken)
 	if opts.OnPeerTransportReady != nil {
 		opts.OnPeerTransportReady(peerRT)
+	}
+
+	devicePeerPool, devicePeerRT, err := initDevicePeers(cfg, opts.DevicePeerReservedCredentials, log)
+	if err != nil {
+		return err
+	}
+	if opts.OnDevicePeerReady != nil {
+		// devicePeerPool is never handed to applyDirectoryToPools: the cluster
+		// directory must never add, alter or downgrade device-peer endpoints.
+		opts.OnDevicePeerReady(devicePeerPool, devicePeerRT, authActiveFunc(cfg, peerToken, policyFn))
 	}
 
 	peerPool := buildEndpointPool(cfg)
@@ -1432,7 +1451,12 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 	if holder != nil && peerToken == "" && log != nil && (len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0) {
 		log.Warn("auth policy enabled with configured cluster peers, but no auth.peer_token_file / peer_token / NEXUS_PEER_TOKEN is set; peer calls will require mTLS or fail with 401")
 	}
+	devicePeers, err := devicePeerAuthConfig(cfg)
+	if err != nil {
+		return nil, nil, nil, nil, "", err
+	}
 	mwCfg := auth.MiddlewareConfig{
+		DevicePeers:     devicePeers,
 		OIDC:            oidcVerifier,
 		MTLS:            mtlsCfg,
 		APIKeys:         apiKeys,
@@ -1690,4 +1714,20 @@ func overlayReplicatedCloudPools(cfg *config.Config, log *slog.Logger) error {
 		log.Info("loaded replicated cloud_pools from consensus state", "pools", len(pools))
 	}
 	return nil
+}
+
+// authActiveFunc reports, on every call, whether authentication is on: auth
+// configured (OIDC, mTLS or require_auth), a peer token, or a runtime
+// authorization policy in the database. The auth middleware alone is no
+// signal: it is installed whenever a policy holder exists, even when empty.
+func authActiveFunc(cfg *config.Config, peerToken string, policyFn func() *auth.PolicyEngine) func() bool {
+	static := peerToken != ""
+	if a := cfg.Auth; a != nil {
+		if (a.OIDC != nil && a.OIDC.Enabled) || (a.MTLS != nil && a.MTLS.Enabled) || a.RequireAuth {
+			static = true
+		}
+	}
+	return func() bool {
+		return static || (policyFn != nil && policyFn() != nil)
+	}
 }

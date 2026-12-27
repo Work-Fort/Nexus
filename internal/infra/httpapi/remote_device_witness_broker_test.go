@@ -50,7 +50,7 @@ func (p *routedPeers) CallPeer(ctx context.Context, peer, method, path string, b
 		return nil, 0, errors.New("dial timeout")
 	}
 	r := httptest.NewRequest(method, path, bytes.NewReader(body)).WithContext(ctx)
-	r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "node:" + p.self, AuthMethod: "mtls", PeerID: p.self, Groups: []string{"cluster:peers"}}))
+	r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: p.self}))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w.Body.Bytes(), w.Code, nil
@@ -161,7 +161,7 @@ func TestSelfInPeersNeverDuplicatesOrConflicts(t *testing.T) {
 
 func TestBrokerPeerRoutes(t *testing.T) {
 	mux := brokerMux("broker")
-	peerP := auth.Principal{Subject: "node:c", AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	peerP := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	do := func(path string, p *auth.Principal, m proto.Message) *httptest.ResponseRecorder {
 		b, _ := wire.Marshal(m)
 		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))

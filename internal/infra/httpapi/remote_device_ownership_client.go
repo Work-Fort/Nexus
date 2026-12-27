@@ -89,7 +89,7 @@ func (c *PeerOwnershipClient) call(ctx context.Context, route string, m, out pro
 		return err
 	}
 	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
-	r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{AuthMethod: "mtls", PeerID: c.Peers.SelfID(), Groups: []string{"cluster:peers"}}))
+	r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: c.Peers.SelfID()}))
 	w := httptest.NewRecorder()
 	c.mux.ServeHTTP(w, r)
 	if w.Code < 200 || w.Code > 299 {

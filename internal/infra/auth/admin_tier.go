@@ -79,7 +79,7 @@ func (a *AdminAuthority) engine() *PolicyEngine {
 // IsBootstrapAdmin reports whether p matches a configured bootstrap admin by subject, email or
 // one of its own (token) groups. Policy groups never make a bootstrap admin.
 func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
-	if len(bootstrap) == 0 {
+	if len(bootstrap) == 0 || p.AuthMethod == AuthMethodDevicePeer {
 		return false
 	}
 	ids := map[string]bool{}
