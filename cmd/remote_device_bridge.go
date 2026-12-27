@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/charmbracelet/log"
@@ -79,6 +80,24 @@ func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *re
 		return httpapi.PublicCallerIdentity(ctx, fwd)
 	}}
 	mgr.SetRemoteBridge(bridge)
+	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
+		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
+	} else {
+		mgr.SetObligations(obls)
+		// Drive bridges a previous run left behind to verified teardown. A VM
+		// host that is unreachable now is retried a bounded number of times.
+		go func() {
+			for attempt := 0; attempt < 20; attempt++ {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				left := mgr.ReconcileObligations(ctx)
+				cancel()
+				if len(left) == 0 {
+					return
+				}
+				time.Sleep(30 * time.Second)
+			}
+		}()
+	}
 	mgr.SetRemoteVMResolver(func(ctx context.Context, ref string) (*remotedev.RemoteVMTarget, error) {
 		if len(fwd.Peers()) == 0 {
 			return nil, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)

@@ -133,6 +133,19 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	l.remote = &remoteBinding{bind: rb, pending: true}
 
+	// Record the cleanup obligation durably before asking the VM host, so a
+	// restart mid-create still drives the VM host to verified teardown.
+	m.mu.Lock()
+	obls := m.obligations
+	m.mu.Unlock()
+	if obls != nil {
+		if err := obls.Record(CleanupObligation{DeviceID: d.id, LeaseID: l.id, LeaseGeneration: gen,
+			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID}); err != nil {
+			unreserve()
+			return nil, fmt.Errorf("%w: persist remote device cleanup obligation: %w", domain.ErrUnavailable, err)
+		}
+	}
+
 	// Record the pending reservation before asking the VM host.
 	m.mu.Lock()
 	d.reserved = false
@@ -189,12 +202,24 @@ func (m *Manager) unbindRemote(l *lease, reason string) {
 	m.mu.Lock()
 	r := l.remote
 	br := m.bridge
+	obls := m.obligations
 	skip := r == nil || r.peerEnded || br == nil
 	var rb RemoteBind
-	if !skip {
+	if r != nil {
 		rb = r.bind
 	}
 	m.mu.Unlock()
+	vu, verified := br.(VerifiedUnbinder)
+	if obls != nil && verified && r != nil && br != nil {
+		// Even when the VM host ended it, only a verified teardown clears the
+		// obligation.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			m.unbindVerified(ctx, obls, vu, rb, reason)
+		}()
+		return
+	}
 	if skip {
 		return
 	}

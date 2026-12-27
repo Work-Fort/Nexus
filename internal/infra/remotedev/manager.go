@@ -97,9 +97,11 @@ type Manager struct {
 	conns   map[*tunnel]struct{}
 	vmRes   VMResolver
 	bridge  RemoteBridge
-	remRes  RemoteVMResolver
-	relHook func(ctx context.Context, vmID string)
-	epw     *EndpointWriter
+	// obligations persists cross-node cleanup obligations (nil: best-effort unbinds).
+	obligations *ObligationStore
+	remRes      RemoteVMResolver
+	relHook     func(ctx context.Context, vmID string)
+	epw         *EndpointWriter
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)

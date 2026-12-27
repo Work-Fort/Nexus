@@ -633,6 +633,28 @@ func (b *PeerRemoteBridge) Unbind(ctx context.Context, rb remotedev.RemoteBind, 
 		&nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: rb.Generation, VmId: rb.VMID, VmInstanceId: rb.VMInstanceID, Reason: reason}, nil)
 }
 
+// UnbindVerified implements remotedev.VerifiedUnbinder: only a 204 No Content answer counts as
+// verified teardown; a bare 404 or 409, any other status or a transport error is an error.
+func (b *PeerRemoteBridge) UnbindVerified(ctx context.Context, rb remotedev.RemoteBind, reason string) error {
+	body, err := wire.Marshal(&nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: rb.Generation, VmId: rb.VMID,
+		VmInstanceId: rb.VMInstanceID, Reason: reason})
+	if err != nil {
+		return err
+	}
+	resp, status, err := b.Peers.CallPeer(ctx, rb.VMNodeID, http.MethodDelete, "/v1/peer/remote-devices/bridges/"+url.PathEscape(rb.LeaseID), body)
+	if err != nil {
+		return fmt.Errorf("%w: peer %s: %v", domain.ErrUnavailable, rb.VMNodeID, err)
+	}
+	if status == http.StatusNoContent {
+		return nil
+	}
+	var pe nexusv1.RemoteDevicePeerError
+	if wire.Unmarshal(resp, &pe) == nil && pe.GetCode() != 0 {
+		return &PeerError{Status: status, Err: &pe}
+	}
+	return fmt.Errorf("%w: peer %s answered %d, not a verified teardown", domain.ErrUnavailable, rb.VMNodeID, status)
+}
+
 // PeerBridgeHostClient is the VM host's side of the peer calls a BridgeHost
 // makes to device nodes: confirm, stream open and lease-ended.
 type PeerBridgeHostClient struct {
