@@ -16,6 +16,7 @@ import (
 	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
@@ -31,8 +32,9 @@ type RemoteDevicePeers interface {
 	SelfID() string
 	// Peers lists the other nodes' IDs.
 	Peers() []string
-	// PostPeer sends body to peer's path and returns the answer's body and status.
-	PostPeer(ctx context.Context, peer, path string, body []byte) ([]byte, int, error)
+	// CallPeer sends body (ProtoJSON) to peer's path with method and returns
+	// the answer's body and status.
+	CallPeer(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error)
 }
 
 // RemoteDevicePeerStatus maps a peer error code to its HTTP status
@@ -142,9 +144,7 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 			continue
 		}
 		rec := &nexusv1.LocalRemoteDeviceRecord{Device: d, OwnerNodeId: selfID}
-		if l := d.GetLease(); l != nil {
-			rec.ActiveLeaseId = l.GetLeaseId()
-		}
+		rec.ActiveLeaseId, rec.ActiveLeaseGeneration = mgr.ActiveLease(d.GetId())
 		out = append(out, rec)
 	}
 	return out
@@ -203,7 +203,7 @@ func queryPeerRemoteDevices(ctx context.Context, peers RemoteDevicePeers, caller
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			resp, status, err := peers.PostPeer(ctx, id, "/v1/peer/remote-devices/query", body)
+			resp, status, err := peers.CallPeer(ctx, id, http.MethodPost, "/v1/peer/remote-devices/query", body)
 			if err != nil {
 				out[i].err = err
 				return
@@ -311,4 +311,232 @@ func publicCallerIdentity(ctx context.Context, peers RemoteDevicePeers) *nexusv1
 		p = auth.Principal{Subject: "node:" + self, AuthMethod: "node"}
 	}
 	return CallerIdentity(p, self)
+}
+
+// remoteDeviceErrorMessage is err's public message; a device that is not
+// connected anywhere is named, distinct from a missing VM ("vm <ref> not found").
+func remoteDeviceErrorMessage(id string, err error) string {
+	if errors.Is(err, domain.ErrRemoteDeviceNotFound) {
+		return fmt.Sprintf("remote device %s not found", id)
+	}
+	return err.Error()
+}
+
+// writeRemoteDeviceErrorFor is writeRemoteDeviceError naming device id.
+func writeRemoteDeviceErrorFor(w http.ResponseWriter, id string, err error) {
+	status := RemoteDeviceStatus(err)
+	msg := remoteDeviceErrorMessage(id, err)
+	if status == http.StatusInternalServerError {
+		msg = "internal server error"
+	}
+	writeJSONError(w, status, msg)
+}
+
+// remoteDevicePeerCode maps a lease error to its peer error code.
+func remoteDevicePeerCode(err error) nexusv1.RemoteDevicePeerErrorCode {
+	var denied *domain.RemoteDeviceDeniedError
+	switch {
+	case errors.Is(err, remotedev.ErrStaleGeneration):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION
+	case errors.Is(err, domain.ErrRemoteDeviceLeased):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_LEASED
+	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_DEVICE_NOT_FOUND
+	case errors.Is(err, domain.ErrNotFound):
+		if strings.Contains(err.Error(), "holds no lease") {
+			return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_LEASE_NOT_FOUND
+		}
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VM_NOT_FOUND
+	case errors.As(err, &denied), errors.Is(err, domain.ErrForbidden):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN
+	case errors.Is(err, domain.ErrValidation):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION
+	case errors.Is(err, domain.ErrUnavailable):
+		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAVAILABLE
+	}
+	return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNSPECIFIED
+}
+
+// writePeerLeaseError answers err as a typed peer error.
+func writePeerLeaseError(w http.ResponseWriter, id string, err error) {
+	code := remoteDevicePeerCode(err)
+	msg := remoteDeviceErrorMessage(id, err)
+	if code == nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNSPECIFIED {
+		msg = "internal server error"
+	}
+	writePeerError(w, code, msg)
+}
+
+// resolveForPublic resolves device id's owner for a public lease route,
+// answering 404, 409 or 503 itself when it cannot.
+func resolveForPublic(w http.ResponseWriter, r *http.Request, mgr *remotedev.Manager, peers RemoteDevicePeers, id string) (RemoteDeviceOwner, bool) {
+	owner, code, err := ResolveRemoteDeviceOwner(r.Context(), mgr, peers, publicCallerIdentity(r.Context(), peers), id)
+	if err != nil {
+		writeJSONError(w, RemoteDevicePeerStatus(code), err.Error())
+		return RemoteDeviceOwner{}, false
+	}
+	return owner, true
+}
+
+// forwardToOwner sends m to the owner node and relays its answer on the
+// public wire: the lease (wantLease) or 204, else the peer's error as the
+// public problem with the mapped status.
+func forwardToOwner(w http.ResponseWriter, r *http.Request, peers RemoteDevicePeers, node, method, path string, m proto.Message, wantLease bool) {
+	body, err := wire.Marshal(m)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	resp, status, err := peers.CallPeer(r.Context(), node, method, path, body)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "the device's node is unavailable")
+		return
+	}
+	if status >= 200 && status < 300 {
+		if !wantLease {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var l nexusv1.RemoteDeviceLease
+		if err := wire.Unmarshal(resp, &l); err != nil {
+			writeJSONError(w, http.StatusBadGateway, "invalid answer from the device's node")
+			return
+		}
+		writeProto(w, http.StatusOK, &l)
+		return
+	}
+	var pe nexusv1.RemoteDevicePeerError
+	if err := wire.Unmarshal(resp, &pe); err != nil || pe.GetCode() == nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNSPECIFIED {
+		writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("the device's node answered %d", status))
+		return
+	}
+	writeJSONError(w, RemoteDevicePeerStatus(pe.GetCode()), pe.GetMessage())
+}
+
+// peerCallerContext admits a peer route call: the transport must be a cluster
+// peer and the forwarded caller valid. It returns the context carrying the
+// reconstructed caller, so lease checks never take the no-caller bypass.
+func peerCallerContext(w http.ResponseWriter, r *http.Request, c *nexusv1.PeerCallerIdentity) (context.Context, auth.Principal, bool) {
+	transport, ok := peerTransport(r)
+	if !ok {
+		writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER, "cluster peer authentication required")
+		return nil, auth.Principal{}, false
+	}
+	p, code, err := PrincipalFromCaller(c, transport)
+	if err != nil {
+		writePeerError(w, code, err.Error())
+		return nil, auth.Principal{}, false
+	}
+	return auth.WithPrincipal(r.Context(), p), p, true
+}
+
+// readPeerBody decodes a peer route's body into m, answering on error.
+func readPeerBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool {
+	if _, ok := peerTransport(r); !ok {
+		writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER, "cluster peer authentication required")
+		return false
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, maxPeerRemoteDeviceBody))
+	if err == nil {
+		err = wire.Unmarshal(b, m)
+	}
+	if err != nil {
+		writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION, "invalid body")
+		return false
+	}
+	return true
+}
+
+// handlePeerRemoteDeviceLease serves POST /v1/peer/remote-devices/{id}/lease
+// (ingress node -> device node).
+func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.PeerLeaseRemoteDeviceRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		ctx, p, ok := peerCallerContext(w, r, req.GetCaller())
+		if !ok {
+			return
+		}
+		authorization := ""
+		if p.IsOIDC() {
+			authorization = req.GetOidcAuthorization()
+		}
+		body := req.GetRequest()
+		if body == nil {
+			body = &nexusv1.LeaseRemoteDeviceRequest{}
+		}
+		id := r.PathValue("id")
+		l, err := leaseRemoteDevice(ctx, mgr, policy, id, body, authorization)
+		if err != nil {
+			writePeerLeaseError(w, id, err)
+			return
+		}
+		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
+	}
+}
+
+// handlePeerRemoteDeviceExtend serves PATCH /v1/peer/remote-devices/{id}/lease,
+// fenced on the expected lease ID and generation.
+func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.PeerExtendRemoteDeviceLeaseRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		ctx, _, ok := peerCallerContext(w, r, req.GetCaller())
+		if !ok {
+			return
+		}
+		if req.GetExpectedLeaseId() == "" || req.GetExpectedLeaseGeneration() == 0 {
+			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION, "expected_lease_id and expected_lease_generation are required")
+			return
+		}
+		id := r.PathValue("id")
+		body := &nexusv1.ExtendRemoteDeviceLeaseRequest{}
+		if req.GetRequest() != nil {
+			body = proto.Clone(req.GetRequest()).(*nexusv1.ExtendRemoteDeviceLeaseRequest)
+		}
+		if body.GetLeaseId() != "" && body.GetLeaseId() != req.GetExpectedLeaseId() {
+			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION, "lease_id does not match expected_lease_id")
+			return
+		}
+		body.LeaseId = req.GetExpectedLeaseId()
+		l, err := extendRemoteDeviceLease(ctx, mgr, policy, id, body, req.GetExpectedLeaseGeneration())
+		if err != nil {
+			if errors.Is(err, domain.ErrRemoteDeviceLeased) {
+				// The expected lease was replaced: stale, never retried.
+				err = fmt.Errorf("%w: %w", remotedev.ErrStaleGeneration, err)
+			}
+			writePeerLeaseError(w, id, err)
+			return
+		}
+		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
+	}
+}
+
+// handlePeerRemoteDeviceUnlease serves DELETE /v1/peer/remote-devices/{id}/lease,
+// fenced on the lease ID and generation.
+func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.PeerUnleaseRemoteDeviceRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		ctx, _, ok := peerCallerContext(w, r, req.GetCaller())
+		if !ok {
+			return
+		}
+		if req.GetLeaseId() == "" || req.GetLeaseGeneration() == 0 {
+			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION, "lease_id and lease_generation are required")
+			return
+		}
+		id := r.PathValue("id")
+		if err := mgr.UnleaseFenced(ctx, id, req.GetLeaseId(), req.GetLeaseGeneration(), mayEndLease(ctx, policy)); err != nil {
+			writePeerLeaseError(w, id, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
 }

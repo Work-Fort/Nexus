@@ -658,6 +658,9 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	snapSpaceCheck.SetSource(svc.DriveSnapshotSpaceStatuses)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 		vm, err := svc.GetVM(ctx, ref)
+		if errors.Is(err, domain.ErrNotFound) {
+			return remotedev.VMNetwork{}, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)
+		}
 		if err != nil {
 			return remotedev.VMNetwork{}, err
 		}
@@ -707,7 +710,9 @@ func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager,
 	if err != nil {
 		return nil, fmt.Errorf("remote devices: %w", err)
 	}
-	opts := remotedev.Options{Firewall: fw}
+	// Lease generations persist in the state directory so a restarted
+	// daemon never repeats one (peer bridges fence on them).
+	opts := remotedev.Options{Firewall: fw, Generations: remotedev.NewFileGenerations(filepath.Join(config.GlobalPaths.StateDir, "remote-device-lease-generation"))}
 	if hive != nil {
 		opts.Authz = hive
 		log.Info("remote device leases checked by the external authorizer")

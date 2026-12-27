@@ -36,7 +36,7 @@ func (f *fakePeers) Peers() []string {
 	}
 	return out
 }
-func (f *fakePeers) PostPeer(_ context.Context, peer, path string, _ []byte) ([]byte, int, error) {
+func (f *fakePeers) CallPeer(_ context.Context, peer, _, path string, _ []byte) ([]byte, int, error) {
 	if path != "/v1/peer/remote-devices/query" {
 		return nil, 0, errors.New("unexpected path " + path)
 	}

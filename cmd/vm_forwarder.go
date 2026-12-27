@@ -282,10 +282,10 @@ func (t *forwardedByTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return base.RoundTrip(clone)
 }
 
-// PostPeer sends body (ProtoJSON) to peer's path over the authenticated peer
+// CallPeer sends body (ProtoJSON) with method to peer's path over the authenticated peer
 // transport and returns the answer's body and status. It serves the peer-only
 // /v1/peer/remote-devices routes.
-func (f *clusterVMForwarder) PostPeer(ctx context.Context, peer, path string, body []byte) ([]byte, int, error) {
+func (f *clusterVMForwarder) CallPeer(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error) {
 	f.mu.RLock()
 	selfID := f.selfID
 	pool := f.pool
@@ -298,7 +298,7 @@ func (f *clusterVMForwarder) PostPeer(ctx context.Context, peer, path string, bo
 		Transport: &forwardedByTransport{base: rt, from: selfID},
 		Timeout:   vmPeerProbeTimeout,
 	}
-	resp, _, err := pool.Do(ctx, client, peer, http.MethodPost, path, body, "application/json")
+	resp, _, err := pool.Do(ctx, client, peer, method, path, body, "application/json")
 	if err != nil {
 		return nil, 0, err
 	}
