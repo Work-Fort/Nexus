@@ -85,9 +85,9 @@ type Options struct {
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor  rootdomain.WorkloadEvictor
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
-	CSRIssuer             func() rootdomain.CSRIssuerCapability
-	OnPeerPoolReady       func(pool *transport.EndpointPool)
-	OnPeerTransportReady  func(rt http.RoundTripper)
+	CSRIssuer            func() rootdomain.CSRIssuerCapability
+	OnPeerPoolReady      func(pool *transport.EndpointPool)
+	OnPeerTransportReady func(rt http.RoundTripper)
 	// OnDevicePeerReady receives the dedicated remote-device peer transport
 	// (remote_device_peers): its own endpoint pool and mTLS transport, both nil
 	// when disabled, and whether authentication is on (then a nil transport means
@@ -97,7 +97,7 @@ type Options struct {
 	// credentials (enrollment, authz): the device-peer cert and key may neither be
 	// those files nor reuse their certificates' public keys.
 	DevicePeerReservedCredentials []string
-	OnPolicyProviderReady func(func() *auth.PolicyEngine)
+	OnPolicyProviderReady         func(func() *auth.PolicyEngine)
 	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
 	OnRuntimePolicyLoaded func()
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
