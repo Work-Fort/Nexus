@@ -193,6 +193,10 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 			return
 		}
 		if !ledger.Commit(requestID, bound.LeaseID, bound.Generation, bound.Endpoint) {
+			// Never leave an orphan lease behind an uncommitted request_id.
+			if bound.Release != nil {
+				bound.Release(context.WithoutCancel(ctx))
+			}
 			writePeerError(w, rdpExpired, "the reservation ended before it was committed")
 			return
 		}

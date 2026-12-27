@@ -30,6 +30,9 @@ type AttachBound struct {
 	// Live, when set, reports whether the lease is still held; checked
 	// after the commit so a lease released meanwhile never stays committed.
 	Live func() bool
+	// Release ends the lease (fenced to LeaseID and Generation) when it
+	// must not survive, e.g. the reservation ended before the commit.
+	Release func(ctx context.Context)
 }
 
 // AttachBinder reserves the device for an exact VM run or job attempt on the
@@ -123,8 +126,10 @@ func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCa
 			gen = l.generation
 		}
 		m.mu.Unlock()
-		id := view.LeaseID
-		return AttachBound{LeaseID: id, Generation: gen, Endpoint: view.Endpoint, Live: func() bool { return m.LeaseActive(id) }}, nil
+		id, dev := view.LeaseID, b.DeviceID
+		return AttachBound{LeaseID: id, Generation: gen, Endpoint: view.Endpoint,
+			Live:    func() bool { return m.LeaseActive(id) },
+			Release: func(ctx context.Context) { _ = m.UnleaseFenced(ctx, dev, id, gen, nil) }}, nil
 	}
 }
 

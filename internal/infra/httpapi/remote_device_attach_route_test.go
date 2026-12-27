@@ -262,3 +262,22 @@ func TestPeerAttachLeaseGoneBeforeCommit(t *testing.T) {
 		t.Fatalf("repeat = %d %v", code, perr)
 	}
 }
+
+// A reservation that ends while the bind runs (commit refused) releases the
+// bound lease: no orphan lease survives an uncommitted request_id.
+func TestPeerAttachCommitRefusedReleasesLease(t *testing.T) {
+	e := newAttachEnv(t, true)
+	var released atomic.Int32
+	e.bindFn = func(r remotedev.AttachBindRequest) (remotedev.AttachBound, error) {
+		e.s.mgr.AttachLedger().Cancel(r.RequestID)
+		return remotedev.AttachBound{LeaseID: "orphan", Generation: 1,
+			Release: func(context.Context) { released.Add(1) }}, nil
+	}
+	if code, _, perr := e.post(t, e.req("flow", "agent-w")); code != http.StatusConflict ||
+		perr.GetCode() != nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_EXPIRED {
+		t.Fatalf("= %d %v", code, perr)
+	}
+	if released.Load() != 1 {
+		t.Fatalf("released = %d, want 1", released.Load())
+	}
+}

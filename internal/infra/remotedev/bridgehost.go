@@ -109,6 +109,8 @@ type BridgeHost struct {
 	// that tuple waits for it before answering 204.
 	inflight map[string]chan struct{}
 	epw      *EndpointWriter
+	// prepared holds VM runs being created, by VM id.
+	prepared map[string]*preparedVM
 }
 
 // deleteFence is a persisted DELETE fence. Node B does not need to know the
@@ -153,6 +155,20 @@ type hostBridge struct {
 	// committed: the device node committed the lease (its first PATCH after
 	// the bind). Only committed bridges are published to the VM.
 	committed bool
+	// createTime: bound to a prepared (not yet running) VM for a create-time
+	// attach. Its sockets are refused until the device node's commit is
+	// learned (MarkAttachCommitted, never a PATCH) and the VM is activated.
+	createTime      bool
+	attachCommitted bool
+}
+
+// preparedVM is a VM run being created on this node: short-lived, usable
+// only for create-time attaches (never for interactive hot-lend, which
+// resolves running VMs only), dropped on expiry, cancel or activation.
+type preparedVM struct {
+	vm        BridgeVM
+	expiresAt time.Time
+	timer     *time.Timer
 }
 
 // NewBridgeHost returns a BridgeHost. It loads persisted fences.
@@ -166,7 +182,7 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}}
+	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}, prepared: map[string]*preparedVM{}}
 	if opts.FencePath != "" {
 		b, err := os.ReadFile(opts.FencePath)
 		switch {
@@ -285,7 +301,8 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 			endpoint := b.endpoint
 			h.mu.Unlock()
 			// identical active binding: still require the VM instance to be live
-			if vm, err := h.opts.LiveVM(ctx, spec.VMID); err != nil || vm.InstanceID != spec.VMInstanceID {
+			// (or the same prepared run)
+			if vm, _, err := h.resolveVM(ctx, spec.VMID); err != nil || vm.InstanceID != spec.VMInstanceID {
 				return "", ErrBridgeVMInstance
 			}
 			return endpoint, nil
@@ -318,7 +335,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 		close(done)
 	}()
 
-	vm, err := h.opts.LiveVM(ctx, spec.VMID)
+	vm, prepared, err := h.resolveVM(ctx, spec.VMID)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrBridgeVMNotFound, err)
 	}
@@ -379,7 +396,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	if a, ok := ln.Addr().(*net.TCPAddr); ok {
 		port = a.Port
 	}
-	b := &hostBridge{spec: spec, vm: vm, endpoint: net.JoinHostPort(vm.Gateway, strconv.Itoa(port)), ln: ln, conns: map[net.Conn]struct{}{}}
+	b := &hostBridge{spec: spec, vm: vm, endpoint: net.JoinHostPort(vm.Gateway, strconv.Itoa(port)), ln: ln, conns: map[net.Conn]struct{}{}, createTime: prepared}
 	// Bound is issued: never handed to another lease of this run, even if
 	// this bridge rolls back before its commit.
 	h.endpointWriter().MarkIssued(spec.VMID, spec.VMInstanceID, b.endpoint)
@@ -463,7 +480,7 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 	if err != nil {
 		return BridgeSpec{}, err
 	}
-	vm, err := h.opts.LiveVM(ctx, b.spec.VMID)
+	vm, _, err := h.resolveVM(ctx, b.spec.VMID)
 	if err != nil || vm.InstanceID != b.spec.VMInstanceID {
 		h.teardown(b, "vm instance changed", true)
 		return BridgeSpec{}, ErrBridgeVMInstance
@@ -477,11 +494,18 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 		return BridgeSpec{}, ErrBridgeLeaseNotFound
 	}
 	b.spec.ExpiresAt = expiresAt
-	b.committed = true
+	// A PATCH extends a lease; for a create-time bind it never proves the
+	// device node's commit (see MarkAttachCommitted).
+	publish := !b.createTime || b.attachCommitted
+	if publish {
+		b.committed = true
+	}
 	h.armTimerLocked(b)
 	spec := b.spec
 	h.mu.Unlock()
-	h.notifyEndpoints(spec)
+	if publish {
+		h.notifyEndpoints(spec)
+	}
 	return spec, nil
 }
 
@@ -667,6 +691,16 @@ func (h *BridgeHost) serveConn(b *hostBridge, c net.Conn) {
 		_ = c.Close()
 		return
 	}
+	// Create-time binds: no stream before both the device node's commit and
+	// the VM's activation. Refusing here is not a teardown.
+	h.mu.Lock()
+	gated := b.createTime && (!b.attachCommitted || h.prepared[b.spec.VMID] != nil)
+	h.mu.Unlock()
+	if gated {
+		h.opts.Log.Warn("remote device bridge refused a socket before commit and activation", "lease", b.spec.LeaseID)
+		_ = c.Close()
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultBridgeConfirmBudget)
 	vm, err := h.opts.LiveVM(ctx, b.spec.VMID)
 	cancel()
@@ -762,4 +796,108 @@ func (h *BridgeHost) vmEndpoints(vmID, instanceID string) []*nexusv1.RemoteDevic
 // time of its current run, so every start, restart or recreate changes it.
 func VMInstanceID(vmID string, startedAt time.Time) string {
 	return domain.VMRunInstanceID(vmID, startedAt)
+}
+
+// resolveVM resolves vmID to the prepared run being created, if any, or to
+// its live running instance. prepared reports the former.
+func (h *BridgeHost) resolveVM(ctx context.Context, vmID string) (BridgeVM, bool, error) {
+	h.mu.Lock()
+	p := h.prepared[vmID]
+	if p != nil && !p.expiresAt.After(h.opts.Now()) {
+		p = nil
+	}
+	h.mu.Unlock()
+	if p != nil {
+		return p.vm, true, nil
+	}
+	if h.opts.LiveVM == nil {
+		return BridgeVM{}, false, ErrBridgeVMNotFound
+	}
+	vm, err := h.opts.LiveVM(ctx, vmID)
+	return vm, false, err
+}
+
+// PrepareVM registers a VM run that is being created on this node, so
+// create-time attaches from device nodes can bind its bridges before it
+// boots. The reservation is short-lived: once ttl passes without
+// ActivateVM, it is dropped and every bridge bound to it is torn down and
+// reported to its device node. The returned cancel does the same at once
+// (failed create or boot); it is a no-op after activation.
+//
+// Interactive hot-lend never sees a prepared run: it resolves running VMs
+// only.
+func (h *BridgeHost) PrepareVM(vm BridgeVM, ttl time.Duration) (cancel func(reason string), err error) {
+	if vm.ID == "" || vm.InstanceID == "" || vm.IP == "" || vm.Gateway == "" || ttl <= 0 {
+		return nil, ErrBridgeValidation
+	}
+	h.mu.Lock()
+	if old := h.prepared[vm.ID]; old != nil && old.vm.InstanceID != vm.InstanceID {
+		h.mu.Unlock()
+		h.dropPrepared(vm.ID, old.vm.InstanceID, "superseded by a newer run")
+		h.mu.Lock()
+	}
+	p := &preparedVM{vm: vm, expiresAt: h.opts.Now().Add(ttl)}
+	h.prepared[vm.ID] = p
+	p.timer = time.AfterFunc(ttl, func() { h.dropPrepared(vm.ID, vm.InstanceID, "create-time reservation expired") })
+	h.mu.Unlock()
+	return func(reason string) { h.dropPrepared(vm.ID, vm.InstanceID, reason) }, nil
+}
+
+// ActivateVM marks the prepared run (vmID, instanceID) as running: its
+// bridges accept sockets once their commit is known too, and are checked
+// against the live VM from now on. It reports whether the run was prepared.
+func (h *BridgeHost) ActivateVM(vmID, instanceID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.prepared[vmID]
+	if p == nil || p.vm.InstanceID != instanceID {
+		return false
+	}
+	p.timer.Stop()
+	delete(h.prepared, vmID)
+	return true
+}
+
+// dropPrepared removes the prepared run (vmID, instanceID), if still
+// prepared, and tears down every bridge bound to it, telling the device
+// nodes.
+func (h *BridgeHost) dropPrepared(vmID, instanceID, reason string) {
+	h.mu.Lock()
+	p := h.prepared[vmID]
+	if p == nil || p.vm.InstanceID != instanceID {
+		h.mu.Unlock()
+		return
+	}
+	p.timer.Stop()
+	delete(h.prepared, vmID)
+	var hit []*hostBridge
+	for _, b := range h.bridges {
+		if !b.closed && b.spec.VMID == vmID && b.spec.VMInstanceID == instanceID {
+			hit = append(hit, b)
+		}
+	}
+	h.mu.Unlock()
+	for _, b := range hit {
+		h.teardown(b, reason, true)
+	}
+}
+
+// MarkAttachCommitted records that the device node committed the
+// create-time lease leaseID at generation gen (learned from a 200 attach,
+// a request_id replay, or a confirm with committed=true; never a PATCH).
+// It publishes the endpoint, so a prepared VM sees it in endpoints.json
+// before it boots. It reports whether such a bridge is bound here.
+func (h *BridgeHost) MarkAttachCommitted(leaseID string, gen uint64) bool {
+	h.mu.Lock()
+	b, ok := h.bridges[leaseID]
+	if !ok || b.closed || b.spec.Generation != gen {
+		h.mu.Unlock()
+		return false
+	}
+	b.attachCommitted = true
+	b.committed = true
+	spec := b.spec
+	h.mu.Unlock()
+	h.notifyEndpoints(spec)
+	return true
 }
