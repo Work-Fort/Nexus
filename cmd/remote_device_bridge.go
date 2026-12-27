@@ -82,6 +82,12 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 		return httpapi.PublicCallerIdentity(ctx, fwd)
 	}}
 	mgr.SetRemoteBridge(bridge)
+	// Create-time attaches other nodes ask for (POST
+	// /v1/peer/remote-devices/{id}/attach) bind through the same bridge path,
+	// sending the VM host the forwarded caller of the attach.
+	mgr.SetAttachBinder(mgr.LeaseAttachBinder(func(ctx context.Context) *nexusv1.PeerCallerIdentity {
+		return httpapi.PublicCallerIdentity(ctx, fwd)
+	}))
 	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
 		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
 	} else {

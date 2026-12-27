@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -75,4 +77,49 @@ func (m *Manager) CheckDeviceUseFor(ctx context.Context, id, principal string) e
 		return &domain.RemoteDeviceDeniedError{Reason: reason}
 	}
 	return nil
+}
+
+// LeaseAttachBinder is the device node's binder for create-time attaches to
+// a VM run on the target node: a standalone lease bound to that exact
+// (vm_id, vm_instance_id) through the cross-node bridge path (cleanup
+// obligation before POST /bridges, confirm-before-bind, generation fencing,
+// SyncLeaseProjection CAS). The authorizer checks worker_principal; the
+// owner-lend path is never used. Job-attempt targets need the target node's
+// typed bridge support and fail closed (503) until it is wired.
+func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCallerIdentity) AttachBinder {
+	return func(ctx context.Context, req AttachBindRequest) (AttachBound, error) {
+		b := req.Binding
+		if b.Target.VMID == "" {
+			return AttachBound{}, fmt.Errorf("job attempt targets are not supported by this node yet: %w", domain.ErrUnavailable)
+		}
+		node := b.CallerOrigin
+		if b.TransportPeer != "" {
+			node = b.TransportPeer
+		}
+		if node == "" {
+			return AttachBound{}, fmt.Errorf("attach names no target node: %w", domain.ErrValidation)
+		}
+		ttl := req.ExpiresAt.Sub(m.opts.Now())
+		if ttl <= 0 {
+			return AttachBound{}, fmt.Errorf("attach reservation expired: %w", domain.ErrConflict)
+		}
+		view, err := m.Lease(ctx, LeaseRequest{
+			DeviceID:  b.DeviceID,
+			TTL:       ttl,
+			Lessee:    b.WorkerPrincipal,
+			Principal: b.WorkerPrincipal,
+			RemoteVM: &RemoteVMTarget{NodeID: node, VMID: b.Target.VMID, InstanceID: b.Target.VMInstanceID,
+				Owner: b.WorkerPrincipal, Caller: caller(ctx)},
+		})
+		if err != nil {
+			return AttachBound{}, err
+		}
+		m.mu.Lock()
+		var gen uint64
+		if l, ok := m.leases[view.LeaseID]; ok {
+			gen = l.generation
+		}
+		m.mu.Unlock()
+		return AttachBound{LeaseID: view.LeaseID, Generation: gen, Endpoint: view.Endpoint}, nil
+	}
 }
