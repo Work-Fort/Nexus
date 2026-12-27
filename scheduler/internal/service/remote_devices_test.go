@@ -270,3 +270,89 @@ func TestSubmitPrincipalNeedsDeviceUse(t *testing.T) {
 		})
 	}
 }
+
+type fakeAttemptPrep struct {
+	mu        sync.Mutex
+	err       error
+	prepared  []string // job/attempt
+	activated []string
+	ended     []string // job/attempt:reason
+}
+
+func (f *fakeAttemptPrep) PrepareJobAttempt(_ context.Context, jobID, attemptID, _ string) (func() bool, func(string), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, nil, f.err
+	}
+	key := jobID + "/" + attemptID
+	f.prepared = append(f.prepared, key)
+	return func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.activated = append(f.activated, key)
+			return true
+		}, func(reason string) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.ended = append(f.ended, key+":"+reason)
+		}, nil
+}
+
+func (f *fakeAttemptPrep) snapshot() (p, a, e []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.prepared), slices.Clone(f.activated), slices.Clone(f.ended)
+}
+
+// Each submission with remote_devices gets its own attempt id; with an
+// attempt preparer the attempt is prepared before the attach, activated
+// when the job runs and ended once it is terminal.
+func TestSubmitPreparesActivatesAndEndsTheJobAttempt(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	prep := &fakeAttemptPrep{}
+	e.rdev, e.attemptPrep = rd, prep
+	e.build()
+	job := e.submit(withRemoteDevices(e.doc("rd-att", base, 0, "fake")))
+	attached, _ := rd.snapshot()
+	if len(attached) != 1 || !strings.HasPrefix(attached[0].AttemptID, "att_") {
+		t.Fatalf("attach = %+v, want a fresh attempt id", attached)
+	}
+	p, _, _ := prep.snapshot()
+	if len(p) != 1 || p[0] != job.ID+"/"+attached[0].AttemptID {
+		t.Fatalf("prepared = %v", p)
+	}
+	e.runAll()
+	_, a, ended := prep.snapshot()
+	if len(a) != 1 || len(ended) != 1 || !strings.HasPrefix(ended[0], p[0]+":") {
+		t.Fatalf("activated = %v ended = %v", a, ended)
+	}
+}
+
+// A failed attach ends the prepared attempt; a failed preparation (no
+// per-attempt network isolation) refuses the job before any attach.
+func TestSubmitAttemptPreparationFailuresFailClosed(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{attachErr: rootdomain.ErrRemoteDeviceLeased}
+	prep := &fakeAttemptPrep{}
+	e.rdev, e.attemptPrep = rd, prep
+	e.build()
+	if _, err := e.svc.Submit(context.Background(), []byte(withRemoteDevices(e.doc("rd-att-fail", base, 0, "fake")))); !errors.Is(err, rootdomain.ErrRemoteDeviceLeased) {
+		t.Fatalf("err = %v", err)
+	}
+	if p, _, ended := prep.snapshot(); len(p) != 1 || len(ended) != 1 {
+		t.Fatalf("prepared = %v ended = %v", p, ended)
+	}
+
+	e2 := newEnv(t)
+	rd2 := &fakeJobDevices{}
+	e2.rdev, e2.attemptPrep = rd2, &fakeAttemptPrep{err: errors.New("no per-attempt network")}
+	e2.build()
+	if _, err := e2.svc.Submit(context.Background(), []byte(withRemoteDevices(e2.doc("rd-att-iso", base, 0, "fake")))); err == nil {
+		t.Fatal("job without per-attempt isolation accepted")
+	}
+	if attached, _ := rd2.snapshot(); len(attached) != 0 {
+		t.Fatalf("attached without isolation: %v", attached)
+	}
+}

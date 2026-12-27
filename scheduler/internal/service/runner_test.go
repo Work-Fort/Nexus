@@ -96,6 +96,8 @@ type env struct {
 	inv rootdomain.InventoryProvider
 	// rdev: the remote device bridge (nil: none)
 	rdev rootdomain.RemoteDeviceManager
+	// attemptPrep prepares job attempts for remote devices (nil: none)
+	attemptPrep rootdomain.RemoteDeviceAttemptPreparer
 }
 
 // logBuffer is the runner log a test reads while the runner still writes it, so reads and
@@ -176,7 +178,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev})
+		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev, AttemptPreparer: e.attemptPrep})
 }
 
 func (e *env) write(name, text string) {
