@@ -104,6 +104,9 @@ func initClusterFSMSchema(db *sql.DB) error {
 	if _, err := db.Exec(clusterFSMLocalSchema); err != nil {
 		return err
 	}
+	if _, err := db.Exec(clusterRemoteDeviceSchema); err != nil {
+		return err
+	}
 	for _, c := range []struct{ table, column, ddl string }{
 		{"cluster_nodes", "fallback_json", `ALTER TABLE cluster_nodes ADD COLUMN fallback_json TEXT NOT NULL DEFAULT '[]'`},
 		{"cluster_nodes", "zone", `ALTER TABLE cluster_nodes ADD COLUMN zone TEXT NOT NULL DEFAULT ''`},
