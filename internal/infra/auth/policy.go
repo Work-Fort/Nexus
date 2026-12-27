@@ -236,6 +236,9 @@ func LoadPolicyFile(filePath string) (*PolicyEngine, error) {
 
 // Evaluate checks p attempting method on reqPath using first-match semantics and default deny.
 func (e *PolicyEngine) Evaluate(p Principal, method, reqPath string) (allowed bool, reason string) {
+	if p.AuthMethod == AuthMethodDevicePeer {
+		return false, "device-peer principals are granted nothing by policy"
+	}
 	if e == nil {
 		return true, "no policy configured"
 	}
@@ -300,6 +303,9 @@ func (e *PolicyEngine) HasNexusRules() bool {
 // CheckCapability reports whether p is granted capability by the shared "nexus" policy section
 // (or by an admin acl rule when only acls are configured).
 func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, string) {
+	if p.AuthMethod == AuthMethodDevicePeer {
+		return false, "device-peer principals are granted nothing by policy"
+	}
 	if e == nil {
 		return true, "no policy configured"
 	}

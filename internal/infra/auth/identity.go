@@ -37,6 +37,16 @@ type Principal struct {
 	// (or empty) Subject is the provider's own ID; with any other claim Subject
 	// is already qualified as "oidc:<value>".
 	SubjectClaim string `json:"subject_claim,omitempty"`
+	// DevicePeerID is, for a device_peer_mtls principal, the node its dedicated
+	// remote-device peer certificate maps to. Such a principal has no subject,
+	// peer ID or groups and may use only the /v1/peer/remote-devices/ routes.
+	DevicePeerID string `json:"device_peer_id,omitempty"`
+}
+
+// IsDevicePeer reports whether p is a node authenticated by its dedicated
+// remote-device peer certificate.
+func (p Principal) IsDevicePeer() bool {
+	return p.AuthMethod == AuthMethodDevicePeer && p.DevicePeerID != ""
 }
 
 // IsOIDC reports whether p is a person authenticated by an OIDC token.

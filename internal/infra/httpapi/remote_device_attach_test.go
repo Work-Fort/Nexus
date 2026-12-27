@@ -28,7 +28,7 @@ func attachReq() *nexusv1.PeerAttachRemoteDeviceRequest {
 	}
 }
 
-var mtlsNodeB = auth.Principal{Subject: "node:node-b", AuthMethod: "mtls", PeerID: "node-b", Groups: []string{"cluster:peers"}}
+var mtlsNodeB = auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "node-b"}
 
 func TestValidatePeerAttachAccepts(t *testing.T) {
 	b, caller, ttl, code, err := validatePeerAttach(attachReq(), "dev1", mtlsNodeB)

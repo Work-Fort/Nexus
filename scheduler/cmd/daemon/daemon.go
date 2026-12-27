@@ -88,6 +88,15 @@ type Options struct {
 	CSRIssuer             func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady       func(pool *transport.EndpointPool)
 	OnPeerTransportReady  func(rt http.RoundTripper)
+	// OnDevicePeerReady receives the dedicated remote-device peer transport
+	// (remote_device_peers): its own endpoint pool and mTLS transport, both nil
+	// when disabled, and whether authentication is on (then a nil transport means
+	// cross-node remote devices fail closed).
+	OnDevicePeerReady func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn bool)
+	// DevicePeerReservedCredentials are the cert/key files of this node's other
+	// credentials (enrollment, authz): the device-peer cert and key may neither be
+	// those files nor reuse their certificates' public keys.
+	DevicePeerReservedCredentials []string
 	OnPolicyProviderReady func(func() *auth.PolicyEngine)
 	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
 	OnRuntimePolicyLoaded func()
@@ -576,6 +585,16 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	peerRT := auth.NewPeerTokenTransport(basePeerRT, peerToken)
 	if opts.OnPeerTransportReady != nil {
 		opts.OnPeerTransportReady(peerRT)
+	}
+
+	devicePeerPool, devicePeerRT, err := initDevicePeers(cfg, opts.DevicePeerReservedCredentials, log)
+	if err != nil {
+		return err
+	}
+	if opts.OnDevicePeerReady != nil {
+		// devicePeerPool is never handed to applyDirectoryToPools: the cluster
+		// directory must never add, alter or downgrade device-peer endpoints.
+		opts.OnDevicePeerReady(devicePeerPool, devicePeerRT, authMW != nil)
 	}
 
 	peerPool := buildEndpointPool(cfg)
@@ -1432,7 +1451,12 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 	if holder != nil && peerToken == "" && log != nil && (len(cfg.Peers.List) > 0 || len(cfg.EffectiveConsensusPeers()) > 0) {
 		log.Warn("auth policy enabled with configured cluster peers, but no auth.peer_token_file / peer_token / NEXUS_PEER_TOKEN is set; peer calls will require mTLS or fail with 401")
 	}
+	devicePeers, err := devicePeerAuthConfig(cfg)
+	if err != nil {
+		return nil, nil, nil, nil, "", err
+	}
 	mwCfg := auth.MiddlewareConfig{
+		DevicePeers:     devicePeers,
 		OIDC:            oidcVerifier,
 		MTLS:            mtlsCfg,
 		APIKeys:         apiKeys,

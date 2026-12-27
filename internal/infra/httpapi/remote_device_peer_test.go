@@ -89,6 +89,13 @@ func TestPeerQueryRejectsNonPeers(t *testing.T) {
 		"oidc":    {Subject: "u1", AuthMethod: "oidc"},
 		"agent":   {Subject: "agent:x", AuthMethod: "mtls"},
 		"api_key": {Subject: "k", AuthMethod: "api_key"},
+		// Legacy peer auth is refused on the peer routes, also with
+		// remote_device_peers disabled: no fallback to the peer token or
+		// CN-matched cluster:peers node certificates.
+		"legacy cluster:peers mtls": {Subject: "c", AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}},
+		"peer_token":                {Subject: "peer:10.0.0.3", AuthMethod: "peer_token", Groups: []string{"system:peer"}},
+		"loopback":                  {Subject: "loopback", AuthMethod: "loopback", Groups: []string{"system:loopback"}},
+		"device peer without node":  {AuthMethod: auth.AuthMethodDevicePeer},
 	} {
 		r := httptest.NewRequest(http.MethodPost, "/v1/peer/remote-devices/query", bytes.NewReader(body))
 		r = r.WithContext(auth.WithPrincipal(r.Context(), p))
@@ -99,7 +106,7 @@ func TestPeerQueryRejectsNonPeers(t *testing.T) {
 		}
 	}
 	// A cluster peer whose forwarded origin matches it is served.
-	peer := auth.Principal{Subject: "node:c", AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	peer := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	r := httptest.NewRequest(http.MethodPost, "/v1/peer/remote-devices/query", bytes.NewReader(body))
 	r = r.WithContext(auth.WithPrincipal(r.Context(), peer))
 	w := httptest.NewRecorder()
@@ -110,7 +117,7 @@ func TestPeerQueryRejectsNonPeers(t *testing.T) {
 }
 
 func TestPrincipalFromCaller(t *testing.T) {
-	transport := auth.Principal{AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	transport := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	bad := map[string]*nexusv1.PeerCallerIdentity{
 		"nil":      nil,
 		"empty":    {OriginNodeId: "c"},
@@ -189,7 +196,7 @@ func TestPublicListMergesPeersWithoutFencingFields(t *testing.T) {
 func TestPeerLeaseRoutesBoundary(t *testing.T) {
 	mux := http.NewServeMux()
 	RegisterClusterRemoteDeviceRoutes(mux, emptyMgr(), nil, &fakePeers{self: "a"})
-	peerC := auth.Principal{Subject: "node:c", AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	peerC := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	send := func(p *auth.Principal, method string, m interface{}) *httptest.ResponseRecorder {
 		var b []byte
 		switch v := m.(type) {
@@ -243,7 +250,7 @@ func TestPeerLeaseRoutesBoundary(t *testing.T) {
 }
 
 func TestPrincipalFromCallerAuthMethodAllowlist(t *testing.T) {
-	transport := auth.Principal{AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	transport := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	for _, m := range []string{"loopback", "node", "peer_token", "unauthenticated", "bogus"} {
 		c := &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: m, OriginNodeId: "c"}
 		if _, code, err := PrincipalFromCaller(c, transport); err == nil || RemoteDevicePeerStatus(code) != http.StatusForbidden {
@@ -270,7 +277,7 @@ func TestLoopbackCallerIsNeverForwardedAsNode(t *testing.T) {
 	if fwd.GetAuthMethod() != "loopback" {
 		t.Fatalf("loopback forwarded as %q", fwd.GetAuthMethod())
 	}
-	transport := auth.Principal{AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	transport := auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: "c"}
 	if _, code, err := PrincipalFromCaller(fwd, transport); err == nil || RemoteDevicePeerStatus(code) != http.StatusForbidden {
 		t.Fatalf("forwarded loopback caller accepted: %v %v", code, err)
 	}

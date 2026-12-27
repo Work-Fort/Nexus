@@ -57,12 +57,12 @@ func (v *remoteDeviceVMs) MayUse(ctx context.Context, caller auth.Principal, bvm
 // cluster nodes: leases for VMs other nodes run, and the bridges this node
 // hosts for its own VMs. It returns the bridge host, or nil without remote
 // devices.
-func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *remotedev.BridgeHost {
+func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd remoteDevicePeerView) *remotedev.BridgeHost {
 	mgr := vmRT.remoteDevices
 	if mgr == nil {
 		return nil
 	}
-	vms := &remoteDeviceVMs{svc: vmRT.svc, fwd: fwd}
+	vms := &remoteDeviceVMs{svc: vmRT.svc, fwd: fwd.clusterVMForwarder}
 	client := &httpapi.PeerBridgeHostClient{Peers: fwd, Streams: fwd}
 	host, err := remotedev.NewBridgeHost(remotedev.BridgeHostOptions{
 		Firewall:  vmRT.remoteDeviceFW,
@@ -134,7 +134,7 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 // connected, and released only after verified quiescence. It also runs the
 // two-phase cutover driver on every node, with or without remote devices, so
 // each node's coverage barrier is recorded.
-func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd *clusterVMForwarder, nodeID string, rn *consensus.RaftNode) {
+func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd remoteDevicePeerView, nodeID string, rn *consensus.RaftNode) {
 	if rn == nil || rn.ClusterFSM() == nil {
 		return
 	}

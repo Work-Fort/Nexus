@@ -132,6 +132,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		var peerRT http.RoundTripper
 		var policyFn func() *auth.PolicyEngine
 		vmForwarder := newClusterVMForwarder()
+		devicePeerView := remoteDevicePeerView{vmForwarder}
 		// Per-attempt namespaces need CNI networking: without it no attempt
 		// preparer is wired, local-only remote devices keep working, and an
 		// attach to a device another node owns fails closed on that node
@@ -144,8 +145,8 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
-				host := wireRemoteDeviceBridges(ctx, vmRT, vmForwarder)
-				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder,
+				host := wireRemoteDeviceBridges(ctx, vmRT, devicePeerView)
+				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, devicePeerView,
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
 			RemoteDevices:   vmRT.remoteDevices,
@@ -159,6 +160,10 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
 				},
 			},
+			OnDevicePeerReady: func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn bool) {
+				vmForwarder.SetDevicePeerTransport(pool, rt, authOn)
+			},
+			DevicePeerReservedCredentials: reservedCredentialFiles(),
 			OnPeerTransportReady: func(rt http.RoundTripper) {
 				peerRT = rt
 				vmForwarder.SetTransport(rt)
@@ -166,7 +171,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
 				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn, peerRT), nodeID)
 				vmForwarder.SetConsensus(nodeID, rn)
-				wireRemoteDeviceOwnership(ctx, vmRT, vmForwarder, nodeID, rn)
+				wireRemoteDeviceOwnership(ctx, vmRT, devicePeerView, nodeID, rn)
 				// Reports to the cluster go through the durable outbox; it also
 				// resyncs and reconciles ownership on (re)connect and every 10 min.
 				vmRT.svc.StartClusterOutbox(ctx)
@@ -1090,4 +1095,16 @@ func loadHostShares() ([]domain.HostShare, error) {
 		hostShares = append(hostShares, sh)
 	}
 	return hostShares, nil
+}
+
+// reservedCredentialFiles are this node's enrollment and authz certificate and
+// key files, which remote_device_peers must never reuse.
+func reservedCredentialFiles() []string {
+	ac := config.GetAuthzConfig()
+	return []string{
+		config.GetString("enrollment.client-cert"),
+		config.GetString("enrollment.client-key"),
+		ac.CertFile,
+		ac.KeyFile,
+	}
 }

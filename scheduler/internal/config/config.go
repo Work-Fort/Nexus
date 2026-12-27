@@ -661,6 +661,11 @@ type Config struct {
 	Storage *StorageConfig `koanf:"storage"`
 	// Auth configures generic OIDC bearer auth, mTLS peer auth, and HuJSON ACL policy.
 	Auth *AuthConfig `koanf:"auth"`
+	// RemoteDevicePeers is the dedicated per-node mTLS transport for the
+	// cross-node /v1/peer/remote-devices/ RPCs. Bootstrap-only: never stored in
+	// the database, never returned by an API. Absent or disabled: cross-node
+	// remote devices are off when auth is on (no fallback to legacy peer auth).
+	RemoteDevicePeers *RemoteDevicePeersConfig `koanf:"remote_device_peers" json:"-"`
 }
 
 // AuthOIDCConfig configures OpenID Connect JWT verification for API callers.
@@ -2270,6 +2275,9 @@ func (c *Config) Validate(path string) error {
 		return err
 	}
 	if err := c.validateAuth(); err != nil {
+		return err
+	}
+	if err := c.validateRemoteDevicePeers(); err != nil {
 		return err
 	}
 	for _, pat := range c.Limits.EnvironmentNames {

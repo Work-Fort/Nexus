@@ -21,7 +21,7 @@ import (
 )
 
 func peerMTLS(id string) auth.Principal {
-	return auth.Principal{AuthMethod: "mtls", PeerID: id, Groups: []string{"cluster:peers"}}
+	return auth.Principal{AuthMethod: auth.AuthMethodDevicePeer, DevicePeerID: id}
 }
 
 // ownershipCluster is a single-node Raft leader "a1" whose directory also holds a second member
