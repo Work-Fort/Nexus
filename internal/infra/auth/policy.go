@@ -509,6 +509,12 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		// Releasing a hold is like a start, not a delete. A snapshot named
 		// "hold" is still deleted with vm:delete.
 		return []string{"vm:launch"}, false
+	case method == http.MethodPost && reqPath == "/v1/keyed/vms":
+		return []string{"vm:launch"}, false
+	case method == http.MethodPost && strings.HasPrefix(reqPath, "/v1/keyed/vms/") && strings.HasSuffix(reqPath, "/conditional-delete"):
+		return []string{"vm:delete"}, false
+	case reqPath == "/v1/keyed/drives" || strings.HasPrefix(reqPath, "/v1/keyed/drives/"):
+		return []string{"drive:create"}, false
 	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):

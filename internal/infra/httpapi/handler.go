@@ -869,7 +869,11 @@ type checkedError struct {
 func mapDomainError(err error) error {
 	var denied *domain.RemoteDeviceDeniedError
 	var conflict *domain.ConflictError
+	var status huma.StatusError
 	switch {
+	case errors.As(err, &status):
+		// Already an answer (for example from createVMFromInput).
+		return status
 	case errors.As(err, &conflict):
 		return &checkedError{
 			ErrorModel: huma.ErrorModel{Status: http.StatusConflict, Title: http.StatusText(http.StatusConflict), Detail: err.Error()},

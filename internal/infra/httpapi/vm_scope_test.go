@@ -277,6 +277,8 @@ var vmRoutes = []scopeRoute{
 // and what does not act on one VM.
 var otherOps = []string{
 	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots",
+	// Keyed creates; the VM cleanup checks vm_scope like delete-vm.
+	"keyed-create-drive", "keyed-create-vm", "keyed-conditional-delete-drive", "keyed-conditional-delete-vm",
 	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
 	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot", "rollback-drive-snapshot",
 	"update-drive-snapshot", "delete-drive-snapshot", "set-drive-snapshot-space",
