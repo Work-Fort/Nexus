@@ -90,9 +90,9 @@ type Options struct {
 	OnPeerTransportReady func(rt http.RoundTripper)
 	// OnDevicePeerReady receives the dedicated remote-device peer transport
 	// (remote_device_peers): its own endpoint pool and mTLS transport, both nil
-	// when disabled, and whether authentication is on (then a nil transport means
-	// cross-node remote devices fail closed).
-	OnDevicePeerReady func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn bool)
+	// when disabled, and a live check of whether authentication is on (then a nil
+	// transport means cross-node remote devices fail closed).
+	OnDevicePeerReady func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn func() bool)
 	// DevicePeerReservedCredentials are the cert/key files of this node's other
 	// credentials (enrollment, authz): the device-peer cert and key may neither be
 	// those files nor reuse their certificates' public keys.
@@ -594,7 +594,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if opts.OnDevicePeerReady != nil {
 		// devicePeerPool is never handed to applyDirectoryToPools: the cluster
 		// directory must never add, alter or downgrade device-peer endpoints.
-		opts.OnDevicePeerReady(devicePeerPool, devicePeerRT, authMW != nil)
+		opts.OnDevicePeerReady(devicePeerPool, devicePeerRT, authActiveFunc(cfg, peerToken, policyFn))
 	}
 
 	peerPool := buildEndpointPool(cfg)
@@ -1714,4 +1714,20 @@ func overlayReplicatedCloudPools(cfg *config.Config, log *slog.Logger) error {
 		log.Info("loaded replicated cloud_pools from consensus state", "pools", len(pools))
 	}
 	return nil
+}
+
+// authActiveFunc reports, on every call, whether authentication is on: auth
+// configured (OIDC, mTLS or require_auth), a peer token, or a runtime
+// authorization policy in the database. The auth middleware alone is no
+// signal: it is installed whenever a policy holder exists, even when empty.
+func authActiveFunc(cfg *config.Config, peerToken string, policyFn func() *auth.PolicyEngine) func() bool {
+	static := peerToken != ""
+	if a := cfg.Auth; a != nil {
+		if (a.OIDC != nil && a.OIDC.Enabled) || (a.MTLS != nil && a.MTLS.Enabled) || a.RequireAuth {
+			static = true
+		}
+	}
+	return func() bool {
+		return static || (policyFn != nil && policyFn() != nil)
+	}
 }

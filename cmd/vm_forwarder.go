@@ -35,16 +35,18 @@ type clusterVMForwarder struct {
 	pool   *transport.EndpointPool
 	rt     http.RoundTripper
 	// devicePool and deviceRT are the dedicated remote-device peer transport
-	// (remote_device_peers). deviceAuthOn: authentication is on, so the
+	// (remote_device_peers). deviceAuthOn reports, live, whether authentication is on, so the
 	// /v1/peer/remote-devices/ calls go only over deviceRT and fail closed
 	// without it (never over pool/rt or the peer token).
 	devicePool   *transport.EndpointPool
 	deviceRT     *auth.DevicePeerTransport
-	deviceAuthOn bool
+	deviceAuthOn func() bool
 }
 
 // SetDevicePeerTransport installs the dedicated remote-device peer transport.
-func (f *clusterVMForwarder) SetDevicePeerTransport(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn bool) {
+// authOn is evaluated on every call (nil means authentication is off), so a
+// runtime database policy turns cross-node remote devices fail-closed at once.
+func (f *clusterVMForwarder) SetDevicePeerTransport(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn func() bool) {
 	f.mu.Lock()
 	f.devicePool, f.deviceRT, f.deviceAuthOn = pool, rt, authOn
 	f.mu.Unlock()
@@ -56,8 +58,9 @@ func (f *clusterVMForwarder) SetDevicePeerTransport(pool *transport.EndpointPool
 func (f *clusterVMForwarder) devicePeerRoute(peer string) (*transport.EndpointPool, http.RoundTripper, *auth.DevicePeerTransport, string, error) {
 	f.mu.RLock()
 	selfID, pool, rt := f.selfID, f.pool, f.rt
-	dPool, dRT, authOn := f.devicePool, f.deviceRT, f.deviceAuthOn
+	dPool, dRT, authOnFn := f.devicePool, f.deviceRT, f.deviceAuthOn
 	f.mu.RUnlock()
+	authOn := authOnFn != nil && authOnFn()
 	if dRT != nil && dPool != nil {
 		if !dPool.Known(peer) || len(dPool.URLs(peer)) == 0 {
 			return nil, nil, nil, "", fmt.Errorf("%w: node %q is not a configured remote_device_peers peer", domain.ErrUnavailable, peer)
@@ -145,7 +148,7 @@ func (f *clusterVMForwarder) RemoteDevicePeerIDs() []string {
 	pool, fsm, selfID := f.pool, f.fsm, f.selfID
 	if f.deviceRT != nil && f.devicePool != nil {
 		pool = f.devicePool
-	} else if f.deviceAuthOn {
+	} else if f.deviceAuthOn != nil && f.deviceAuthOn() {
 		pool = nil
 	}
 	f.mu.RUnlock()

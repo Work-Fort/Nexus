@@ -38,9 +38,12 @@ func initDevicePeers(cfg *config.Config, reserved []string, log *slog.Logger) (*
 	}
 	r := cfg.RemoteDevicePeers
 	certFile, keyFile := config.Expand(r.CertFile), config.Expand(r.KeyFile)
-	forbidden := append([]string(nil), reserved...)
+	forbidden := make([]string, 0, len(reserved)+2)
+	for _, f := range reserved {
+		forbidden = append(forbidden, config.Expand(f))
+	}
 	if cfg.Auth != nil && cfg.Auth.MTLS != nil {
-		forbidden = append(forbidden, cfg.Auth.MTLS.CertFile, cfg.Auth.MTLS.KeyFile)
+		forbidden = append(forbidden, config.Expand(cfg.Auth.MTLS.CertFile), config.Expand(cfg.Auth.MTLS.KeyFile))
 	}
 	for _, f := range forbidden {
 		if auth.SameFile(f, certFile) || auth.SameFile(f, keyFile) {

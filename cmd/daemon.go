@@ -160,7 +160,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 					nexusmcp.RegisterTools(s, vmRT.svc, vmRT.health)
 				},
 			},
-			OnDevicePeerReady: func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn bool) {
+			OnDevicePeerReady: func(pool *transport.EndpointPool, rt *auth.DevicePeerTransport, authOn func() bool) {
 				vmForwarder.SetDevicePeerTransport(pool, rt, authOn)
 			},
 			DevicePeerReservedCredentials: reservedCredentialFiles(),

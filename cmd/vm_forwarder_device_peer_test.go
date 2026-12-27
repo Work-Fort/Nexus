@@ -29,7 +29,7 @@ func TestDevicePeerNoDowngrade(t *testing.T) {
 	f.SetFSMForTest("node-a", nil)
 	f.SetPool(transport.NewEndpointPool(map[string][]string{"node-b": {legacy.URL}}))
 	f.SetTransport(auth.NewPeerTokenTransport(http.DefaultTransport, "tok"))
-	f.SetDevicePeerTransport(nil, nil, true)
+	f.SetDevicePeerTransport(nil, nil, func() bool { return true })
 
 	if _, _, err := f.CallPeer(context.Background(), "node-b", http.MethodPost, "/v1/peer/remote-devices/query", nil); !errors.Is(err, domain.ErrUnavailable) {
 		t.Fatalf("CallPeer without remote_device_peers: %v", err)
@@ -46,7 +46,7 @@ func TestDevicePeerNoDowngrade(t *testing.T) {
 
 	// Configured, but the target is absent from the device-peer pool.
 	devicePool := transport.NewEndpointPool(map[string][]string{"node-c": {"https://node-c.example.net:8443"}})
-	f.SetDevicePeerTransport(devicePool, &auth.DevicePeerTransport{}, true)
+	f.SetDevicePeerTransport(devicePool, &auth.DevicePeerTransport{}, func() bool { return true })
 	if _, _, err := f.CallPeer(context.Background(), "node-b", http.MethodPost, "/v1/peer/remote-devices/query", nil); !errors.Is(err, domain.ErrUnavailable) {
 		t.Fatalf("CallPeer to an unmapped node: %v", err)
 	}

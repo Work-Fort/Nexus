@@ -179,8 +179,9 @@ type DevicePeerIdentityConfig struct {
 }
 
 // DevicePeerIdentity serves this node's validated device-peer client
-// certificate, reloading it when the files change and keeping the last valid
-// one when a reload fails validation (fail closed: a bad pair is never served).
+// certificate, reloading it when the files change and dropping the cached
+// certificate when a reload fails validation (fail closed: a bad pair is never
+// served).
 type DevicePeerIdentity struct {
 	cfg     DevicePeerIdentityConfig
 	mu      sync.Mutex
