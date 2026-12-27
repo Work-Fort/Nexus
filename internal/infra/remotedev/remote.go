@@ -314,3 +314,34 @@ func (m *Manager) RemoteBindOf(id string) (RemoteBind, bool, bool) {
 	}
 	return l.remote.bind, l.remote.pending, true
 }
+
+// RemoteVMResolver finds a VM another node runs, for a lease whose vm_id is
+// not a local VM. It answers domain.ErrNotFound when no node runs it.
+type RemoteVMResolver func(ctx context.Context, ref string) (*RemoteVMTarget, error)
+
+// SetRemoteVMResolver sets how leases find VMs on other nodes.
+func (m *Manager) SetRemoteVMResolver(r RemoteVMResolver) {
+	m.mu.Lock()
+	m.remRes = r
+	m.mu.Unlock()
+}
+
+func (m *Manager) remoteVMResolver() RemoteVMResolver {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.remRes
+}
+
+// SetVMReleaseHook sets a function ReleaseVM also calls, so the VM host's
+// cross-node bridges end when the VM stops, crashes or is deleted.
+func (m *Manager) SetVMReleaseHook(f func(ctx context.Context, vmID string)) {
+	m.mu.Lock()
+	m.relHook = f
+	m.mu.Unlock()
+}
+
+func (m *Manager) vmReleaseHook() func(ctx context.Context, vmID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.relHook
+}

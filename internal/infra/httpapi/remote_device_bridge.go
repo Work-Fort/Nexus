@@ -1,0 +1,664 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"github.com/gorilla/websocket"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
+)
+
+// RemoteDeviceVMs is the VM host's view of its VMs for cross-node remote
+// device bridges.
+type RemoteDeviceVMs interface {
+	// ResolveLive resolves ref (ID or name) to a running VM's live instance.
+	// It answers remotedev.ErrBridgeVMNotFound for a missing or stopped VM.
+	ResolveLive(ctx context.Context, ref string) (remotedev.BridgeVM, error)
+	// MayUse reports whether caller may use vm (live VM authorization).
+	MayUse(ctx context.Context, caller auth.Principal, vm remotedev.BridgeVM) bool
+}
+
+// RemoteDevicePeerStreams opens lease-bound WebSocket streams to peers.
+type RemoteDevicePeerStreams interface {
+	DialPeerWebSocket(ctx context.Context, peer, path string) (*websocket.Conn, error)
+}
+
+// Typed peer error codes used below.
+const (
+	rdpValidation   = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION
+	rdpUnauthorized = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER
+	rdpForbidden    = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN
+	rdpInvalidToken = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_INVALID_TOKEN
+	rdpVMNotFound   = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VM_NOT_FOUND
+	rdpLeaseMissing = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_LEASE_NOT_FOUND
+	rdpStale        = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION
+	rdpInstance     = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VM_INSTANCE_MISMATCH
+	rdpExpired      = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_EXPIRED
+	rdpAmbiguous    = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_AMBIGUOUS_DEVICE
+	rdpUnavailable  = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAVAILABLE
+)
+
+// relayedCaller validates a caller forwarded through the device node to the
+// VM host. Unlike PrincipalFromCaller it does not pin origin_node_id to the
+// transport peer: in a C -> A -> B chain the origin is C while the transport
+// is A; the VM host pins device_node_id to the transport instead.
+func relayedCaller(c *nexusv1.PeerCallerIdentity) (auth.Principal, nexusv1.RemoteDevicePeerErrorCode, error) {
+	if c == nil {
+		return auth.Principal{}, rdpForbidden, fmt.Errorf("%w: caller is required", errForwardedCaller)
+	}
+	relayed := proto.Clone(c).(*nexusv1.PeerCallerIdentity)
+	return PrincipalFromCaller(relayed, auth.Principal{})
+}
+
+// bridgeErrorCode maps a BridgeHost or Manager error to its peer error code.
+func bridgeErrorCode(err error) nexusv1.RemoteDevicePeerErrorCode {
+	switch {
+	case errors.Is(err, remotedev.ErrBridgeUnauthorizedPeer), errors.Is(err, remotedev.ErrRemoteUnauthorizedPeer):
+		return rdpUnauthorized
+	case errors.Is(err, remotedev.ErrBridgeInvalidToken), errors.Is(err, remotedev.ErrRemoteInvalidToken):
+		return rdpInvalidToken
+	case errors.Is(err, remotedev.ErrBridgeStaleGeneration), errors.Is(err, remotedev.ErrStaleGeneration):
+		return rdpStale
+	case errors.Is(err, remotedev.ErrBridgeVMInstance), errors.Is(err, remotedev.ErrRemoteMismatch):
+		return rdpInstance
+	case errors.Is(err, remotedev.ErrBridgeVMNotFound):
+		return rdpVMNotFound
+	case errors.Is(err, remotedev.ErrBridgeLeaseNotFound), errors.Is(err, domain.ErrNotFound):
+		return rdpLeaseMissing
+	case errors.Is(err, remotedev.ErrBridgeExpired), errors.Is(err, remotedev.ErrRemoteExpired), errors.Is(err, remotedev.ErrRemotePending):
+		return rdpExpired
+	case errors.Is(err, remotedev.ErrBridgeValidation), errors.Is(err, domain.ErrValidation):
+		return rdpValidation
+	case errors.Is(err, remotedev.ErrBridgeConfirmRefused):
+		return rdpExpired
+	}
+	return rdpUnavailable
+}
+
+func parseOptionalTime(s string) (time.Time, error) {
+	if strings.TrimSpace(s) == "" {
+		return time.Time{}, nil
+	}
+	return time.Parse(time.RFC3339Nano, s)
+}
+
+func formatOptionalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+// RegisterRemoteDeviceBridgeRoutes registers the peer-only routes that bind
+// cross-node remote device leases: the VM host's resolve-vm and bridges
+// routes (vms set) and the device node's confirm, stream and lease-ended
+// routes. All of them refuse anything but a cluster peer.
+func RegisterRemoteDeviceBridgeRoutes(mux *http.ServeMux, mgr *remotedev.Manager, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
+	if mgr != nil {
+		mux.HandleFunc("POST /v1/peer/remote-devices/leases/{lease_id}/confirm", handlePeerLeaseConfirm(mgr))
+		mux.HandleFunc("DELETE /v1/peer/remote-devices/leases/{lease_id}", handlePeerLeaseEnded(mgr))
+		mux.Handle("GET /v1/peer/remote-devices/leases/{lease_id}/stream", withoutDeadlines(http.HandlerFunc(handlePeerLeaseStream(mgr))))
+	}
+	if host != nil && vms != nil {
+		mux.HandleFunc("POST /v1/peer/remote-devices/resolve-vm", handlePeerResolveVM(vms))
+		mux.HandleFunc("POST /v1/peer/remote-devices/bridges", handlePeerBridgeCreate(host, vms))
+		mux.HandleFunc("PATCH /v1/peer/remote-devices/bridges/{lease_id}", handlePeerBridgeUpdate(host, vms))
+		mux.HandleFunc("DELETE /v1/peer/remote-devices/bridges/{lease_id}", handlePeerBridgeDelete(host))
+	}
+}
+
+// peerTransportID authenticates r as a cluster peer and returns its node ID
+// ("" when the transport names none), answering 403 otherwise.
+func peerTransportID(w http.ResponseWriter, r *http.Request) (string, bool) {
+	p, ok := peerTransport(r)
+	if !ok {
+		writePeerError(w, rdpUnauthorized, "cluster peer authentication required")
+		return "", false
+	}
+	return transportPeerID(p), true
+}
+
+func handlePeerResolveVM(vms RemoteDeviceVMs) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.ResolveRemoteDevicePeerVmRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		if req.GetDeviceNodeId() == "" || (tid != "" && req.GetDeviceNodeId() != tid) {
+			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
+			return
+		}
+		caller, code, err := relayedCaller(req.GetCaller())
+		if err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		vm, err := vms.ResolveLive(r.Context(), req.GetVmRef())
+		if err != nil {
+			writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found", req.GetVmRef()))
+			return
+		}
+		if !vms.MayUse(r.Context(), caller, vm) {
+			writePeerError(w, rdpForbidden, "caller may not use this vm")
+			return
+		}
+		writeProto(w, http.StatusOK, &nexusv1.ResolveRemoteDevicePeerVmResponse{VmId: vm.ID, VmInstanceId: vm.InstanceID, VmOwner: vm.Owner, VmNodeId: selfIDFromVMs(vms)})
+	}
+}
+
+// selfIDFromVMs returns the VM host's node ID when vms knows it.
+func selfIDFromVMs(vms RemoteDeviceVMs) string {
+	if s, ok := vms.(interface{ SelfID() string }); ok {
+		return s.SelfID()
+	}
+	return ""
+}
+
+func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.CreateRemoteDevicePeerBridgeRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		if tid != "" && req.GetDeviceNodeId() != tid {
+			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
+			return
+		}
+		caller, code, err := relayedCaller(req.GetCaller())
+		if err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		exp, err := parseOptionalTime(req.GetExpiresAt())
+		if err != nil {
+			writePeerError(w, rdpValidation, "invalid expires_at")
+			return
+		}
+		vm, err := vms.ResolveLive(r.Context(), req.GetVmId())
+		if err != nil {
+			writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found", req.GetVmId()))
+			return
+		}
+		if !vms.MayUse(r.Context(), caller, vm) {
+			writePeerError(w, rdpForbidden, "caller may not use this vm")
+			return
+		}
+		spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
+			VMID: req.GetVmId(), VMInstanceID: req.GetVmInstanceId(), BridgeToken: req.GetBridgeToken(), ExpiresAt: exp}
+		endpoint, err := host.Create(r.Context(), spec, tid)
+		if err != nil {
+			writePeerError(w, bridgeErrorCode(err), err.Error())
+			return
+		}
+		got, _, _ := host.Get(spec.LeaseID)
+		writeProto(w, http.StatusOK, &nexusv1.CreateRemoteDevicePeerBridgeResponse{LeaseId: spec.LeaseID, LeaseGeneration: spec.Generation, VmId: vm.ID,
+			VmInstanceId: vm.InstanceID, VmOwner: vm.Owner, Endpoint: endpoint, ExpiresAt: formatOptionalTime(got.ExpiresAt)})
+	}
+}
+
+func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.UpdateRemoteDevicePeerBridgeRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		leaseID := r.PathValue("lease_id")
+		cur, _, found := host.Get(leaseID)
+		if !found {
+			writePeerError(w, rdpLeaseMissing, "bridge lease not found")
+			return
+		}
+		if tid != "" && tid != cur.DeviceNodeID {
+			writePeerError(w, rdpUnauthorized, "not the lease's device node")
+			return
+		}
+		caller, code, err := relayedCaller(req.GetCaller())
+		if err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		exp, err := parseOptionalTime(req.GetExpiresAt())
+		if err != nil {
+			writePeerError(w, rdpValidation, "invalid expires_at")
+			return
+		}
+		vm, err := vms.ResolveLive(r.Context(), cur.VMID)
+		if err != nil || vm.InstanceID != cur.VMInstanceID {
+			writePeerError(w, rdpInstance, "vm instance changed")
+			return
+		}
+		// Extension rechecks the caller's live VM authorization.
+		if !vms.MayUse(r.Context(), caller, vm) {
+			writePeerError(w, rdpForbidden, "caller may no longer use this vm")
+			return
+		}
+		spec, err := host.Update(r.Context(), leaseID, req.GetLeaseGeneration(), req.GetVmId(), req.GetVmInstanceId(), exp, tid)
+		if err != nil {
+			writePeerError(w, bridgeErrorCode(err), err.Error())
+			return
+		}
+		writeProto(w, http.StatusOK, &nexusv1.UpdateRemoteDevicePeerBridgeResponse{LeaseId: leaseID, LeaseGeneration: spec.Generation, VmInstanceId: spec.VMInstanceID,
+			ExpiresAt: formatOptionalTime(spec.ExpiresAt)})
+	}
+}
+
+func handlePeerBridgeDelete(host *remotedev.BridgeHost) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.DeleteRemoteDevicePeerBridgeRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		if req.GetLeaseGeneration() == 0 {
+			writePeerError(w, rdpValidation, "lease_generation is required")
+			return
+		}
+		if err := host.Delete(r.Context(), r.PathValue("lease_id"), req.GetLeaseGeneration(), req.GetVmId(), req.GetVmInstanceId(), tid, req.GetReason()); err != nil {
+			writePeerError(w, bridgeErrorCode(err), err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// handlePeerLeaseConfirm serves the device node's /confirm. A pinned,
+// token-validated call with a negative lease decision answers 200 with
+// active: false and a typed error.
+func handlePeerLeaseConfirm(mgr *remotedev.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.ConfirmRemoteDevicePeerLeaseRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		leaseID := r.PathValue("lease_id")
+		exp, err := mgr.ConfirmRemote(remotedev.RemoteCheck{LeaseID: leaseID, Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(),
+			VMID: req.GetVmId(), VMInstanceID: req.GetVmInstanceId(), VMNodeID: req.GetVmNodeId(), BridgeToken: req.GetBridgeToken()}, tid)
+		if err != nil {
+			code := bridgeErrorCode(err)
+			if code == rdpUnauthorized || code == rdpInvalidToken {
+				writePeerError(w, code, err.Error())
+				return
+			}
+			writeProto(w, http.StatusOK, &nexusv1.ConfirmRemoteDevicePeerLeaseResponse{Active: false,
+				Error: &nexusv1.RemoteDevicePeerError{Code: code, Message: err.Error(), LeaseId: leaseID, LeaseGeneration: req.GetLeaseGeneration()}})
+			return
+		}
+		writeProto(w, http.StatusOK, &nexusv1.ConfirmRemoteDevicePeerLeaseResponse{Active: true, ExpiresAt: formatOptionalTime(exp)})
+	}
+}
+
+func handlePeerLeaseEnded(mgr *remotedev.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.NotifyRemoteDevicePeerLeaseEndedRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		err := mgr.RemoteEnded(remotedev.RemoteCheck{LeaseID: r.PathValue("lease_id"), Generation: req.GetLeaseGeneration(), VMID: req.GetVmId(),
+			VMInstanceID: req.GetVmInstanceId(), BridgeToken: req.GetBridgeToken()}, tid, req.GetReason())
+		if err != nil {
+			writePeerError(w, bridgeErrorCode(err), err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+var peerStreamUpgrader = websocket.Upgrader{
+	ReadBufferSize:  32 << 10,
+	WriteBufferSize: 32 << 10,
+	// Peers are authenticated by the transport, not by Origin.
+	CheckOrigin: func(*http.Request) bool { return true },
+}
+
+// handlePeerLeaseStream serves the device node's lease-bound stream: a typed
+// JSON open handshake, then raw device bytes in binary frames. After the
+// upgrade every refusal is a typed RemoteDevicePeerStreamOpenResponse frame.
+func handlePeerLeaseStream(mgr *remotedev.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		ws, err := peerStreamUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		refuse := func(code nexusv1.RemoteDevicePeerErrorCode, msg string) {
+			b, _ := wire.Marshal(&nexusv1.RemoteDevicePeerStreamOpenResponse{Ok: false, Error: &nexusv1.RemoteDevicePeerError{Code: code, Message: msg}})
+			_ = ws.WriteMessage(websocket.TextMessage, b)
+			_ = ws.Close()
+		}
+		_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+		typ, data, err := ws.ReadMessage()
+		if err != nil || typ != websocket.TextMessage {
+			refuse(rdpValidation, "expected a stream open request")
+			return
+		}
+		var open nexusv1.RemoteDevicePeerStreamOpenRequest
+		if err := wire.Unmarshal(data, &open); err != nil {
+			refuse(rdpValidation, "invalid RemoteDevicePeerStreamOpenRequest")
+			return
+		}
+		if open.GetLeaseId() != r.PathValue("lease_id") {
+			refuse(rdpValidation, "lease_id does not match the route")
+			return
+		}
+		run, err := mgr.AttachRemoteStream(remotedev.RemoteCheck{LeaseID: open.GetLeaseId(), Generation: open.GetLeaseGeneration(), DeviceID: open.GetDeviceId(),
+			VMID: open.GetVmId(), VMInstanceID: open.GetVmInstanceId(), VMNodeID: open.GetVmNodeId(), BridgeToken: open.GetBridgeToken()}, tid)
+		if err != nil {
+			refuse(bridgeErrorCode(err), err.Error())
+			return
+		}
+		_ = ws.SetReadDeadline(time.Time{})
+		b, _ := wire.Marshal(&nexusv1.RemoteDevicePeerStreamOpenResponse{Ok: true})
+		if err := ws.WriteMessage(websocket.TextMessage, b); err != nil {
+			_ = ws.Close()
+			return
+		}
+		run(newWSConn(ws))
+	}
+}
+
+// wsConn carries raw bytes over binary WebSocket frames as a net.Conn.
+type wsConn struct {
+	ws   *websocket.Conn
+	rmu  sync.Mutex
+	wmu  sync.Mutex
+	rbuf []byte
+}
+
+func newWSConn(ws *websocket.Conn) *wsConn { return &wsConn{ws: ws} }
+
+func (c *wsConn) Read(p []byte) (int, error) {
+	c.rmu.Lock()
+	defer c.rmu.Unlock()
+	for len(c.rbuf) == 0 {
+		typ, data, err := c.ws.ReadMessage()
+		if err != nil {
+			return 0, io.EOF
+		}
+		if typ == websocket.BinaryMessage {
+			c.rbuf = data
+		}
+	}
+	n := copy(p, c.rbuf)
+	c.rbuf = c.rbuf[n:]
+	return n, nil
+}
+
+func (c *wsConn) Write(p []byte) (int, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if err := c.ws.WriteMessage(websocket.BinaryMessage, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (c *wsConn) Close() error         { return c.ws.Close() }
+func (c *wsConn) LocalAddr() net.Addr  { return c.ws.LocalAddr() }
+func (c *wsConn) RemoteAddr() net.Addr { return c.ws.RemoteAddr() }
+func (c *wsConn) SetDeadline(t time.Time) error {
+	_ = c.ws.SetReadDeadline(t)
+	return c.ws.SetWriteDeadline(t)
+}
+func (c *wsConn) SetReadDeadline(t time.Time) error  { return c.ws.SetReadDeadline(t) }
+func (c *wsConn) SetWriteDeadline(t time.Time) error { return c.ws.SetWriteDeadline(t) }
+
+// callPeerProto sends m to peer's path and decodes a 2xx answer into out (nil
+// to ignore it). A non-2xx answer is decoded as a RemoteDevicePeerError.
+func callPeerProto(ctx context.Context, peers RemoteDevicePeers, peer, method, path string, m, out proto.Message) error {
+	body, err := wire.Marshal(m)
+	if err != nil {
+		return err
+	}
+	resp, status, err := peers.CallPeer(ctx, peer, method, path, body)
+	if err != nil {
+		return fmt.Errorf("%w: peer %s: %v", domain.ErrUnavailable, peer, err)
+	}
+	if status < 200 || status > 299 {
+		var pe nexusv1.RemoteDevicePeerError
+		if wire.Unmarshal(resp, &pe) == nil && pe.GetCode() != 0 {
+			return &PeerError{Status: status, Err: &pe}
+		}
+		return fmt.Errorf("%w: peer %s answered %d", domain.ErrUnavailable, peer, status)
+	}
+	if out != nil && len(resp) > 0 {
+		if err := wire.Unmarshal(resp, out); err != nil {
+			return fmt.Errorf("%w: peer %s: invalid answer", domain.ErrUnavailable, peer)
+		}
+	}
+	return nil
+}
+
+// PeerError is a typed error a peer answered.
+type PeerError struct {
+	Status int
+	Err    *nexusv1.RemoteDevicePeerError
+}
+
+func (e *PeerError) Error() string {
+	return fmt.Sprintf("peer refused (%s): %s", e.Err.GetCode(), e.Err.GetMessage())
+}
+
+// Unwrap maps the peer's code onto the local errors.
+func (e *PeerError) Unwrap() error {
+	switch e.Err.GetCode() {
+	case rdpStale:
+		return remotedev.ErrStaleGeneration
+	case rdpForbidden, rdpUnauthorized, rdpInvalidToken:
+		return domain.ErrForbidden
+	case rdpVMNotFound, rdpLeaseMissing:
+		return domain.ErrNotFound
+	case rdpValidation:
+		return domain.ErrValidation
+	case rdpInstance, rdpExpired, rdpAmbiguous:
+		return domain.ErrConflict
+	}
+	return domain.ErrUnavailable
+}
+
+// PeerRemoteBridge is the device node's remotedev.RemoteBridge and
+// remotedev.RemoteVMResolver over the peer routes.
+type PeerRemoteBridge struct {
+	Peers RemoteDevicePeers
+	// Caller returns the sanitized caller of ctx.
+	Caller func(ctx context.Context) *nexusv1.PeerCallerIdentity
+}
+
+// ResolveVM asks every peer for ref. Exactly one may run it: none is
+// domain.ErrNotFound, several is a conflict, and an unreachable peer fails
+// closed with domain.ErrUnavailable.
+func (b *PeerRemoteBridge) ResolveVM(ctx context.Context, ref string) (*remotedev.RemoteVMTarget, error) {
+	caller := b.Caller(ctx)
+	self := b.Peers.SelfID()
+	var hits []*remotedev.RemoteVMTarget
+	var unreachable error
+	for _, peer := range b.Peers.Peers() {
+		var resp nexusv1.ResolveRemoteDevicePeerVmResponse
+		err := callPeerProto(ctx, b.Peers, peer, http.MethodPost, "/v1/peer/remote-devices/resolve-vm",
+			&nexusv1.ResolveRemoteDevicePeerVmRequest{Caller: caller, VmRef: ref, DeviceNodeId: self}, &resp)
+		var pe *PeerError
+		switch {
+		case errors.As(err, &pe) && pe.Err.GetCode() == rdpVMNotFound:
+			continue
+		case errors.As(err, &pe):
+			return nil, err
+		case err != nil:
+			unreachable = err
+			continue
+		}
+		hits = append(hits, &remotedev.RemoteVMTarget{NodeID: peer, VMID: resp.GetVmId(), InstanceID: resp.GetVmInstanceId(), Owner: resp.GetVmOwner(), Caller: caller})
+	}
+	switch {
+	case len(hits) > 1:
+		return nil, fmt.Errorf("vm %s is claimed by more than one node: %w", ref, domain.ErrConflict)
+	case unreachable != nil:
+		return nil, fmt.Errorf("vm %s: a cluster node could not be asked: %w", ref, unreachable)
+	case len(hits) == 0:
+		return nil, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)
+	}
+	return hits[0], nil
+}
+
+// Bind implements remotedev.RemoteBridge.
+func (b *PeerRemoteBridge) Bind(ctx context.Context, rb remotedev.RemoteBind) (string, error) {
+	var resp nexusv1.CreateRemoteDevicePeerBridgeResponse
+	err := callPeerProto(ctx, b.Peers, rb.VMNodeID, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{
+		LeaseId: rb.LeaseID, LeaseGeneration: rb.Generation, DeviceId: rb.DeviceID, DeviceKind: rb.DeviceKind, DeviceSerial: rb.DeviceSerial,
+		DeviceOwner: rb.DeviceOwner, VmId: rb.VMID, VmInstanceId: rb.VMInstanceID, DeviceNodeId: b.Peers.SelfID(), BridgeToken: rb.BridgeToken,
+		ExpiresAt: formatOptionalTime(rb.ExpiresAt), Caller: rb.Caller,
+	}, &resp)
+	if err != nil {
+		return "", err
+	}
+	if resp.GetLeaseId() != rb.LeaseID || resp.GetLeaseGeneration() != rb.Generation || resp.GetEndpoint() == "" {
+		return "", fmt.Errorf("%w: vm host answered for another lease", domain.ErrUnavailable)
+	}
+	return resp.GetEndpoint(), nil
+}
+
+// Update implements remotedev.RemoteBridge.
+func (b *PeerRemoteBridge) Update(ctx context.Context, rb remotedev.RemoteBind, exp time.Time, caller *nexusv1.PeerCallerIdentity) error {
+	if caller == nil {
+		caller = b.Caller(ctx)
+	}
+	return callPeerProto(ctx, b.Peers, rb.VMNodeID, http.MethodPatch, "/v1/peer/remote-devices/bridges/"+url.PathEscape(rb.LeaseID),
+		&nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: rb.Generation, VmId: rb.VMID, VmInstanceId: rb.VMInstanceID,
+			ExpiresAt: formatOptionalTime(exp), Caller: caller}, nil)
+}
+
+// Unbind implements remotedev.RemoteBridge.
+func (b *PeerRemoteBridge) Unbind(ctx context.Context, rb remotedev.RemoteBind, reason string) {
+	_ = callPeerProto(ctx, b.Peers, rb.VMNodeID, http.MethodDelete, "/v1/peer/remote-devices/bridges/"+url.PathEscape(rb.LeaseID),
+		&nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: rb.Generation, VmId: rb.VMID, VmInstanceId: rb.VMInstanceID, Reason: reason}, nil)
+}
+
+// PeerBridgeHostClient is the VM host's side of the peer calls a BridgeHost
+// makes to device nodes: confirm, stream open and lease-ended.
+type PeerBridgeHostClient struct {
+	Peers   RemoteDevicePeers
+	Streams RemoteDevicePeerStreams
+}
+
+// Confirm implements BridgeHostOptions.Confirm. Any non-2xx, invalid answer
+// or active: false forbids binding.
+func (c *PeerBridgeHostClient) Confirm(ctx context.Context, s remotedev.BridgeSpec) (bool, time.Time, error) {
+	var resp nexusv1.ConfirmRemoteDevicePeerLeaseResponse
+	err := callPeerProto(ctx, c.Peers, s.DeviceNodeID, http.MethodPost, "/v1/peer/remote-devices/leases/"+url.PathEscape(s.LeaseID)+"/confirm",
+		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: s.Generation, DeviceId: s.DeviceID, VmId: s.VMID, VmInstanceId: s.VMInstanceID,
+			VmNodeId: c.Peers.SelfID(), BridgeToken: s.BridgeToken}, &resp)
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	if !resp.GetActive() {
+		return false, time.Time{}, fmt.Errorf("device node refused: %s", resp.GetError().GetMessage())
+	}
+	exp, err := parseOptionalTime(resp.GetExpiresAt())
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	return true, exp, nil
+}
+
+// OpenStream implements BridgeHostOptions.OpenStream.
+func (c *PeerBridgeHostClient) OpenStream(ctx context.Context, s remotedev.BridgeSpec) (io.ReadWriteCloser, error) {
+	if c.Streams == nil {
+		return nil, fmt.Errorf("%w: peer streams are not configured", domain.ErrUnavailable)
+	}
+	ws, err := c.Streams.DialPeerWebSocket(ctx, s.DeviceNodeID, "/v1/peer/remote-devices/leases/"+url.PathEscape(s.LeaseID)+"/stream")
+	if err != nil {
+		return nil, err
+	}
+	b, err := wire.Marshal(&nexusv1.RemoteDevicePeerStreamOpenRequest{LeaseId: s.LeaseID, LeaseGeneration: s.Generation, DeviceId: s.DeviceID, VmId: s.VMID,
+		VmInstanceId: s.VMInstanceID, VmNodeId: c.Peers.SelfID(), BridgeToken: s.BridgeToken})
+	if err == nil {
+		err = ws.WriteMessage(websocket.TextMessage, b)
+	}
+	if err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = ws.SetReadDeadline(dl)
+	}
+	typ, data, err := ws.ReadMessage()
+	if err != nil || typ != websocket.TextMessage {
+		_ = ws.Close()
+		return nil, fmt.Errorf("%w: no stream open answer", domain.ErrUnavailable)
+	}
+	var resp nexusv1.RemoteDevicePeerStreamOpenResponse
+	if err := wire.Unmarshal(data, &resp); err != nil || !resp.GetOk() {
+		_ = ws.Close()
+		return nil, fmt.Errorf("device node refused the stream: %s", resp.GetError().GetMessage())
+	}
+	_ = ws.SetReadDeadline(time.Time{})
+	return newWSConn(ws), nil
+}
+
+// NotifyEnded implements BridgeHostOptions.NotifyEnded.
+func (c *PeerBridgeHostClient) NotifyEnded(ctx context.Context, s remotedev.BridgeSpec, reason string) {
+	_ = callPeerProto(ctx, c.Peers, s.DeviceNodeID, http.MethodDelete, "/v1/peer/remote-devices/leases/"+url.PathEscape(s.LeaseID),
+		&nexusv1.NotifyRemoteDevicePeerLeaseEndedRequest{LeaseGeneration: s.Generation, VmId: s.VMID, VmInstanceId: s.VMInstanceID,
+			BridgeToken: s.BridgeToken, Reason: reason}, nil)
+}
+
+// PolicyVMAccess is the live VM authorization rule for forwarded callers
+// (#nexus-lead, wi_4e1918ab): with nexus policy rules, the caller must pass
+// GET /v1/vms/{id} and the VM must be inside the caller's vm_scope for one of
+// the VM-use capabilities. Without nexus rules every caller may.
+func PolicyVMAccess(pe *auth.PolicyEngine, caller auth.Principal, vmID, owner string, tags []string) bool {
+	if pe == nil || !pe.HasNexusRules() {
+		return true
+	}
+	if ok, _ := pe.Evaluate(caller, http.MethodGet, "/v1/vms/"+vmID); !ok {
+		return false
+	}
+	return pe.VMActionAccess(caller, "vm:launch", "vm:exec", "vm:read", "device:use", "device:attach", "node:admin").Allows(owner, slices.Clone(tags))
+}
+
+// PublicCallerIdentity is the sanitized forwarded identity of ctx's caller as
+// this node forwards it (this node itself when auth is disabled or local).
+func PublicCallerIdentity(ctx context.Context, peers RemoteDevicePeers) *nexusv1.PeerCallerIdentity {
+	return publicCallerIdentity(ctx, peers)
+}

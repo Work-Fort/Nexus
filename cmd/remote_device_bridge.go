@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+package cmd
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/charmbracelet/log"
+
+	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/config"
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
+)
+
+// remoteDeviceVMs is the VM host's view of its VMs for cross-node remote
+// device bridges.
+type remoteDeviceVMs struct {
+	svc *app.VMService
+	fwd *clusterVMForwarder
+}
+
+func (v *remoteDeviceVMs) SelfID() string { return v.fwd.SelfID() }
+
+// ResolveLive implements httpapi.RemoteDeviceVMs: only a running VM with a
+// known run start has a live instance.
+func (v *remoteDeviceVMs) ResolveLive(ctx context.Context, ref string) (remotedev.BridgeVM, error) {
+	vm, err := v.svc.GetVM(ctx, ref)
+	if err != nil {
+		return remotedev.BridgeVM{}, fmt.Errorf("%w: %v", remotedev.ErrBridgeVMNotFound, err)
+	}
+	if vm.State != domain.VMStateRunning || vm.StartedAt == nil || vm.IP == "" || vm.Gateway == "" {
+		return remotedev.BridgeVM{}, fmt.Errorf("%w: vm %s is not running", remotedev.ErrBridgeVMNotFound, ref)
+	}
+	return remotedev.BridgeVM{ID: vm.ID, InstanceID: remotedev.VMInstanceID(vm.ID, *vm.StartedAt), IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
+}
+
+// MayUse implements httpapi.RemoteDeviceVMs with the live VM authorization
+// rule for forwarded callers.
+func (v *remoteDeviceVMs) MayUse(ctx context.Context, caller auth.Principal, bvm remotedev.BridgeVM) bool {
+	_, pe := v.svc.CallerPolicy(ctx)
+	vm, err := v.svc.GetVM(ctx, bvm.ID)
+	if err != nil {
+		return false
+	}
+	return httpapi.PolicyVMAccess(pe, caller, vm.ID, vm.Owner, vm.Tags)
+}
+
+// wireRemoteDeviceBridges connects the remote device manager to the other
+// cluster nodes: leases for VMs other nodes run, and the bridges this node
+// hosts for its own VMs. It returns the bridge host, or nil without remote
+// devices.
+func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *remotedev.BridgeHost {
+	mgr := vmRT.remoteDevices
+	if mgr == nil {
+		return nil
+	}
+	vms := &remoteDeviceVMs{svc: vmRT.svc, fwd: fwd}
+	client := &httpapi.PeerBridgeHostClient{Peers: fwd, Streams: fwd}
+	host, err := remotedev.NewBridgeHost(remotedev.BridgeHostOptions{
+		Firewall:  vmRT.remoteDeviceFW,
+		FencePath: filepath.Join(config.GlobalPaths.StateDir, "remote-device-bridge-fences.json"),
+		LiveVM: func(ctx context.Context, vmID string) (remotedev.BridgeVM, error) {
+			return vms.ResolveLive(ctx, vmID)
+		},
+		Confirm:     client.Confirm,
+		OpenStream:  client.OpenStream,
+		NotifyEnded: client.NotifyEnded,
+	})
+	if err != nil {
+		log.Warn("cross-node remote device bridges disabled", "err", err)
+		return nil
+	}
+	bridge := &httpapi.PeerRemoteBridge{Peers: fwd, Caller: func(ctx context.Context) *nexusv1.PeerCallerIdentity {
+		return httpapi.PublicCallerIdentity(ctx, fwd)
+	}}
+	mgr.SetRemoteBridge(bridge)
+	mgr.SetRemoteVMResolver(func(ctx context.Context, ref string) (*remotedev.RemoteVMTarget, error) {
+		if len(fwd.Peers()) == 0 {
+			return nil, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)
+		}
+		return bridge.ResolveVM(ctx, ref)
+	})
+	mgr.SetVMReleaseHook(host.ReleaseVM)
+	vmRT.cleanups = append(vmRT.cleanups, host.Close)
+	return host
+}

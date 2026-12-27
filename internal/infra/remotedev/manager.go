@@ -94,6 +94,8 @@ type Manager struct {
 	conns   map[*tunnel]struct{}
 	vmRes   VMResolver
 	bridge  RemoteBridge
+	remRes  RemoteVMResolver
+	relHook func(ctx context.Context, vmID string)
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -349,12 +351,26 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			return domain.RemoteDeviceLease{}, fmt.Errorf("vm_id: the VM service is not enabled: %w", domain.ErrValidation)
 		}
 		vm, err := res(ctx, req.VMRef)
-		if err != nil {
+		if errors.Is(err, domain.ErrNotFound) && m.remoteVMResolver() != nil {
+			// Not here: ask the other nodes for the VM.
+			t, rerr := m.remoteVMResolver()(ctx, req.VMRef)
+			if rerr != nil {
+				return domain.RemoteDeviceLease{}, rerr
+			}
+			if err := t.validate(); err != nil {
+				return domain.RemoteDeviceLease{}, err
+			}
+			g.vmID, g.remote = t.VMID, t
+			if g.ownerLend != "" {
+				g.lessee = t.Owner
+			}
+		} else if err != nil {
 			return domain.RemoteDeviceLease{}, err
-		}
-		g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
-		if g.ownerLend != "" {
-			g.lessee = vm.Owner
+		} else {
+			g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
+			if g.ownerLend != "" {
+				g.lessee = vm.Owner
+			}
 		}
 	}
 	l, err := m.acquire(ctx, g)
@@ -730,9 +746,13 @@ func (m *Manager) leasesWhere(match func(*lease) bool) []*lease {
 }
 
 // ReleaseVM implements domain.RemoteDeviceManager.
-func (m *Manager) ReleaseVM(_ context.Context, vmID string) {
+func (m *Manager) ReleaseVM(ctx context.Context, vmID string) {
 	if vmID == "" {
 		return
+	}
+	if hook := m.vmReleaseHook(); hook != nil {
+		// cross-node bridges this node hosts for the VM end with it
+		hook(ctx, vmID)
 	}
 	for _, l := range m.leasesWhere(func(l *lease) bool { return l.vmID == vmID }) {
 		m.release(l, "vm stopped")

@@ -134,6 +134,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
 				httpapi.RegisterClusterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder)
+				if host := wireRemoteDeviceBridges(vmRT, vmForwarder); host != nil {
+					httpapi.RegisterRemoteDeviceBridgeRoutes(mux, vmRT.remoteDevices, host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
+				}
 			},
 			RemoteDevices: vmRT.remoteDevices,
 			ExtraMetrics: []prometheus.Collector{
@@ -234,6 +237,8 @@ type vmRuntimeHandle struct {
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 	hostShares    []domain.HostShare // as configured
+	// remoteDeviceFW guards cross-node remote device bridges this node hosts.
+	remoteDeviceFW domain.RemoteDeviceFirewall
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -598,6 +603,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithFirewall(fw))
 
 	rdevFW, _ := fw.(domain.RemoteDeviceFirewall)
+	h.remoteDeviceFW = rdevFW
 	rdev, err := newRemoteDeviceManager(rdevFW)
 	if err != nil {
 		return nil, err
