@@ -19,6 +19,11 @@ type RemoteDevicePeerConfig struct {
 	URLs []string `koanf:"urls"`
 	// ServerName overrides the TLS ServerName verified when dialing (e.g. for an IP URL).
 	ServerName string `koanf:"server_name"`
+	// AllowedSPKISHA256 pins the node's device-peer key: 1 or 2 distinct
+	// lowercase hex SHA-256 digests of the leaf certificate's DER
+	// SubjectPublicKeyInfo (two only during a controlled key rotation).
+	// Bootstrap-only: never persisted or exposed over the API.
+	AllowedSPKISHA256 []string `koanf:"allowed_spki_sha256"`
 }
 
 // RemoteDevicePeersConfig is the bootstrap-only device-peer mTLS transport.
@@ -67,6 +72,15 @@ func (r *RemoteDevicePeersConfig) SANToNode() map[string]string {
 	return out
 }
 
+// NodeToSPKIs returns the node ID -> allowed SPKI SHA-256 pins map.
+func (r *RemoteDevicePeersConfig) NodeToSPKIs() map[string][]string {
+	out := make(map[string][]string, len(r.Peers))
+	for id, p := range r.Peers {
+		out[strings.TrimSpace(id)] = append([]string(nil), p.AllowedSPKISHA256...)
+	}
+	return out
+}
+
 // validateRemoteDevicePeers checks remote_device_peers fail-closed: a disabled
 // section must be empty; an enabled one needs mTLS, its own credentials (never
 // another credential's files), this node in the table, and a strict one-to-one
@@ -110,6 +124,7 @@ func (c *Config) validateRemoteDevicePeers() error {
 	}
 	sort.Strings(ids)
 	seen := map[string]string{}
+	pinOwner := map[string]string{}
 	for _, id := range ids {
 		p := r.Peers[id]
 		if id == "" || strings.TrimSpace(id) != id {
@@ -126,6 +141,21 @@ func (c *Config) validateRemoteDevicePeers() error {
 			return fmt.Errorf("config: remote_device_peers.peers: dns_san %q is mapped to both %q and %q", san, prev, id)
 		}
 		seen[san] = id
+		if n := len(p.AllowedSPKISHA256); n < 1 || n > 2 {
+			return fmt.Errorf("config: remote_device_peers.peers.%s.allowed_spki_sha256 must list 1 or 2 SPKI SHA-256 pins, has %d", id, n)
+		}
+		for _, pin := range p.AllowedSPKISHA256 {
+			if !auth.ValidSPKIPin(pin) {
+				return fmt.Errorf("config: remote_device_peers.peers.%s.allowed_spki_sha256: %q must be exactly 64 lowercase hex characters (no prefix, colons or spaces)", id, pin)
+			}
+			if prev, dup := pinOwner[pin]; dup {
+				if prev == id {
+					return fmt.Errorf("config: remote_device_peers.peers.%s.allowed_spki_sha256 lists pin %s twice", id, pin)
+				}
+				return fmt.Errorf("config: remote_device_peers.peers: SPKI pin %s is shared by %q and %q", pin, prev, id)
+			}
+			pinOwner[pin] = id
+		}
 		if sn := strings.TrimSpace(p.ServerName); sn != "" && !auth.ValidDevicePeerDNSName(sn) {
 			return fmt.Errorf("config: remote_device_peers.peers.%s.server_name %q must be a DNS name", id, p.ServerName)
 		}

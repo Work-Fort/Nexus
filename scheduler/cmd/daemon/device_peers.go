@@ -26,7 +26,7 @@ func devicePeerAuthConfig(cfg *config.Config) (auth.DevicePeerConfig, error) {
 	if cfg.Auth != nil && cfg.Auth.MTLS != nil {
 		suffix = cfg.Auth.MTLS.SANSuffix
 	}
-	return auth.DevicePeerConfig{Enabled: true, Roots: roots, SANToNode: r.SANToNode(), SANSuffix: suffix}, nil
+	return auth.DevicePeerConfig{Enabled: true, Roots: roots, SANToNode: r.SANToNode(), SANSuffix: suffix, NodeToSPKIs: r.NodeToSPKIs()}, nil
 }
 
 // initDevicePeers builds the dedicated outbound device-peer endpoint pool and
@@ -64,6 +64,7 @@ func initDevicePeers(cfg *config.Config, reserved []string, log *slog.Logger) (*
 		KeyFile:            keyFile,
 		Roots:              clientRoots,
 		DNSSAN:             r.Peers[self].DNSSAN,
+		AllowedSPKISHA256:  append([]string(nil), r.Peers[self].AllowedSPKISHA256...),
 		ForbiddenCertFiles: forbidden,
 	})
 	if err != nil {
