@@ -195,7 +195,16 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			return
 		}
 		if !requirePeerFields(w, "device_node_id", req.GetDeviceNodeId(), "lease_id", req.GetLeaseId(), "lease_generation", req.GetLeaseGeneration(),
-			"device_id", req.GetDeviceId(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId(), "bridge_token", req.GetBridgeToken()) {
+			"device_id", req.GetDeviceId(), "bridge_token", req.GetBridgeToken()) {
+			return
+		}
+		target, err := resolvePeerTarget(req.GetVmId(), req.GetVmInstanceId(), req.GetTarget())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
+			return
+		}
+		if target.isJob() {
+			writePeerError(w, rdpValidation, errJobBridgeUnsupported.Error())
 			return
 		}
 		if tid != "" && req.GetDeviceNodeId() != tid {
@@ -212,12 +221,12 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpValidation, "invalid expires_at")
 			return
 		}
-		vm, err := vms.ResolveLive(r.Context(), req.GetVmId())
+		vm, err := vms.ResolveLive(r.Context(), target.VMID)
 		if err != nil {
-			writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found", req.GetVmId()))
+			writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found", target.VMID))
 			return
 		}
-		if req.GetVmId() != vm.ID {
+		if target.VMID != vm.ID {
 			// A name or other reference instead of the canonical VM ID.
 			writePeerError(w, rdpValidation, "vm_id must be the canonical vm id")
 			return
@@ -227,7 +236,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			return
 		}
 		spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
-			VMID: req.GetVmId(), VMInstanceID: req.GetVmInstanceId(), BridgeToken: req.GetBridgeToken(), ExpiresAt: exp,
+			VMID: target.VMID, VMInstanceID: target.VMInstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp,
 			DeviceKind: req.GetDeviceKind()}
 		endpoint, err := host.Create(r.Context(), spec, tid)
 		if err != nil {
@@ -250,7 +259,16 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		if !ok {
 			return
 		}
-		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId()) {
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration()) {
+			return
+		}
+		target, err := resolvePeerTarget(req.GetVmId(), req.GetVmInstanceId(), req.GetTarget())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
+			return
+		}
+		if target.isJob() {
+			writePeerError(w, rdpValidation, errJobBridgeUnsupported.Error())
 			return
 		}
 		leaseID := r.PathValue("lease_id")
@@ -283,7 +301,7 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpForbidden, "caller may no longer use this vm")
 			return
 		}
-		spec, err := host.Update(r.Context(), leaseID, req.GetLeaseGeneration(), req.GetVmId(), req.GetVmInstanceId(), exp, tid)
+		spec, err := host.Update(r.Context(), leaseID, req.GetLeaseGeneration(), target.VMID, target.VMInstanceID, exp, tid)
 		if err != nil {
 			writePeerError(w, bridgeErrorCode(err), err.Error())
 			return
@@ -303,10 +321,21 @@ func handlePeerBridgeDelete(host *remotedev.BridgeHost) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId()) {
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration()) {
 			return
 		}
-		if err := host.Delete(r.Context(), r.PathValue("lease_id"), req.GetLeaseGeneration(), req.GetVmId(), req.GetVmInstanceId(), tid, req.GetReason()); err != nil {
+		target, err := resolvePeerTarget(req.GetVmId(), req.GetVmInstanceId(), req.GetTarget())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
+			return
+		}
+		if target.isJob() {
+			// No job bridge can exist here (creates are refused), so there is
+			// nothing to fence.
+			writePeerError(w, rdpLeaseMissing, "bridge lease not found")
+			return
+		}
+		if err := host.Delete(r.Context(), r.PathValue("lease_id"), req.GetLeaseGeneration(), target.VMID, target.VMInstanceID, tid, req.GetReason()); err != nil {
 			writePeerError(w, bridgeErrorCode(err), err.Error())
 			return
 		}
@@ -327,13 +356,19 @@ func handlePeerLeaseConfirm(mgr *remotedev.Manager) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !requirePeerFields(w, "vm_node_id", req.GetVmNodeId(), "device_id", req.GetDeviceId(), "vm_id", req.GetVmId(),
-			"vm_instance_id", req.GetVmInstanceId(), "lease_generation", req.GetLeaseGeneration(), "bridge_token", req.GetBridgeToken()) {
+		if !requirePeerFields(w, "vm_node_id", req.GetVmNodeId(), "device_id", req.GetDeviceId(),
+			"lease_generation", req.GetLeaseGeneration(), "bridge_token", req.GetBridgeToken()) {
+			return
+		}
+		target, err := resolvePeerTarget(req.GetVmId(), req.GetVmInstanceId(), req.GetTarget())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
 			return
 		}
 		leaseID := r.PathValue("lease_id")
 		exp, err := mgr.ConfirmRemote(remotedev.RemoteCheck{LeaseID: leaseID, Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(),
-			VMID: req.GetVmId(), VMInstanceID: req.GetVmInstanceId(), VMNodeID: req.GetVmNodeId(), BridgeToken: req.GetBridgeToken()}, tid)
+			VMID: target.VMID, VMInstanceID: target.VMInstanceID, JobID: target.JobID, AttemptID: target.AttemptID,
+			VMNodeID: req.GetVmNodeId(), BridgeToken: req.GetBridgeToken()}, tid)
 		if err != nil {
 			code := bridgeErrorCode(err)
 			if code == rdpUnauthorized || code == rdpInvalidToken {
@@ -362,12 +397,16 @@ func handlePeerLeaseEnded(mgr *remotedev.Manager) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(),
-			"vm_instance_id", req.GetVmInstanceId(), "bridge_token", req.GetBridgeToken()) {
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "bridge_token", req.GetBridgeToken()) {
 			return
 		}
-		err := mgr.RemoteEnded(remotedev.RemoteCheck{LeaseID: r.PathValue("lease_id"), Generation: req.GetLeaseGeneration(), VMID: req.GetVmId(),
-			VMInstanceID: req.GetVmInstanceId(), BridgeToken: req.GetBridgeToken()}, tid, req.GetReason())
+		target, err := resolvePeerTarget(req.GetVmId(), req.GetVmInstanceId(), req.GetTarget())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
+			return
+		}
+		err = mgr.RemoteEnded(remotedev.RemoteCheck{LeaseID: r.PathValue("lease_id"), Generation: req.GetLeaseGeneration(), VMID: target.VMID,
+			VMInstanceID: target.VMInstanceID, JobID: target.JobID, AttemptID: target.AttemptID, BridgeToken: req.GetBridgeToken()}, tid, req.GetReason())
 		if err != nil {
 			writePeerError(w, bridgeErrorCode(err), err.Error())
 			return
@@ -416,8 +455,10 @@ func handlePeerLeaseStream(mgr *remotedev.Manager) http.HandlerFunc {
 			refuse(rdpValidation, "lease_id does not match the route")
 			return
 		}
-		if f := missingPeerField("vm_node_id", open.GetVmNodeId(), "device_id", open.GetDeviceId(), "vm_id", open.GetVmId(),
-			"vm_instance_id", open.GetVmInstanceId(), "lease_generation", open.GetLeaseGeneration(), "bridge_token", open.GetBridgeToken()); f != "" {
+		// vm_id and vm_instance_id are checked against the lease's own target
+		// in AttachRemoteStream: empty only for a job attempt, never a wildcard.
+		if f := missingPeerField("vm_node_id", open.GetVmNodeId(), "device_id", open.GetDeviceId(),
+			"lease_generation", open.GetLeaseGeneration(), "bridge_token", open.GetBridgeToken()); f != "" {
 			refuse(rdpValidation, f+" is required")
 			return
 		}
