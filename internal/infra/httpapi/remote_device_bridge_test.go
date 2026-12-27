@@ -118,7 +118,7 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		})
 		client := &httpapi.PeerBridgeHostClient{Peers: n.peers, Streams: n.peers}
 		host, err := remotedev.NewBridgeHost(remotedev.BridgeHostOptions{
-			LiveVM: func(ctx context.Context, id string) (remotedev.BridgeVM, error) { return n.vms.ResolveLive(ctx, id) },
+			LiveVM:  func(ctx context.Context, id string) (remotedev.BridgeVM, error) { return n.vms.ResolveLive(ctx, id) },
 			Confirm: client.Confirm, OpenStream: client.OpenStream, NotifyEnded: client.NotifyEnded,
 			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
