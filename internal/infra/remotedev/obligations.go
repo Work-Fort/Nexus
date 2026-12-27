@@ -32,7 +32,7 @@ type CleanupObligation struct {
 	// (instead of VMID and VMInstanceID).
 	JobID      string `json:"job_id,omitempty"`
 	AttemptID  string `json:"attempt_id,omitempty"`
-	RecordedAt        int64  `json:"recorded_at_unix_ms"`
+	RecordedAt int64  `json:"recorded_at_unix_ms"`
 }
 
 func (o CleanupObligation) bind() RemoteBind {

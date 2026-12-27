@@ -65,7 +65,6 @@ func resolvePeerTarget(legacyVM, legacyInstance string, t *nexusv1.PeerRemoteDev
 	return peerTarget{}, errors.New("target has no known kind")
 }
 
-
 // jobTargetProto is the typed job target of a job attempt.
 func jobTargetProto(jobID, attemptID string) *nexusv1.PeerRemoteDeviceTarget {
 	return &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: jobID, AttemptId: attemptID}}}
