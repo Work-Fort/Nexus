@@ -127,12 +127,23 @@ func (n *testNode) relayedCallers() []*nexusv1.PeerCallerIdentity {
 
 func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 	t.Helper()
+	return newTestClusterWith(t, clusterOpts{}, ids...)
+}
+
+// clusterOpts configures every node of a test cluster.
+type clusterOpts struct {
+	authz  domain.RemoteDeviceAuthzChecker
+	policy *auth.PolicyEngine
+}
+
+func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*testNode {
+	t.Helper()
 	urls := map[string]string{}
 	nodes := map[string]*testNode{}
 	for _, id := range ids {
 		n := &testNode{id: id, vms: &fakeNodeVMs{self: id, vms: map[string]remotedev.BridgeVM{}, deny: map[string]bool{}}}
 		n.peers = &pinnedPeers{self: id, urls: urls}
-		n.mgr = remotedev.New(remotedev.Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
+		n.mgr = remotedev.New(remotedev.Options{Authz: o.authz, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
 		n.mgr.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 			return remotedev.VMNetwork{}, domain.ErrNotFound
 		})
@@ -154,7 +165,14 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		n.mgr.SetRemoteVMResolver(bridge.ResolveVM)
 		n.mgr.SetVMReleaseHook(host.ReleaseVM)
 		mux := http.NewServeMux()
-		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, nil, n.peers, host, n.vms)
+		var policy func(context.Context) (auth.Principal, *auth.PolicyEngine)
+		if o.policy != nil {
+			policy = func(ctx context.Context) (auth.Principal, *auth.PolicyEngine) {
+				p, _ := auth.PrincipalFromContext(ctx)
+				return p, o.policy
+			}
+		}
+		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, policy, n.peers, host, n.vms)
 		n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n.callersMu.Lock()
 			intercept := n.intercept

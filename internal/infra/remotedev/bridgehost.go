@@ -606,6 +606,19 @@ func (h *BridgeHost) Get(leaseID string) (BridgeSpec, BridgeVM, bool) {
 	return b.spec, b.vm, true
 }
 
+// Active counts the bridges bound here and not torn down.
+func (h *BridgeHost) Active() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	n := 0
+	for _, b := range h.bridges {
+		if !b.closed {
+			n++
+		}
+	}
+	return n
+}
+
 // ReleaseVM tears down every bridge of vmID (VM stop, crash, delete) and
 // tells the device nodes, best effort. It does not depend on them answering.
 func (h *BridgeHost) ReleaseVM(_ context.Context, vmID string) {

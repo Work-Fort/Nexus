@@ -5,6 +5,7 @@ package remotedev
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -216,5 +217,62 @@ func TestJobAttemptPreparer(t *testing.T) {
 	}
 	if activate() {
 		t.Fatal("ended attempt activated")
+	}
+}
+
+// A restarted VM host (same persisted fence file) refuses to rebind a job
+// attempt's bridge at a generation it already bound or tore down, even
+// once the same attempt is prepared again; a prepared VM run is fenced the
+// same way. A fresh generation for a fresh attempt still binds.
+func TestBridgeHostRestartFencesStaleJobAttempt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fences.json")
+	ctx := context.Background()
+	job := BridgeJob{JobID: "job-r", AttemptID: "att-1", IP: "127.0.0.8", Gateway: "127.0.0.1", NetNSPath: "/run/netns/att-1"}
+	h, _, _, a := newTestBridgeHost(t, path)
+	if _, err := h.PrepareJob(job, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	a.reserved["rdl_j"] = 5
+	if _, err := h.Create(ctx, jobSpec("rdl_j", 5, "job-r", "att-1"), "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.PrepareVM(BridgeVM{ID: "vm-r", InstanceID: "i1", IP: "127.0.0.9", Gateway: "127.0.0.1"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	a.reserved["rdl_v"] = 6
+	if _, err := h.Create(ctx, testSpec("rdl_v", 6, "vm-r", "i1"), "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+
+	h2, _, _, a2 := newTestBridgeHost(t, path)
+	if _, err := h2.PrepareJob(job, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	a2.reserved["rdl_j"] = 5
+	if _, err := h2.Create(ctx, jobSpec("rdl_j", 5, "job-r", "att-1"), "node-a"); !errors.Is(err, ErrBridgeStaleGeneration) {
+		t.Fatalf("stale job attempt rebind after restart: %v", err)
+	}
+	a2.reserved["rdl_old"] = 4
+	if _, err := h2.Create(ctx, jobSpec("rdl_old", 4, "job-r", "att-1"), "node-a"); !errors.Is(err, ErrBridgeStaleGeneration) {
+		t.Fatalf("older generation after restart: %v", err)
+	}
+	if h2.HasJobBridges("job-r", "att-1") {
+		t.Fatal("stale rebind left a bridge")
+	}
+	if _, err := h2.PrepareVM(BridgeVM{ID: "vm-r", InstanceID: "i1", IP: "127.0.0.9", Gateway: "127.0.0.1"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	a2.reserved["rdl_v"] = 6
+	if _, err := h2.Create(ctx, testSpec("rdl_v", 6, "vm-r", "i1"), "node-a"); !errors.Is(err, ErrBridgeStaleGeneration) {
+		t.Fatalf("stale prepared VM rebind after restart: %v", err)
+	}
+	// A new attempt with a new generation binds.
+	if _, err := h2.PrepareJob(BridgeJob{JobID: "job-r", AttemptID: "att-2", IP: "127.0.0.8", Gateway: "127.0.0.1", NetNSPath: "/run/netns/att-2"}, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	a2.reserved["rdl_j2"] = 7
+	if _, err := h2.Create(ctx, jobSpec("rdl_j2", 7, "job-r", "att-2"), "node-a"); err != nil {
+		t.Fatalf("fresh attempt after restart: %v", err)
 	}
 }
