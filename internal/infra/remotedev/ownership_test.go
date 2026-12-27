@@ -21,9 +21,9 @@ type fakeOwnership struct {
 	renews   int
 	failKey  map[string]error
 	// projections by key: the committed lease (nil cleared) and revision
-	proj     map[string]*nexusv1.RemoteDeviceLease
-	projRev  map[string]uint64
-	syncErr  error
+	proj    map[string]*nexusv1.RemoteDeviceLease
+	projRev map[string]uint64
+	syncErr error
 }
 
 func newFakeOwnership() *fakeOwnership {

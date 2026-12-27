@@ -470,4 +470,3 @@ func (m *Manager) clearProjection(d *device) {
 	}
 	m.opts.Log.Warn("remote device lease projection clear not committed", "device", d.id)
 }
-
