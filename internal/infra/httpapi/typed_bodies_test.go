@@ -226,6 +226,11 @@ var schedulerRequests = map[string]bool{
 var muxRequests = map[string]bool{
 	"POST /v1/remote-devices/{id}/lease":  true,
 	"PATCH /v1/remote-devices/{id}/lease": true,
+	// peer-only routes (remote_device_peer.go)
+	"POST /v1/peer/remote-devices/query":        true,
+	"POST /v1/peer/remote-devices/{id}/lease":   true,
+	"PATCH /v1/peer/remote-devices/{id}/lease":  true,
+	"DELETE /v1/peer/remote-devices/{id}/lease": true,
 }
 
 // Every field of each typed request is a key its handler reads, so no field a

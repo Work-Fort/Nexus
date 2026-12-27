@@ -184,3 +184,59 @@ func TestPublicListMergesPeersWithoutFencingFields(t *testing.T) {
 		t.Fatalf("fencing fields leaked: %s", w.Body)
 	}
 }
+
+func TestPeerLeaseRoutesBoundary(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterClusterRemoteDeviceRoutes(mux, emptyMgr(), nil, &fakePeers{self: "a"})
+	peerC := auth.Principal{Subject: "node:c", AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	send := func(p *auth.Principal, method string, m interface{}) *httptest.ResponseRecorder {
+		var b []byte
+		switch v := m.(type) {
+		case *nexusv1.PeerLeaseRemoteDeviceRequest:
+			b, _ = wire.Marshal(v)
+		case *nexusv1.PeerExtendRemoteDeviceLeaseRequest:
+			b, _ = wire.Marshal(v)
+		case *nexusv1.PeerUnleaseRemoteDeviceRequest:
+			b, _ = wire.Marshal(v)
+		}
+		r := httptest.NewRequest(method, "/v1/peer/remote-devices/d1/lease", bytes.NewReader(b))
+		if p != nil {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), *p))
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	ok := &nexusv1.PeerCallerIdentity{Subject: "oidc:u1", AuthMethod: "oidc", OriginNodeId: "c"}
+	msgs := map[string]interface{}{
+		http.MethodPost:   &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: ok},
+		http.MethodPatch:  &nexusv1.PeerExtendRemoteDeviceLeaseRequest{Caller: ok, Request: &nexusv1.ExtendRemoteDeviceLeaseRequest{TtlSec: 30}, ExpectedLeaseId: "l", ExpectedLeaseGeneration: 1},
+		http.MethodDelete: &nexusv1.PeerUnleaseRemoteDeviceRequest{Caller: ok, LeaseId: "l", LeaseGeneration: 1},
+	}
+	for method, m := range msgs {
+		for name, p := range map[string]auth.Principal{
+			"oidc":    {Subject: "u1", AuthMethod: "oidc"},
+			"agent":   {Subject: "agent:x", AuthMethod: "mtls"},
+			"api_key": {Subject: "k", AuthMethod: "api_key"},
+		} {
+			if w := send(&p, method, m); w.Code != http.StatusForbidden || !bytes.Contains(w.Body.Bytes(), []byte("UNAUTHORIZED_PEER")) {
+				t.Errorf("%s %s: %d %s", method, name, w.Code, w.Body)
+			}
+		}
+		// The device is not connected here: an admitted peer call reaches
+		// the manager and gets a typed 404, not a 403.
+		if w := send(&peerC, method, m); w.Code != http.StatusNotFound {
+			t.Errorf("%s admitted peer: %d %s", method, w.Code, w.Body)
+		}
+	}
+	// Origin node must match the transport peer.
+	wrong := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: &nexusv1.PeerCallerIdentity{Subject: "oidc:u1", AuthMethod: "oidc", OriginNodeId: "b"}}
+	if w := send(&peerC, http.MethodPost, wrong); w.Code != http.StatusForbidden || !bytes.Contains(w.Body.Bytes(), []byte("UNAUTHORIZED_PEER")) {
+		t.Errorf("origin mismatch: %d %s", w.Code, w.Body)
+	}
+	// A forwarded loopback caller is refused.
+	lb := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: "loopback", OriginNodeId: "c"}}
+	if w := send(&peerC, http.MethodPost, lb); w.Code != http.StatusForbidden || !bytes.Contains(w.Body.Bytes(), []byte("FORBIDDEN")) {
+		t.Errorf("loopback: %d %s", w.Code, w.Body)
+	}
+}

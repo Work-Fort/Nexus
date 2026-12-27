@@ -44,6 +44,8 @@ const (
 	hive  = "hive"
 	pylon = "pylon"
 	scope = "scope"
+	// nexus is another Nexus node of the cluster (peer-only routes).
+	nexus = "nexus"
 )
 
 // Typed lists the routes other services call, keyed "METHOD /path" as
@@ -92,6 +94,12 @@ var Typed = map[string]Route{
 	"POST /v1/remote-devices/{id}/lease":   {Callers: []string{scope}, Request: "workfort.nexus.v1.LeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"PATCH /v1/remote-devices/{id}/lease":  {Callers: []string{scope}, Request: "workfort.nexus.v1.ExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/remote-devices/{id}/lease": {Callers: []string{scope}},
+	// Peer-only remote device routes between cluster nodes (ProtoJSON via
+	// Proto's wire helpers).
+	"POST /v1/peer/remote-devices/query":        {Callers: []string{nexus}, Request: "workfort.nexus.v1.QueryLocalRemoteDevicesRequest", Response: "workfort.nexus.v1.QueryLocalRemoteDevicesResponse", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/{id}/lease":   {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerLeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
+	"PATCH /v1/peer/remote-devices/{id}/lease":  {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
+	"DELETE /v1/peer/remote-devices/{id}/lease": {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerUnleaseRemoteDeviceRequest"},
 	// Shared policy editor (workfort.policy.v1). The handlers decode and encode
 	// the generated types with Proto's wire helpers.
 	"GET /v1/policy/shared":                      {Callers: []string{scope}, Response: "workfort.policy.v1.GetPolicyResponse", Writer: WriterWire},
