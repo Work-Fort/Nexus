@@ -133,7 +133,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
-				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
+				httpapi.RegisterClusterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder)
 			},
 			RemoteDevices: vmRT.remoteDevices,
 			ExtraMetrics: []prometheus.Collector{

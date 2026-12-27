@@ -85,13 +85,32 @@ func writeProto(w http.ResponseWriter, status int, m proto.Message) {
 //   - DELETE: the device's owner (always), the lease's lessee, or
 //     device:attach or node:admin.
 func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) {
+	RegisterClusterRemoteDeviceRoutes(mux, mgr, policy, nil)
+}
+
+// RegisterClusterRemoteDeviceRoutes is RegisterRemoteDeviceRoutes for a
+// cluster node: with peers set, GET /v1/remote-devices merges the devices of
+// every reachable peer, and the peer-only POST /v1/peer/remote-devices/query
+// serves this node's own devices to the other nodes.
+func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) {
 	if mgr == nil {
 		return
 	}
 	mux.Handle("GET /v1/remote-devices/connect", withoutDeadlines(http.HandlerFunc(handleRemoteDeviceConnect(mgr))))
-	mux.HandleFunc("GET /v1/remote-devices", func(w http.ResponseWriter, _ *http.Request) {
-		writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
+	mux.HandleFunc("GET /v1/remote-devices", func(w http.ResponseWriter, r *http.Request) {
+		if peers == nil {
+			writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
+			return
+		}
+		writeProto(w, http.StatusOK, listClusterRemoteDevices(r.Context(), mgr, peers, publicCallerIdentity(r.Context(), peers)))
 	})
+	selfID := func() string {
+		if peers == nil {
+			return ""
+		}
+		return peers.SelfID()
+	}
+	mux.HandleFunc("POST /v1/peer/remote-devices/query", handlePeerRemoteDeviceQuery(mgr, selfID))
 	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr, policy))
 	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy))
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", func(w http.ResponseWriter, r *http.Request) {
