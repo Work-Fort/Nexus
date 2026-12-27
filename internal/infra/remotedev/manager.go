@@ -105,6 +105,10 @@ type Manager struct {
 	// own, when set, replicates exclusive device ownership in the cluster.
 	own    Ownership
 	selfID string
+	// xattach, when set, attaches devices other nodes own; xleases are the
+	// cross-node leases held for this node's VMs and jobs.
+	xattach CrossNodeAttacher
+	xleases []*crossLease
 	// regMu orders registrations against the cutover backfill: a register
 	// holds it shared across its claims, the backfill exclusively, so no
 	// registration lands unclaimed after a coverage barrier.
@@ -283,14 +287,34 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 	}
 	env := make(map[string]string, len(req.Selectors))
 	var got []*lease
+	var xgot []*crossLease
+	rollback := func() {
+		for _, g := range got {
+			m.release(g, "attach rolled back")
+		}
+		for _, x := range xgot {
+			m.releaseCross(ctx, x, "attach rolled back")
+		}
+	}
 	for _, sel := range req.Selectors {
 		l, err := m.acquire(ctx, grant{sel: sel, principal: req.Principal, lessee: req.Principal, vmID: req.VMID, jobID: req.JobID,
 			bindIP: req.BindIP, clientIP: req.ClientIP})
 		if err != nil {
-			for _, g := range got {
-				m.release(g, "attach rolled back")
+			a := m.crossNodeAttacher()
+			if a == nil || !crossNodeFallback(err) {
+				rollback()
+				return nil, err
 			}
-			return nil, err
+			// No free, allowed match here: try the devices other nodes own.
+			xl, xerr := m.acquireCrossNode(ctx, a, sel, req, err)
+			if xerr != nil {
+				rollback()
+				return nil, xerr
+			}
+			xgot = append(xgot, xl)
+			m.addCrossLease(xl)
+			env[domain.RemoteDeviceEnvKey(xl.kind)] = xl.endpoint
+			continue
 		}
 		// Replicate the caller-safe projection before answering; without a
 		// committed projection the whole attach is rolled back (fail closed).
@@ -299,9 +323,7 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 		m.mu.Unlock()
 		if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
 			m.release(l, "lease projection not committed")
-			for _, g := range got {
-				m.release(g, "attach rolled back")
-			}
+			rollback()
 			return nil, err
 		}
 		got = append(got, l)
@@ -854,26 +876,36 @@ func (m *Manager) ReleaseVM(ctx context.Context, vmID string) {
 	for _, l := range m.leasesWhere(func(l *lease) bool { return l.vmID == vmID }) {
 		m.release(l, "vm stopped")
 	}
+	for _, xl := range m.crossWhere(func(x *crossLease) bool { return x.vmID == vmID }) {
+		m.releaseCross(ctx, xl, "vm stopped")
+	}
 }
 
 // ReleaseJob implements domain.RemoteDeviceManager.
-func (m *Manager) ReleaseJob(_ context.Context, jobID string) {
+func (m *Manager) ReleaseJob(ctx context.Context, jobID string) {
 	if jobID == "" {
 		return
 	}
 	for _, l := range m.leasesWhere(func(l *lease) bool { return l.jobID == jobID }) {
 		m.release(l, "job ended")
 	}
+	for _, xl := range m.crossWhere(func(x *crossLease) bool { return x.jobID == jobID }) {
+		m.releaseCross(ctx, xl, "job ended")
+	}
 }
 
-func (m *Manager) envWhere(match func(*lease) bool) map[string]string {
+func (m *Manager) envWhere(match func(*lease) bool, xmatch func(*crossLease) bool) map[string]string {
 	ls := m.leasesWhere(match)
-	if len(ls) == 0 {
+	xls := m.crossWhere(xmatch)
+	if len(ls) == 0 && len(xls) == 0 {
 		return nil
 	}
-	env := make(map[string]string, len(ls))
+	env := make(map[string]string, len(ls)+len(xls))
 	for _, l := range ls {
 		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
+	}
+	for _, xl := range xls {
+		env[domain.RemoteDeviceEnvKey(xl.kind)] = xl.endpoint
 	}
 	return env
 }
@@ -883,7 +915,7 @@ func (m *Manager) EnvForVM(vmID string) map[string]string {
 	if vmID == "" {
 		return nil
 	}
-	return m.envWhere(func(l *lease) bool { return l.vmID == vmID })
+	return m.envWhere(func(l *lease) bool { return l.vmID == vmID }, func(x *crossLease) bool { return x.vmID == vmID })
 }
 
 // EnvForJob implements domain.RemoteDeviceManager.
@@ -891,7 +923,7 @@ func (m *Manager) EnvForJob(jobID string) map[string]string {
 	if jobID == "" {
 		return nil
 	}
-	return m.envWhere(func(l *lease) bool { return l.jobID == jobID })
+	return m.envWhere(func(l *lease) bool { return l.jobID == jobID }, func(x *crossLease) bool { return x.jobID == jobID })
 }
 
 // Close ends every tunnel and lease.
@@ -907,6 +939,9 @@ func (m *Manager) Close() {
 	}
 	for _, l := range m.leasesWhere(func(*lease) bool { return true }) {
 		m.release(l, "server shutting down")
+	}
+	for _, xl := range m.crossWhere(func(*crossLease) bool { return true }) {
+		m.releaseCross(context.Background(), xl, "server shutting down")
 	}
 }
 
