@@ -301,6 +301,17 @@ func (s *VMService) conditionalDelete(ctx context.Context, kind, id, expectedKey
 	if _, err := s.authorizeKeyedDelete(ctx, kind, id); err != nil {
 		return false, err
 	}
+	if kind == domain.KeyedKindDrive {
+		// A credential that isn't retired makes the drive used; one only
+		// with retired credentials is not (keyed_create_api.proto).
+		active, err := s.driveHasActiveCredential(ctx, id)
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", err, domain.ErrUnavailable)
+		}
+		if active {
+			return false, domain.ErrKeyedInUse
+		}
+	}
 	if _, err := s.keyed.FenceKeyedResource(ctx, kind, id, expectedKey, expectedRevision); err != nil {
 		return false, err
 	}

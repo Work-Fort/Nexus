@@ -30,3 +30,14 @@ func TestKeyedConformance(t *testing.T) {
 		return s
 	})
 }
+
+func TestDriveCredentialConformance(t *testing.T) {
+	storetest.RunDriveCredentials(t, func(t *testing.T) domain.DriveCredentialStore {
+		s, err := sqlite.Open(":memory:")
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	})
+}

@@ -73,6 +73,10 @@ var Typed = map[string]Route{
 	"GET /v1/drives":              {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Drive", ResponseArray: true, Writer: WriterHandBuilt},
 	"GET /v1/drives/{id}":         {Callers: []string{flow, hive}, Response: "workfort.nexus.v1.Drive", Writer: WriterHandBuilt},
 	"DELETE /v1/drives/{id}":      {Callers: []string{flow, hive}},
+	// Host-local drive credentials (drive_credential_api.proto).
+	"POST /v1/drives/{drive_id}/credential":        {Callers: []string{hive}, Request: "workfort.nexus.v1.EnrollDriveCredentialRequest", Response: "workfort.nexus.v1.EnrollDriveCredentialResponse", Writer: WriterHandBuilt},
+	"GET /v1/drives/{drive_id}/credential":         {Callers: []string{hive}, Response: "workfort.nexus.v1.GetDriveCredentialStatusResponse", Writer: WriterHandBuilt},
+	"POST /v1/drives/{drive_id}/credential/retire": {Callers: []string{hive}, Request: "workfort.nexus.v1.RetireDriveCredentialRequest", Response: "workfort.nexus.v1.RetireDriveCredentialResponse", Writer: WriterHandBuilt},
 	// Keyed creates and conditional cleanup (keyed_create_api.proto).
 	"POST /v1/keyed/drives":                               {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.CreateDriveRequest", Response: "workfort.nexus.v1.CreateDriveResponse", Writer: WriterHandBuilt},
 	"POST /v1/keyed/vms":                                  {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.CreateVmRequest", Response: "workfort.nexus.v1.CreateVmResponse", Writer: WriterHandBuilt},

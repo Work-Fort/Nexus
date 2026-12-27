@@ -30,6 +30,7 @@ import (
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
 	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
+	"github.com/Work-Fort/Nexus/internal/infra/hiveissuer"
 	"github.com/Work-Fort/Nexus/internal/infra/hostmem"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
@@ -161,6 +162,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				vmRT.svc.StartClusterOutbox(ctx)
 			},
 			WorkloadEvictor: vmRT.svc,
+			CSRIssuer:       vmRT.svc.CSRIssuer,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
 				var hc *http.Client
 				if peerRT != nil {
@@ -592,6 +594,26 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotScheduleStore(store))
 	svcOpts = append(svcOpts, app.WithKeyedStore(store))
+	// Host-local drive credentials, signed by Hive with this node's own
+	// enrollment certificate. Without one, csr_issuer reports why.
+	var svcRef *app.VMService
+	credIssuer := hiveissuer.New(hiveissuer.Config{
+		HiveURL:     config.GetString("enrollment.hive-url"),
+		ClientCert:  config.GetString("enrollment.client-cert"),
+		ClientKey:   config.GetString("enrollment.client-key"),
+		CACert:      config.GetString("enrollment.ca-cert"),
+		SharedCerts: config.GetStringSlice("enrollment.shared-certs"),
+		NodeID: func() string {
+			if id := config.GetString("enrollment.node-id"); id != "" {
+				return id
+			}
+			if svcRef != nil {
+				return svcRef.NodeID()
+			}
+			return ""
+		},
+	})
+	svcOpts = append(svcOpts, app.WithDriveCredentials(store, credIssuer, nil))
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 	svcOpts = append(svcOpts, app.WithPublishStore(store))
 
@@ -681,6 +703,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
+	svcRef = svc
 	shmCheck.SetKataMemory(svc.RunningKataMemory)
 	snapSpaceCheck.SetSource(svc.DriveSnapshotSpaceStatuses)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
@@ -729,6 +752,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svc.StartDriveTiering(monitorCtx)
 	svc.StartDriveSnapshotSchedules(monitorCtx)
 	svc.StartDriveSnapshotSpace(monitorCtx, time.Minute)
+	go svc.RunDriveCredentialRenewal(monitorCtx, config.GetDuration("enrollment.renew-interval"))
 	h.monitorCancel = monitorCancel
 	h.cleanups = append(h.cleanups, monitorCancel)
 	h.svc = svc

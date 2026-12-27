@@ -219,6 +219,8 @@ type Deps struct {
 	PeerEphemeral map[string]bool
 	// Evictor shunts running containers/VMs to eligible peer nodes during NoExecute taints or evacuation.
 	Evictor rootdomain.WorkloadEvictor
+	// CSRIssuer reports csr_issuer in the node status (nil: unset).
+	CSRIssuer func() rootdomain.CSRIssuerCapability
 	// RemoteDevices leases bridged client devices to jobs that ask for remote_devices (nil:
 	// such jobs are refused).
 	RemoteDevices rootdomain.RemoteDeviceManager

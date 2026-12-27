@@ -972,6 +972,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	registerOwnershipRoutes(api, svc)
 	registerPublishRoutes(api, svc)
 	registerKeyedRoutes(api, svc)
+	registerDriveCredentialRoutes(api, svc)
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
