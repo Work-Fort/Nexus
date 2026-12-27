@@ -57,7 +57,7 @@ func (v *remoteDeviceVMs) MayUse(ctx context.Context, caller auth.Principal, bvm
 // cluster nodes: leases for VMs other nodes run, and the bridges this node
 // hosts for its own VMs. It returns the bridge host, or nil without remote
 // devices.
-func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *remotedev.BridgeHost {
+func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *remotedev.BridgeHost {
 	mgr := vmRT.remoteDevices
 	if mgr == nil {
 		return nil
@@ -87,18 +87,9 @@ func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *re
 	} else {
 		mgr.SetObligations(obls)
 		// Drive bridges a previous run left behind to verified teardown. A VM
-		// host that is unreachable now is retried a bounded number of times.
-		go func() {
-			for attempt := 0; attempt < 20; attempt++ {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-				left := mgr.ReconcileObligations(ctx)
-				cancel()
-				if len(left) == 0 {
-					return
-				}
-				time.Sleep(30 * time.Second)
-			}
-		}()
+		// host that is unreachable now is retried until it returns or the
+		// daemon stops: an obligation is never dropped unverified.
+		go reconcileObligationsUntilClear(ctx, mgr)
 	}
 	mgr.SetRemoteVMResolver(func(ctx context.Context, ref string) (*remotedev.RemoteVMTarget, error) {
 		if len(fwd.Peers()) == 0 {
@@ -164,6 +155,28 @@ func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd *
 	go drv.Run(ctx, 5*time.Second)
 }
 
+// reconcileObligationsUntilClear drives every recorded cleanup obligation to verified teardown,
+// retrying with backoff (capped at 30s) until none is left or ctx ends.
+func reconcileObligationsUntilClear(ctx context.Context, mgr *remotedev.Manager) {
+	backoff := time.Second
+	for {
+		cctx, cancel := context.WithTimeout(ctx, time.Minute)
+		left := mgr.ReconcileObligations(cctx)
+		cancel()
+		if len(left) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff *= 2; backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+	}
+}
+
 // releaseStaleOwnedDevices releases, after a restart, the devices this node
 // still owns in the cluster under a previous run's sessions, each once its
 // cleanup obligations are verified clear, so a clean restart does not strand
@@ -183,6 +196,11 @@ func releaseStaleOwnedDevices(ctx context.Context, mgr *remotedev.Manager, rn *c
 				}
 				left = 0
 				if len(owned) > 0 {
+					// Drive leftover obligations toward verified teardown first, so
+					// a VM host that returns later still lets these devices go.
+					cctx, cancel := context.WithTimeout(ctx, time.Minute)
+					mgr.ReconcileObligations(cctx)
+					cancel()
 					left = mgr.ReleaseStaleOwned(ctx, owned)
 				}
 			}

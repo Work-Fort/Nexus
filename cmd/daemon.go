@@ -134,7 +134,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
-				host := wireRemoteDeviceBridges(vmRT, vmForwarder)
+				host := wireRemoteDeviceBridges(ctx, vmRT, vmForwarder)
 				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder,
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
