@@ -476,19 +476,22 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 		return err
 	}
 	defer releaseDrives()
-	startOpts, err := s.buildStartOpts(ctx, vm)
+	startOpts, startedAt, err := s.buildStartOpts(ctx, vm)
 	if err != nil {
 		return err
 	}
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		s.releaseSecretMount(ctx, vm.ID)
+		s.removeRemoteDeviceRuntime(vm.ID)
 		return fmt.Errorf("runtime start: %w", err)
 	}
-	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, time.Now().UTC()); err != nil {
+	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, startedAt); err != nil {
 		// Don't leave a task running that the store has as stopped.
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
 			keepMem = true
 			log.Warn("crash monitor: stop unrecorded task", "id", vm.ID, "err", stopErr)
+		} else {
+			s.removeRemoteDeviceRuntime(vm.ID)
 		}
 		return fmt.Errorf("store update: %w", err)
 	}

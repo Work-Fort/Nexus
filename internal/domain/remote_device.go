@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -207,4 +208,33 @@ type RemoteDeviceManager interface {
 	// EnvForVM and EnvForJob return the env variables of the leases held now.
 	EnvForVM(vmID string) map[string]string
 	EnvForJob(jobID string) map[string]string
+}
+
+// RemoteDeviceRuntimeDir is where a VM sees its private read-only remote
+// device runtime directory, and RemoteDeviceEndpointsFile the snapshot of
+// its committed lease endpoints in it.
+const (
+	RemoteDeviceRuntimeDir    = "/run/nexus/remote-devices"
+	RemoteDeviceEndpointsFile = "endpoints.json"
+)
+
+// VMRunInstanceID derives a live VM run instance ID from the VM's ID and the
+// start time of its current run, so every start, restart or recreate changes
+// it. It is empty without a start time.
+func VMRunInstanceID(vmID string, startedAt time.Time) string {
+	if vmID == "" || startedAt.IsZero() {
+		return ""
+	}
+	return vmID + "@" + strconv.FormatInt(startedAt.UnixNano(), 36)
+}
+
+// RemoteDeviceEndpointRuntime keeps the per-VM remote device runtime
+// directory: Prepare creates it with an empty endpoint snapshot for a new VM
+// run before boot and returns its host path; Resume takes over a run that
+// outlived a daemon restart, continuing its revisions; Remove deletes it
+// when the run ends.
+type RemoteDeviceEndpointRuntime interface {
+	Prepare(vmID, instanceID string) (string, error)
+	Resume(vmID, instanceID string) error
+	Remove(vmID string)
 }

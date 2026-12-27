@@ -250,6 +250,10 @@ type vmRuntimeHandle struct {
 	hostShares    []domain.HostShare // as configured
 	// remoteDeviceFW guards cross-node remote device bridges this node hosts.
 	remoteDeviceFW domain.RemoteDeviceFirewall
+
+	// remoteDeviceEndpoints writes each VM run's endpoint snapshot, for
+	// local leases and the cross-node bridges this node hosts alike.
+	remoteDeviceEndpoints *remotedev.EndpointWriter
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -621,6 +625,10 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	}
 	h.cleanups = append(h.cleanups, rdev.Close)
 	svcOpts = append(svcOpts, app.WithRemoteDevices(rdev))
+	rdevEndpoints := remotedev.NewEndpointWriter(filepath.Join(config.GlobalPaths.StateDir, "vm-runtime"), nil)
+	rdev.SetEndpointWriter(rdevEndpoints)
+	h.remoteDeviceEndpoints = rdevEndpoints
+	svcOpts = append(svcOpts, app.WithRemoteDeviceEndpoints(rdevEndpoints))
 
 	vpnProv, err := vpn.New(vpn.Config{
 		Provider:   config.GetString("vpn-provider"),
@@ -688,7 +696,11 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 				return remotedev.VMNetwork{}, fmt.Errorf("caller may not use vm %s: %w", ref, domain.ErrForbidden)
 			}
 		}
-		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
+		vmNet := remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}
+		if vm.State == domain.VMStateRunning && vm.StartedAt != nil {
+			vmNet.InstanceID = remotedev.VMInstanceID(vm.ID, *vm.StartedAt)
+		}
+		return vmNet, nil
 	})
 	h.remoteDevices = rdev
 	if err := svc.SyncDNS(context.Background()); err != nil {
