@@ -26,6 +26,7 @@ type peerAttacher struct {
 
 	mu         sync.Mutex
 	principals []string
+	requests   []CrossNodeLeaseRequest
 	released   []string
 	relays     map[string]net.Listener
 }
@@ -48,6 +49,7 @@ func (p *peerAttacher) Candidates(_ context.Context, sel domain.RemoteDeviceSele
 func (p *peerAttacher) Lease(ctx context.Context, c CrossNodeCandidate, req CrossNodeLeaseRequest) (CrossNodeLease, error) {
 	p.mu.Lock()
 	p.principals = append(p.principals, req.Principal)
+	p.requests = append(p.requests, req)
 	p.mu.Unlock()
 	job := req.JobID
 	if job == "" {
@@ -133,7 +135,7 @@ func TestCrossNodeAttachJobGrantedCarriesTrafficAndReleases(t *testing.T) {
 	e := newCrossEnv(t, nil)
 	e.ca.register(adb("A"))
 	ctx := context.Background()
-	env, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", Principal: "agent-1",
+	env, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb", Owner: "alice"}}})
 	if err != nil {
 		t.Fatalf("attach: %v", err)
@@ -191,7 +193,7 @@ func TestCrossNodeAttachVMReleasesOnStop(t *testing.T) {
 	e := newCrossEnv(t, nil)
 	e.ca.register(adb("A"))
 	ctx := context.Background()
-	env, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{VMID: "vm1", Principal: "agent-1",
+	env, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{VMID: "vm1", VMInstanceID: "i1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}, BindIP: "127.0.0.1", ClientIP: "127.0.0.1"})
 	if err != nil {
 		t.Fatalf("attach: %v", err)
@@ -210,7 +212,7 @@ func TestCrossNodeAttachVMReleasesOnStop(t *testing.T) {
 func TestCrossNodeAttachDenied(t *testing.T) {
 	e := newCrossEnv(t, func(domain.RemoteDeviceAuthzRequest) (bool, string) { return false, "not yours" })
 	e.ca.register(adb("A"))
-	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", Principal: "agent-1",
+	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
 	var d *domain.RemoteDeviceDeniedError
 	if !errors.As(err, &d) || !errors.Is(err, domain.ErrForbidden) {
@@ -228,7 +230,7 @@ func TestCrossNodeAttachBusy(t *testing.T) {
 	if _, err := e.a.m.Lease(context.Background(), LeaseRequest{DeviceID: id, Principal: "someone", TTL: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", Principal: "agent-1",
+	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
 	if !errors.Is(err, domain.ErrRemoteDeviceLeased) {
 		t.Fatalf("attach = %v, want leased", err)
@@ -238,7 +240,7 @@ func TestCrossNodeAttachBusy(t *testing.T) {
 func TestCrossNodeAttachNotFound(t *testing.T) {
 	e := newCrossEnv(t, nil)
 	e.ca.register(adb("A"))
-	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", Principal: "agent-1",
+	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb", Serial: "nope"}}})
 	if !errors.Is(err, domain.ErrRemoteDeviceNotFound) {
 		t.Fatalf("attach = %v, want not found", err)
@@ -252,15 +254,15 @@ func TestCrossNodeAttachLocalBusyFallsBack(t *testing.T) {
 	cb := e.b.dial("alice")
 	cb.register(adb("B"))
 	ctx := context.Background()
-	if _, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j0", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}}); err != nil {
+	if _, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j0", AttemptID: "a0", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
+	_, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
 	if !errors.Is(err, domain.ErrRemoteDeviceLeased) {
 		t.Fatalf("attach with nothing elsewhere = %v, want leased", err)
 	}
 	e.ca.register(adb("A"))
-	if _, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}}); err != nil {
+	if _, err := e.b.m.Attach(ctx, domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}}); err != nil {
 		t.Fatalf("attach: %v", err)
 	}
 	if leasedOn(e.a.m) != 1 {
@@ -275,7 +277,7 @@ func TestCrossNodeAttachPartialRollsBack(t *testing.T) {
 	e.ca.register(adb("A"))
 	cb := e.b.dial("alice")
 	cb.register(RegisteredDevice{Kind: "usbmuxd", Serial: "U", LocalID: "usb-U"})
-	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", Principal: "agent-1",
+	_, err := e.b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
 		Selectors: []domain.RemoteDeviceSelector{{Kind: "usbmuxd"}, {Kind: "adb"}, {Kind: "serial"}}})
 	if !errors.Is(err, domain.ErrRemoteDeviceNotFound) {
 		t.Fatalf("attach = %v, want not found", err)
@@ -306,8 +308,70 @@ func (failingAttacher) Lease(context.Context, CrossNodeCandidate, CrossNodeLease
 func TestCrossNodeAttachViewUnavailable(t *testing.T) {
 	b := newEnv(t, nil)
 	b.m.SetCrossNodeAttacher(failingAttacher{err: errors.New("no quorum")})
-	_, err := b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
+	_, err := b.m.Attach(context.Background(), domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb"}}})
 	if !errors.Is(err, domain.ErrUnavailable) {
 		t.Fatalf("attach = %v, want unavailable", err)
+	}
+}
+
+func TestCrossNodeAttachIncompleteTargetFailsClosed(t *testing.T) {
+	for name, req := range map[string]domain.RemoteDeviceAttachRequest{
+		"job without attempt": {JobID: "j1"},
+		"vm without instance": {VMID: "vm1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newCrossEnv(t, nil)
+			e.ca.register(adb("A"))
+			req.Principal = "agent-1"
+			req.Selectors = []domain.RemoteDeviceSelector{{Kind: "adb", Owner: "alice"}}
+			_, err := e.b.m.Attach(context.Background(), req)
+			if !errors.Is(err, domain.ErrRemoteDeviceNotFound) {
+				t.Fatalf("err = %v, want the local not-found result", err)
+			}
+			e.pa.mu.Lock()
+			n := len(e.pa.requests)
+			e.pa.mu.Unlock()
+			if n != 0 || leasedOn(e.a.m) != 0 {
+				t.Fatalf("peer lease calls = %d, leased on A = %d; want none", n, leasedOn(e.a.m))
+			}
+		})
+	}
+}
+
+func TestCrossNodeRequestIDStablePerAttachment(t *testing.T) {
+	r := domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1"}
+	if crossNodeRequestID(r, 0) != crossNodeRequestID(r, 0) {
+		t.Fatal("request_id not stable across retries")
+	}
+	if crossNodeRequestID(r, 0) == crossNodeRequestID(r, 1) {
+		t.Fatal("two devices of one target share a request_id")
+	}
+	r2 := r
+	r2.AttemptID = "a2"
+	if crossNodeRequestID(r, 0) == crossNodeRequestID(r2, 0) {
+		t.Fatal("a later attempt reuses a request_id")
+	}
+	vm := domain.RemoteDeviceAttachRequest{VMID: "j1", VMInstanceID: "a1"}
+	if crossNodeRequestID(r, 0) == crossNodeRequestID(vm, 0) {
+		t.Fatal("job and VM targets collide")
+	}
+}
+
+func TestCrossNodeAttachSendsExactTargetAndRequestID(t *testing.T) {
+	e := newCrossEnv(t, nil)
+	e.ca.register(adb("A"))
+	req := domain.RemoteDeviceAttachRequest{JobID: "j1", AttemptID: "a1", Principal: "agent-1",
+		Selectors: []domain.RemoteDeviceSelector{{Kind: "adb", Owner: "alice"}}}
+	if _, err := e.b.m.Attach(context.Background(), req); err != nil {
+		t.Fatalf("attach: %v", err)
+	}
+	e.pa.mu.Lock()
+	defer e.pa.mu.Unlock()
+	if len(e.pa.requests) != 1 {
+		t.Fatalf("requests = %+v", e.pa.requests)
+	}
+	got := e.pa.requests[0]
+	if got.JobID != "j1" || got.AttemptID != "a1" || got.VMID != "" || got.RequestID != crossNodeRequestID(req, 0) {
+		t.Fatalf("lease request = %+v", got)
 	}
 }

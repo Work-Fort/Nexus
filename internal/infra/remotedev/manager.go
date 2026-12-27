@@ -296,7 +296,7 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 			m.releaseCross(ctx, x, "attach rolled back")
 		}
 	}
-	for _, sel := range req.Selectors {
+	for i, sel := range req.Selectors {
 		l, err := m.acquire(ctx, grant{sel: sel, principal: req.Principal, lessee: req.Principal, vmID: req.VMID, jobID: req.JobID,
 			bindIP: req.BindIP, clientIP: req.ClientIP})
 		if err != nil {
@@ -306,7 +306,7 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 				return nil, err
 			}
 			// No free, allowed match here: try the devices other nodes own.
-			xl, xerr := m.acquireCrossNode(ctx, a, sel, req, err)
+			xl, xerr := m.acquireCrossNode(ctx, a, sel, i, req, err)
 			if xerr != nil {
 				rollback()
 				return nil, xerr

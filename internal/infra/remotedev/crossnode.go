@@ -4,9 +4,13 @@ package remotedev
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -20,6 +24,9 @@ type CrossNodeCandidate struct {
 	Kind     string
 	Serial   string
 	Owner    string
+	// RegistrationEpoch is the device's epoch in the replicated view, sent
+	// as expected_registration_epoch so a stale view is refused (409).
+	RegistrationEpoch uint64
 	// Leased reports the view shows a lease on the device. It is only a
 	// preference: the owner node decides.
 	Leased bool
@@ -31,12 +38,34 @@ type CrossNodeLeaseRequest struct {
 	// Principal is the worker principal; the owner node runs the same
 	// CheckDeviceUse for it against the device's owner as a local attach.
 	Principal string
-	VMID      string
-	JobID     string
-	// BindIP and ClientIP are the VM's gateway and IP on this node; empty
-	// for a job, whose bridge binds loopback.
+	// Target: exactly one of (VMID, VMInstanceID) or (JobID, AttemptID),
+	// both fields set.
+	VMID         string
+	VMInstanceID string
+	JobID        string
+	AttemptID    string
+	// RequestID is the stable request_id of this one device attachment
+	// within the VM run or job attempt. A retry after a lost answer reuses
+	// it, never a new one.
+	RequestID string
+	// BindIP and ClientIP are the VM's gateway and IP on this node, for this
+	// node's own bridge. They stay on this node: no network address is ever
+	// sent to the device's node.
 	BindIP   string
 	ClientIP string
+}
+
+// crossNodeRequestID derives the stable request_id of one device
+// attachment: the same target and selector index always give the same ID,
+// so a retry within the attempt reuses it and another attempt never does.
+func crossNodeRequestID(req domain.RemoteDeviceAttachRequest, index int) string {
+	h := sha256.Sum256([]byte(strings.Join([]string{req.VMID, req.VMInstanceID, req.JobID, req.AttemptID, strconv.Itoa(index)}, "\x00")))
+	return "att_" + hex.EncodeToString(h[:16])
+}
+
+// crossNodeTarget reports whether req names one complete target.
+func crossNodeTarget(req domain.RemoteDeviceAttachRequest) bool {
+	return AttachTarget{VMID: req.VMID, VMInstanceID: req.VMInstanceID, JobID: req.JobID, AttemptID: req.AttemptID}.Valid()
 }
 
 // CrossNodeLease is a lease another node granted for a VM or job on this
@@ -90,7 +119,12 @@ func (m *Manager) crossNodeAttacher() CrossNodeAttacher {
 // is the local attempt's result, so the answer reflects the whole cluster:
 // 403 when some matching device refused the principal, 409 when matching
 // devices exist but are all taken, 404 only when none exists anywhere.
-func (m *Manager) acquireCrossNode(ctx context.Context, a CrossNodeAttacher, sel domain.RemoteDeviceSelector, req domain.RemoteDeviceAttachRequest, localErr error) (*crossLease, error) {
+func (m *Manager) acquireCrossNode(ctx context.Context, a CrossNodeAttacher, sel domain.RemoteDeviceSelector, index int, req domain.RemoteDeviceAttachRequest, localErr error) (*crossLease, error) {
+	if !crossNodeTarget(req) {
+		// Fail closed: without the exact run or attempt the lease could not
+		// be fenced to it.
+		return nil, localErr
+	}
 	cands, err := a.Candidates(ctx, sel)
 	if err != nil {
 		return nil, fmt.Errorf("%w: cluster remote devices: %w", domain.ErrUnavailable, err)
@@ -115,8 +149,9 @@ func (m *Manager) acquireCrossNode(ctx context.Context, a CrossNodeAttacher, sel
 		if c.NodeID == "" || c.NodeID == m.selfID {
 			continue
 		}
-		xl, err := a.Lease(ctx, c, CrossNodeLeaseRequest{Principal: req.Principal, VMID: req.VMID, JobID: req.JobID,
-			BindIP: req.BindIP, ClientIP: req.ClientIP})
+		xl, err := a.Lease(ctx, c, CrossNodeLeaseRequest{Principal: req.Principal,
+			VMID: req.VMID, VMInstanceID: req.VMInstanceID, JobID: req.JobID, AttemptID: req.AttemptID,
+			RequestID: crossNodeRequestID(req, index), BindIP: req.BindIP, ClientIP: req.ClientIP})
 		var d *domain.RemoteDeviceDeniedError
 		switch {
 		case err == nil:

@@ -184,10 +184,16 @@ type RemoteDeviceFirewall interface {
 // RemoteDeviceAttachRequest attaches devices to a VM or a job as it is
 // created.
 type RemoteDeviceAttachRequest struct {
-	VMID      string
-	JobID     string
-	Principal string
-	Selectors []RemoteDeviceSelector
+	VMID  string
+	JobID string
+	// VMInstanceID and AttemptID pin the exact VM run or job attempt a lease
+	// is for. A device another node owns is attached only to a complete
+	// target (VMID with VMInstanceID, or JobID with AttemptID); an empty one
+	// is never a wildcard.
+	VMInstanceID string
+	AttemptID    string
+	Principal    string
+	Selectors    []RemoteDeviceSelector
 	// BindIP is the host address the per-lease listener binds (the VM's CNI
 	// gateway); empty binds loopback.
 	BindIP string
