@@ -68,12 +68,20 @@ func TestBridgeHostDeleteOvertakesConfirmedCreate(t *testing.T) {
 		errc <- err
 	}()
 	<-confirmed
-	if err := h.Delete(ctx, "rdl_1", 1, "vm1", "i1", "node-a", ""); err != nil {
-		t.Fatalf("delete overtaking create: %v", err)
+	delc := make(chan error, 1)
+	go func() { delc <- h.Delete(ctx, "rdl_1", 1, "vm1", "i1", "node-a", "") }()
+	// DELETE waits for the in-flight create to roll back before its 204.
+	select {
+	case err := <-delc:
+		t.Fatalf("delete answered before the in-flight create finished: %v", err)
+	case <-time.After(50 * time.Millisecond):
 	}
 	close(release)
 	if err := <-errc; !errors.Is(err, ErrBridgeStaleGeneration) {
 		t.Fatalf("overtaken create: %v", err)
+	}
+	if err := <-delc; err != nil {
+		t.Fatalf("delete overtaking create: %v", err)
 	}
 	if _, _, ok := h.Get("rdl_1"); ok {
 		t.Fatal("overtaken create bound")
@@ -122,5 +130,36 @@ func TestBridgeHostDeleteJoinsStreams(t *testing.T) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Read(buf); err == nil {
 		t.Fatal("socket still served after verified delete")
+	}
+}
+
+// A DELETE waiting on an in-flight create gives up with the caller's context
+// (no verified 204), never answering success early.
+func TestBridgeHostDeleteWaitHonoursContext(t *testing.T) {
+	h, vms, _, a := newTestBridgeHost(t, "")
+	vms.set(BridgeVM{ID: "vm1", InstanceID: "i1", IP: "127.0.0.1", Gateway: "127.0.0.1"})
+	a.reserved["rdl_1"] = 1
+	confirmed := make(chan struct{})
+	release := make(chan struct{})
+	h.opts.Confirm = func(c context.Context, s BridgeSpec) (bool, time.Time, error) {
+		ok, exp, err := a.confirm(c, s)
+		close(confirmed)
+		<-release
+		return ok, exp, err
+	}
+	errc := make(chan error, 1)
+	go func() {
+		_, err := h.Create(context.Background(), testSpec("rdl_1", 1, "vm1", "i1"), "node-a")
+		errc <- err
+	}()
+	<-confirmed
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := h.Delete(ctx, "rdl_1", 1, "vm1", "i1", "node-a", ""); err == nil {
+		t.Fatal("delete answered success while a create was still binding")
+	}
+	close(release)
+	if err := <-errc; !errors.Is(err, ErrBridgeStaleGeneration) {
+		t.Fatalf("create after fenced delete: %v", err)
 	}
 }

@@ -104,7 +104,11 @@ type BridgeHost struct {
 	// (or no longer) bound records its exact tuple here, so a create that
 	// arrives later for that tuple never binds. Keyed by deleteKey.
 	deleted map[string]deleteFence
-	epw     *EndpointWriter
+	// inflight tracks creates in flight by deleteKey; the channel closes when
+	// the create returned (bound, or rolled back and joined), so a DELETE for
+	// that tuple waits for it before answering 204.
+	inflight map[string]chan struct{}
+	epw      *EndpointWriter
 }
 
 // deleteFence is a persisted DELETE fence. Node B does not need to know the
@@ -125,6 +129,14 @@ type deleteFence struct {
 const deleteFenceRetention = 7 * 24 * time.Hour
 
 func deleteKey(peer, leaseID string) string { return peer + "\x00" + leaseID }
+
+// createPeer is the peer a create's DELETE fence is keyed by.
+func createPeer(spec BridgeSpec, transportPeer string) string {
+	if transportPeer != "" {
+		return transportPeer
+	}
+	return spec.DeviceNodeID
+}
 
 type hostBridge struct {
 	spec     BridgeSpec
@@ -154,7 +166,7 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}}
+	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}}
 	if opts.FencePath != "" {
 		b, err := os.ReadFile(opts.FencePath)
 		switch {
@@ -292,11 +304,18 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 		return "", fmt.Errorf("%w: another bridge create for this device is in flight", domain.ErrUnavailable)
 	}
 	h.creating[key] = true
+	ikey := deleteKey(createPeer(spec, transportPeer), spec.LeaseID)
+	done := make(chan struct{})
+	h.inflight[ikey] = done
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		delete(h.creating, key)
+		if h.inflight[ikey] == done {
+			delete(h.inflight, ikey)
+		}
 		h.mu.Unlock()
+		close(done)
 	}()
 
 	vm, err := h.opts.LiveVM(ctx, spec.VMID)
@@ -473,7 +492,7 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 // stream goroutine of the bridge before returning nil (204 No Content). It is
 // idempotent: a repeated DELETE, or one that arrives before the create,
 // returns nil too once the fence is persisted.
-func (h *BridgeHost) Delete(_ context.Context, leaseID string, gen uint64, vmID, instance, transportPeer, reason string) error {
+func (h *BridgeHost) Delete(ctx context.Context, leaseID string, gen uint64, vmID, instance, transportPeer, reason string) error {
 	if leaseID == "" || gen == 0 || vmID == "" || instance == "" {
 		return ErrBridgeValidation
 	}
@@ -514,8 +533,19 @@ func (h *BridgeHost) Delete(_ context.Context, leaseID string, gen uint64, vmID,
 			return fmt.Errorf("%w: persist bridge delete fence: %w", domain.ErrUnavailable, err)
 		}
 	}
+	wait := h.inflight[dk]
 	h.mu.Unlock()
 	if b == nil {
+		// A create for this tuple may be binding: it sees the fence before it
+		// publishes, rolls back and joins its streams. Answer only after it
+		// returned, so 204 means nothing is or will be bound.
+		if wait != nil {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return fmt.Errorf("%w: waiting for an in-flight bridge create: %w", domain.ErrUnavailable, ctx.Err())
+			}
+		}
 		return nil
 	}
 	if reason == "" {

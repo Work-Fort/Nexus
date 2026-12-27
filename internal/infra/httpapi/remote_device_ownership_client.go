@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -45,7 +46,8 @@ type PeerOwnershipClient struct {
 	// Local serves the ownership routes when this node is the leader.
 	Local *RemoteDeviceOwnershipRoutes
 
-	mux *http.ServeMux
+	muxOnce sync.Once
+	mux     *http.ServeMux
 }
 
 // NewRaftPeerOwnershipClient wires a client to a RaftNode and the local ownership routes.
@@ -77,11 +79,11 @@ func (c *PeerOwnershipClient) call(ctx context.Context, route string, m, out pro
 	if c.Local == nil {
 		return fmt.Errorf("%w: ownership routes are not served here", domain.ErrUnavailable)
 	}
-	if c.mux == nil {
+	c.muxOnce.Do(func() {
 		mux := http.NewServeMux()
 		c.Local.Register(mux)
 		c.mux = mux
-	}
+	})
 	body, err := wire.Marshal(m)
 	if err != nil {
 		return err
