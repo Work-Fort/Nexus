@@ -45,6 +45,9 @@ type BridgeVM struct {
 	IP         string
 	Gateway    string
 	Owner      string
+	// CallerSubject is, for a prepared VM run, the authenticated caller
+	// that created it (empty when the create named none).
+	CallerSubject string
 }
 
 // BridgeSpec identifies one cross-node bridge: a lease on the device node
@@ -891,6 +894,21 @@ func (h *BridgeHost) PrepareVM(vm BridgeVM, ttl time.Duration) (cancel func(reas
 	return func(reason string) { h.dropPrepared(vm.ID, vm.InstanceID, reason) }, nil
 }
 
+// PreparedVM returns the prepared VM run (vmID, instanceID) while it is
+// still prepared and unexpired. Job attempts are never returned.
+func (h *BridgeHost) PreparedVM(vmID, instanceID string) (BridgeVM, bool) {
+	if vmID == "" || instanceID == "" || IsJobBridgeKey(vmID) {
+		return BridgeVM{}, false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p := h.prepared[vmID]
+	if p == nil || p.vm.InstanceID != instanceID || !p.expiresAt.After(h.opts.Now()) {
+		return BridgeVM{}, false
+	}
+	return p.vm, true
+}
+
 // ActivateVM marks the prepared run (vmID, instanceID) as running: its
 // bridges accept sockets once their commit is known too, and are checked
 // against the live VM from now on. It reports whether the run was prepared.
@@ -963,7 +981,7 @@ func (h *BridgeHost) EndLease(leaseID, reason string) {
 
 // PrepareVMRun implements domain.RemoteDeviceRunPreparer.
 func (h *BridgeHost) PrepareVMRun(run domain.PreparedVMRun, ttl time.Duration) (func(reason string), error) {
-	return h.PrepareVM(BridgeVM{ID: run.VMID, InstanceID: run.InstanceID, IP: run.IP, Gateway: run.Gateway, Owner: run.Owner}, ttl)
+	return h.PrepareVM(BridgeVM{ID: run.VMID, InstanceID: run.InstanceID, IP: run.IP, Gateway: run.Gateway, Owner: run.Owner, CallerSubject: run.CallerSubject}, ttl)
 }
 
 // ActivateVMRun implements domain.RemoteDeviceRunPreparer.

@@ -159,6 +159,11 @@ func attachClientError(c remotedev.CrossNodeCandidate, err error) error {
 		return fmt.Errorf("device %s on node %s: stale registration epoch: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
 	case rdpRequestIDConflict:
 		return fmt.Errorf("device %s on node %s: request_id conflict: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
+	case rdpVMNotFound, rdpUnavailable:
+		// The device matched but its node could not bridge it back here
+		// (e.g. this node's bridge refused the VM): keep the peer's code
+		// and message, never "no matching remote device".
+		return fmt.Errorf("device %s on node %s: %v: %w", c.DeviceID, c.NodeID, pe, domain.ErrUnavailable)
 	}
 	return err
 }

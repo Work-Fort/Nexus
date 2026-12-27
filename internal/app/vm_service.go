@@ -347,7 +347,11 @@ func (s *VMService) SetRemoteDeviceRunPreparer(p domain.RemoteDeviceRunPreparer)
 // prepareFirstRun pre-allocates the first run of a VM created with
 // remote_devices and registers it on the run preparer, if any. It returns
 // the run's instance ID, which the create-time attach binds to.
-func (s *VMService) prepareFirstRun(vm *domain.VM) string {
+func (s *VMService) prepareFirstRun(ctx context.Context, vm *domain.VM) string {
+	callerSubject := ""
+	if caller, ok := auth.CallerFromContext(ctx); ok {
+		callerSubject = caller.Subject
+	}
 	startedAt := newRunStart()
 	fr := &firstRun{startedAt: startedAt, instance: domain.VMRunInstanceID(vm.ID, startedAt),
 		expiresAt: startedAt.Add(DefaultRemoteDevicePrepareTTL)}
@@ -356,6 +360,7 @@ func (s *VMService) prepareFirstRun(vm *domain.VM) string {
 	if s.runPreparer != nil && vm.IP != "" && vm.Gateway != "" {
 		cancel, err := s.runPreparer.PrepareVMRun(domain.PreparedVMRun{
 			VMID: vm.ID, InstanceID: fr.instance, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner,
+			CallerSubject: callerSubject,
 		}, DefaultRemoteDevicePrepareTTL)
 		if err != nil {
 			log.Warn("create: prepare first run for remote devices", "id", vm.ID, "err", err)
@@ -1017,7 +1022,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	// They bind to the VM's first run, pre-allocated (and prepared for
 	// bridges from other nodes) here and booted by StartVM.
 	if len(params.RemoteDevices) > 0 {
-		instance := s.prepareFirstRun(vm)
+		instance := s.prepareFirstRun(ctx, vm)
 		if _, err := s.remoteDevices.Attach(ctx, domain.RemoteDeviceAttachRequest{
 			VMID: vm.ID, VMInstanceID: instance, Principal: strings.TrimSpace(params.Principal), Selectors: params.RemoteDevices,
 			BindIP: vm.Gateway, ClientIP: vm.IP,

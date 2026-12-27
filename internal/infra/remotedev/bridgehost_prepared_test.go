@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 func dialRefused(t *testing.T, src, ep string) bool {
@@ -205,5 +207,31 @@ func TestBridgeHostRecoverAttachCommit(t *testing.T) {
 				t.Fatal("device node not told the uncommitted bridge ended")
 			}
 		})
+	}
+}
+
+// PreparedVM returns only the exact, unexpired prepared VM run.
+func TestBridgeHostPreparedVMLookup(t *testing.T) {
+	h, err := NewBridgeHost(BridgeHostOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	cancel, err := h.PrepareVMRun(domain.PreparedVMRun{VMID: "vm1", InstanceID: "i1", IP: "127.0.0.1", Gateway: "127.0.0.1", Owner: "o", CallerSubject: "svc"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vm, ok := h.PreparedVM("vm1", "i1"); !ok || vm.CallerSubject != "svc" || vm.Owner != "o" {
+		t.Fatalf("prepared lookup = %+v %v", vm, ok)
+	}
+	if _, ok := h.PreparedVM("vm1", "i2"); ok {
+		t.Fatal("other instance matched")
+	}
+	if _, ok := h.PreparedVM("vm1", ""); ok {
+		t.Fatal("empty instance matched")
+	}
+	cancel("done")
+	if _, ok := h.PreparedVM("vm1", "i1"); ok {
+		t.Fatal("cancelled run still prepared")
 	}
 }
