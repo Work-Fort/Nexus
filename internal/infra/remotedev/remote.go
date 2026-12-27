@@ -139,7 +139,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	obls := m.obligations
 	m.mu.Unlock()
 	if obls != nil {
-		if err := obls.Record(CleanupObligation{DeviceID: d.id, LeaseID: l.id, LeaseGeneration: gen,
+		if err := obls.Record(CleanupObligation{DeviceKey: d.key, SessionID: d.session, RegistrationEpoch: d.epoch, DeviceID: d.id, LeaseID: l.id, LeaseGeneration: gen,
 			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID}); err != nil {
 			unreserve()
 			return nil, fmt.Errorf("%w: persist remote device cleanup obligation: %w", domain.ErrUnavailable, err)

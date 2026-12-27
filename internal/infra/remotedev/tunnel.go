@@ -106,9 +106,10 @@ func LeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLease {
 
 // tunnel is one connected client.
 type tunnel struct {
-	m     *Manager
-	ws    *websocket.Conn
-	owner string
+	m       *Manager
+	ws      *websocket.Conn
+	owner   string
+	session string // unique per tunnel; binds cluster ownership claims
 
 	writeMu sync.Mutex
 
@@ -127,7 +128,7 @@ func devKey(kind, serial string) string { return kind + "\x00" + serial }
 // until the connection ends. It unregisters the client's devices, ending
 // their leases, before it returns.
 func (m *Manager) Serve(ws *websocket.Conn, owner string) {
-	t := &tunnel{m: m, ws: ws, owner: owner, devices: make(map[string]*device), streams: make(map[uint32]*stream), done: make(chan struct{})}
+	t := &tunnel{m: m, ws: ws, owner: owner, session: newSessionID(), devices: make(map[string]*device), streams: make(map[uint32]*stream), done: make(chan struct{})}
 	m.mu.Lock()
 	m.conns[t] = struct{}{}
 	m.mu.Unlock()
@@ -156,7 +157,9 @@ func (t *tunnel) cleanup() {
 	m.mu.Lock()
 	delete(m.conns, t)
 	var leases []*lease
+	var owned []*device
 	for k, d := range t.devices {
+		owned = append(owned, d)
 		delete(t.devices, k)
 		if m.devices[d.id] == d {
 			delete(m.devices, d.id)
@@ -176,6 +179,8 @@ func (t *tunnel) cleanup() {
 	for _, s := range streams {
 		s.close("tunnel disconnected", sideBridge, false)
 	}
+	// Local teardown is joined; release in the cluster only what is verified quiesced.
+	m.releaseDevices(owned, "tunnel disconnected")
 }
 
 func (t *tunnel) pingLoop() {
@@ -190,6 +195,7 @@ func (t *tunnel) pingLoop() {
 				t.shutdown("")
 				return
 			}
+			t.renewDevices()
 		}
 	}
 }
@@ -297,25 +303,30 @@ func (t *tunnel) handleData(data []byte) {
 func (t *tunnel) register(devs []RegisteredDevice) {
 	m := t.m
 	now := m.opts.Now().UTC()
+	set := make([]RegisterDevice, len(devs))
+	for i, rd := range devs {
+		set[i] = RegisterDevice{Kind: rd.Kind, Serial: rd.Serial}
+	}
+	verdicts := ValidateRegisterSet(set)
 	want := make(map[string]RegisteredDevice, len(devs))
 	var order []string
-	for _, rd := range devs {
+	for i, rd := range devs {
 		if err := domain.ValidateRemoteDeviceKind(rd.Kind); err != nil {
 			t.sendError("bad_device", err.Error())
 			continue
 		}
-		if rd.Serial == "" || len(rd.Serial) > 256 || len(rd.Label) > 256 || len(rd.LocalID) > 256 {
-			t.sendError("bad_device", "a device needs a serial; serial, label and local_id are at most 256 characters")
+		if verdicts[i] != nil || len(rd.Label) > 256 || len(rd.LocalID) > 256 {
+			t.sendError("bad_device", "a device needs a kind and a serial, unique in the frame; serial, label and local_id are at most 256 characters")
 			continue
 		}
 		k := devKey(rd.Kind, rd.Serial)
-		if _, dup := want[k]; !dup {
-			order = append(order, k)
-		}
+		order = append(order, k)
 		want[k] = rd
 	}
 
 	var ended []*lease
+	var dropped []*device
+	var moved []*device
 	m.mu.Lock()
 	for k, d := range t.devices {
 		if _, keep := want[k]; keep {
@@ -325,27 +336,79 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		if m.devices[d.id] == d {
 			delete(m.devices, d.id)
 		}
+		dropped = append(dropped, d)
 		if d.lease != nil {
 			ended = append(ended, d.lease)
 		}
 	}
+	var fresh []string
+	for _, k := range order {
+		if _, ok := t.devices[k]; ok {
+			continue
+		}
+		rd := want[k]
+		fresh = append(fresh, k)
+		// The same device registered by another tunnel of the owner (a
+		// reconnect racing the old connection's timeout) moves here: the old
+		// session is quiesced locally before this one claims.
+		for _, other := range m.devices {
+			if other.tun != t && other.owner == t.owner && other.kind == rd.Kind && other.serial == rd.Serial {
+				delete(m.devices, other.id)
+				delete(other.tun.devices, k)
+				moved = append(moved, other)
+				if other.lease != nil {
+					ended = append(ended, other.lease)
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	for _, l := range ended {
+		m.release(l, "device unregistered")
+	}
+	m.releaseDevices(dropped, "device unregistered")
+
+	// Claim every new device in the cluster before advertising it. A refused
+	// device gets an "error" frame; the rest of the set still registers.
+	type claimed struct {
+		key, id string
+		epoch   uint64
+	}
+	claims := make(map[string]claimed, len(fresh))
+	prevID := map[string]string{}
+	for _, d := range moved {
+		prevID[devKey(d.kind, d.serial)] = d.id
+	}
+	for _, k := range fresh {
+		rd := want[k]
+		proposed := prevID[k]
+		if proposed == "" {
+			proposed = "rdev_" + nxid.New()
+		}
+		key, id, epoch, err := m.claimDevice(context.Background(), t.owner, rd.Kind, rd.Serial, rd.Label, rd.Busy, t.session, proposed)
+		if err != nil {
+			code := "unavailable"
+			if errors.Is(err, ErrAlreadyOwned) {
+				code = "already_owned"
+			}
+			t.sendError(code, "device "+rd.Kind+" "+rd.Serial+" not registered: "+err.Error())
+			continue
+		}
+		claims[k] = claimed{key: key, id: id, epoch: epoch}
+	}
+
 	reply := make([]*nexusv1.RegisteredRemoteDevice, 0, len(order))
+	m.mu.Lock()
 	for _, k := range order {
 		rd := want[k]
 		d, ok := t.devices[k]
 		if !ok {
-			// The same device registered by another tunnel of the owner (a
-			// reconnect racing the old connection's timeout) moves here.
-			for _, other := range m.devices {
-				if other.tun != t && other.owner == t.owner && other.kind == rd.Kind && other.serial == rd.Serial {
-					delete(m.devices, other.id)
-					delete(other.tun.devices, k)
-					if other.lease != nil {
-						ended = append(ended, other.lease)
-					}
-				}
+			c, ok := claims[k]
+			if !ok {
+				continue
 			}
-			d = &device{id: "rdev_" + nxid.New(), kind: rd.Kind, serial: rd.Serial, owner: t.owner, connectedAt: now, tun: t}
+			d = &device{id: c.id, kind: rd.Kind, serial: rd.Serial, owner: t.owner, connectedAt: now, tun: t, key: c.key, session: t.session, epoch: c.epoch}
 			t.devices[k] = d
 			m.devices[d.id] = d
 		}
@@ -353,10 +416,6 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		reply = append(reply, &nexusv1.RegisteredRemoteDevice{Id: d.id, Kind: d.kind, Serial: d.serial, LocalId: d.localID})
 	}
 	m.mu.Unlock()
-
-	for _, l := range ended {
-		m.release(l, "device unregistered")
-	}
 	_ = t.send(&nexusv1.RemoteDevicesRegisteredFrame{Type: msgRegistered, Devices: reply})
 }
 

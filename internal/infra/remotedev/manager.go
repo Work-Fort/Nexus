@@ -102,6 +102,9 @@ type Manager struct {
 	remRes      RemoteVMResolver
 	relHook     func(ctx context.Context, vmID string)
 	epw         *EndpointWriter
+	// own, when set, replicates exclusive device ownership in the cluster.
+	own    Ownership
+	selfID string
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -118,6 +121,10 @@ type device struct {
 	tun         *tunnel
 	lease       *lease
 	reserved    bool // a lease is being set up
+	// cluster ownership incarnation (zero without ownership)
+	key     string
+	session string
+	epoch   uint64
 }
 
 type lease struct {

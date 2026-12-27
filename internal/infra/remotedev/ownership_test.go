@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remotedev
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+)
+
+// fakeOwnership is an in-memory cluster ownership FSM with the same CAS rules.
+type fakeOwnership struct {
+	mu       sync.Mutex
+	rows     map[string]*OwnershipRow
+	releases int
+	renews   int
+	failKey  map[string]error
+}
+
+func newFakeOwnership() *fakeOwnership {
+	return &fakeOwnership{rows: map[string]*OwnershipRow{}, failKey: map[string]error{}}
+}
+
+func (f *fakeOwnership) Read(_ context.Context, key string) (OwnershipRow, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.rows[key]
+	if !ok {
+		return OwnershipRow{}, false, nil
+	}
+	return *r, true, nil
+}
+
+func (f *fakeOwnership) Claim(_ context.Context, req *nexusv1.ClaimRemoteDeviceOwnershipRequest) (*nexusv1.ClaimRemoteDeviceOwnershipResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.failKey[req.GetDeviceKey()]; err != nil {
+		return nil, err
+	}
+	r, ok := f.rows[req.GetDeviceKey()]
+	if ok && r.Active {
+		if r.OwnerNodeID != req.GetOwnerNodeId() {
+			return nil, ErrAlreadyOwned
+		}
+		return nil, fmt.Errorf("claim over an active session: %w", ErrStaleEpoch)
+	}
+	cur := uint64(0)
+	id := req.GetDeviceId()
+	if ok {
+		cur = r.Epoch
+		id = r.DeviceID
+	}
+	if req.GetExpectedPrevEpoch() != cur {
+		return nil, ErrStaleEpoch
+	}
+	f.rows[req.GetDeviceKey()] = &OwnershipRow{Active: true, DeviceID: id, OwnerNodeID: req.GetOwnerNodeId(), SessionID: req.GetSessionId(), Epoch: cur + 1}
+	return &nexusv1.ClaimRemoteDeviceOwnershipResponse{DeviceKey: req.GetDeviceKey(), DeviceId: id, RegistrationEpoch: cur + 1}, nil
+}
+
+func (f *fakeOwnership) Release(_ context.Context, req *nexusv1.ReleaseRemoteDeviceOwnershipRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.rows[req.GetDeviceKey()]
+	if !ok || !r.Active || r.SessionID != req.GetSessionId() || r.Epoch != req.GetExpectedRegistrationEpoch() {
+		return ErrStaleEpoch
+	}
+	r.Active = false
+	f.releases++
+	return nil
+}
+
+func (f *fakeOwnership) Renew(_ context.Context, req *nexusv1.RenewRemoteDeviceOwnershipRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.renews++
+	r, ok := f.rows[req.GetDeviceKey()]
+	if !ok || !r.Active || r.SessionID != req.GetSessionId() || r.Epoch != req.GetExpectedRegistrationEpoch() {
+		return ErrStaleEpoch
+	}
+	return nil
+}
+
+func (f *fakeOwnership) row(key string) OwnershipRow {
+	r, _, _ := f.Read(context.Background(), key)
+	return r
+}
+
+// A device is claimed in the cluster before "registered"; a refused claim in a
+// multi-device frame gets an "error" frame and the rest of the set registers.
+func TestRegisterClaimsBeforeRegisteredWithPartialFailure(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	e.m.SetOwnership(own, "node-a")
+	// s2 is owned by another node; s3 duplicates in the frame
+	own.rows[DeviceKey("alice", "adb", "s2")] = &OwnershipRow{Active: true, DeviceID: "rdev_other", OwnerNodeID: "node-b", SessionID: "x", Epoch: 4}
+	c := e.dial("alice")
+	c.send(map[string]any{"type": msgRegister, "devices": []RegisteredDevice{adb("s1"), adb("s2"), adb("s3"), adb("s3")}})
+	if m := c.expect(msgError); m["code"] != "bad_device" {
+		t.Fatalf("duplicate: %v", m)
+	}
+	if m := c.expect(msgError); m["code"] != "bad_device" {
+		t.Fatalf("duplicate: %v", m)
+	}
+	if m := c.expect(msgError); m["code"] != "already_owned" {
+		t.Fatalf("owned elsewhere: %v", m)
+	}
+	m := c.expect(msgRegistered)
+	devs := m["devices"].([]any)
+	if len(devs) != 1 || devs[0].(map[string]any)["serial"] != "s1" {
+		t.Fatalf("registered = %v", m)
+	}
+	r := own.row(DeviceKey("alice", "adb", "s1"))
+	if !r.Active || r.OwnerNodeID != "node-a" || r.Epoch != 1 || r.DeviceID != devs[0].(map[string]any)["id"] {
+		t.Fatalf("cluster row = %+v", r)
+	}
+	if own.row(DeviceKey("alice", "adb", "s2")).OwnerNodeID != "node-b" {
+		t.Fatal("other node's ownership changed")
+	}
+}
+
+// A disconnect releases quiesced devices in the cluster; a reconnect claims at
+// the next epoch and keeps the stable device ID.
+func TestDisconnectReleasesAndReconnectBumpsEpoch(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	e.m.SetOwnership(own, "node-a")
+	key := DeviceKey("alice", "adb", "s1")
+	c := e.dial("alice")
+	first := c.register(adb("s1"))
+	_ = c.ws.Close()
+	eventually(t, func() bool { return !own.row(key).Active }, "release after disconnect")
+	c2 := e.dial("alice")
+	second := c2.register(adb("s1"))
+	if second[0].ID != first[0].ID {
+		t.Fatalf("device id changed: %s -> %s", first[0].ID, second[0].ID)
+	}
+	if r := own.row(key); !r.Active || r.Epoch != 2 {
+		t.Fatalf("row after reconnect = %+v", r)
+	}
+}
+
+// Same-node reconnect racing the old tunnel: the old session is quiesced and
+// released before the new session claims at the next epoch.
+func TestSameNodeReconnectQuiescesOldSession(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	e.m.SetOwnership(own, "node-a")
+	key := DeviceKey("alice", "adb", "s1")
+	c1 := e.dial("alice")
+	c1.register(adb("s1"))
+	old := own.row(key)
+	c2 := e.dial("alice")
+	c2.register(adb("s1"))
+	r := own.row(key)
+	if !r.Active || r.Epoch != old.Epoch+1 || r.SessionID == old.SessionID {
+		t.Fatalf("row = %+v, old %+v", r, old)
+	}
+}
+
+// Unverified bridge teardown (an outstanding cleanup obligation) keeps the old
+// session owned: the reconnect is refused and nothing is released.
+func TestUnverifiedTeardownBlocksRelease(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	obls, err := OpenObligationStore(filepath.Join(t.TempDir(), "obl.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.m.SetObligations(obls)
+	e.m.SetOwnership(own, "node-a")
+	key := DeviceKey("alice", "adb", "s1")
+	c1 := e.dial("alice")
+	c1.register(adb("s1"))
+	old := own.row(key)
+	if err := obls.Record(CleanupObligation{DeviceKey: key, SessionID: old.SessionID, RegistrationEpoch: old.Epoch, DeviceID: old.DeviceID,
+		LeaseID: "rdl_1", LeaseGeneration: 1, VMNodeID: "node-b", VMID: "vm1", VMInstanceID: "i1"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = c1.ws.Close()
+	eventually(t, func() bool {
+		e.m.mu.Lock()
+		defer e.m.mu.Unlock()
+		return len(e.m.conns) == 0
+	}, "tunnel cleanup")
+	if r := own.row(key); !r.Active || r.SessionID != old.SessionID {
+		t.Fatalf("released without verified teardown: %+v", r)
+	}
+	own.mu.Lock()
+	n := own.releases
+	own.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d releases without verified teardown", n)
+	}
+}

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remotedev
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+)
+
+// OwnershipRow is the replicated ownership row of one device key, read linearizably.
+type OwnershipRow struct {
+	Active      bool
+	DeviceID    string
+	OwnerNodeID string
+	SessionID   string
+	Epoch       uint64
+}
+
+// Ownership is the cluster ownership port (the leader's /ownership/* routes behind a
+// linearizable read). Every call either reports a committed outcome or an error; an
+// indeterminate commit is reconciled by the implementation, never guessed.
+type Ownership interface {
+	Read(ctx context.Context, deviceKey string) (OwnershipRow, bool, error)
+	Claim(ctx context.Context, req *nexusv1.ClaimRemoteDeviceOwnershipRequest) (*nexusv1.ClaimRemoteDeviceOwnershipResponse, error)
+	Release(ctx context.Context, req *nexusv1.ReleaseRemoteDeviceOwnershipRequest) error
+	Renew(ctx context.Context, req *nexusv1.RenewRemoteDeviceOwnershipRequest) error
+}
+
+// ErrAlreadyOwned refuses a claim of a device another node owns.
+var ErrAlreadyOwned = errors.New("already_owned")
+
+// ErrStaleEpoch reports that the session no longer owns the device in the cluster.
+var ErrStaleEpoch = errors.New("stale_epoch")
+
+// ownershipCallBudget bounds one ownership call.
+const ownershipCallBudget = 10 * time.Second
+
+// quiesceWait bounds how long a reconnect waits for the old session's cleanup
+// obligations (verified 204 teardown on VM hosts) before refusing the device.
+const quiesceWait = 5 * time.Second
+
+// SetOwnership turns on cluster ownership: every device is claimed in the
+// cluster before "registered", renewed while connected, and released only after
+// verified quiescence. selfID is this node's cluster ID.
+func (m *Manager) SetOwnership(o Ownership, selfID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.own, m.selfID = o, selfID
+}
+
+func (m *Manager) ownership() (Ownership, string, *ObligationStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.own, m.selfID, m.obligations
+}
+
+func newSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return "rds_" + hex.EncodeToString(b[:])
+}
+
+// claimDevice claims (owner, kind, serial) for session in the cluster and returns the device
+// key, the authoritative device ID and the registration epoch. A stale incarnation owned by this
+// node (an old tunnel or an earlier process run) is released first, but only once its cleanup
+// obligations are verified clear.
+func (m *Manager) claimDevice(ctx context.Context, owner, kind, serial, label string, busy bool, session, proposedID string) (string, string, uint64, error) {
+	own, self, obls := m.ownership()
+	key := DeviceKey(owner, kind, serial)
+	if own == nil {
+		return key, proposedID, 0, nil
+	}
+	cctx, cancel := context.WithTimeout(ctx, ownershipCallBudget)
+	defer cancel()
+	row, ok, err := own.Read(cctx, key)
+	if err != nil {
+		return "", "", 0, err
+	}
+	prev := uint64(0)
+	if ok {
+		prev = row.Epoch
+		if row.Active && row.OwnerNodeID != self {
+			return "", "", 0, ErrAlreadyOwned
+		}
+		if row.Active && row.SessionID != session {
+			if err := m.releaseVerified(cctx, own, obls, self, key, row.DeviceID, row.SessionID, row.Epoch, "same-node reconnect"); err != nil {
+				return "", "", 0, err
+			}
+		}
+		if row.DeviceID != "" {
+			proposedID = row.DeviceID
+		}
+	}
+	resp, err := own.Claim(cctx, &nexusv1.ClaimRemoteDeviceOwnershipRequest{
+		DeviceKey: key, DeviceId: proposedID, OwnerNodeId: self, SessionId: session, ExpectedPrevEpoch: prev,
+		DeviceOwner: owner, Kind: kind, Serial: serial, Label: label, Busy: busy,
+	})
+	if err != nil {
+		return "", "", 0, err
+	}
+	id := resp.GetDeviceId()
+	if id == "" {
+		id = proposedID
+	}
+	return key, id, resp.GetRegistrationEpoch(), nil
+}
+
+// releaseVerified releases (key, session, epoch) in the cluster once no cleanup obligation for
+// that session is outstanding (every VM host acknowledged teardown with 204). It waits up to
+// quiesceWait; past that the session stays owned (fail closed).
+func (m *Manager) releaseVerified(ctx context.Context, own Ownership, obls *ObligationStore, self, key, deviceID, session string, epoch uint64, reason string) error {
+	if obls != nil {
+		deadline := time.NewTimer(quiesceWait)
+		defer deadline.Stop()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for obls.Pending(key, session) {
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: old session not quiesced: %w", domain.ErrUnavailable, ctx.Err())
+			case <-deadline.C:
+				return fmt.Errorf("%w: old session still has unverified bridge teardown", domain.ErrUnavailable)
+			case <-tick.C:
+			}
+		}
+	}
+	return own.Release(ctx, &nexusv1.ReleaseRemoteDeviceOwnershipRequest{
+		DeviceKey: key, DeviceId: deviceID, OwnerNodeId: self, SessionId: session,
+		ExpectedRegistrationEpoch: epoch, Reason: reason,
+	})
+}
+
+// releaseDevices releases each quiesced device of a closed session in the cluster. Devices whose
+// teardown is not verified stay owned; the startup reconciler or a later reconnect releases them.
+func (m *Manager) releaseDevices(devs []*device, reason string) {
+	own, self, obls := m.ownership()
+	if own == nil {
+		return
+	}
+	for _, d := range devs {
+		if d.key == "" || d.epoch == 0 {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), ownershipCallBudget)
+		if err := m.releaseVerified(ctx, own, obls, self, d.key, d.id, d.session, d.epoch, reason); err != nil {
+			m.opts.Log.Warn("remote device ownership kept: release not verified", "device", d.id, "err", err)
+		}
+		cancel()
+	}
+}
+
+// renewDevices renews the advisory liveness of t's devices. A device the cluster no longer
+// binds to this session (stale epoch) is torn down locally at once.
+func (t *tunnel) renewDevices() {
+	m := t.m
+	own, self, _ := m.ownership()
+	if own == nil {
+		return
+	}
+	m.mu.Lock()
+	devs := make([]*device, 0, len(t.devices))
+	for _, d := range t.devices {
+		if d.epoch != 0 {
+			devs = append(devs, d)
+		}
+	}
+	m.mu.Unlock()
+	var stale []*device
+	for _, d := range devs {
+		ctx, cancel := context.WithTimeout(context.Background(), ownershipCallBudget)
+		m.mu.Lock()
+		label, busy := d.label, d.busy
+		m.mu.Unlock()
+		err := own.Renew(ctx, &nexusv1.RenewRemoteDeviceOwnershipRequest{
+			DeviceKey: d.key, DeviceId: d.id, OwnerNodeId: self, SessionId: d.session,
+			ExpectedRegistrationEpoch: d.epoch, Label: label, Busy: busy,
+		})
+		cancel()
+		if errors.Is(err, ErrStaleEpoch) {
+			stale = append(stale, d)
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	var ended []*lease
+	m.mu.Lock()
+	for _, d := range stale {
+		if t.devices[devKey(d.kind, d.serial)] == d {
+			delete(t.devices, devKey(d.kind, d.serial))
+		}
+		if m.devices[d.id] == d {
+			delete(m.devices, d.id)
+		}
+		if d.lease != nil {
+			ended = append(ended, d.lease)
+		}
+	}
+	m.mu.Unlock()
+	for _, l := range ended {
+		m.release(l, "device ownership moved")
+	}
+	for _, d := range stale {
+		t.sendError("stale_epoch", "device "+d.id+" is no longer owned by this session")
+	}
+}
