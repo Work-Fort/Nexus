@@ -323,3 +323,58 @@ func TestRemoteDevice_CutoverBarrier(t *testing.T) {
 		t.Fatalf("upgraded node update refused: %v", err)
 	}
 }
+
+// The caller-safe registration fields (owner, kind, serial, label, busy, connected and renewed
+// times, last stream close) follow claim, renew and lease sync, survive snapshots, and the
+// device_id stays stable across a reclaim of a tombstone.
+func TestRemoteDevice_CallerSafeFieldsAndSnapshot(t *testing.T) {
+	t.Parallel()
+	h := newRDHarness(t)
+	c := claim("k1", "a1", "s1", 0)
+	c.DeviceOwner, c.Kind, c.Serial, c.Label, c.Busy, c.ConnectedAt = "u", "adb", "S1", "phone", true, 42
+	if err := h.apply(OpClaimRemoteDevice, "a1", c); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.apply(OpRenewRemoteDevice, "a1", RemoteDeviceRenew{RemoteDeviceRef: ref("k1", "a1", "s1", 1),
+		LivenessExpiresAt: 99, Set: true, Label: "renamed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.apply(OpSyncRemoteDeviceLease, "a1", RemoteDeviceLeaseSync{RemoteDeviceRef: ref("k1", "a1", "s1", 1),
+		LastStreamClose: json.RawMessage(`{"reason":"eof"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	d := h.device("k1")
+	if d.DeviceOwner != "u" || d.Kind != "adb" || d.Serial != "S1" || d.Label != "renamed" || d.Busy ||
+		d.ConnectedAt != 42 || d.LastRenewedAt == 0 || string(d.LastStreamClose) != `{"reason":"eof"}` || d.ProjectionRevision != 1 {
+		t.Fatalf("fields = %+v", d)
+	}
+	data, err := h.fsm.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := NewClusterFSM(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	if err := other.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, _ := other.RemoteDevice("k1")
+	gb, _ := json.Marshal(got)
+	wb, _ := json.Marshal(d)
+	if !ok || string(gb) != string(wb) {
+		t.Fatalf("restored\n got %s\nwant %s", gb, wb)
+	}
+	if err := h.apply(OpReleaseRemoteDevice, "a1", ref("k1", "a1", "s1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	c2 := claim("k1", "a2", "s2", 1)
+	c2.DeviceID = "rd_other"
+	if err := h.apply(OpClaimRemoteDevice, "a2", c2); err != nil {
+		t.Fatal(err)
+	}
+	if d := h.device("k1"); d.RegistrationEpoch != 2 || d.DeviceID != "dev-k1" {
+		t.Fatalf("reclaim = %+v", d)
+	}
+}

@@ -100,6 +100,12 @@ var Typed = map[string]Route{
 	"POST /v1/peer/remote-devices/{id}/lease":   {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerLeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"PATCH /v1/peer/remote-devices/{id}/lease":  {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/peer/remote-devices/{id}/lease": {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerUnleaseRemoteDeviceRequest"},
+	// Leader-side replicated remote-device ownership (owner node -> Raft leader).
+	"POST /v1/peer/remote-devices/ownership/claim":            {Callers: []string{nexus}, Request: "workfort.nexus.v1.ClaimRemoteDeviceOwnershipRequest", Response: "workfort.nexus.v1.ClaimRemoteDeviceOwnershipResponse", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/ownership/renew":            {Callers: []string{nexus}, Request: "workfort.nexus.v1.RenewRemoteDeviceOwnershipRequest", Response: "workfort.nexus.v1.RenewRemoteDeviceOwnershipResponse", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/ownership/release":          {Callers: []string{nexus}, Request: "workfort.nexus.v1.ReleaseRemoteDeviceOwnershipRequest", Response: "workfort.nexus.v1.ReleaseRemoteDeviceOwnershipResponse", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/ownership/lease-projection": {Callers: []string{nexus}, Request: "workfort.nexus.v1.SyncRemoteDeviceLeaseProjectionRequest", Response: "workfort.nexus.v1.SyncRemoteDeviceLeaseProjectionResponse", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/ownership/coverage":         {Callers: []string{nexus}, Request: "workfort.nexus.v1.RecordRemoteDeviceCoverageRequest", Response: "workfort.nexus.v1.RecordRemoteDeviceCoverageResponse", Writer: WriterWire},
 	// Cross-node lease bridges (device node <-> VM host).
 	"POST /v1/peer/remote-devices/resolve-vm":                {Callers: []string{nexus}, Request: "workfort.nexus.v1.ResolveRemoteDevicePeerVmRequest", Response: "workfort.nexus.v1.ResolveRemoteDevicePeerVmResponse", Writer: WriterWire},
 	"POST /v1/peer/remote-devices/bridges":                   {Callers: []string{nexus}, Request: "workfort.nexus.v1.CreateRemoteDevicePeerBridgeRequest", Response: "workfort.nexus.v1.CreateRemoteDevicePeerBridgeResponse", Writer: WriterWire},

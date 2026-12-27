@@ -94,3 +94,28 @@ func TestRaft_LinearizableReadFailsClosedOnQuorumLoss(t *testing.T) {
 		t.Fatalf("LinearizableRead on isolated follower = %v, want ErrUnavailable", err)
 	}
 }
+
+// Every node, a witness included, records the ownership capability on start; recording is
+// idempotent.
+func TestRaft_RecordCapability(t *testing.T) {
+	t.Parallel()
+	_, nodes := newLinearizableCluster(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	a := nodes["a"]
+	if won, err := a.StartElection(ctx); err != nil || !won {
+		t.Fatalf("StartElection = (%v, %v)", won, err)
+	}
+	for range 2 {
+		if err := a.RecordCapability(ctx, nil, RemoteDeviceOwnershipCapability); err != nil {
+			t.Fatalf("RecordCapability: %v", err)
+		}
+	}
+	if ok, err := a.ClusterFSM().NodeHasCapability("a", RemoteDeviceOwnershipCapability); err != nil || !ok {
+		t.Fatalf("NodeHasCapability = (%v, %v)", ok, err)
+	}
+	if err := ValidateSyncCommand(CoordinationCommand{Op: OpRecordNodeCapability, NodeID: "w",
+		Payload: []byte(`{"node_id":"w","capability":"remote-device-ownership-v1"}`)}); err != nil {
+		t.Fatalf("capability recording is not forwardable to the leader: %v", err)
+	}
+}
