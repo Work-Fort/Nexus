@@ -196,6 +196,12 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 			writePeerError(w, rdpExpired, "the reservation ended before it was committed")
 			return
 		}
+		// A lease released between bind and commit never stays committed.
+		if bound.Live != nil && !bound.Live() {
+			ledger.EndLease(bound.LeaseID)
+			writePeerError(w, rdpExpired, "the lease ended before it was committed")
+			return
+		}
 		rec.LeaseID, rec.Generation, rec.Endpoint = bound.LeaseID, bound.Generation, bound.Endpoint
 	}
 	writeProto(w, http.StatusOK, &nexusv1.PeerAttachRemoteDeviceResponse{

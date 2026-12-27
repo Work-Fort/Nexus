@@ -242,3 +242,23 @@ func TestPeerAttachFailedBindNeverReleases(t *testing.T) {
 		t.Fatalf("binds = %d, want 1", e.binds.Load())
 	}
 }
+
+// A lease released between bind and commit ends its request_id: the attach
+// answers EXPIRED and a repeat conflicts.
+func TestPeerAttachLeaseGoneBeforeCommit(t *testing.T) {
+	e := newAttachEnv(t, true)
+	e.bindFn = func(r remotedev.AttachBindRequest) (remotedev.AttachBound, error) {
+		return remotedev.AttachBound{LeaseID: "gone", Generation: 1, Live: func() bool { return false }}, nil
+	}
+	if code, _, perr := e.post(t, e.req("flow", "agent-w")); code != http.StatusConflict ||
+		perr.GetCode() != nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_EXPIRED {
+		t.Fatalf("= %d %v", code, perr)
+	}
+	if e.s.mgr.AttachLedger().Committed("gone") {
+		t.Fatal("dead lease stayed committed")
+	}
+	if code, _, perr := e.post(t, e.req("flow", "agent-w")); code != http.StatusConflict ||
+		perr.GetCode() != nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_REQUEST_ID_CONFLICT {
+		t.Fatalf("repeat = %d %v", code, perr)
+	}
+}

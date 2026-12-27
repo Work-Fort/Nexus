@@ -822,6 +822,9 @@ func (m *Manager) release(l *lease, reason string) {
 	_, connected := m.devices[d.id]
 	tun := d.tun
 	m.mu.Unlock()
+	// A create-time attach's request_id ends with its lease, so a repeat
+	// conflicts instead of returning a lease that is gone.
+	m.attachLedger.EndLease(l.id)
 	m.teardown(l, reason)
 	m.notifyEndpoints(l)
 	if connected {
