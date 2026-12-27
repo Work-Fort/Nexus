@@ -52,6 +52,19 @@ type fakeCreateBridges struct {
 	bound     map[string]uint64
 	committed []string
 	ended     []string
+	// recover is what RecoverAttachCommit answers; nil refuses.
+	recover   func(deviceID, vmID, instanceID string) (string, uint64, error)
+	recovered int
+}
+
+func (f *fakeCreateBridges) RecoverAttachCommit(_ context.Context, deviceID, vmID, instanceID string) (string, uint64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recovered++
+	if f.recover == nil {
+		return "", 0, errors.New("not committed")
+	}
+	return f.recover(deviceID, vmID, instanceID)
 }
 
 func (f *fakeCreateBridges) MarkAttachCommitted(id string, gen uint64) bool {
@@ -190,4 +203,45 @@ func TestPeerCrossNodeAttacherRefusals(t *testing.T) {
 	if _, err := a.Lease(context.Background(), testCand, vmLeaseReq()); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("third node: %v", err)
 	}
+}
+
+// When every /attach replay is lost, the target node asks the device node
+// over /confirm: only committed=true (as RecoverAttachCommit reports it)
+// yields a lease; otherwise the attach fails closed.
+func TestPeerCrossNodeAttacherRecoversCommitThroughConfirm(t *testing.T) {
+	lost := scriptedAnswer{err: errors.New("connection reset")}
+	t.Run("committed", func(t *testing.T) {
+		p := &scriptedPeers{script: []scriptedAnswer{lost}}
+		br := &fakeCreateBridges{recover: func(dev, vm, inst string) (string, uint64, error) {
+			if dev != "rdev_1" || vm != "vm1" || inst != "inst1" {
+				return "", 0, errors.New("wrong target")
+			}
+			return "rdl_1", 4, nil
+		}}
+		xl, err := newAttacher(p, br).Lease(context.Background(), testCand, vmLeaseReq())
+		if err != nil || br.recovered != 1 {
+			t.Fatalf("lease = %v, recovered %d", err, br.recovered)
+		}
+		xl.Release(context.Background(), "done")
+		if len(br.ended) != 1 || br.ended[0] != "rdl_1:done" {
+			t.Fatalf("ended = %v", br.ended)
+		}
+	})
+	t.Run("not committed", func(t *testing.T) {
+		p := &scriptedPeers{script: []scriptedAnswer{lost}}
+		br := &fakeCreateBridges{}
+		if _, err := newAttacher(p, br).Lease(context.Background(), testCand, vmLeaseReq()); err == nil {
+			t.Fatal("lease without a committed confirm")
+		}
+		if br.recovered != 1 || len(br.committed) != 0 {
+			t.Fatalf("recovered %d committed %v", br.recovered, br.committed)
+		}
+	})
+	t.Run("typed refusal never recovers", func(t *testing.T) {
+		p := &scriptedPeers{script: []scriptedAnswer{peerErr(t, 403, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN)}}
+		br := &fakeCreateBridges{recover: func(string, string, string) (string, uint64, error) { return "rdl_1", 4, nil }}
+		if _, err := newAttacher(p, br).Lease(context.Background(), testCand, vmLeaseReq()); err == nil || br.recovered != 0 {
+			t.Fatalf("err %v recovered %d", err, br.recovered)
+		}
+	})
 }

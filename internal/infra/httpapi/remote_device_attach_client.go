@@ -24,6 +24,10 @@ type CreateTimeBridges interface {
 	MarkAttachCommitted(leaseID string, gen uint64) bool
 	// EndLease tears the bridge down and tells the device node.
 	EndLease(leaseID, reason string)
+	// RecoverAttachCommit reconciles a lost /attach answer through /confirm:
+	// it returns the lease only when the device node committed it, and
+	// tears down any bridge bound for the target otherwise.
+	RecoverAttachCommit(ctx context.Context, deviceID, vmID, instanceID string) (string, uint64, error)
 }
 
 // DefaultCreateTimeAttachTTL is the first-write ttl of a create-time
@@ -106,6 +110,16 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 		// reserved. Replay the same request_id, never a fresh one.
 	}
 	if err != nil {
+		var pe *PeerError
+		if !errors.As(err, &pe) && req.VMID != "" {
+			// Every replay was lost: the device node may have bound and
+			// committed. Only its confirm with committed=true counts; any
+			// other answer tears the bound bridge down.
+			if leaseID, _, rerr := a.Bridges.RecoverAttachCommit(context.WithoutCancel(ctx), c.DeviceID, req.VMID, req.VMInstanceID); rerr == nil {
+				release := func(_ context.Context, reason string) { a.Bridges.EndLease(leaseID, reason) }
+				return remotedev.CrossNodeLease{Release: release}, nil
+			}
+		}
 		return remotedev.CrossNodeLease{}, attachClientError(c, err)
 	}
 	if resp.GetLeaseId() == "" || resp.GetLeaseGeneration() == 0 || resp.GetDeviceId() != c.DeviceID {

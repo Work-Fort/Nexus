@@ -155,3 +155,55 @@ func TestBridgeHostPreparedVMExpiryAndCancel(t *testing.T) {
 		t.Fatal("bridge survived the cancel")
 	}
 }
+
+// After a lost /attach answer, only a confirm with committed=true commits the
+// bridge bound on the prepared run; active without committed tears it down
+// and tells the device node, and an unknown target finds nothing.
+func TestBridgeHostRecoverAttachCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		committed bool
+	}{{"committed", true}, {"active but not committed", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _, a := newTestBridgeHost(t, "")
+			h.opts.ConfirmCommitted = func(context.Context, BridgeSpec) (bool, error) { return tc.committed, nil }
+			vm := BridgeVM{ID: "vmr", InstanceID: "ir", IP: "127.0.0.5", Gateway: "127.0.0.1", Owner: "agent-w"}
+			cancel, err := h.PrepareVM(vm, time.Minute)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cancel("test done")
+			a.reserved["rdl_r"] = 2
+			if _, err := h.Create(context.Background(), testSpec("rdl_r", 2, "vmr", "ir"), "node-a"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := h.RecoverAttachCommit(context.Background(), "rdev_1", "vmr", "other-run"); err == nil {
+				t.Fatal("recovered a bridge of another run")
+			}
+			lease, gen, err := h.RecoverAttachCommit(context.Background(), "rdev_1", "vmr", "ir")
+			if tc.committed {
+				if err != nil || lease != "rdl_r" || gen != 2 {
+					t.Fatalf("recover = %q %d %v", lease, gen, err)
+				}
+				if got := h.vmEndpoints("vmr", "ir"); len(got) != 1 {
+					t.Fatalf("endpoints after recovered commit = %d", len(got))
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("active without committed recovered the lease")
+			}
+			if got := h.vmEndpoints("vmr", "ir"); len(got) != 0 {
+				t.Fatal("uncommitted bridge published")
+			}
+			select {
+			case got := <-a.ended:
+				if !strings.HasPrefix(got, "rdl_r:") {
+					t.Fatalf("ended = %q", got)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("device node not told the uncommitted bridge ended")
+			}
+		})
+	}
+}

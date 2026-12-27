@@ -244,3 +244,26 @@ type RemoteDeviceEndpointRuntime interface {
 	Resume(vmID, instanceID string) error
 	Remove(vmID string)
 }
+
+// PreparedVMRun is a VM run being created on this node: the exact run a
+// create-time attach from a device on another node binds to before boot.
+type PreparedVMRun struct {
+	VMID       string
+	InstanceID string
+	IP         string
+	Gateway    string
+	Owner      string
+}
+
+// RemoteDeviceRunPreparer registers VM runs being created, so devices other
+// nodes own can be bridged to them before they boot. A prepared run is never
+// visible to interactive hot-lend, and it only carries traffic once the
+// device node committed the lease and ActivateVMRun was called.
+type RemoteDeviceRunPreparer interface {
+	// PrepareVMRun registers run for at most ttl; cancel drops it (and tears
+	// down every bridge bound to it) at once.
+	PrepareVMRun(run PreparedVMRun, ttl time.Duration) (cancel func(reason string), err error)
+	// ActivateVMRun marks the prepared run as booted; false when it is not
+	// (or no longer) prepared.
+	ActivateVMRun(vmID, instanceID string) bool
+}

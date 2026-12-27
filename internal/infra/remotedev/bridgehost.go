@@ -82,6 +82,10 @@ type BridgeHostOptions struct {
 	// Confirm asks the device node whether the lease is still the pending or
 	// active reservation for spec. It is called before every new bind.
 	Confirm func(ctx context.Context, spec BridgeSpec) (active bool, expiresAt time.Time, err error)
+	// ConfirmCommitted asks the device node whether it durably committed
+	// the lease of spec: true only when the answer is active AND committed
+	// (active alone proves a reservation, not a commit).
+	ConfirmCommitted func(ctx context.Context, spec BridgeSpec) (committed bool, err error)
 	// OpenStream opens a lease-bound stream to the device node.
 	OpenStream func(ctx context.Context, spec BridgeSpec) (io.ReadWriteCloser, error)
 	// NotifyEnded tells the device node, best effort, that this node tore the
@@ -911,4 +915,59 @@ func (h *BridgeHost) EndLease(leaseID, reason string) {
 	if ok && !b.closed {
 		h.teardown(b, reason, true)
 	}
+}
+
+// PrepareVMRun implements domain.RemoteDeviceRunPreparer.
+func (h *BridgeHost) PrepareVMRun(run domain.PreparedVMRun, ttl time.Duration) (func(reason string), error) {
+	return h.PrepareVM(BridgeVM{ID: run.VMID, InstanceID: run.InstanceID, IP: run.IP, Gateway: run.Gateway, Owner: run.Owner}, ttl)
+}
+
+// ActivateVMRun implements domain.RemoteDeviceRunPreparer.
+func (h *BridgeHost) ActivateVMRun(vmID, instanceID string) bool {
+	return h.ActivateVM(vmID, instanceID)
+}
+
+var _ domain.RemoteDeviceRunPreparer = (*BridgeHost)(nil)
+
+// RecoverAttachCommit reconciles a create-time attach whose /attach answer
+// was lost: it finds the bridge the device node bound here for deviceID on
+// the prepared run (vmID, instanceID) and asks the device node, over
+// /confirm, whether it committed the lease. Only a confirm with
+// committed=true marks the bridge committed; anything else tears it down
+// and reports the device node so the lease ends. It returns the committed
+// lease and generation.
+func (h *BridgeHost) RecoverAttachCommit(ctx context.Context, deviceID, vmID, instanceID string) (string, uint64, error) {
+	if deviceID == "" || vmID == "" || instanceID == "" {
+		return "", 0, ErrBridgeValidation
+	}
+	h.mu.Lock()
+	var b *hostBridge
+	for _, c := range h.bridges {
+		if !c.closed && c.createTime && c.spec.DeviceID == deviceID && c.spec.VMID == vmID && c.spec.VMInstanceID == instanceID {
+			b = c
+			break
+		}
+	}
+	h.mu.Unlock()
+	if b == nil {
+		return "", 0, ErrBridgeLeaseNotFound
+	}
+	spec := b.spec
+	committed := false
+	var err error
+	if h.opts.ConfirmCommitted == nil {
+		err = ErrBridgeConfirmRefused
+	} else {
+		cctx, cancel := context.WithTimeout(ctx, defaultBridgeConfirmBudget)
+		committed, err = h.opts.ConfirmCommitted(cctx, spec)
+		cancel()
+	}
+	if err == nil && committed && h.MarkAttachCommitted(spec.LeaseID, spec.Generation) {
+		return spec.LeaseID, spec.Generation, nil
+	}
+	h.teardown(b, "create-time attach not committed after a lost answer", true)
+	if err == nil {
+		err = ErrBridgeConfirmRefused
+	}
+	return "", 0, err
 }

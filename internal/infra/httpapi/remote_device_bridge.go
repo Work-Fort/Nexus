@@ -686,6 +686,19 @@ func (c *PeerBridgeHostClient) Confirm(ctx context.Context, s remotedev.BridgeSp
 	return true, exp, nil
 }
 
+// ConfirmCommitted implements BridgeHostOptions.ConfirmCommitted: true only
+// when the device node answers active AND committed.
+func (c *PeerBridgeHostClient) ConfirmCommitted(ctx context.Context, s remotedev.BridgeSpec) (bool, error) {
+	var resp nexusv1.ConfirmRemoteDevicePeerLeaseResponse
+	err := callPeerProto(ctx, c.Peers, s.DeviceNodeID, http.MethodPost, "/v1/peer/remote-devices/leases/"+url.PathEscape(s.LeaseID)+"/confirm",
+		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: s.Generation, DeviceId: s.DeviceID, VmId: s.VMID, VmInstanceId: s.VMInstanceID,
+			VmNodeId: c.Peers.SelfID(), BridgeToken: s.BridgeToken}, &resp)
+	if err != nil {
+		return false, err
+	}
+	return resp.GetActive() && resp.GetCommitted(), nil
+}
+
 // OpenStream implements BridgeHostOptions.OpenStream.
 func (c *PeerBridgeHostClient) OpenStream(ctx context.Context, s remotedev.BridgeSpec) (io.ReadWriteCloser, error) {
 	if c.Streams == nil {

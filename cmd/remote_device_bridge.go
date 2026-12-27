@@ -70,9 +70,10 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 		LiveVM: func(ctx context.Context, vmID string) (remotedev.BridgeVM, error) {
 			return vms.ResolveLive(ctx, vmID)
 		},
-		Confirm:     client.Confirm,
-		OpenStream:  client.OpenStream,
-		NotifyEnded: client.NotifyEnded,
+		Confirm:          client.Confirm,
+		ConfirmCommitted: client.ConfirmCommitted,
+		OpenStream:       client.OpenStream,
+		NotifyEnded:      client.NotifyEnded,
 	})
 	if err != nil {
 		log.Warn("cross-node remote device bridges disabled", "err", err)
@@ -94,6 +95,9 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 	// one keeps failing closed.
 	mgr.SetCrossNodeAttacher(&httpapi.PeerCrossNodeAttacher{Peers: fwd, Bridges: host,
 		Caller: func(ctx context.Context) *nexusv1.PeerCallerIdentity { return httpapi.PublicCallerIdentity(ctx, fwd) }})
+	// New VMs with remote_devices prepare their first run here before the
+	// create-time attach, and activate it once StartVM booted it.
+	vmRT.svc.SetRemoteDeviceRunPreparer(host)
 	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
 		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
 	} else {

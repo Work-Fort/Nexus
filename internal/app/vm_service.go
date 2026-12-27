@@ -141,13 +141,19 @@ type VMService struct {
 	keyedLocks     keyedLockMap
 	scheduler      driveSchedulerState
 	// snapSpace is the last measurement of each local drive's snapshot group.
-	snapSpace      driveSnapshotSpaceState
-	netStore       domain.VirtualNetworkStore
-	firewall       domain.FirewallEnforcer
-	publishStore   domain.PublishStore
-	publish        publishState
-	vpn            domain.VPNProvider
-	remoteDevices  domain.RemoteDeviceManager
+	snapSpace     driveSnapshotSpaceState
+	netStore      domain.VirtualNetworkStore
+	firewall      domain.FirewallEnforcer
+	publishStore  domain.PublishStore
+	publish       publishState
+	vpn           domain.VPNProvider
+	remoteDevices domain.RemoteDeviceManager
+	// firstRuns holds the first run of VMs created with remote_devices: the
+	// run their create-time leases are bound to, prepared on the run
+	// preparer until StartVM boots it.
+	firstRunMu     sync.Mutex
+	runPreparer    domain.RemoteDeviceRunPreparer
+	firstRuns      map[string]*firstRun
 	config         VMServiceConfig
 	health         *HealthService
 	hostMem        domain.HostMemoryProbe
@@ -316,6 +322,92 @@ func WithRemoteDeviceEndpoints(r domain.RemoteDeviceEndpointRuntime) func(*VMSer
 	return func(s *VMService) { s.remoteDeviceEndpoints = r }
 }
 
+// DefaultRemoteDevicePrepareTTL bounds how long a VM created with
+// remote_devices keeps its first run prepared before StartVM boots it.
+const DefaultRemoteDevicePrepareTTL = 10 * time.Minute
+
+// firstRun is the pre-allocated first run of a VM created with
+// remote_devices.
+type firstRun struct {
+	startedAt time.Time
+	instance  string
+	expiresAt time.Time
+	cancel    func(reason string)
+}
+
+// SetRemoteDeviceRunPreparer sets the preparer that registers a new VM's
+// first run before its create-time remote device attach, so devices other
+// nodes own can be bridged to that exact run before it boots.
+func (s *VMService) SetRemoteDeviceRunPreparer(p domain.RemoteDeviceRunPreparer) {
+	s.firstRunMu.Lock()
+	s.runPreparer = p
+	s.firstRunMu.Unlock()
+}
+
+// prepareFirstRun pre-allocates the first run of a VM created with
+// remote_devices and registers it on the run preparer, if any. It returns
+// the run's instance ID, which the create-time attach binds to.
+func (s *VMService) prepareFirstRun(vm *domain.VM) string {
+	startedAt := newRunStart()
+	fr := &firstRun{startedAt: startedAt, instance: domain.VMRunInstanceID(vm.ID, startedAt),
+		expiresAt: startedAt.Add(DefaultRemoteDevicePrepareTTL)}
+	s.firstRunMu.Lock()
+	defer s.firstRunMu.Unlock()
+	if s.runPreparer != nil && vm.IP != "" && vm.Gateway != "" {
+		cancel, err := s.runPreparer.PrepareVMRun(domain.PreparedVMRun{
+			VMID: vm.ID, InstanceID: fr.instance, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner,
+		}, DefaultRemoteDevicePrepareTTL)
+		if err != nil {
+			log.Warn("create: prepare first run for remote devices", "id", vm.ID, "err", err)
+		} else {
+			fr.cancel = cancel
+		}
+	}
+	if s.firstRuns == nil {
+		s.firstRuns = map[string]*firstRun{}
+	}
+	s.firstRuns[vm.ID] = fr
+	return fr.instance
+}
+
+// takeFirstRun removes and returns the VM's pre-allocated first run while
+// it is still prepared; an expired one is dropped (its bridges are gone).
+func (s *VMService) takeFirstRun(vmID string) *firstRun {
+	s.firstRunMu.Lock()
+	defer s.firstRunMu.Unlock()
+	fr := s.firstRuns[vmID]
+	delete(s.firstRuns, vmID)
+	if fr != nil && !time.Now().Before(fr.expiresAt) {
+		if fr.cancel != nil {
+			fr.cancel("create-time reservation expired")
+		}
+		return nil
+	}
+	return fr
+}
+
+// abortFirstRun drops the VM's pre-allocated first run, tearing down the
+// bridges bound to it.
+func (s *VMService) abortFirstRun(vmID, reason string) {
+	s.firstRunMu.Lock()
+	fr := s.firstRuns[vmID]
+	delete(s.firstRuns, vmID)
+	s.firstRunMu.Unlock()
+	if fr != nil && fr.cancel != nil {
+		fr.cancel(reason)
+	}
+}
+
+// activateFirstRun tells the run preparer the first run booted.
+func (s *VMService) activateFirstRun(vmID string, fr *firstRun) {
+	s.firstRunMu.Lock()
+	p := s.runPreparer
+	s.firstRunMu.Unlock()
+	if fr.cancel != nil && p != nil && !p.ActivateVMRun(vmID, fr.instance) {
+		log.Warn("start: first run was no longer prepared for remote devices", "id", vmID, "instance", fr.instance)
+	}
+}
+
 // newRunStart returns the start time of a new VM run, at the precision every
 // store keeps, so the run instance derived from it before boot matches the
 // one derived from the stored VM afterwards.
@@ -364,6 +456,7 @@ func (s *VMService) containerEnv(vm *domain.VM) map[string]string {
 
 // releaseRemoteDevices ends the VM's remote device leases.
 func (s *VMService) releaseRemoteDevices(ctx context.Context, vmID string) {
+	s.abortFirstRun(vmID, "vm released")
 	if s.remoteDevices != nil {
 		s.remoteDevices.ReleaseVM(ctx, vmID)
 	}
@@ -921,11 +1014,15 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	vm.Env = params.Env
 	// Remote devices are leased last before the container exists, so every
 	// failure from here on rolls the leases back with the rest.
+	// They bind to the VM's first run, pre-allocated (and prepared for
+	// bridges from other nodes) here and booted by StartVM.
 	if len(params.RemoteDevices) > 0 {
+		instance := s.prepareFirstRun(vm)
 		if _, err := s.remoteDevices.Attach(ctx, domain.RemoteDeviceAttachRequest{
-			VMID: vm.ID, Principal: strings.TrimSpace(params.Principal), Selectors: params.RemoteDevices,
+			VMID: vm.ID, VMInstanceID: instance, Principal: strings.TrimSpace(params.Principal), Selectors: params.RemoteDevices,
 			BindIP: vm.Gateway, ClientIP: vm.IP,
 		}); err != nil {
+			s.abortFirstRun(vm.ID, "create-time attach failed")
 			s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
 			s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
 			s.network.Teardown(ctx, vm.ID)   //nolint:errcheck
@@ -1104,14 +1201,32 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	}
 	defer releaseDrives()
 
-	startOpts, startedAt, err := s.buildStartOpts(ctx, vm)
+	// The first start of a VM created with remote_devices boots the run its
+	// create-time leases are bound to; a failed boot ends them.
+	first := s.takeFirstRun(vm.ID)
+	startOpts, startedAt, err := s.buildStartOptsAt(ctx, vm, first)
 	if err != nil {
+		if first != nil {
+			if first.cancel != nil {
+				first.cancel("vm start options failed")
+			}
+			s.releaseRemoteDevices(ctx, vm.ID)
+		}
 		return err
 	}
 	if err := s.runtime.Start(ctx, vm.ID, startOpts...); err != nil {
 		s.releaseSecretMount(ctx, vm.ID)
+		if first != nil {
+			if first.cancel != nil {
+				first.cancel("vm failed to boot")
+			}
+			s.releaseRemoteDevices(ctx, vm.ID)
+		}
 		s.removeRemoteDeviceRuntime(vm.ID)
 		return fmt.Errorf("%w: start: %w", domain.ErrRuntimeFailed, err)
+	}
+	if first != nil {
+		s.activateFirstRun(vm.ID, first)
 	}
 	unrecorded := func() {
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
@@ -1196,7 +1311,17 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 // the VM's start: the run's remote device runtime directory is prepared for
 // the instance derived from it before boot.
 func (s *VMService) buildStartOpts(ctx context.Context, vm *domain.VM) ([]domain.CreateOpt, time.Time, error) {
+	return s.buildStartOptsAt(ctx, vm, nil)
+}
+
+// buildStartOptsAt is buildStartOpts for the pre-allocated first run first,
+// if not nil, so the run's instance matches the one its create-time remote
+// device leases are bound to (and endpoints.json carries them before boot).
+func (s *VMService) buildStartOptsAt(ctx context.Context, vm *domain.VM, first *firstRun) ([]domain.CreateOpt, time.Time, error) {
 	startedAt := newRunStart()
+	if first != nil {
+		startedAt = first.startedAt
+	}
 	shareMounts, err := s.hostShareMountsForVM(vm)
 	if err != nil {
 		return nil, time.Time{}, err

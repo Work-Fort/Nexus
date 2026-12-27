@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -337,5 +338,120 @@ func TestCreateVMPrincipalNeedsDeviceUse(t *testing.T) {
 				t.Fatalf("leased despite refusal: %+v", rd.attached)
 			}
 		})
+	}
+}
+
+// fakeRunPreparer records prepared and activated VM runs.
+type fakeRunPreparer struct {
+	mu        sync.Mutex
+	prepared  []domain.PreparedVMRun
+	activated []string
+	cancelled []string
+}
+
+func (p *fakeRunPreparer) PrepareVMRun(run domain.PreparedVMRun, _ time.Duration) (func(string), error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prepared = append(p.prepared, run)
+	return func(reason string) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.cancelled = append(p.cancelled, run.InstanceID+":"+reason)
+	}, nil
+}
+
+func (p *fakeRunPreparer) ActivateVMRun(vmID, instanceID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.activated = append(p.activated, vmID+"/"+instanceID)
+	return true
+}
+
+// CreateVM prepares the VM's first run before the attach and binds the
+// attach to that exact run; StartVM boots the same run and activates it.
+func TestCreateVMBindsRemoteDevicesToPreparedFirstRun(t *testing.T) {
+	store, rt, rd, prep := newMockStore(), newMockRuntime(), newFakeRemoteDevices(), &fakeRunPreparer{}
+	svc := app.NewVMService(store, rt, &gatewayNetwork{}, app.WithRemoteDevices(rd))
+	svc.SetRemoteDeviceRunPreparer(prep)
+	ctx := context.Background()
+	vm, err := svc.CreateVM(ctx, remoteDeviceParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prep.prepared) != 1 || len(rd.attached) != 1 {
+		t.Fatalf("prepared %v attached %v", prep.prepared, rd.attached)
+	}
+	run, req := prep.prepared[0], rd.attached[0]
+	if run.VMID != vm.ID || run.InstanceID == "" || req.VMInstanceID != run.InstanceID || run.IP != "10.88.0.5" || run.Gateway != "10.88.0.1" {
+		t.Fatalf("run %+v attach %+v", run, req)
+	}
+	if len(prep.activated) != 0 {
+		t.Fatal("activated before boot")
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	stored, _ := store.Get(ctx, vm.ID)
+	if stored.StartedAt == nil || domain.VMRunInstanceID(vm.ID, *stored.StartedAt) != run.InstanceID {
+		t.Fatalf("booted run %v is not the prepared run %s", stored.StartedAt, run.InstanceID)
+	}
+	if len(prep.activated) != 1 || prep.activated[0] != vm.ID+"/"+run.InstanceID || len(prep.cancelled) != 0 {
+		t.Fatalf("activated %v cancelled %v", prep.activated, prep.cancelled)
+	}
+	// A later run is a new instance, never re-activated.
+	if err := svc.StopVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(prep.activated) != 1 {
+		t.Fatalf("second run activated: %v", prep.activated)
+	}
+}
+
+// A failed create-time attach or create drops the prepared run.
+func TestCreateVMFailureCancelsPreparedRun(t *testing.T) {
+	t.Run("attach", func(t *testing.T) {
+		rd, prep := newFakeRemoteDevices(), &fakeRunPreparer{}
+		rd.attachErr = domain.ErrRemoteDeviceLeased
+		svc := app.NewVMService(newMockStore(), newMockRuntime(), &gatewayNetwork{}, app.WithRemoteDevices(rd))
+		svc.SetRemoteDeviceRunPreparer(prep)
+		if _, err := svc.CreateVM(context.Background(), remoteDeviceParams()); err == nil {
+			t.Fatal("create succeeded")
+		}
+		if len(prep.prepared) != 1 || len(prep.cancelled) != 1 {
+			t.Fatalf("prepared %v cancelled %v", prep.prepared, prep.cancelled)
+		}
+	})
+	t.Run("runtime create", func(t *testing.T) {
+		rt, rd, prep := newMockRuntime(), newFakeRemoteDevices(), &fakeRunPreparer{}
+		rt.createErr = errors.New("image pull failed")
+		svc := app.NewVMService(newMockStore(), rt, &gatewayNetwork{}, app.WithRemoteDevices(rd))
+		svc.SetRemoteDeviceRunPreparer(prep)
+		if _, err := svc.CreateVM(context.Background(), remoteDeviceParams()); err == nil {
+			t.Fatal("create succeeded")
+		}
+		if len(prep.cancelled) != 1 || len(rd.releasedIDs()) != 1 {
+			t.Fatalf("cancelled %v released %v", prep.cancelled, rd.releasedIDs())
+		}
+	})
+}
+
+// A failed first boot cancels the prepared run and ends its leases.
+func TestStartVMBootFailureCancelsPreparedRun(t *testing.T) {
+	rt, rd, prep := newMockRuntime(), newFakeRemoteDevices(), &fakeRunPreparer{}
+	svc := app.NewVMService(newMockStore(), rt, &gatewayNetwork{}, app.WithRemoteDevices(rd))
+	svc.SetRemoteDeviceRunPreparer(prep)
+	vm, err := svc.CreateVM(context.Background(), remoteDeviceParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.startErr = errors.New("boot failed")
+	if err := svc.StartVM(context.Background(), vm.ID); err == nil {
+		t.Fatal("start succeeded")
+	}
+	if len(prep.activated) != 0 || len(prep.cancelled) != 1 || !slices.Contains(rd.releasedIDs(), vm.ID) {
+		t.Fatalf("activated %v cancelled %v released %v", prep.activated, prep.cancelled, rd.releasedIDs())
 	}
 }
