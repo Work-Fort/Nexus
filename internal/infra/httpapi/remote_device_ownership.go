@@ -41,6 +41,7 @@ const ownershipProposeTimeout = 5 * time.Second
 const (
 	rdpAlreadyOwned      = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_OWNED
 	rdpStaleEpoch        = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_REGISTRATION_EPOCH
+	rdpRequestIDConflict = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_REQUEST_ID_CONFLICT
 	rdpStaleProjection   = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_PROJECTION_REVISION
 	rdpDeviceNotFoundOwn = nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_DEVICE_NOT_FOUND
 )

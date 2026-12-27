@@ -3,8 +3,10 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -90,4 +92,114 @@ func validatePeerAttach(req *nexusv1.PeerAttachRemoteDeviceRequest, deviceID str
 		ExpectedRegistrationEpoch: req.GetExpectedRegistrationEpoch(),
 	}
 	return b, caller, time.Duration(req.GetTtlSec()) * time.Second, 0, nil
+}
+
+// attachPendingWait bounds how long a repeat waits for an in-flight
+// reservation of the same request_id before answering 503.
+const attachPendingWait = 2 * time.Second
+
+// handlePeerRemoteDeviceAttach serves POST /v1/peer/remote-devices/{id}/attach
+// on the device node: the create-time attach of a VM run or job attempt that
+// another node (the transport peer, single hop) is creating. It never lends
+// through the owner-lend path, even when the caller owns the device, and
+// always asks the authorizer about worker_principal.
+//
+// Order: validate -> registration epoch -> act-for delegation -> selector and
+// owner -> authorizer -> request_id ledger -> bind -> commit. Every refusal
+// before the ledger has no side effect.
+func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		transport, ok := peerTransport(r)
+		if !ok {
+			writePeerError(w, rdpUnauthorized, "cluster peer authentication required")
+			return
+		}
+		var req nexusv1.PeerAttachRemoteDeviceRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		id := r.PathValue("id")
+		b, caller, ttl, code, err := validatePeerAttach(&req, id, transport)
+		if err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
+		ctx := withForwardedCaller(auth.WithPrincipal(r.Context(), caller), req.GetCaller())
+		var pe *auth.PolicyEngine
+		if policy != nil {
+			_, pe = policy(ctx)
+		}
+		// Personal device:use never lets the caller act for another worker.
+		if !auth.MayActFor(pe, caller, b.WorkerPrincipal) {
+			writePeerError(w, rdpForbidden, fmt.Sprintf("%q may not act for %q (needs device:delegate or node:admin)", caller.Subject, b.WorkerPrincipal))
+			return
+		}
+		d, found := mgr.Get(id)
+		if !found || d.Owner != b.ExpectedOwner || d.Kind != b.ExpectedKind || (b.ExpectedSerial != "" && d.Serial != b.ExpectedSerial) {
+			writePeerError(w, rdpDeviceNotFoundOwn, "no device matches the expected owner, kind and serial")
+			return
+		}
+		if err := mgr.CheckDeviceUseFor(ctx, id, b.WorkerPrincipal); err != nil {
+			writePeerLeaseError(w, id, err)
+			return
+		}
+		binder := mgr.AttachBinderSet()
+		if binder == nil {
+			writePeerError(w, rdpUnavailable, "create-time attach is not available on this node")
+			return
+		}
+		attachWithLedger(ctx, w, mgr.AttachLedger(), binder, req.GetRequestId(), b, ttl)
+	}
+}
+
+// attachWithLedger runs the request_id state machine: a fresh request_id
+// binds and commits; a repeat with identical inputs (authorization already
+// rechecked by the caller) returns the original lease and expiry; changed
+// inputs or an ended request_id conflict; an in-flight one waits briefly,
+// then answers 503 without a second reservation.
+func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remotedev.AttachLedger, binder remotedev.AttachBinder, requestID string, b remotedev.AttachBinding, ttl time.Duration) {
+	rec, fresh, err := ledger.Begin(requestID, b, ttl)
+	if errors.Is(err, remotedev.ErrAttachPending) {
+		if ch := ledger.Wait(requestID); ch != nil {
+			t := time.NewTimer(attachPendingWait)
+			select {
+			case <-ch:
+			case <-t.C:
+			case <-ctx.Done():
+			}
+			t.Stop()
+		}
+		rec, fresh, err = ledger.Begin(requestID, b, ttl)
+	}
+	switch {
+	case errors.Is(err, remotedev.ErrRequestIDConflict):
+		writePeerError(w, rdpRequestIDConflict, "request_id is bound to other inputs or its lease has ended")
+		return
+	case errors.Is(err, remotedev.ErrAttachPending):
+		writePeerError(w, rdpUnavailable, "request_id reservation still in flight")
+		return
+	case err != nil:
+		writePeerError(w, rdpUnavailable, err.Error())
+		return
+	}
+	if fresh {
+		bound, berr := binder(ctx, remotedev.AttachBindRequest{RequestID: requestID, Binding: b, ExpiresAt: rec.ExpiresAt})
+		if berr != nil {
+			ledger.Cancel(requestID)
+			writePeerLeaseError(w, b.DeviceID, berr)
+			return
+		}
+		if !ledger.Commit(requestID, bound.LeaseID, bound.Generation, bound.Endpoint) {
+			writePeerError(w, rdpExpired, "the reservation ended before it was committed")
+			return
+		}
+		rec.LeaseID, rec.Generation, rec.Endpoint = bound.LeaseID, bound.Generation, bound.Endpoint
+	}
+	writeProto(w, http.StatusOK, &nexusv1.PeerAttachRemoteDeviceResponse{
+		LeaseId: rec.LeaseID, LeaseGeneration: rec.Generation, DeviceId: b.DeviceID,
+		Endpoint: rec.Endpoint, ExpiresAt: formatOptionalTime(rec.ExpiresAt),
+	})
 }

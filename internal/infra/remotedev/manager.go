@@ -109,6 +109,11 @@ type Manager struct {
 	// cross-node leases held for this node's VMs and jobs.
 	xattach CrossNodeAttacher
 	xleases []*crossLease
+	// attachLedger binds create-time attach request_ids (device node side).
+	attachLedger *AttachLedger
+	// attachBinder, when set, reserves and binds create-time attaches for
+	// VMs and jobs other nodes run (POST /v1/peer/remote-devices/{id}/attach).
+	attachBinder AttachBinder
 	// regMu orders registrations against the cutover backfill: a register
 	// holds it shared across its claims, the backfill exclusively, so no
 	// registration lands unclaimed after a coverage barrier.
@@ -197,6 +202,8 @@ func New(opts Options) *Manager {
 		devices: make(map[string]*device),
 		leases:  make(map[string]*lease),
 		conns:   make(map[*tunnel]struct{}),
+
+		attachLedger: NewAttachLedger(opts.Now),
 	}
 }
 

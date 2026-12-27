@@ -137,6 +137,7 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy, peers))
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", handleRemoteDeviceUnlease(mgr, policy, peers))
 	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceLease(mgr, policy))
+	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/attach", handlePeerRemoteDeviceAttach(mgr, policy))
 	// PATCH and DELETE /v1/peer/remote-devices/{id}/lease share their shape
 	// with the bridge routes (bridges/{lease_id}, leases/{lease_id}), which
 	// ServeMux refuses to register side by side. Device IDs are never

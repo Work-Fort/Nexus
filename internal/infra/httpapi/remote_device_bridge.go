@@ -344,7 +344,11 @@ func handlePeerLeaseConfirm(mgr *remotedev.Manager) http.HandlerFunc {
 				Error: &nexusv1.RemoteDevicePeerError{Code: code, Message: err.Error(), LeaseId: leaseID, LeaseGeneration: req.GetLeaseGeneration()}})
 			return
 		}
-		writeProto(w, http.StatusOK, &nexusv1.ConfirmRemoteDevicePeerLeaseResponse{Active: true, ExpiresAt: formatOptionalTime(exp)})
+		// committed is true only once a create-time attach was durably
+		// committed in the ledger and is unexpired; active alone proves
+		// only the reservation.
+		writeProto(w, http.StatusOK, &nexusv1.ConfirmRemoteDevicePeerLeaseResponse{Active: true, ExpiresAt: formatOptionalTime(exp),
+			Committed: mgr.AttachLedger().Committed(leaseID)})
 	}
 }
 
