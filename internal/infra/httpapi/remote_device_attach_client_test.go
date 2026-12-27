@@ -237,6 +237,19 @@ func TestPeerCrossNodeAttacherRecoversCommitThroughConfirm(t *testing.T) {
 			t.Fatalf("recovered %d committed %v", br.recovered, br.committed)
 		}
 	})
+	t.Run("job attempt committed", func(t *testing.T) {
+		p := &scriptedPeers{script: []scriptedAnswer{lost}}
+		br := &fakeCreateBridges{recover: func(dev, key, inst string) (string, uint64, error) {
+			if dev != "rdev_1" || key != remotedev.JobBridgeKey("job1") || inst != "att1" {
+				return "", 0, errors.New("wrong target")
+			}
+			return "rdl_1", 4, nil
+		}}
+		req := remotedev.CrossNodeLeaseRequest{Principal: "agent-w", JobID: "job1", AttemptID: "att1", RequestID: "att_1"}
+		if _, err := newAttacher(p, br).Lease(context.Background(), testCand, req); err != nil || br.recovered != 1 {
+			t.Fatalf("lease = %v, recovered %d", err, br.recovered)
+		}
+	})
 	t.Run("typed refusal never recovers", func(t *testing.T) {
 		p := &scriptedPeers{script: []scriptedAnswer{peerErr(t, 403, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN)}}
 		br := &fakeCreateBridges{recover: func(string, string, string) (string, uint64, error) { return "rdl_1", 4, nil }}

@@ -111,11 +111,16 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	}
 	if err != nil {
 		var pe *PeerError
-		if !errors.As(err, &pe) && req.VMID != "" {
+		if !errors.As(err, &pe) {
 			// Every replay was lost: the device node may have bound and
 			// committed. Only its confirm with committed=true counts; any
-			// other answer tears the bound bridge down.
-			if leaseID, _, rerr := a.Bridges.RecoverAttachCommit(context.WithoutCancel(ctx), c.DeviceID, req.VMID, req.VMInstanceID); rerr == nil {
+			// other answer tears the bound bridge down. A job attempt's
+			// bridge is keyed by its job key and attempt id.
+			key, inst := req.VMID, req.VMInstanceID
+			if req.VMID == "" {
+				key, inst = remotedev.JobBridgeKey(req.JobID), req.AttemptID
+			}
+			if leaseID, _, rerr := a.Bridges.RecoverAttachCommit(context.WithoutCancel(ctx), c.DeviceID, key, inst); rerr == nil {
 				release := func(_ context.Context, reason string) { a.Bridges.EndLease(leaseID, reason) }
 				return remotedev.CrossNodeLease{Release: release}, nil
 			}
