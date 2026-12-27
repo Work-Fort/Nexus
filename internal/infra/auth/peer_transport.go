@@ -52,3 +52,15 @@ func (t *peerTokenTransport) RoundTrip(req *http.Request) (*http.Response, error
 	clone.Header.Set("Authorization", "Bearer "+t.token)
 	return t.base.RoundTrip(clone)
 }
+
+// Unwrap returns the transport t wraps.
+func (t *peerTokenTransport) Unwrap() http.RoundTripper { return t.base }
+
+// ApplyPeerAuth sets the peer token on h unless h already carries an
+// Authorization header, as RoundTrip does. Dialers that cannot go through
+// RoundTrip (WebSocket) use it.
+func (t *peerTokenTransport) ApplyPeerAuth(h http.Header) {
+	if strings.TrimSpace(h.Get("Authorization")) == "" {
+		h.Set("Authorization", "Bearer "+t.token)
+	}
+}

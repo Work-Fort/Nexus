@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -85,22 +87,84 @@ func writeProto(w http.ResponseWriter, status int, m proto.Message) {
 //   - DELETE: the device's owner (always), the lease's lessee, or
 //     device:attach or node:admin.
 func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) {
+	RegisterClusterRemoteDeviceRoutes(mux, mgr, policy, nil)
+}
+
+// RegisterClusterRemoteDeviceRoutes is RegisterRemoteDeviceRoutes for a
+// cluster node: with peers set, GET /v1/remote-devices merges the devices of
+// every reachable peer, and the peer-only POST /v1/peer/remote-devices/query
+// serves this node's own devices to the other nodes.
+func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) {
+	registerRemoteDeviceRoutes(mux, mgr, policy, peers, nil, nil)
+}
+
+// RegisterClusterRemoteDeviceRoutesWithBridges is RegisterClusterRemoteDeviceRoutes
+// plus the peer-only routes that bind cross-node leases: the device node's
+// confirm, stream and lease-ended routes and, with host and vms set, the VM
+// host's resolve-vm and bridges routes.
+func RegisterClusterRemoteDeviceRoutesWithBridges(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
+	registerRemoteDeviceRoutes(mux, mgr, policy, peers, host, vms)
+}
+
+func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
 	if mgr == nil {
 		return
 	}
 	mux.Handle("GET /v1/remote-devices/connect", withoutDeadlines(http.HandlerFunc(handleRemoteDeviceConnect(mgr))))
-	mux.HandleFunc("GET /v1/remote-devices", func(w http.ResponseWriter, _ *http.Request) {
-		writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
-	})
-	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr, policy))
-	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy))
-	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", func(w http.ResponseWriter, r *http.Request) {
-		if err := mgr.UnleaseIf(r.Context(), r.PathValue("id"), mayEndLease(r.Context(), policy)); err != nil {
-			writeRemoteDeviceError(w, err)
+	mux.HandleFunc("GET /v1/remote-devices", func(w http.ResponseWriter, r *http.Request) {
+		if peers == nil {
+			writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
+		writeProto(w, http.StatusOK, listClusterRemoteDevices(r.Context(), mgr, peers, publicCallerIdentity(r.Context(), peers)))
 	})
+	selfID := func() string {
+		if peers == nil {
+			return ""
+		}
+		return peers.SelfID()
+	}
+	mux.HandleFunc("POST /v1/peer/remote-devices/query", handlePeerRemoteDeviceQuery(mgr, policy, selfID))
+	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr, policy, peers))
+	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy, peers))
+	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", handleRemoteDeviceUnlease(mgr, policy, peers))
+	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceLease(mgr, policy))
+	// PATCH and DELETE /v1/peer/remote-devices/{id}/lease share their shape
+	// with the bridge routes (bridges/{lease_id}, leases/{lease_id}), which
+	// ServeMux refuses to register side by side. Device IDs are never
+	// "bridges" or "leases".
+	extend := handlePeerRemoteDeviceExtend(mgr, policy)
+	unlease := handlePeerRemoteDeviceUnlease(mgr, policy)
+	var bridgeUpdate, bridgeDelete http.HandlerFunc
+	if host != nil && vms != nil {
+		bridgeUpdate, bridgeDelete = handlePeerBridgeUpdate(host, vms), handlePeerBridgeDelete(host)
+		mux.HandleFunc("POST /v1/peer/remote-devices/resolve-vm", handlePeerResolveVM(vms))
+		mux.HandleFunc("POST /v1/peer/remote-devices/bridges", handlePeerBridgeCreate(host, vms))
+	}
+	leaseEnded := handlePeerLeaseEnded(mgr)
+	mux.HandleFunc("POST /v1/peer/remote-devices/leases/{lease_id}/confirm", handlePeerLeaseConfirm(mgr))
+	mux.Handle("GET /v1/peer/remote-devices/leases/{lease_id}/stream", withoutDeadlines(http.HandlerFunc(handlePeerLeaseStream(mgr))))
+	// The bridge contract routes share their shape with these: two sub-muxes
+	// hold them apart, and one pattern per method picks the sub-mux by the
+	// first segment.
+	leaseSub, bridgeSub := http.NewServeMux(), http.NewServeMux()
+	leaseSub.HandleFunc("PATCH /v1/peer/remote-devices/{id}/lease", extend)
+	leaseSub.HandleFunc("DELETE /v1/peer/remote-devices/{id}/lease", unlease)
+	if bridgeUpdate != nil {
+		bridgeSub.HandleFunc("PATCH /v1/peer/remote-devices/bridges/{lease_id}", bridgeUpdate)
+		bridgeSub.HandleFunc("DELETE /v1/peer/remote-devices/bridges/{lease_id}", bridgeDelete)
+	}
+	bridgeSub.HandleFunc("DELETE /v1/peer/remote-devices/leases/{lease_id}", leaseEnded)
+	dispatch := func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("first") {
+		case "bridges", "leases":
+			bridgeSub.ServeHTTP(w, r)
+		default:
+			leaseSub.ServeHTTP(w, r)
+		}
+	}
+	mux.HandleFunc("PATCH /v1/peer/remote-devices/{first}/{second}", dispatch)
+	mux.HandleFunc("DELETE /v1/peer/remote-devices/{first}/{second}", dispatch)
 }
 
 // callerHas reports whether the authenticated caller holds one of caps. Without
@@ -166,28 +230,91 @@ func readProtoBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool
 	return true
 }
 
-func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body nexusv1.ExtendRemoteDeviceLeaseRequest
 		if !readProtoBody(w, r, &body) {
 			return
 		}
-		if body.TtlSec < 0 {
-			writeJSONError(w, http.StatusBadRequest, "ttl_sec must be positive")
-			return
+		id := r.PathValue("id")
+		if peers != nil {
+			owner, ok := resolveForPublic(w, r, mgr, peers, id)
+			if !ok {
+				return
+			}
+			if !owner.Local {
+				rec := owner.Record
+				if body.GetLeaseId() != "" && body.GetLeaseId() != rec.GetActiveLeaseId() {
+					writeJSONError(w, http.StatusConflict, fmt.Sprintf("lease %s is no longer the lease on %s", body.GetLeaseId(), id))
+					return
+				}
+				if rec.GetActiveLeaseId() == "" {
+					if rec.GetDevice().GetLease() != nil {
+						writeJSONError(w, http.StatusForbidden, fmt.Sprintf("not permitted to change the lease on remote device %s", id))
+						return
+					}
+					writeJSONError(w, http.StatusNotFound, fmt.Sprintf("remote device %s holds no lease", id))
+					return
+				}
+				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPatch, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
+					&nexusv1.PeerExtendRemoteDeviceLeaseRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body,
+						ExpectedLeaseId: rec.GetActiveLeaseId(), ExpectedLeaseGeneration: rec.GetActiveLeaseGeneration()}, true)
+				return
+			}
 		}
-		exp, err := parseExpiry(body.ExpiresAt)
+		l, err := extendRemoteDeviceLease(r.Context(), mgr, policy, id, &body, 0)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		l, err := mgr.ExtendIf(r.Context(), remotedev.ExtendRequest{DeviceID: r.PathValue("id"), LeaseID: strings.TrimSpace(body.LeaseId),
-			TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(r.Context(), policy))
-		if err != nil {
-			writeRemoteDeviceError(w, err)
+			writeRemoteDeviceErrorFor(w, id, err)
 			return
 		}
 		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
+	}
+}
+
+// extendRemoteDeviceLease extends device id's lease for the caller in ctx;
+// generation, when set, fences the lease.
+func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), id string, body *nexusv1.ExtendRemoteDeviceLeaseRequest, generation uint64) (domain.RemoteDeviceLease, error) {
+	if body.TtlSec < 0 {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
+	}
+	exp, err := parseExpiry(body.ExpiresAt)
+	if err != nil {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
+	}
+	return mgr.ExtendIf(ctx, remotedev.ExtendRequest{DeviceID: id, LeaseID: strings.TrimSpace(body.LeaseId), Generation: generation,
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(ctx, policy))
+}
+
+func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if peers != nil {
+			owner, ok := resolveForPublic(w, r, mgr, peers, id)
+			if !ok {
+				return
+			}
+			if !owner.Local {
+				rec := owner.Record
+				if rec.GetActiveLeaseId() == "" {
+					if rec.GetDevice().GetLease() != nil {
+						writeJSONError(w, http.StatusForbidden, fmt.Sprintf("not permitted to change the lease on remote device %s", id))
+						return
+					}
+					writeJSONError(w, http.StatusNotFound, fmt.Sprintf("remote device %s holds no lease", id))
+					return
+				}
+				// Bodyless DELETE targets the lease current at lookup.
+				forwardToOwner(w, r, peers, owner.NodeID, http.MethodDelete, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
+					&nexusv1.PeerUnleaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers),
+						LeaseId: rec.GetActiveLeaseId(), LeaseGeneration: rec.GetActiveLeaseGeneration(), Reason: "released"}, false)
+				return
+			}
+		}
+		if err := mgr.UnleaseIf(r.Context(), id, mayEndLease(r.Context(), policy)); err != nil {
+			writeRemoteDeviceErrorFor(w, id, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -231,52 +358,71 @@ func handleRemoteDeviceConnect(mgr *remotedev.Manager) http.HandlerFunc {
 	}
 }
 
-func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body nexusv1.LeaseRemoteDeviceRequest
 		if !readProtoBody(w, r, &body) {
 			return
 		}
-		if body.TtlSec < 0 {
-			writeJSONError(w, http.StatusBadRequest, "ttl_sec must be positive")
-			return
-		}
-		exp, err := parseExpiry(body.ExpiresAt)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		req := remotedev.LeaseRequest{DeviceID: r.PathValue("id"), VMRef: strings.TrimSpace(body.VmId), JobID: strings.TrimSpace(body.JobId),
-			TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, CallerAuthorization: r.Header.Get("Authorization")}
-		if p, ok := auth.PrincipalFromContext(r.Context()); ok {
-			req.Lessee = p.Subject
-		}
-		// An OIDC bearer caller is checked by the authorizer through its own
-		// Authorization header. Any other authenticated caller (mTLS, API key) is
-		// named as the principal instead, so the authorizer never checks this
-		// daemon's identity, and a Nexus API key never leaves Nexus.
-		caller, authed := auth.CallerFromContext(r.Context())
-		if authed && caller.AuthMethod != "oidc" {
-			req.Principal, req.CallerAuthorization = caller.Subject, ""
-		}
-		if authed {
-			// The device's owner lends it without device:use; anyone else
-			// needs device:use or device:attach (the policy layer no longer
-			// checks this route) and then the authorizer.
-			if d, ok := mgr.Get(req.DeviceID); ok && caller.Subject != "" && d.Owner == caller.Subject {
-				req.OwnerLend = caller.Subject
-			} else if !callerHas(r.Context(), policy, caller, "device:use", "device:attach") {
-				writeJSONError(w, http.StatusForbidden, "leasing a device needs device:use or device:attach, or owning it")
+		id := r.PathValue("id")
+		if peers != nil {
+			owner, ok := resolveForPublic(w, r, mgr, peers, id)
+			if !ok {
+				return
+			}
+			if !owner.Local {
+				fwd := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body}
+				if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.IsOIDC() {
+					// Only for the device node's authorizer; never logged or stored.
+					fwd.OidcAuthorization = r.Header.Get("Authorization")
+				}
+				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPost, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease", fwd, true)
 				return
 			}
 		}
-		l, err := mgr.Lease(r.Context(), req)
+		l, err := leaseRemoteDevice(r.Context(), mgr, policy, id, &body, r.Header.Get("Authorization"))
 		if err != nil {
-			writeRemoteDeviceError(w, err)
+			writeRemoteDeviceErrorFor(w, id, err)
 			return
 		}
 		writeProto(w, http.StatusOK, RemoteDeviceLeaseProto(l))
 	}
+}
+
+// leaseRemoteDevice grants a standalone lease on device id to the caller in
+// ctx. authorization is the caller's own Authorization header (OIDC only).
+func leaseRemoteDevice(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), id string, body *nexusv1.LeaseRemoteDeviceRequest, authorization string) (domain.RemoteDeviceLease, error) {
+	if body.TtlSec < 0 {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
+	}
+	exp, err := parseExpiry(body.ExpiresAt)
+	if err != nil {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
+	}
+	req := remotedev.LeaseRequest{DeviceID: id, VMRef: strings.TrimSpace(body.VmId), JobID: strings.TrimSpace(body.JobId),
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, CallerAuthorization: authorization}
+	if p, ok := auth.PrincipalFromContext(ctx); ok {
+		req.Lessee = p.Subject
+	}
+	// An OIDC bearer caller is checked by the authorizer through its own
+	// Authorization header. Any other authenticated caller (mTLS, API key) is
+	// named as the principal instead, so the authorizer never checks this
+	// daemon's identity, and a Nexus API key never leaves Nexus.
+	caller, authed := auth.CallerFromContext(ctx)
+	if authed && caller.AuthMethod != "oidc" {
+		req.Principal, req.CallerAuthorization = caller.Subject, ""
+	}
+	if authed {
+		// The device's owner lends it without device:use; anyone else
+		// needs device:use or device:attach (the policy layer no longer
+		// checks this route) and then the authorizer.
+		if d, ok := mgr.Get(req.DeviceID); ok && caller.Subject != "" && d.Owner == caller.Subject {
+			req.OwnerLend = caller.Subject
+		} else if !callerHas(ctx, policy, caller, "device:use", "device:attach") {
+			return domain.RemoteDeviceLease{}, fmt.Errorf("leasing a device needs device:use or device:attach, or owning it: %w", domain.ErrForbidden)
+		}
+	}
+	return mgr.Lease(ctx, req)
 }
 
 // RemoteDeviceStatus is the HTTP status of a remote device lease error.
@@ -285,7 +431,7 @@ func RemoteDeviceStatus(err error) int {
 	switch {
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound), errors.Is(err, domain.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, domain.ErrRemoteDeviceLeased):
+	case errors.Is(err, domain.ErrRemoteDeviceLeased), errors.Is(err, remotedev.ErrStaleGeneration):
 		return http.StatusConflict
 	case errors.As(err, &denied), errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden

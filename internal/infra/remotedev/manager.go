@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -58,6 +60,28 @@ type Options struct {
 	ReadyTimeout time.Duration
 	WriteTimeout time.Duration
 	Log          *slog.Logger
+	// Generations hands out lease generations. Nil uses an in-memory counter;
+	// the daemon passes a durable one so generations never repeat across
+	// restarts.
+	Generations GenerationSource
+}
+
+// GenerationSource hands out strictly increasing lease generations.
+type GenerationSource interface {
+	Next() (uint64, error)
+}
+
+// memGenerations is an in-memory GenerationSource.
+type memGenerations struct {
+	mu sync.Mutex
+	n  uint64
+}
+
+func (g *memGenerations) Next() (uint64, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.n++
+	return g.n, nil
 }
 
 // Manager implements domain.RemoteDeviceManager.
@@ -69,6 +93,9 @@ type Manager struct {
 	leases  map[string]*lease  // by lease id
 	conns   map[*tunnel]struct{}
 	vmRes   VMResolver
+	bridge  RemoteBridge
+	remRes  RemoteVMResolver
+	relHook func(ctx context.Context, vmID string)
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -88,28 +115,34 @@ type device struct {
 }
 
 type lease struct {
-	id        string
-	dev       *device
-	lessee    string
-	lentBy    string
-	vmID      string
-	jobID     string
-	leasedAt  time.Time
-	expiresAt *time.Time
-	endpoint  string
-	clientIP  string
-	ln        net.Listener
-	fwd       *domain.RemoteDeviceForward
-	timer     *time.Timer
-	streams   map[uint32]*stream
-	closed    bool
-	lastClose *domain.RemoteDeviceStreamClose
+	id         string
+	generation uint64
+	dev        *device
+	lessee     string
+	lentBy     string
+	vmID       string
+	jobID      string
+	leasedAt   time.Time
+	expiresAt  *time.Time
+	endpoint   string
+	clientIP   string
+	ln         net.Listener
+	fwd        *domain.RemoteDeviceForward
+	timer      *time.Timer
+	streams    map[uint32]*stream
+	closed     bool
+	lastClose  *domain.RemoteDeviceStreamClose
+	// remote is set for a lease bound to a VM on another node.
+	remote *remoteBinding
 }
 
 // New returns a Manager.
 func New(opts Options) *Manager {
 	if opts.Listen == nil {
 		opts.Listen = net.Listen
+	}
+	if opts.Generations == nil {
+		opts.Generations = &memGenerations{}
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
@@ -211,6 +244,9 @@ type grant struct {
 	expiresAt time.Time // when set, the exact expiry ttl was measured to
 	bindIP    string
 	clientIP  string
+	// remote, when set, binds the lease to a VM on another node: no local
+	// listener, a pending reservation until the VM host's bridge commits.
+	remote *RemoteVMTarget
 }
 
 // Attach implements domain.RemoteDeviceManager.
@@ -258,6 +294,9 @@ type LeaseRequest struct {
 	OwnerLend string
 	// ExpiresAt is an alternative to TTL; at most one of the two is set.
 	ExpiresAt time.Time
+	// RemoteVM, when set, targets a VM another node runs (resolved by the
+	// caller over the peer resolve-vm route); VMRef is then ignored.
+	RemoteVM *RemoteVMTarget
 }
 
 // leaseTTL resolves a TTL or an expiry into a TTL from now, with the default
@@ -296,7 +335,15 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	if req.OwnerLend != "" {
 		g.ownerLend, g.lessee = req.OwnerLend, ""
 	}
-	if req.VMRef != "" {
+	if req.RemoteVM != nil {
+		if err := req.RemoteVM.validate(); err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
+		g.vmID, g.remote = req.RemoteVM.VMID, req.RemoteVM
+		if g.ownerLend != "" {
+			g.lessee = req.RemoteVM.Owner
+		}
+	} else if req.VMRef != "" {
 		m.mu.Lock()
 		res := m.vmRes
 		m.mu.Unlock()
@@ -304,12 +351,26 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			return domain.RemoteDeviceLease{}, fmt.Errorf("vm_id: the VM service is not enabled: %w", domain.ErrValidation)
 		}
 		vm, err := res(ctx, req.VMRef)
-		if err != nil {
+		if errors.Is(err, domain.ErrNotFound) && m.remoteVMResolver() != nil {
+			// Not here: ask the other nodes for the VM.
+			t, rerr := m.remoteVMResolver()(ctx, req.VMRef)
+			if rerr != nil {
+				return domain.RemoteDeviceLease{}, rerr
+			}
+			if err := t.validate(); err != nil {
+				return domain.RemoteDeviceLease{}, err
+			}
+			g.vmID, g.remote = t.VMID, t
+			if g.ownerLend != "" {
+				g.lessee = t.Owner
+			}
+		} else if err != nil {
 			return domain.RemoteDeviceLease{}, err
-		}
-		g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
-		if g.ownerLend != "" {
-			g.lessee = vm.Owner
+		} else {
+			g.vmID, g.bindIP, g.clientIP = vm.ID, vm.Gateway, vm.IP
+			if g.ownerLend != "" {
+				g.lessee = vm.Owner
+			}
 		}
 	}
 	l, err := m.acquire(ctx, g)
@@ -326,9 +387,14 @@ type ExtendRequest struct {
 	DeviceID string
 	// LeaseID, when set, must name the device's current lease.
 	LeaseID string
+	// Generation, when set, must be the current lease's generation.
+	Generation uint64
 	// TTL or ExpiresAt (one of them) is the new expiry, measured from now.
 	TTL       time.Duration
 	ExpiresAt time.Time
+	// Caller is the sanitized caller, sent to the VM host of a lease bound
+	// to a VM on another node so it rechecks live VM authorization.
+	Caller *nexusv1.PeerCallerIdentity
 }
 
 // ExtendIf sets a new expiry on the lease of a device if may, given the
@@ -336,7 +402,7 @@ type ExtendRequest struct {
 // ErrRemoteDeviceNotFound when the device is not connected, ErrNotFound when
 // it holds no lease and ErrRemoteDeviceLeased when LeaseID no longer names
 // its lease.
-func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
+func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
 	if req.TTL == 0 && req.ExpiresAt.IsZero() {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec or expires_at: required: %w", domain.ErrValidation)
 	}
@@ -359,10 +425,25 @@ func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner 
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", req.LeaseID, req.DeviceID, domain.ErrRemoteDeviceLeased)
 	}
+	if req.Generation != 0 && req.Generation != l.generation {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s generation %d is stale on %s: %w", req.LeaseID, req.Generation, req.DeviceID, ErrStaleGeneration)
+	}
 	m.mu.Unlock()
 	// may runs unlocked: it may consult the policy.
 	if may != nil && !may(owner) {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
+	}
+	if l.remote != nil {
+		// The VM host extends its own expiry first and rechecks the
+		// caller's live VM authorization; a refusal leaves the lease as is.
+		exp := m.opts.Now().UTC().Add(ttl)
+		if !req.ExpiresAt.IsZero() {
+			exp = req.ExpiresAt.UTC()
+		}
+		if err := m.updateRemote(ctx, l, exp, req.Caller); err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
 	}
 	m.mu.Lock()
 	if d.lease != l || l.closed {
@@ -396,7 +477,18 @@ func (m *Manager) Unlease(ctx context.Context, id string) error {
 // the lease's lessee, allows it; a nil may allows every caller. The check and
 // the release concern the same lease, so a lease granted meanwhile to someone
 // else is never ended by the check of an earlier one.
-func (m *Manager) UnleaseIf(_ context.Context, id string, may func(owner, lessee string) bool) error {
+func (m *Manager) UnleaseIf(ctx context.Context, id string, may func(owner, lessee string) bool) error {
+	return m.UnleaseFenced(ctx, id, "", 0, may)
+}
+
+// ErrStaleGeneration reports a fenced lease mutation whose lease ID or
+// generation no longer names the device's current lease.
+var ErrStaleGeneration = errors.New("stale lease generation")
+
+// UnleaseFenced is UnleaseIf for the lease named by leaseID and generation
+// when set: a mismatch reports ErrStaleGeneration and leaves the current lease
+// untouched (never retried against a replacement lease).
+func (m *Manager) UnleaseFenced(_ context.Context, id, leaseID string, generation uint64, may func(owner, lessee string) bool) error {
 	m.mu.Lock()
 	d, ok := m.devices[id]
 	var l *lease
@@ -413,6 +505,9 @@ func (m *Manager) UnleaseIf(_ context.Context, id string, may func(owner, lessee
 	}
 	if l == nil {
 		return fmt.Errorf("remote device %s holds no lease: %w", id, domain.ErrNotFound)
+	}
+	if (leaseID != "" && leaseID != l.id) || (generation != 0 && generation != l.generation) {
+		return fmt.Errorf("lease %s generation %d is no longer the lease on %s: %w", leaseID, generation, id, ErrStaleGeneration)
 	}
 	if may != nil && !may(owner, lessee) {
 		return fmt.Errorf("only the device's owner, the lease's lessee or an admin may end the lease on %s: %w", id, domain.ErrForbidden)
@@ -521,6 +616,9 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		m.mu.Unlock()
 	}
 
+	if g.remote != nil {
+		return m.grantRemote(ctx, d, g, unreserve)
+	}
 	bindIP := g.bindIP
 	if bindIP == "" {
 		bindIP = "127.0.0.1"
@@ -535,8 +633,14 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	if addr != nil {
 		port = addr.Port
 	}
+	gen, err := m.opts.Generations.Next()
+	if err != nil {
+		_ = ln.Close()
+		unreserve()
+		return nil, fmt.Errorf("%w: lease generation: %w", domain.ErrUnavailable, err)
+	}
 	now := m.opts.Now().UTC()
-	l := &lease{id: "rdl_" + nxid.New(), dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
+	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
 		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream)}
 	if g.clientIP != "" && m.opts.Firewall != nil {
 		fwd := domain.RemoteDeviceForward{LeaseID: l.id, SrcIP: g.clientIP, DstIP: bindIP, DstPort: port}
@@ -607,7 +711,9 @@ func (m *Manager) teardown(l *lease, reason string) {
 	if l.timer != nil {
 		l.timer.Stop()
 	}
-	_ = l.ln.Close()
+	if l.ln != nil {
+		_ = l.ln.Close()
+	}
 	m.mu.Lock()
 	streams := make([]*stream, 0, len(l.streams))
 	for _, s := range l.streams {
@@ -617,6 +723,7 @@ func (m *Manager) teardown(l *lease, reason string) {
 	for _, s := range streams {
 		s.close(reason, sideBridge, true)
 	}
+	m.unbindRemote(l, reason)
 	if l.fwd != nil && m.opts.Firewall != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := m.opts.Firewall.RevokeRemoteDeviceForward(ctx, *l.fwd); err != nil {
@@ -639,9 +746,13 @@ func (m *Manager) leasesWhere(match func(*lease) bool) []*lease {
 }
 
 // ReleaseVM implements domain.RemoteDeviceManager.
-func (m *Manager) ReleaseVM(_ context.Context, vmID string) {
+func (m *Manager) ReleaseVM(ctx context.Context, vmID string) {
 	if vmID == "" {
 		return
+	}
+	if hook := m.vmReleaseHook(); hook != nil {
+		// cross-node bridges this node hosts for the VM end with it
+		hook(ctx, vmID)
 	}
 	for _, l := range m.leasesWhere(func(l *lease) bool { return l.vmID == vmID }) {
 		m.release(l, "vm stopped")
@@ -700,4 +811,16 @@ func (m *Manager) Close() {
 	for _, l := range m.leasesWhere(func(*lease) bool { return true }) {
 		m.release(l, "server shutting down")
 	}
+}
+
+// ActiveLease returns the ID and generation of device id's current lease, or
+// empty and zero when it holds none (or is not connected here).
+func (m *Manager) ActiveLease(id string) (string, uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[id]
+	if !ok || d.lease == nil || d.lease.closed {
+		return "", 0
+	}
+	return d.lease.id, d.lease.generation
 }

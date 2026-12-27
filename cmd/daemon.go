@@ -133,7 +133,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
-				httpapi.RegisterRemoteDeviceRoutes(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy)
+				host := wireRemoteDeviceBridges(vmRT, vmForwarder)
+				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder,
+					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
 			RemoteDevices: vmRT.remoteDevices,
 			ExtraMetrics: []prometheus.Collector{
@@ -234,6 +236,8 @@ type vmRuntimeHandle struct {
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 	hostShares    []domain.HostShare // as configured
+	// remoteDeviceFW guards cross-node remote device bridges this node hosts.
+	remoteDeviceFW domain.RemoteDeviceFirewall
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -598,6 +602,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithFirewall(fw))
 
 	rdevFW, _ := fw.(domain.RemoteDeviceFirewall)
+	h.remoteDeviceFW = rdevFW
 	rdev, err := newRemoteDeviceManager(rdevFW)
 	if err != nil {
 		return nil, err
@@ -658,8 +663,18 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	snapSpaceCheck.SetSource(svc.DriveSnapshotSpaceStatuses)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 		vm, err := svc.GetVM(ctx, ref)
+		if errors.Is(err, domain.ErrNotFound) {
+			return remotedev.VMNetwork{}, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)
+		}
 		if err != nil {
 			return remotedev.VMNetwork{}, err
+		}
+		// A lease forwarded from another node targets this node's VM: the
+		// caller must hold live access to it, vm_scope included.
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			if _, pe := svc.CallerPolicy(ctx); pe != nil && pe.HasNexusRules() && !httpapi.PolicyVMAccess(pe, caller, vm.ID, vm.Owner, vm.Tags) {
+				return remotedev.VMNetwork{}, fmt.Errorf("caller may not use vm %s: %w", ref, domain.ErrForbidden)
+			}
 		}
 		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
 	})
@@ -707,7 +722,9 @@ func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager,
 	if err != nil {
 		return nil, fmt.Errorf("remote devices: %w", err)
 	}
-	opts := remotedev.Options{Firewall: fw}
+	// Lease generations persist in the state directory so a restarted
+	// daemon never repeats one (peer bridges fence on them).
+	opts := remotedev.Options{Firewall: fw, Generations: remotedev.NewFileGenerations(filepath.Join(config.GlobalPaths.StateDir, "remote-device-lease-generation"))}
 	if hive != nil {
 		opts.Authz = hive
 		log.Info("remote device leases checked by the external authorizer")

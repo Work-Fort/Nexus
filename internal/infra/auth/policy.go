@@ -534,6 +534,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"node:admin"}, false
 	case reqPath == "/v1/devices" || strings.HasPrefix(reqPath, "/v1/devices/"):
 		return []string{"device:attach"}, false
+	case strings.HasPrefix(reqPath, "/v1/peer/remote-devices/"):
+		// Peer-only remote device routes: the handlers admit only cluster
+		// peers (cluster:peers mTLS or the peer token) and re-evaluate the
+		// forwarded caller themselves, never device:use or device:attach.
+		return nil, true
 	case strings.HasPrefix(reqPath, "/v1/remote-devices/") && strings.HasSuffix(reqPath, "/lease") &&
 		strings.Count(reqPath, "/") == 4:
 		// Leasing, extending and ending a lease: a device's owner may lend,

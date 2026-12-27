@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
@@ -280,4 +282,92 @@ func (t *forwardedByTransport) RoundTrip(req *http.Request) (*http.Response, err
 	clone := req.Clone(req.Context())
 	clone.Header.Set(httpapi.HeaderForwardedBy, from)
 	return base.RoundTrip(clone)
+}
+
+// CallPeer sends body (ProtoJSON) with method to peer's path over the authenticated peer
+// transport and returns the answer's body and status. It serves the peer-only
+// /v1/peer/remote-devices routes.
+func (f *clusterVMForwarder) CallPeer(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error) {
+	f.mu.RLock()
+	selfID := f.selfID
+	pool := f.pool
+	rt := f.rt
+	f.mu.RUnlock()
+	if pool == nil {
+		return nil, 0, fmt.Errorf("peer pool not initialized")
+	}
+	client := &http.Client{
+		Transport: &forwardedByTransport{base: rt, from: selfID},
+		Timeout:   vmPeerProbeTimeout,
+	}
+	resp, _, err := pool.Do(ctx, client, peer, method, path, body, "application/json")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerVMListBytes))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return b, resp.StatusCode, nil
+}
+
+// DialPeerWebSocket opens a WebSocket to peer's path over the peer transport's
+// TLS configuration (which reloads certificates on every handshake) and peer
+// token, trying the peer's endpoints in failover order. It serves the
+// lease-bound remote device streams.
+func (f *clusterVMForwarder) DialPeerWebSocket(ctx context.Context, peer, path string) (*websocket.Conn, error) {
+	f.mu.RLock()
+	selfID := f.selfID
+	pool := f.pool
+	rt := f.rt
+	f.mu.RUnlock()
+	if pool == nil {
+		return nil, fmt.Errorf("peer pool not initialized")
+	}
+	header := http.Header{}
+	header.Set(httpapi.HeaderForwardedBy, selfID)
+	dialer := websocket.Dialer{HandshakeTimeout: vmPeerProbeTimeout, Proxy: nil}
+	for cur := rt; cur != nil; {
+		if a, ok := cur.(interface{ ApplyPeerAuth(http.Header) }); ok {
+			a.ApplyPeerAuth(header)
+		}
+		if t, ok := cur.(*http.Transport); ok {
+			if t.TLSClientConfig != nil {
+				dialer.TLSClientConfig = t.TLSClientConfig.Clone()
+			}
+			break
+		}
+		u, ok := cur.(interface{ Unwrap() http.RoundTripper })
+		if !ok {
+			break
+		}
+		cur = u.Unwrap()
+	}
+	var lastErr error
+	for _, base := range pool.URLs(peer) {
+		u, err := url.Parse(strings.TrimRight(base, "/") + path)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		switch u.Scheme {
+		case "https":
+			u.Scheme = "wss"
+		case "http":
+			u.Scheme = "ws"
+		}
+		ws, resp, err := dialer.DialContext(ctx, u.String(), header)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			return ws, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("peer %s has no endpoints", peer)
+	}
+	return nil, lastErr
 }
