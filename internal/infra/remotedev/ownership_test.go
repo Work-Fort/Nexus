@@ -25,6 +25,8 @@ func newFakeOwnership() *fakeOwnership {
 	return &fakeOwnership{rows: map[string]*OwnershipRow{}, failKey: map[string]error{}}
 }
 
+func (f *fakeOwnership) Enabled() bool { return true }
+
 func (f *fakeOwnership) Read(_ context.Context, key string) (OwnershipRow, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

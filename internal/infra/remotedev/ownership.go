@@ -28,6 +28,9 @@ type OwnershipRow struct {
 // linearizable read). Every call either reports a committed outcome or an error; an
 // indeterminate commit is reconciled by the implementation, never guessed.
 type Ownership interface {
+	// Enabled reports whether registrations are dual-written into the cluster now (the
+	// cutover is preparing or active). While false the manager registers locally only.
+	Enabled() bool
 	Read(ctx context.Context, deviceKey string) (OwnershipRow, bool, error)
 	Claim(ctx context.Context, req *nexusv1.ClaimRemoteDeviceOwnershipRequest) (*nexusv1.ClaimRemoteDeviceOwnershipResponse, error)
 	Release(ctx context.Context, req *nexusv1.ReleaseRemoteDeviceOwnershipRequest) error
@@ -58,8 +61,12 @@ func (m *Manager) SetOwnership(o Ownership, selfID string) {
 
 func (m *Manager) ownership() (Ownership, string, *ObligationStore) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.own, m.selfID, m.obligations
+	own, self, obls := m.own, m.selfID, m.obligations
+	m.mu.Unlock()
+	if own == nil || !own.Enabled() {
+		return nil, self, obls
+	}
+	return own, self, obls
 }
 
 func newSessionID() string {

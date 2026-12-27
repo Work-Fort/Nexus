@@ -14,6 +14,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/config"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
@@ -110,4 +111,21 @@ func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *re
 	host.SetEndpointWriter(vmRT.remoteDeviceEndpoints)
 	vmRT.cleanups = append(vmRT.cleanups, host.Close)
 	return host
+}
+
+// wireRemoteDeviceOwnership turns on cluster ownership for remote devices:
+// once the replicated cutover is preparing or active, every registration is
+// claimed through the Raft leader before "registered", renewed while
+// connected, and released only after verified quiescence.
+func wireRemoteDeviceOwnership(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder, nodeID string, rn *consensus.RaftNode) {
+	mgr := vmRT.remoteDevices
+	if mgr == nil || rn == nil || rn.ClusterFSM() == nil {
+		return
+	}
+	local := &httpapi.RemoteDeviceOwnershipRoutes{Backend: func() httpapi.RemoteDeviceOwnershipBackend {
+		return httpapi.RaftOwnershipBackend{Node: rn}
+	}}
+	client := httpapi.NewRaftPeerOwnershipClient(fwd, rn, local)
+	fsm := rn.ClusterFSM()
+	mgr.SetOwnership(&httpapi.RemoteDeviceOwnershipAdapter{Client: client, Cutover: fsm.RemoteDeviceCutoverState}, nodeID)
 }
