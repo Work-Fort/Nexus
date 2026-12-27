@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
 
@@ -279,7 +281,10 @@ type peerQueryResult struct {
 // queryPeerRemoteDevices asks every peer for its local devices (deviceID
 // filters when set). Each result carries its own error.
 func queryPeerRemoteDevices(ctx context.Context, peers RemoteDevicePeers, caller *nexusv1.PeerCallerIdentity, deviceID string) []peerQueryResult {
-	ids := otherPeers(peers)
+	ids, err := remoteDeviceQueryTargets(ctx, peers, deviceID)
+	if err != nil {
+		return []peerQueryResult{{peer: "cluster", err: err}}
+	}
 	out := make([]peerQueryResult, len(ids))
 	body, err := wire.Marshal(&nexusv1.QueryLocalRemoteDevicesRequest{Caller: caller, DeviceId: deviceID})
 	var wg sync.WaitGroup
@@ -690,4 +695,50 @@ func RegisterBrokerRemoteDevicePeerRoutes(mux *http.ServeMux, selfID func() stri
 		}
 		writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found: this node runs no VMs", req.GetVmRef()))
 	})
+}
+
+// RemoteDeviceOwnerDirectory is optionally implemented by a RemoteDevicePeers that reads the
+// replicated remote-device ownership. Once the cutover is active, ActiveRemoteDeviceRows returns
+// every ownership row after a linearizable read (ReadIndex and local apply), and active is true;
+// before that it returns active == false and callers keep the legacy fan-out.
+type RemoteDeviceOwnerDirectory interface {
+	ActiveRemoteDeviceRows(ctx context.Context) (rows []consensus.ClusterRemoteDevice, active bool, err error)
+}
+
+// remoteDeviceQueryTargets lists the peers a remote-device query must ask. Before the cutover it
+// is every other peer. After it, only the owner nodes in the replicated ownership: for one device
+// its active owner (even past advisory liveness, so a lease on a lost owner fails closed with
+// 503 rather than 404), for a listing every node owning a live row. Nodes owning nothing, such
+// as an offline ephemeral laptop, are never asked.
+func remoteDeviceQueryTargets(ctx context.Context, peers RemoteDevicePeers, deviceID string) ([]string, error) {
+	dir, ok := peers.(RemoteDeviceOwnerDirectory)
+	if !ok {
+		return otherPeers(peers), nil
+	}
+	rows, active, err := dir.ActiveRemoteDeviceRows(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errOwnerUnavailable, err)
+	}
+	if !active {
+		return otherPeers(peers), nil
+	}
+	self := peers.SelfID()
+	now := time.Now().UnixMilli()
+	seen := map[string]bool{}
+	var ids []string
+	for _, r := range rows {
+		if !r.Active || r.OwnerNodeID == "" || r.OwnerNodeID == self || seen[r.OwnerNodeID] {
+			continue
+		}
+		if deviceID != "" && r.DeviceID != deviceID {
+			continue
+		}
+		if deviceID == "" && !r.LiveAt(now) {
+			continue
+		}
+		seen[r.OwnerNodeID] = true
+		ids = append(ids, r.OwnerNodeID)
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
