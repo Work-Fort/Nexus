@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // fakeOwnership is an in-memory cluster ownership FSM with the same CAS rules.
@@ -350,5 +352,66 @@ func TestLeaseProjectionOrderedAndFailClosed(t *testing.T) {
 	}
 	if l, _ := e.m.ActiveLease(id); l != "" {
 		t.Fatalf("grant not rolled back: %s", l)
+	}
+}
+
+// Attach replicates each lease's projection before answering; a projection that
+// cannot commit rolls the whole attach back (fail closed).
+func TestAttachReplicatesProjectionAndRollsBack(t *testing.T) {
+	e := newEnv(t, nil)
+	own := newFakeOwnership()
+	e.m.SetOwnership(own, "node-a")
+	c := e.dial("alice")
+	c.register(adb("s1"))
+	key := DeviceKey("alice", "adb", "s1")
+	ctx := context.Background()
+	req := domain.RemoteDeviceAttachRequest{VMID: "vm1", Selectors: []domain.RemoteDeviceSelector{{Kind: "adb", Owner: "alice"}},
+		BindIP: "127.0.0.1", ClientIP: "127.0.0.1"}
+	if _, err := e.m.Attach(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if p, rev := own.projection(key); p == nil || p.GetEndpoint() != "" || rev != 1 {
+		t.Fatalf("projection after attach = %v rev %d", p, rev)
+	}
+	e.m.ReleaseVM(ctx, "vm1")
+	eventually(t, func() bool { p, _ := own.projection(key); return p == nil }, "projection cleared")
+	own.mu.Lock()
+	own.syncErr = errors.New("no quorum")
+	own.mu.Unlock()
+	if _, err := e.m.Attach(ctx, req); err == nil {
+		t.Fatal("attach answered without a committed projection")
+	}
+	for _, d := range e.m.List() {
+		if d.Lease != nil {
+			t.Fatalf("attach not rolled back: %+v", d.Lease)
+		}
+	}
+}
+
+// A lease granted before the cutover is replicated by the backfill; coverage is
+// not reported until its projection commits.
+func TestBackfillReplicatesExistingLease(t *testing.T) {
+	e := newEnv(t, nil)
+	c := e.dial("alice")
+	id := c.register(adb("s1"))[0].ID
+	ctx := context.Background()
+	l, err := e.m.Lease(ctx, LeaseRequest{DeviceID: id, Lessee: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := newFakeOwnership()
+	own.syncErr = errors.New("no quorum")
+	e.m.SetOwnership(own, "node-a")
+	if e.m.BackfillOwnership(ctx) {
+		t.Fatal("backfill covered a lease whose projection did not commit")
+	}
+	own.mu.Lock()
+	own.syncErr = nil
+	own.mu.Unlock()
+	if !e.m.BackfillOwnership(ctx) {
+		t.Fatal("backfill retry did not cover")
+	}
+	if p, _ := own.projection(DeviceKey("alice", "adb", "s1")); p == nil || p.GetLeaseId() != l.LeaseID {
+		t.Fatalf("backfilled projection = %v", p)
 	}
 }

@@ -288,6 +288,18 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 			}
 			return nil, err
 		}
+		// Replicate the caller-safe projection before answering; without a
+		// committed projection the whole attach is rolled back (fail closed).
+		m.mu.Lock()
+		view := l.view()
+		m.mu.Unlock()
+		if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
+			m.release(l, "lease projection not committed")
+			for _, g := range got {
+				m.release(g, "attach rolled back")
+			}
+			return nil, err
+		}
 		got = append(got, l)
 		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
 	}
@@ -464,6 +476,13 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	if may != nil && !may(owner) {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
 	}
+	m.mu.Lock()
+	var prevExp *time.Time
+	if l.expiresAt != nil {
+		pe := *l.expiresAt
+		prevExp = &pe
+	}
+	m.mu.Unlock()
 	if l.remote != nil {
 		// The VM host extends its own expiry first and rechecks the
 		// caller's live VM authorization; a refusal leaves the lease as is.
@@ -486,6 +505,13 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	m.mu.Unlock()
 	next.ExpiresAt = &exp
 	if err := m.syncProjection(ctx, d, l, &next); err != nil {
+		if l.remote != nil && prevExp != nil {
+			// Best effort: put the VM host's expiry back to the lease's
+			// unchanged one, so it does not outlive the refused extension.
+			if rerr := m.updateRemote(ctx, l, *prevExp, req.Caller); rerr != nil {
+				m.opts.Log.Warn("remote device: restore VM host expiry after refused extension", "device", req.DeviceID, "err", rerr)
+			}
+		}
 		return domain.RemoteDeviceLease{}, err
 	}
 	m.mu.Lock()

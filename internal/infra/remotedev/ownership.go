@@ -238,14 +238,38 @@ func (m *Manager) BackfillOwnership(ctx context.Context) bool {
 	m.regMu.Lock()
 	defer m.regMu.Unlock()
 	m.mu.Lock()
-	var pending []*device
+	var pending, unsynced []*device
 	for _, d := range m.devices {
-		if d.epoch == 0 {
+		switch {
+		case d.epoch == 0:
 			pending = append(pending, d)
+		case d.lease != nil && !d.lease.closed:
+			// Claimed by an earlier backfill whose lease projection did not commit.
+			unsynced = append(unsynced, d)
 		}
 	}
 	m.mu.Unlock()
 	ok := true
+	for _, d := range unsynced {
+		d.projMu.Lock()
+		synced := d.projRev != 0
+		d.projMu.Unlock()
+		if synced {
+			continue
+		}
+		m.mu.Lock()
+		l := d.lease
+		if l == nil || l.closed {
+			m.mu.Unlock()
+			continue
+		}
+		view := l.view()
+		m.mu.Unlock()
+		if err := m.syncProjection(ctx, d, l, &view); err != nil {
+			m.opts.Log.Warn("remote device lease projection backfill pending", "device", d.id, "err", err)
+			ok = false
+		}
+	}
 	for _, d := range pending {
 		m.mu.Lock()
 		label, busy := d.label, d.busy
@@ -255,7 +279,22 @@ func (m *Manager) BackfillOwnership(ctx context.Context) bool {
 		case err == nil && id == d.id:
 			m.mu.Lock()
 			d.key, d.session, d.epoch = key, d.tun.session, epoch
+			l := d.lease
+			var view domain.RemoteDeviceLease
+			if l != nil && !l.closed {
+				view = l.view()
+			} else {
+				l = nil
+			}
 			m.mu.Unlock()
+			// A lease granted before the cutover is replicated before this node's
+			// coverage counts: without it the listing would miss the lease.
+			if l != nil {
+				if perr := m.syncProjection(ctx, d, l, &view); perr != nil {
+					m.opts.Log.Warn("remote device lease projection backfill pending", "device", d.id, "err", perr)
+					ok = false
+				}
+			}
 		case err == nil || errors.Is(err, ErrAlreadyOwned):
 			// Owned elsewhere, or the cluster keeps another ID for this device:
 			// drop the local registration; the client re-registers it.
