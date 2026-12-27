@@ -92,6 +92,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err := s.authorizeDrive(ctx, src, driveChangeCaps...); err != nil {
 		return nil, err
 	}
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, src.ID, true); err != nil {
+		return nil, err
+	}
 	tags, err := validateDriveTags(params.Tags)
 	if err != nil {
 		return nil, err

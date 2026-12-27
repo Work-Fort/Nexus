@@ -97,6 +97,24 @@ func ParseRoute(method, path string) Route {
 			return Route{}
 		}
 		return Route{kind: routeRemote, caps: []string{auth.CapDriveSnapshotAdmin}}
+	case "keyed":
+		// Keyed creates and conditional cleanup (keyed_create_api.proto).
+		// The receiving host checks the caller like the plain routes.
+		if read || len(segs) < 3 {
+			return Route{}
+		}
+		switch {
+		case segs[2] == "drives":
+			return Route{kind: routeRemote, caps: []string{"drive:create"}}
+		case segs[2] == "vms" && len(segs) == 3:
+			return Route{kind: routeRemote, caps: []string{"vm:launch"}, creates: createsFromBody}
+		case segs[2] == "vms" && len(segs) == 5 && segs[4] == "conditional-delete" && method == http.MethodPost:
+			// Like DELETE /v1/vms/{id}: the caller's vm_scope must cover it.
+			return Route{kind: routeAction, ref: segs[3], rest: []string{"conditional-delete"}, caps: []string{"vm:delete"}, changes: true}
+		case segs[2] == "vms":
+			return Route{kind: routeRemote, caps: []string{"vm:delete"}}
+		}
+		return Route{}
 	case "templates", "networks":
 		if read {
 			return Route{}

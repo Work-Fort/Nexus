@@ -136,6 +136,8 @@ type VMService struct {
 	snapshotStore  domain.SnapshotStore
 	driveSnapshots domain.DriveSnapshotStore
 	driveSchedules domain.DriveSnapshotScheduleStore
+	keyed          domain.KeyedStore
+	keyedLocks     keyedLockMap
 	scheduler      driveSchedulerState
 	// snapSpace is the last measurement of each local drive's snapshot group.
 	snapSpace      driveSnapshotSpaceState
@@ -1032,6 +1034,10 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
+		return err
+	}
+	// The first start marks a keyed VM as used for good.
+	if err := s.noteKeyed(ctx, domain.KeyedKindVM, vm.ID, true); err != nil {
 		return err
 	}
 	unlock, err := s.lockVM(ctx, vm.ID)
@@ -2473,6 +2479,10 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	// The drive's own owner and tags decide, read-only included, whether or
 	// not it is attached anywhere.
 	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
+		return err
+	}
+	// The first attachment marks a keyed drive as used for good.
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, d.ID, true); err != nil {
 		return err
 	}
 	if _, ok := d.Attachment(vm.ID); ok {

@@ -68,6 +68,9 @@ func (s *VMService) CreateDriveSnapshot(ctx context.Context, p CreateDriveSnapsh
 	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return nil, err
 	}
+	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, d.ID, true); err != nil {
+		return nil, err
+	}
 	if err := s.checkLocalNode("drive "+d.Name, d.NodeID); err != nil {
 		return nil, err
 	}

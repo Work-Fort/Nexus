@@ -54,6 +54,14 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			return
 		}
 		rest, ok := strings.CutPrefix(r.URL.Path, "/v1/vms/")
+		if !ok {
+			// Conditional cleanup of a VM runs on the VM's node too.
+			if krest, kok := strings.CutPrefix(r.URL.Path, "/v1/keyed/vms/"); kok && r.Method == http.MethodPost {
+				if kref, tail, _ := strings.Cut(krest, "/"); kref != "" && tail == "conditional-delete" {
+					rest, ok = kref+"/conditional-delete", true
+				}
+			}
+		}
 		if !ok || rest == "" {
 			local.ServeHTTP(w, r)
 			return

@@ -4,6 +4,7 @@ package postgres_test
 import (
 	"testing"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/storetest"
 )
 
@@ -15,4 +16,10 @@ func TestConformance(t *testing.T) {
 	storetest.RunAll(t, func(t *testing.T) storetest.Store {
 		return openTestStore(t)
 	})
+}
+
+// TestKeyedConformance runs the keyed store suite against PostgreSQL.
+func TestKeyedConformance(t *testing.T) {
+	testDSN(t)
+	storetest.RunKeyed(t, func(t *testing.T) domain.KeyedStore { return openTestStore(t) })
 }
