@@ -66,14 +66,28 @@ or the owner-lend shortcut. The device node, in order:
    the first time); changed inputs, or a request_id whose lease or
    reservation has ended, answer `409 REQUEST_ID_CONFLICT` and never lease
    again; one still in flight waits briefly, then answers `503`;
-7. binds the lease to the exact `(vm_id, vm_instance_id)` through the
-   cross-node bridge path and commits it.
+7. binds the lease to the exact `(vm_id, vm_instance_id)` or
+   `(job_id, attempt_id)` through the cross-node bridge path and commits it.
 
 `POST /v1/peer/remote-devices/leases/{lease_id}/confirm` reports
 `committed: true` only for a committed, unexpired create-time attach;
-`active` alone proves the reservation. A node without a binder, and job
-attempt targets (until target nodes bind typed job bridges), fail closed with
-`503` and no side effect; older nodes without the route answer `404`.
+`active` alone proves the reservation. A node without a binder fails closed
+with `503` and no side effect; older nodes without the route answer `404`.
+
+Job attempt targets travel to the target node only as a typed
+`PeerRemoteDeviceTarget` job target (never the legacy `vm_id`), so an older
+node refuses them before any side effect. The target node binds a job
+attempt's bridge only while it holds its own short-lived prepared
+reservation for that attempt, made when the attempt is started with its own
+network namespace: the bridge listens on the attempt's gateway, a per-lease
+firewall rule admits only the attempt's address, and without a namespace,
+addresses or firewall the attempt is never prepared (the attach fails
+closed). Streams start only once the device node's commit is known and the
+attempt is running; a started attempt never takes a new bind and job
+attempts are never visible to interactive hot-lend. A newer attempt, the
+reservation's expiry, a failed store, cancel or the attempt's end tears its
+bridges down and ends the device node's leases. Each job submission with
+`remote_devices` gets a fresh attempt id.
 
 ## Discovery and standalone leases
 
