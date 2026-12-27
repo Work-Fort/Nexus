@@ -1,0 +1,70 @@
+# Drive credentials (host-local CSR enrollment)
+
+A node can make a client credential on a drive and have its certificate signed
+by Hive (`workfort.nexus.v1` `drive_credential_api.proto`). The private key is
+made on the node, inside the drive, and never leaves it: it is in no API
+answer, log, database row or replicated state. Only the signing request goes
+to Hive, and the node holds no CA credentials.
+
+## Configuration
+
+```yaml
+enrollment:
+  hive-url: https://hive.example.test     # issuer; callers can't name another
+  client-cert: /etc/nexus/enroll/node.crt # this node's own enrollment-only certificate
+  client-key: /etc/nexus/enroll/node.key
+  ca-cert: /etc/nexus/enroll/ca.crt       # verifies Hive (empty: system roots)
+  node-id: ""                             # default: the node's cluster ID
+  shared-certs: []                        # certificates shared by nodes; refused as enrollment certificates
+  renew-interval: 10m
+```
+
+The enrollment certificate must name this node exactly (subject common name,
+a DNS SAN, or the last path segment of a URI SAN) and must not be a shared
+service certificate (`service-*`, or one listed in `shared-certs`).
+`GET /v1/node/status` reports `csr_issuer`:
+
+| `unavailable_reason` | Meaning |
+|---|---|
+| `no_issuer` | `enrollment.hive-url` is not set |
+| `no_enrollment_certificate` | no usable `client-cert` / `client-key` |
+| `shared_certificate` | the certificate is shared by nodes |
+| `node_mismatch` | the certificate doesn't name this node, or the node ID isn't known yet |
+
+While unavailable, enrolling answers `503 UNAVAILABLE`.
+
+## Routes
+
+| Route | Body |
+|---|---|
+| `POST /v1/drives/{drive_id}/credential` | `EnrollDriveCredentialRequest` → `EnrollDriveCredentialResponse` |
+| `GET /v1/drives/{drive_id}/credential?enrollment_id=` | → `GetDriveCredentialStatusResponse` |
+| `POST /v1/drives/{drive_id}/credential/retire` | `RetireDriveCredentialRequest` → `RetireDriveCredentialResponse` |
+
+Refusals are `workfort.common.v1.ProvisioningError`. A request for another
+node is refused with `403 DELEGATION_DENIED` before any key is made.
+
+## Lifecycle
+
+1. The node makes a P-256 key as `client.key.pending` (mode `0600`) in the
+   drive's root and a signing request with the exact subject and SANs asked.
+2. It stores `enrollment_id`, the request and its fingerprint (SHA-256 of the
+   DER request, lowercase hex) as `PENDING` **before** it calls
+   `POST /v1/node-enrollment/sign`. The `enrollment_token` is kept in memory
+   only.
+3. On `ENROLLED` it writes `client.crt` and `ca.crt` and moves the key to
+   `client.key`, each atomically, after checking the certificate is for the
+   key.
+4. A lost reply leaves `PENDING`. The renewal loop (and a replayed enroll call)
+   asks again with the same enrollment, node, principal, drive and request,
+   and no token, so Hive returns the certificate it already issued. No second
+   key is made. When Hive answers `UNKNOWN_OUTCOME` the credential is
+   `UNKNOWN_OUTCOME` and nothing more is asked for.
+5. The node renews `ENROLLED` credentials after two thirds of their lifetime
+   with `POST /v1/node-enrollment/renew` (`current_cert_serial` and a new
+   request, stored before the call; a retry after a lost reply sends the same
+   request). A refusal, or any status other than `ENROLLED`, stops renewal.
+6. Retiring removes the files from the drive and stops renewal. It doesn't
+   revoke the certificate. A drive with a credential that isn't retired counts
+   as used for keyed conditional cleanup; one whose credentials are all
+   retired does not.
