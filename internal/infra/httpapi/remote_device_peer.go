@@ -37,6 +37,28 @@ type RemoteDevicePeers interface {
 	CallPeer(ctx context.Context, peer, method, path string, body []byte) ([]byte, int, error)
 }
 
+// RemoteDeviceVMOwners is optionally implemented by a RemoteDevicePeers that
+// knows the cluster's replicated VM placement. ResolveVMOwner reports vmRef's
+// canonical VM ID and owner node when a record exists.
+type RemoteDeviceVMOwners interface {
+	ResolveVMOwner(vmRef string) (canonicalID, ownerNodeID string, ok bool)
+}
+
+// otherPeers is peers.Peers() without empty IDs and this node, whatever the
+// implementation returns.
+func otherPeers(peers RemoteDevicePeers) []string {
+	self := peers.SelfID()
+	all := peers.Peers()
+	out := make([]string, 0, len(all))
+	for _, id := range all {
+		if id == "" || id == self {
+			continue
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
 // RemoteDevicePeerStatus maps a peer error code to its HTTP status
 // (#flow#4010 / #scope#3126).
 func RemoteDevicePeerStatus(code nexusv1.RemoteDevicePeerErrorCode) int {
@@ -254,7 +276,7 @@ type peerQueryResult struct {
 // queryPeerRemoteDevices asks every peer for its local devices (deviceID
 // filters when set). Each result carries its own error.
 func queryPeerRemoteDevices(ctx context.Context, peers RemoteDevicePeers, caller *nexusv1.PeerCallerIdentity, deviceID string) []peerQueryResult {
-	ids := peers.Peers()
+	ids := otherPeers(peers)
 	out := make([]peerQueryResult, len(ids))
 	body, err := wire.Marshal(&nexusv1.QueryLocalRemoteDevicesRequest{Caller: caller, DeviceId: deviceID})
 	var wg sync.WaitGroup
@@ -309,8 +331,9 @@ var (
 )
 
 // ResolveRemoteDeviceOwner checks local ownership and every peer. More than
-// one claimant is ambiguous (never pick the first); any failed peer query
-// fails closed (never a guessed owner or a false not found).
+// one confirmed claimant is ambiguous (never pick the first), even when a peer
+// could not be asked; otherwise any failed peer query fails closed (never a
+// guessed owner or a false not found).
 func ResolveRemoteDeviceOwner(ctx context.Context, mgr *remotedev.Manager, peers RemoteDevicePeers, caller *nexusv1.PeerCallerIdentity, deviceID string) (RemoteDeviceOwner, nexusv1.RemoteDevicePeerErrorCode, error) {
 	var owners []RemoteDeviceOwner
 	selfID := ""
@@ -320,10 +343,14 @@ func ResolveRemoteDeviceOwner(ctx context.Context, mgr *remotedev.Manager, peers
 	for _, rec := range localRemoteDeviceRecords(mgr, selfID, deviceID) {
 		owners = append(owners, RemoteDeviceOwner{Local: true, NodeID: selfID, Record: rec})
 	}
+	var unreachable error
 	if peers != nil {
 		for _, res := range queryPeerRemoteDevices(ctx, peers, caller, deviceID) {
 			if res.err != nil {
-				return RemoteDeviceOwner{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAVAILABLE, fmt.Errorf("%w (%s)", errOwnerUnavailable, res.peer)
+				if unreachable == nil {
+					unreachable = fmt.Errorf("%w (%s)", errOwnerUnavailable, res.peer)
+				}
+				continue
 			}
 			for _, rec := range res.devices {
 				if rec.GetDevice().GetId() == deviceID {
@@ -332,13 +359,17 @@ func ResolveRemoteDeviceOwner(ctx context.Context, mgr *remotedev.Manager, peers
 			}
 		}
 	}
-	switch len(owners) {
-	case 0:
+	// Two confirmed claimants are ambiguous whatever the unreachable peers
+	// hold; otherwise an unreachable peer fails closed even beside one match.
+	switch {
+	case len(owners) > 1:
+		return RemoteDeviceOwner{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_AMBIGUOUS_DEVICE, fmt.Errorf("%w: %s", errAmbiguousDevice, deviceID)
+	case unreachable != nil:
+		return RemoteDeviceOwner{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAVAILABLE, unreachable
+	case len(owners) == 0:
 		return RemoteDeviceOwner{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_DEVICE_NOT_FOUND, fmt.Errorf("remote device %s not found", deviceID)
-	case 1:
-		return owners[0], 0, nil
 	}
-	return RemoteDeviceOwner{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_AMBIGUOUS_DEVICE, fmt.Errorf("%w: %s", errAmbiguousDevice, deviceID)
+	return owners[0], 0, nil
 }
 
 // listClusterRemoteDevices merges local devices with every reachable peer's
@@ -610,4 +641,50 @@ func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.C
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+// RegisterBrokerRemoteDevicePeerRoutes mounts the peer remote device routes of
+// a node that runs no VMs and holds no devices (vm-enabled: false), so the
+// other nodes' lookups get an authenticated answer instead of a route 404:
+// the query answers no devices and resolve-vm answers VM_NOT_FOUND. The
+// public routes (connect included) are not mounted.
+func RegisterBrokerRemoteDevicePeerRoutes(mux *http.ServeMux, selfID func() string) {
+	if selfID == nil {
+		selfID = func() string { return "" }
+	}
+	mux.HandleFunc("POST /v1/peer/remote-devices/query", func(w http.ResponseWriter, r *http.Request) {
+		transport, ok := peerTransport(r)
+		if !ok {
+			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER, "cluster peer authentication required")
+			return
+		}
+		var req nexusv1.QueryLocalRemoteDevicesRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		if _, code, err := PrincipalFromCaller(req.GetCaller(), transport); err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		writeProto(w, http.StatusOK, &nexusv1.QueryLocalRemoteDevicesResponse{NodeId: selfID()})
+	})
+	mux.HandleFunc("POST /v1/peer/remote-devices/resolve-vm", func(w http.ResponseWriter, r *http.Request) {
+		var req nexusv1.ResolveRemoteDevicePeerVmRequest
+		if !readPeerBody(w, r, &req) {
+			return
+		}
+		tid, ok := peerTransportID(w, r)
+		if !ok {
+			return
+		}
+		if req.GetDeviceNodeId() == "" || (tid != "" && req.GetDeviceNodeId() != tid) {
+			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
+			return
+		}
+		if _, code, err := relayedCaller(r, req.GetCaller()); err != nil {
+			writePeerError(w, code, err.Error())
+			return
+		}
+		writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found: this node runs no VMs", req.GetVmRef()))
+	})
 }
