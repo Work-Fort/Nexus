@@ -113,18 +113,28 @@ scheduler:
     cert_file: /etc/nexus/device-peer.crt           # this node's dedicated client cert
     key_file: /etc/nexus/device-peer.key
     peers:
-      node-a:                                       # this node: dns_san only
+      node-a:                                       # this node: dns_san and pins, no urls
         dns_san: nexus-peer-node-a.example.net
+        allowed_spki_sha256:
+          - "<64 lowercase hex: sha256 of node-a's leaf SubjectPublicKeyInfo>"
       node-b:
         dns_san: nexus-peer-node-b.example.net
+        allowed_spki_sha256:                         # 1 pin, or 2 during a key rotation
+          - "<64 lowercase hex sha256>"
         urls: ["https://node-b.example.net:8443"]
         server_name: ""                              # optional TLS name override for IP URLs
 ```
 
 - **Inbound:** a client certificate is a device peer only when it verifies
   against `ca_file` (not just the listener's broader client CAs) for client
-  auth and carries exactly one DNS SAN (no CN fallback, no wildcard, no IP,
-  URI or email SAN) that maps to a node. Such a caller may use only
+  auth, has an Extended Key Usage of exactly `clientAuth` (no `serverAuth`,
+  `any` or unknown usages: dual-use server/service certificates are refused),
+  carries exactly one DNS SAN (no CN fallback, no wildcard, no IP, URI or
+  email SAN) that maps to a node, and has a public key whose SPKI SHA-256 is
+  one of that node's `allowed_spki_sha256` pins. A certificate the CA issued
+  for the right SAN but with any other key (for example after a rekey to an
+  unapproved key) is refused. The check runs on every HTTP request, including
+  reused keep-alive connections and resumed TLS sessions. Such a caller may use only
   `/v1/peer/remote-devices/`; every other path answers `403`, whatever the
   policy says, and policy, capabilities and bootstrap admins never grant it
   anything. A certificate from `ca_file`, or one carrying a mapped `dns_san`
@@ -133,16 +143,45 @@ scheduler:
   `auth.mtls.san_suffix` stay agent certificates.
 - **Outbound:** calls use only the configured `https://` URLs, TLS 1.3, the
   server roots and standard hostname checks, never send the peer token or a
-  bearer header, and refuse redirects. A node absent from `peers` fails
+  bearer header, and refuse redirects. TLS session resumption is off, and
+  when this node's certificate is rotated (or a rotation is refused) idle
+  connections are closed, so the next call handshakes with the new key. A node absent from `peers` fails
   closed (`503`); the cluster directory never changes these endpoints.
 - **Own certificate:** at start and on every rotation, `cert_file` must chain
-  to `ca_file` for client auth, be currently valid, carry exactly this node's
-  `dns_san`, and not be (by path or public key) the server, authz or
-  enrollment certificate. A rotation that fails is refused and nothing is
-  served until a valid pair is in place.
+  to `ca_file` for client auth, be currently valid, have a `clientAuth`-only
+  EKU, carry exactly this node's `dns_san`, have a key pinned by this node's
+  own `allowed_spki_sha256`, and not be (by path or public key) the server, authz or
+  enrollment certificate. A rotation that fails (including a half-written
+  pair: a new `cert_file` with the old `key_file`) is refused and nothing is
+  served until a valid pinned pair is in place.
 - **Startup checks:** a disabled section with fields set, a missing self
   entry, duplicate (case-insensitive) or wildcard `dns_san`, a `dns_san`
   matching `auth.mtls.san_suffix`, or a non-`https://` URL refuse startup.
+  So does any entry (this node included) whose `allowed_spki_sha256` is
+  missing, empty or longer than two, a pin that is not exactly 64 lowercase
+  hex characters (no `sha256:` prefix, colons or spaces), a pin listed twice
+  for one node, or a pin shared by two nodes. There is no CA-only mode.
+- **Computing a pin:** the lowercase hex SHA-256 of the leaf certificate's
+  DER `SubjectPublicKeyInfo`:
+
+  ```sh
+  openssl x509 -in device-peer.crt -noout -pubkey \
+    | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1
+  ```
+
+  Renewing a certificate with the same key (new serial, new expiry, or a
+  renewed issuing CA) keeps the pin, so no config change is needed.
+- **Rotating a node's key without downtime:**
+  1. Add the new key's pin as the node's second `allowed_spki_sha256` entry
+     on every node (its own entry included), then restart each daemon.
+  2. Install the node's new `cert_file` and `key_file`; it is picked up on
+     the next call without a restart, and idle outbound connections close.
+  3. Verify cross-node attaches work from and to the node.
+  4. Remove the old pin everywhere and restart each daemon. The restart is
+     what ends long-lived connections (for example `/leases/{id}/stream`
+     WebSockets) and TLS sessions made with the old key; requests on them
+     are refused once the old pin is gone, and reconnecting with the old key
+     is refused.
 - **Disabled:** with authentication on, cross-node remote devices are off
   (`503`); the peer routes never accept the peer token or `cluster:peers`
   node certificates. Devices on the node the client talks to, Raft and all
