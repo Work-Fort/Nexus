@@ -59,6 +59,12 @@ func newMTLSCA(t *testing.T, name string) *mtlsCA {
 func (ca *mtlsCA) issue(t *testing.T, dns []string, eku ...x509.ExtKeyUsage) ([]byte, []byte) {
 	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if len(dns) == 1 && mtlsNodeKeys[dns[0]] != nil {
+		key = mtlsNodeKeys[dns[0]] // pinned device-peer key of that node
+	}
+	if len(dns) == 1 && mtlsNodeKeys[dns[0]] != nil {
+		key = mtlsNodeKeys[dns[0]] // pinned device-peer key of that node
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(mtlsSerial.Add(1)),
 		NotBefore:    time.Now().Add(-time.Hour), NotAfter: time.Now().Add(12 * time.Hour),
@@ -162,13 +168,33 @@ func writePEM(t *testing.T, dir, name string, b []byte) string {
 // directions (HTTP and WebSocket) through clusterVMForwarder, with a third
 // node's identity, an agents-CA cert carrying a mapped SAN, and a directory
 // refresh of the legacy pool as negative cases.
+func mtlsKey() *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+// mtlsNodeKeys are the pinned device-peer keys by DNS SAN.
+var mtlsNodeKeys = map[string]*ecdsa.PrivateKey{mtlsSANA: mtlsKey(), mtlsSANB: mtlsKey(), mtlsSANC: mtlsKey()}
+
+func mtlsPin(san string) string {
+	der, err := x509.MarshalPKIXPublicKey(&mtlsNodeKeys[san].PublicKey)
+	if err != nil {
+		panic(err)
+	}
+	return auth.CertSPKISHA256(&x509.Certificate{RawSubjectPublicKeyInfo: der})
+}
+
 func TestDevicePeerTwoWayRealMTLS(t *testing.T) {
 	peerCA, agentsCA := newMTLSCA(t, "peer-ca"), newMTLSCA(t, "agents-ca")
 	listenerCAs := x509.NewCertPool()
 	listenerCAs.AddCert(peerCA.cert)
 	listenerCAs.AddCert(agentsCA.cert)
 	sanToNode := map[string]string{mtlsSANA: "node-a", mtlsSANB: "node-b", mtlsSANC: "node-c"}
-	dpCfg := auth.DevicePeerConfig{Enabled: true, Roots: peerCA.pool, SANToNode: sanToNode, SANSuffix: "agents.example.net"}
+	dpCfg := auth.DevicePeerConfig{Enabled: true, Roots: peerCA.pool, SANToNode: sanToNode, SANSuffix: "agents.example.net",
+		NodeToSPKIs: map[string][]string{"node-a": {mtlsPin(mtlsSANA)}, "node-b": {mtlsPin(mtlsSANB)}, "node-c": {mtlsPin(mtlsSANC)}}}
 
 	nodes := map[string]*deviceNode{}
 	serverNames := map[string]string{"node-a": "node-a.example.net", "node-b": "node-b.example.net"}
@@ -199,7 +225,7 @@ func TestDevicePeerTwoWayRealMTLS(t *testing.T) {
 		cb, kb := peerCA.issue(t, []string{sans[id]}, x509.ExtKeyUsageClientAuth)
 		ident, err := auth.NewDevicePeerIdentity(auth.DevicePeerIdentityConfig{
 			CertFile: writePEM(t, dir, "c.pem", cb), KeyFile: writePEM(t, dir, "k.pem", kb),
-			Roots: peerCA.pool, DNSSAN: sans[id],
+			Roots: peerCA.pool, DNSSAN: sans[id], AllowedSPKISHA256: []string{mtlsPin(sans[id])},
 		})
 		if err != nil {
 			t.Fatal(err)
