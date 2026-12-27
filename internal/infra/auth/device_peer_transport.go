@@ -49,6 +49,12 @@ func NewDevicePeerTransport(id *DevicePeerIdentity, roots *x509.CertPool, endpoi
 		if sn == "" {
 			sn = u.Hostname()
 		}
+		if prev, dup := t.byHost[key]; dup {
+			if prev.TLSClientConfig.ServerName != sn {
+				return nil, fmt.Errorf("device-peer endpoint %s is configured with two server names", key)
+			}
+			continue
+		}
 		tlsCfg := &tls.Config{
 			MinVersion:           tls.VersionTLS13,
 			RootCAs:              roots,

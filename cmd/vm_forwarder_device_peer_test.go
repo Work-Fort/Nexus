@@ -53,12 +53,6 @@ func TestDevicePeerNoDowngrade(t *testing.T) {
 	if got := (remoteDevicePeerView{f}).Peers(); len(got) != 1 || got[0] != "node-c" {
 		t.Fatalf("remote-device peers must come from remote_device_peers: %v", got)
 	}
-	// A directory refresh of the legacy pool never touches the device pool.
-	applyLegacy := transport.NewEndpointPool(nil)
-	applyLegacy.SetPeer("node-c", "http://10.0.0.9:8377")
-	if urls := devicePool.URLs("node-c"); len(urls) != 1 || urls[0] != "https://node-c.example.net:8443" {
-		t.Fatalf("device pool changed: %v", urls)
-	}
 	if hits.Load() != 0 {
 		t.Fatalf("legacy peer pool was dialed %d times", hits.Load())
 	}

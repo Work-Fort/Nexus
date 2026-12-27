@@ -145,14 +145,14 @@ func TestAuthenticateDevicePeerIssuerAndSAN(t *testing.T) {
 	expired, _, _, _ := peerCA.issue(t, leafOpts{dns: []string{sanB}, expiry: time.Now().Add(-time.Minute)})
 	for name, c := range map[string]*x509.Certificate{
 		"mapped SAN from another CA trusted by the listener": wrongCA,
-		"CN only (no CN fallback)":                            noSAN,
-		"two DNS SANs":                                        twoSAN,
-		"extra IP SAN":                                        ipSAN,
-		"extra URI SAN":                                       uriSAN,
-		"extra email SAN":                                     emailSAN,
-		"unmapped cert from peer CA":                          unmapped,
-		"no client auth EKU":                                  noClientEKU,
-		"expired":                                             expired,
+		"CN only (no CN fallback)":                           noSAN,
+		"two DNS SANs":                                       twoSAN,
+		"extra IP SAN":                                       ipSAN,
+		"extra URI SAN":                                      uriSAN,
+		"extra email SAN":                                    emailSAN,
+		"unmapped cert from peer CA":                         unmapped,
+		"no client auth EKU":                                 noClientEKU,
+		"expired":                                            expired,
 	} {
 		if _, out := authenticateDevicePeer(cfg, reqWithCert("/v1/peer/remote-devices/attach", c)); out != devicePeerRejected {
 			t.Errorf("%s: outcome %v, want rejected (no fallthrough)", name, out)
