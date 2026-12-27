@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package remotedev
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
+)
+
+// Errors of the device-node side of a cross-node lease.
+var (
+	ErrRemoteUnauthorizedPeer = errors.New("call not from the lease's pinned VM host")
+	ErrRemoteInvalidToken     = errors.New("invalid bridge token")
+	ErrRemotePending          = errors.New("lease bridge setup has not committed")
+	ErrRemoteMismatch         = errors.New("lease does not match")
+)
+
+// RemoteVMTarget is a VM on another node, as its node resolved it.
+type RemoteVMTarget struct {
+	NodeID     string
+	VMID       string
+	InstanceID string
+	Owner      string
+	// Caller is the sanitized caller sent to the VM host.
+	Caller *nexusv1.PeerCallerIdentity
+}
+
+func (t *RemoteVMTarget) validate() error {
+	if t.NodeID == "" || t.VMID == "" || t.InstanceID == "" {
+		return fmt.Errorf("remote vm: node, vm and instance are required: %w", domain.ErrValidation)
+	}
+	return nil
+}
+
+// RemoteBind is what the device node sends the VM host to bind a bridge.
+type RemoteBind struct {
+	LeaseID      string
+	Generation   uint64
+	DeviceID     string
+	DeviceKind   string
+	DeviceSerial string
+	DeviceOwner  string
+	VMNodeID     string
+	VMID         string
+	VMInstanceID string
+	BridgeToken  string
+	ExpiresAt    time.Time
+	Caller       *nexusv1.PeerCallerIdentity
+}
+
+// RemoteBridge reaches VM hosts over the peer transport.
+type RemoteBridge interface {
+	// Bind asks the VM host to bind the bridge (POST /bridges) and returns
+	// the endpoint inside the VM.
+	Bind(ctx context.Context, b RemoteBind) (string, error)
+	// Update moves the VM host's expiry (PATCH /bridges/{lease_id}).
+	Update(ctx context.Context, b RemoteBind, expiresAt time.Time, caller *nexusv1.PeerCallerIdentity) error
+	// Unbind tears the VM host's bridge down (fenced DELETE /bridges/{lease_id}).
+	Unbind(ctx context.Context, b RemoteBind, reason string)
+}
+
+// SetRemoteBridge sets how cross-node leases reach VM hosts.
+func (m *Manager) SetRemoteBridge(b RemoteBridge) {
+	m.mu.Lock()
+	m.bridge = b
+	m.mu.Unlock()
+}
+
+type remoteBinding struct {
+	bind      RemoteBind
+	pending   bool
+	peerEnded bool // the VM host ended it: do not call it back
+}
+
+func newBridgeToken() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// grantRemote creates a pending lease on d for a VM on another node, then has
+// the VM host bind its bridge. The device is held by the pending lease while
+// the bridge is set up; a failed setup rolls the lease back and sends a
+// best-effort fenced unbind.
+func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve func()) (*lease, error) {
+	m.mu.Lock()
+	br := m.bridge
+	m.mu.Unlock()
+	if br == nil {
+		unreserve()
+		return nil, fmt.Errorf("%w: cross-node remote device leases are not enabled", domain.ErrUnavailable)
+	}
+	gen, err := m.opts.Generations.Next()
+	if err != nil {
+		unreserve()
+		return nil, fmt.Errorf("%w: lease generation: %w", domain.ErrUnavailable, err)
+	}
+	tok, err := newBridgeToken()
+	if err != nil {
+		unreserve()
+		return nil, fmt.Errorf("%w: bridge token: %w", domain.ErrUnavailable, err)
+	}
+	now := m.opts.Now().UTC()
+	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
+		streams: make(map[uint32]*stream)}
+	if g.ttl > 0 {
+		exp := now.Add(g.ttl)
+		if !g.expiresAt.IsZero() {
+			exp = g.expiresAt.UTC()
+		}
+		l.expiresAt = &exp
+	}
+	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
+		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, BridgeToken: tok, Caller: g.remote.Caller}
+	if l.expiresAt != nil {
+		rb.ExpiresAt = *l.expiresAt
+	}
+	l.remote = &remoteBinding{bind: rb, pending: true}
+
+	// Record the pending reservation before asking the VM host.
+	m.mu.Lock()
+	d.reserved = false
+	if cur, ok := m.devices[d.id]; !ok || cur != d {
+		m.mu.Unlock()
+		return nil, domain.ErrRemoteDeviceNotFound
+	}
+	d.lease = l
+	m.leases[l.id] = l
+	if g.ttl > 0 {
+		l.timer = time.AfterFunc(g.ttl, func() { m.release(l, "lease expired") })
+	}
+	m.mu.Unlock()
+
+	endpoint, err := br.Bind(ctx, rb)
+	if err != nil {
+		m.release(l, "bridge setup failed") // unbinds best effort, fenced
+		return nil, err
+	}
+	m.mu.Lock()
+	if l.closed {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("lease %s ended during bridge setup: %w", l.id, domain.ErrRemoteDeviceLeased)
+	}
+	l.remote.pending = false
+	l.endpoint = endpoint
+	tun := d.tun
+	view := l.view()
+	m.mu.Unlock()
+	tun.sendLeaseUpdated(d.id, &view)
+	m.opts.Log.Info("remote device leased to a vm on another node", "device", d.id, "lease", l.id, "generation", gen, "vm", g.vmID, "vm_node", rb.VMNodeID, "endpoint", endpoint)
+	return l, nil
+}
+
+// unbindRemote tells the VM host, best effort and fenced, that l ended,
+// unless the VM host itself ended it.
+func (m *Manager) unbindRemote(l *lease, reason string) {
+	m.mu.Lock()
+	r := l.remote
+	br := m.bridge
+	skip := r == nil || r.peerEnded || br == nil
+	var rb RemoteBind
+	if !skip {
+		rb = r.bind
+	}
+	m.mu.Unlock()
+	if skip {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		br.Unbind(ctx, rb, reason)
+	}()
+}
+
+func (m *Manager) updateRemote(ctx context.Context, l *lease, exp time.Time, caller *nexusv1.PeerCallerIdentity) error {
+	m.mu.Lock()
+	r := l.remote
+	br := m.bridge
+	if r == nil || br == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	if r.pending {
+		m.mu.Unlock()
+		return fmt.Errorf("lease %s: %w", l.id, ErrRemotePending)
+	}
+	rb := r.bind
+	m.mu.Unlock()
+	if err := br.Update(ctx, rb, exp, caller); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	l.remote.bind.ExpiresAt = exp
+	m.mu.Unlock()
+	return nil
+}
+
+// RemoteCheck is a VM host's view of a lease, sent with /confirm, /stream and
+// lease-ended calls.
+type RemoteCheck struct {
+	LeaseID      string
+	Generation   uint64
+	DeviceID     string // optional for lease-ended
+	VMID         string
+	VMInstanceID string
+	VMNodeID     string // optional; checked when set
+	BridgeToken  string
+}
+
+// remoteLease finds the lease and checks it against c and the transport peer.
+// h.mu must not be held.
+func (m *Manager) remoteLease(c RemoteCheck, transportPeer string) (*lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[c.LeaseID]
+	if !ok || l.closed || l.remote == nil {
+		return nil, fmt.Errorf("lease %s: %w", c.LeaseID, domain.ErrNotFound)
+	}
+	rb := l.remote.bind
+	if transportPeer != "" && transportPeer != rb.VMNodeID {
+		return nil, ErrRemoteUnauthorizedPeer
+	}
+	if subtle.ConstantTimeCompare([]byte(c.BridgeToken), []byte(rb.BridgeToken)) != 1 {
+		return nil, ErrRemoteInvalidToken
+	}
+	if c.Generation != rb.Generation {
+		return nil, fmt.Errorf("lease %s generation %d: %w", c.LeaseID, c.Generation, ErrStaleGeneration)
+	}
+	if (c.DeviceID != "" && c.DeviceID != rb.DeviceID) || c.VMID != rb.VMID || c.VMInstanceID != rb.VMInstanceID ||
+		(c.VMNodeID != "" && c.VMNodeID != rb.VMNodeID) {
+		return nil, ErrRemoteMismatch
+	}
+	return l, nil
+}
+
+// ConfirmRemote answers a VM host's /confirm: whether c is still the pending
+// or active reservation, and its expiry. Peer and token failures are errors;
+// a negative lease decision is (false, err) with a lease-level error.
+func (m *Manager) ConfirmRemote(c RemoteCheck, transportPeer string) (time.Time, error) {
+	l, err := m.remoteLease(c, transportPeer)
+	if err != nil {
+		return time.Time{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if l.expiresAt != nil {
+		if !l.expiresAt.After(m.opts.Now()) {
+			return time.Time{}, fmt.Errorf("lease %s: %w", l.id, ErrRemoteExpired)
+		}
+		return *l.expiresAt, nil
+	}
+	return time.Time{}, nil
+}
+
+// ErrRemoteExpired is a lease past its expiry.
+var ErrRemoteExpired = errors.New("lease expired")
+
+// AttachRemoteStream carries conn (a VM host's lease-bound stream) to the
+// device. It refuses pending reservations: streams open only after the
+// bridge setup committed. It returns once the check passed; the stream runs
+// in the background.
+func (m *Manager) AttachRemoteStream(c RemoteCheck, transportPeer string) (func(conn net.Conn), error) {
+	l, err := m.remoteLease(c, transportPeer)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	pending := l.remote.pending
+	m.mu.Unlock()
+	if pending {
+		return nil, fmt.Errorf("lease %s: %w", l.id, ErrRemotePending)
+	}
+	return func(conn net.Conn) { m.handleConn(l, conn) }, nil
+}
+
+// RemoteEnded ends a lease the VM host tore down on its own (expiry, VM
+// stop), without calling the VM host back.
+func (m *Manager) RemoteEnded(c RemoteCheck, transportPeer, reason string) error {
+	l, err := m.remoteLease(c, transportPeer)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	l.remote.peerEnded = true
+	m.mu.Unlock()
+	if reason == "" {
+		reason = "vm host ended the bridge"
+	}
+	m.release(l, reason)
+	return nil
+}
+
+// RemoteBindOf returns the cross-node binding of lease id, if any.
+func (m *Manager) RemoteBindOf(id string) (RemoteBind, bool, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok || l.remote == nil {
+		return RemoteBind{}, false, false
+	}
+	return l.remote.bind, l.remote.pending, true
+}

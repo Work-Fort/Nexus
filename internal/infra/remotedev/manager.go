@@ -17,6 +17,8 @@ import (
 	"sync"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -91,6 +93,7 @@ type Manager struct {
 	leases  map[string]*lease  // by lease id
 	conns   map[*tunnel]struct{}
 	vmRes   VMResolver
+	bridge  RemoteBridge
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -127,6 +130,8 @@ type lease struct {
 	streams    map[uint32]*stream
 	closed     bool
 	lastClose  *domain.RemoteDeviceStreamClose
+	// remote is set for a lease bound to a VM on another node.
+	remote *remoteBinding
 }
 
 // New returns a Manager.
@@ -237,6 +242,9 @@ type grant struct {
 	expiresAt time.Time // when set, the exact expiry ttl was measured to
 	bindIP    string
 	clientIP  string
+	// remote, when set, binds the lease to a VM on another node: no local
+	// listener, a pending reservation until the VM host's bridge commits.
+	remote *RemoteVMTarget
 }
 
 // Attach implements domain.RemoteDeviceManager.
@@ -284,6 +292,9 @@ type LeaseRequest struct {
 	OwnerLend string
 	// ExpiresAt is an alternative to TTL; at most one of the two is set.
 	ExpiresAt time.Time
+	// RemoteVM, when set, targets a VM another node runs (resolved by the
+	// caller over the peer resolve-vm route); VMRef is then ignored.
+	RemoteVM *RemoteVMTarget
 }
 
 // leaseTTL resolves a TTL or an expiry into a TTL from now, with the default
@@ -322,7 +333,15 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	if req.OwnerLend != "" {
 		g.ownerLend, g.lessee = req.OwnerLend, ""
 	}
-	if req.VMRef != "" {
+	if req.RemoteVM != nil {
+		if err := req.RemoteVM.validate(); err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
+		g.vmID, g.remote = req.RemoteVM.VMID, req.RemoteVM
+		if g.ownerLend != "" {
+			g.lessee = req.RemoteVM.Owner
+		}
+	} else if req.VMRef != "" {
 		m.mu.Lock()
 		res := m.vmRes
 		m.mu.Unlock()
@@ -357,6 +376,9 @@ type ExtendRequest struct {
 	// TTL or ExpiresAt (one of them) is the new expiry, measured from now.
 	TTL       time.Duration
 	ExpiresAt time.Time
+	// Caller is the sanitized caller, sent to the VM host of a lease bound
+	// to a VM on another node so it rechecks live VM authorization.
+	Caller *nexusv1.PeerCallerIdentity
 }
 
 // ExtendIf sets a new expiry on the lease of a device if may, given the
@@ -364,7 +386,7 @@ type ExtendRequest struct {
 // ErrRemoteDeviceNotFound when the device is not connected, ErrNotFound when
 // it holds no lease and ErrRemoteDeviceLeased when LeaseID no longer names
 // its lease.
-func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
+func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
 	if req.TTL == 0 && req.ExpiresAt.IsZero() {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec or expires_at: required: %w", domain.ErrValidation)
 	}
@@ -395,6 +417,17 @@ func (m *Manager) ExtendIf(_ context.Context, req ExtendRequest, may func(owner 
 	// may runs unlocked: it may consult the policy.
 	if may != nil && !may(owner) {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
+	}
+	if l.remote != nil {
+		// The VM host extends its own expiry first and rechecks the
+		// caller's live VM authorization; a refusal leaves the lease as is.
+		exp := m.opts.Now().UTC().Add(ttl)
+		if !req.ExpiresAt.IsZero() {
+			exp = req.ExpiresAt.UTC()
+		}
+		if err := m.updateRemote(ctx, l, exp, req.Caller); err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
 	}
 	m.mu.Lock()
 	if d.lease != l || l.closed {
@@ -567,6 +600,9 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		m.mu.Unlock()
 	}
 
+	if g.remote != nil {
+		return m.grantRemote(ctx, d, g, unreserve)
+	}
 	bindIP := g.bindIP
 	if bindIP == "" {
 		bindIP = "127.0.0.1"
@@ -659,7 +695,9 @@ func (m *Manager) teardown(l *lease, reason string) {
 	if l.timer != nil {
 		l.timer.Stop()
 	}
-	_ = l.ln.Close()
+	if l.ln != nil {
+		_ = l.ln.Close()
+	}
 	m.mu.Lock()
 	streams := make([]*stream, 0, len(l.streams))
 	for _, s := range l.streams {
@@ -669,6 +707,7 @@ func (m *Manager) teardown(l *lease, reason string) {
 	for _, s := range streams {
 		s.close(reason, sideBridge, true)
 	}
+	m.unbindRemote(l, reason)
 	if l.fwd != nil && m.opts.Firewall != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		if err := m.opts.Firewall.RevokeRemoteDeviceForward(ctx, *l.fwd); err != nil {
