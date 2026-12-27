@@ -197,7 +197,7 @@ type credEnv struct {
 	h      http.Handler
 	svc    *app.VMService
 	store  domain.DriveCredentialStore
-	sql    *sqlite.Store
+	sql    domain.DriveStore
 	issuer *fakeIssuer
 	clock  *fakeClock
 	base   string
