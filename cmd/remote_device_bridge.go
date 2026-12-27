@@ -88,6 +88,12 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 	mgr.SetAttachBinder(mgr.LeaseAttachBinder(func(ctx context.Context) *nexusv1.PeerCallerIdentity {
 		return httpapi.PublicCallerIdentity(ctx, fwd)
 	}))
+	// Attaches this node's VM runs and job attempts ask for at create time
+	// fall back to devices other nodes own through their /attach route. It
+	// acts only on an exact target (VM run or job attempt); a request without
+	// one keeps failing closed.
+	mgr.SetCrossNodeAttacher(&httpapi.PeerCrossNodeAttacher{Peers: fwd, Bridges: host,
+		Caller: func(ctx context.Context) *nexusv1.PeerCallerIdentity { return httpapi.PublicCallerIdentity(ctx, fwd) }})
 	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
 		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
 	} else {

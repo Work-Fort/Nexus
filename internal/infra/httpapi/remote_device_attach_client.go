@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
+)
+
+// CreateTimeBridges is the target node's side of create-time attaches: the
+// BridgeHost that bound the bridge while the device node handled /attach.
+type CreateTimeBridges interface {
+	// MarkAttachCommitted records the device node's commit of leaseID at
+	// gen; false when no such bridge is bound here.
+	MarkAttachCommitted(leaseID string, gen uint64) bool
+	// EndLease tears the bridge down and tells the device node.
+	EndLease(leaseID, reason string)
+}
+
+// DefaultCreateTimeAttachTTL is the first-write ttl of a create-time
+// attach when PeerCrossNodeAttacher.TTL is zero.
+const DefaultCreateTimeAttachTTL = time.Hour
+
+// createTimeAttachAttempts bounds the request_id replays after a lost
+// /attach answer.
+const createTimeAttachAttempts = 3
+
+// PeerCrossNodeAttacher is the target node's remotedev.CrossNodeAttacher: it
+// lists candidates from the replicated ownership and asks a device's node
+// for a create-time attach over POST /v1/peer/remote-devices/{id}/attach,
+// never through interactive owner-lending. A lost answer is reconciled by
+// replaying the same request_id (the device node returns the original lease
+// and never reserves a second one). No network address is sent: the bridge
+// on this node derives it from the prepared run.
+type PeerCrossNodeAttacher struct {
+	Peers   RemoteDevicePeers
+	Caller  func(ctx context.Context) *nexusv1.PeerCallerIdentity
+	Bridges CreateTimeBridges
+	TTL     time.Duration
+}
+
+// Candidates implements remotedev.CrossNodeAttacher.
+func (a *PeerCrossNodeAttacher) Candidates(ctx context.Context, sel domain.RemoteDeviceSelector) ([]remotedev.CrossNodeCandidate, error) {
+	return ClusterRemoteDeviceCandidates(ctx, a.Peers, sel)
+}
+
+// attachTargetProto converts a lease request's exact target; an incomplete
+// one is refused (never a wildcard).
+func attachTargetProto(req remotedev.CrossNodeLeaseRequest) (*nexusv1.PeerRemoteDeviceTarget, error) {
+	t := remotedev.AttachTarget{VMID: req.VMID, VMInstanceID: req.VMInstanceID, JobID: req.JobID, AttemptID: req.AttemptID}
+	if !t.Valid() {
+		return nil, fmt.Errorf("create-time attach needs an exact VM run or job attempt: %w", domain.ErrValidation)
+	}
+	if t.VMID != "" {
+		return &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Vm{Vm: &nexusv1.PeerAttachVMTarget{VmId: t.VMID, VmInstanceId: t.VMInstanceID}}}, nil
+	}
+	return &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: t.JobID, AttemptId: t.AttemptID}}}, nil
+}
+
+// Lease implements remotedev.CrossNodeAttacher.
+func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNodeCandidate, req remotedev.CrossNodeLeaseRequest) (remotedev.CrossNodeLease, error) {
+	if req.RequestID == "" || req.Principal == "" {
+		return remotedev.CrossNodeLease{}, fmt.Errorf("create-time attach needs a request_id and a worker principal: %w", domain.ErrValidation)
+	}
+	target, err := attachTargetProto(req)
+	if err != nil {
+		return remotedev.CrossNodeLease{}, err
+	}
+	if a.Bridges == nil {
+		return remotedev.CrossNodeLease{}, fmt.Errorf("create-time bridges are not configured on this node: %w", domain.ErrUnavailable)
+	}
+	self := a.Peers.SelfID()
+	caller := a.Caller(ctx)
+	if caller != nil && caller.GetOriginNodeId() != self {
+		// Single hop: only a caller that entered at this node is sent.
+		return remotedev.CrossNodeLease{}, fmt.Errorf("caller entered at another node: %w", domain.ErrForbidden)
+	}
+	ttl := a.TTL
+	if ttl <= 0 {
+		ttl = DefaultCreateTimeAttachTTL
+	}
+	body := &nexusv1.PeerAttachRemoteDeviceRequest{
+		Caller: caller, WorkerPrincipal: req.Principal, ExpectedOwner: c.Owner,
+		ExpectedRegistrationEpoch: c.RegistrationEpoch, ExpectedKind: c.Kind, ExpectedSerial: c.Serial,
+		TargetNodeId: self, Target: target, TtlSec: int64(ttl / time.Second), RequestId: req.RequestID,
+	}
+	path := "/v1/peer/remote-devices/" + url.PathEscape(c.DeviceID) + "/attach"
+	var resp nexusv1.PeerAttachRemoteDeviceResponse
+	for attempt := 1; ; attempt++ {
+		resp.Reset()
+		err = callPeerProto(ctx, a.Peers, c.NodeID, http.MethodPost, path, body, &resp)
+		var pe *PeerError
+		if err == nil || errors.As(err, &pe) || attempt >= createTimeAttachAttempts || ctx.Err() != nil {
+			break
+		}
+		// Transport failure or untyped answer: the device node may have
+		// reserved. Replay the same request_id, never a fresh one.
+	}
+	if err != nil {
+		return remotedev.CrossNodeLease{}, attachClientError(c, err)
+	}
+	if resp.GetLeaseId() == "" || resp.GetLeaseGeneration() == 0 || resp.GetDeviceId() != c.DeviceID {
+		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: node %s answered an attach for another lease", domain.ErrUnavailable, c.NodeID)
+	}
+	leaseID, gen := resp.GetLeaseId(), resp.GetLeaseGeneration()
+	release := func(_ context.Context, reason string) { a.Bridges.EndLease(leaseID, reason) }
+	// The 200 is the device node's commit: only now may the bridge publish
+	// the endpoint and, once the target is activated, carry streams.
+	if !a.Bridges.MarkAttachCommitted(leaseID, gen) {
+		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: no bridge is bound here for lease %s", domain.ErrUnavailable, leaseID)
+	}
+	return remotedev.CrossNodeLease{Endpoint: resp.GetEndpoint(), Release: release}, nil
+}
+
+// attachClientError maps a device node's /attach refusal onto the errors
+// remotedev aggregates across the cluster. An older node without the route
+// (an untyped 404 or 405) fails closed as unavailable: it did nothing.
+func attachClientError(c remotedev.CrossNodeCandidate, err error) error {
+	var pe *PeerError
+	if !errors.As(err, &pe) {
+		return err
+	}
+	switch pe.Err.GetCode() {
+	case rdpForbidden:
+		return &domain.RemoteDeviceDeniedError{Reason: pe.Err.GetMessage()}
+	case nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_LEASED:
+		return domain.ErrRemoteDeviceLeased
+	case rdpDeviceNotFoundOwn:
+		return domain.ErrRemoteDeviceNotFound
+	case rdpStaleEpoch:
+		return fmt.Errorf("device %s on node %s: stale registration epoch: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
+	case rdpRequestIDConflict:
+		return fmt.Errorf("device %s on node %s: request_id conflict: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
+	}
+	return err
+}

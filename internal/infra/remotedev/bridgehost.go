@@ -901,3 +901,14 @@ func (h *BridgeHost) MarkAttachCommitted(leaseID string, gen uint64) bool {
 	h.notifyEndpoints(spec)
 	return true
 }
+
+// EndLease tears down the bridge of leaseID, if bound here, and tells its
+// device node, so the device node ends the lease. It is idempotent.
+func (h *BridgeHost) EndLease(leaseID, reason string) {
+	h.mu.Lock()
+	b, ok := h.bridges[leaseID]
+	h.mu.Unlock()
+	if ok && !b.closed {
+		h.teardown(b, reason, true)
+	}
+}
