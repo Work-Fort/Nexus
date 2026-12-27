@@ -202,6 +202,11 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 		manifest.GetCommandsPath() != "/v1/commands" || !strings.Contains(body, `"commands_path":"/v1/commands"`) {
 		t.Fatalf("unexpected /ui/health manifest: %v (want ui_hash=%q)", &manifest, wantHash)
 	}
+	if caps := manifest.GetCapabilities(); len(caps) != 1 || caps[0] != "workfort.policy.v1" ||
+		manifest.GetCapabilityBasePaths()["workfort.policy.v1"] != "/v1/policy/shared" ||
+		!strings.Contains(body, `"capability_base_paths":{"workfort.policy.v1":"/v1/policy/shared"}`) {
+		t.Fatalf("/ui/health does not advertise workfort.policy.v1: %s", body)
+	}
 	if again, err := wire.Marshal(&manifest); err != nil || string(again) != strings.TrimSpace(body) {
 		t.Fatalf("/ui/health does not round-trip: %s vs %s (%v)", again, body, err)
 	}

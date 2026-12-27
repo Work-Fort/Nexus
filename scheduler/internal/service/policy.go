@@ -19,7 +19,12 @@ import (
 const MaxPolicyBytes = 2 << 20
 
 // PolicyInvalidError is a policy document that does not parse or validate.
-type PolicyInvalidError struct{ Reason string }
+// Code is "assertion_failed" when the document parses but one of its assertion tests
+// fails, and empty otherwise.
+type PolicyInvalidError struct {
+	Reason string
+	Code   string
+}
 
 func (e *PolicyInvalidError) Error() string { return "invalid policy: " + e.Reason }
 
@@ -141,8 +146,18 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 	if len(raw) > MaxPolicyBytes {
 		return PolicySetResult{}, &PolicyInvalidError{Reason: fmt.Sprintf("policy exceeds %d bytes", MaxPolicyBytes)}
 	}
-	if _, err := auth.ParsePolicy(raw); err != nil {
+	engine, err := auth.ParsePolicy(raw)
+	if err != nil {
 		return PolicySetResult{}, &PolicyInvalidError{Reason: err.Error()}
+	}
+	// The document's assertion tests run on every validate, save and rollback (all come
+	// through here), and a failing one refuses the write.
+	if err := auth.RunAssertionTests(raw, engine); err != nil {
+		inv := &PolicyInvalidError{Reason: err.Error()}
+		if errors.Is(err, auth.ErrAssertionFailed) {
+			inv.Code = "assertion_failed"
+		}
+		return PolicySetResult{}, inv
 	}
 	if w.Tier == auth.TierNone {
 		return PolicySetResult{}, &domain.ForbiddenError{Reason: "changing the runtime policy needs an admin"}
