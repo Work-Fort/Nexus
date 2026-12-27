@@ -30,6 +30,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/brokernet"
 	"github.com/Work-Fort/Nexus/internal/infra/caches"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	rdhttp "github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/inventory"
@@ -804,6 +805,14 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	httpapi.RegisterClusterControlWithAuthority(mux, svc, raftNode, gossip, goCacheHandler, peerRT,
 		&auth.AdminAuthority{Policy: dbPolicy.Engine, BootstrapAdmins: bootstrapAdmins(cfg)})
 	httpapi.RegisterStorageReceive(mux, recvHandler)
+	// Leader-side remote-device ownership routes (any node may be the leader).
+	ownershipRaft := raftNode
+	(&rdhttp.RemoteDeviceOwnershipRoutes{Backend: func() rdhttp.RemoteDeviceOwnershipBackend {
+		if ownershipRaft == nil || ownershipRaft.ClusterFSM() == nil {
+			return nil
+		}
+		return rdhttp.RaftOwnershipBackend{Node: ownershipRaft}
+	}}).Register(mux)
 	if opts.ExtraRoutes != nil {
 		opts.ExtraRoutes(mux)
 	}
@@ -950,6 +959,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		go runConsensusTick(runnerCtx, raftNode, tickInterval)
 		dirClient := &http.Client{Timeout: 5 * time.Second, Transport: peerRT}
 		go raftNode.RunDirectoryKeeper(runnerCtx, dirClient, consensusSelfPeer(cfg, raftNode.ID()), 30*time.Second)
+		if raftNode.ClusterFSM() != nil {
+			go raftNode.RunCapabilityRecorder(runnerCtx, dirClient, consensus.RemoteDeviceOwnershipCapability, 5*time.Second)
+		}
 	}
 	if linkMon != nil {
 		go linkMon.Run(runnerCtx)

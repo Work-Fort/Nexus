@@ -444,6 +444,8 @@ type RaftNode struct {
 	gateIndex          uint64
 	gateReady          bool
 	readSeq            uint64
+	// reads holds pending linearizable reads (ReadIndex request key -> answer channel).
+	reads map[string]chan uint64
 
 	notifyMu sync.Mutex
 	notifyCh chan struct{}
@@ -1437,6 +1439,10 @@ func (n *RaftNode) drainStepLocked() (drainStepResult, error) {
 	for _, rs := range rd.ReadStates {
 		if n.gateKey != "" && string(rs.RequestCtx) == n.gateKey {
 			n.gateIndex, n.gateReady, n.gateKey = rs.Index, true, ""
+		}
+		if ch, ok := n.reads[string(rs.RequestCtx)]; ok {
+			delete(n.reads, string(rs.RequestCtx))
+			ch <- rs.Index
 		}
 	}
 
