@@ -16,7 +16,7 @@ type jobAttempt struct {
 	// to devices other nodes own ("" otherwise); nil: none.
 	netns func() string
 	// expired: the prepared reservation was gone when the job started
-	// running while the attempt held bridges, so its steps must not run.
+	// running, so its steps must not run.
 	expired bool
 }
 
@@ -55,16 +55,18 @@ func (a *jobAttempts) activate(jobID string) bool {
 	if at.activate() {
 		return true
 	}
-	// An attempt that held bridges whose reservation is gone (expired,
-	// fenced) fails closed: its steps would run against torn-down bridges.
-	if at.netns != nil && at.netns() != "" {
-		a.mu.Lock()
-		if cur, still := a.byJob[jobID]; still && cur.id == at.id {
-			cur.expired = true
-			a.byJob[jobID] = cur
-		}
-		a.mu.Unlock()
+	// The reservation is gone (expired, fenced): fail closed, since its
+	// steps would run against torn-down bridges. This is not gated on the
+	// attempt's namespace: once the reservation expires the bridge host has
+	// already dropped it, so the namespace reads "". Every attempt still
+	// tracked here held bridges to another node, because attempts whose
+	// devices all resolved locally are ended right after the attach.
+	a.mu.Lock()
+	if cur, still := a.byJob[jobID]; still && cur.id == at.id {
+		cur.expired = true
+		a.byJob[jobID] = cur
 	}
+	a.mu.Unlock()
 	return false
 }
 

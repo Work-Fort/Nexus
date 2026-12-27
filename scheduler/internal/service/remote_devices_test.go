@@ -276,6 +276,7 @@ type fakeAttemptPrep struct {
 	err       error
 	netns     string   // the namespace a bridged attempt joins ("" none)
 	expired   bool     // the prepared reservation is gone at activation
+	gone      bool     // the expired reservation was dropped (netns now "")
 	prepared  []string // job/attempt
 	activated []string
 	ended     []string // job/attempt:reason
@@ -293,6 +294,11 @@ func (f *fakeAttemptPrep) PrepareJobAttempt(_ context.Context, jobID, attemptID,
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.activated = append(f.activated, key)
+			if f.expired {
+				// Like the real bridge host, an expired reservation is
+				// dropped: the attempt no longer reports a namespace.
+				f.gone = true
+			}
 			return !f.expired
 		}, func(reason string) {
 			f.mu.Lock()
@@ -304,6 +310,9 @@ func (f *fakeAttemptPrep) PrepareJobAttempt(_ context.Context, jobID, attemptID,
 func (f *fakeAttemptPrep) AttemptNetNS(string, string) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.gone {
+		return ""
+	}
 	return f.netns
 }
 
@@ -436,6 +445,9 @@ func TestAttemptExpiredBeforeRunningFailsBeforeAnyStep(t *testing.T) {
 	eq(t, "outcome", last.Outcome, domain.OutcomeSpawnFailed)
 	if !strings.Contains(j.Run.ErrorDetail, "expired") {
 		t.Fatalf("error detail %q", j.Run.ErrorDetail)
+	}
+	if ns := prep.AttemptNetNS(job.ID, ""); ns != "" {
+		t.Fatalf("stub still reports namespace %q after expiry", ns)
 	}
 	if _, _, ended := prep.snapshot(); len(ended) != 1 {
 		t.Fatalf("ended = %v", ended)

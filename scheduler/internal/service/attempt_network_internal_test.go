@@ -46,10 +46,15 @@ func TestAttemptStepNetwork(t *testing.T) {
 func TestJobAttemptsExpiredAndEndAll(t *testing.T) {
 	a := &jobAttempts{byJob: map[string]jobAttempt{}}
 	ended := map[string]int{}
+	// Like the real bridge host, the expired reservation is dropped, so
+	// the attempt's namespace already reads "" when it is activated.
 	a.put("bridged", jobAttempt{id: "att_1", activate: func() bool { return false },
-		end: func(string) { ended["bridged"]++ }, netns: func() string { return "/run/netns/job-attempt-att_1" }})
+		end: func(string) { ended["bridged"]++ }, netns: func() string { return "" }})
+	// A local-only attempt is ended right after the attach, so activation
+	// finds nothing to fail.
 	a.put("local", jobAttempt{id: "att_2", activate: func() bool { return false },
 		end: func(string) { ended["local"]++ }, netns: func() string { return "" }})
+	a.end("local", "local devices only")
 	a.put("live", jobAttempt{id: "att_3", activate: func() bool { return true },
 		end: func(string) { ended["live"]++ }, netns: func() string { return "/run/netns/job-attempt-att_3" }})
 	if a.activate("bridged") || a.activate("local") || !a.activate("live") {
