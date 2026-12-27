@@ -184,6 +184,27 @@ func selfIDFromVMs(vms RemoteDeviceVMs) string {
 	return ""
 }
 
+// createTimePreparedRun resolves (vmID, instanceID) to a VM run this node
+// is creating (prepared, not yet live) for a create-time attach. Only the
+// attach this node originated may bind it (an interactive hot-lend from
+// another node never sees a prepared run: it falls through to the live
+// lookup, which fails closed), and, when the create named a caller, only
+// for that exact caller: another caller is forbidden.
+func createTimePreparedRun(host *remotedev.BridgeHost, vms RemoteDeviceVMs, relayed *nexusv1.PeerCallerIdentity, caller auth.Principal, vmID, instanceID string) (vm remotedev.BridgeVM, ok, forbidden bool) {
+	prep, found := host.PreparedVM(vmID, instanceID)
+	if !found {
+		return remotedev.BridgeVM{}, false, false
+	}
+	self := selfIDFromVMs(vms)
+	if self == "" || relayed.GetOriginNodeId() != self {
+		return remotedev.BridgeVM{}, false, false
+	}
+	if prep.CallerSubject != "" && caller.Subject != prep.CallerSubject {
+		return remotedev.BridgeVM{}, false, true
+	}
+	return prep, true, false
+}
+
 func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req nexusv1.CreateRemoteDevicePeerBridgeRequest
@@ -233,6 +254,25 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			got, _, _ := host.Get(spec.LeaseID)
 			writeProto(w, http.StatusOK, &nexusv1.CreateRemoteDevicePeerBridgeResponse{LeaseId: spec.LeaseID, LeaseGeneration: spec.Generation,
 				Endpoint: endpoint, ExpiresAt: formatOptionalTime(got.ExpiresAt)})
+			return
+		}
+		if prep, ok, forbidden := createTimePreparedRun(host, vms, req.GetCaller(), caller, target.VMID, target.VMInstanceID); forbidden {
+			writePeerError(w, rdpForbidden, "caller did not create this vm run")
+			return
+		} else if ok {
+			// A VM run this node is creating (not yet live), for the
+			// create-time attach this node originated.
+			spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
+				VMID: prep.ID, VMInstanceID: prep.InstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp,
+				DeviceKind: req.GetDeviceKind()}
+			endpoint, err := host.Create(r.Context(), spec, tid)
+			if err != nil {
+				writePeerError(w, bridgeErrorCode(err), err.Error())
+				return
+			}
+			got, _, _ := host.Get(spec.LeaseID)
+			writeProto(w, http.StatusOK, &nexusv1.CreateRemoteDevicePeerBridgeResponse{LeaseId: spec.LeaseID, LeaseGeneration: spec.Generation, VmId: prep.ID,
+				VmInstanceId: prep.InstanceID, VmOwner: prep.Owner, Endpoint: endpoint, ExpiresAt: formatOptionalTime(got.ExpiresAt)})
 			return
 		}
 		vm, err := vms.ResolveLive(r.Context(), target.VMID)
@@ -306,7 +346,18 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpInstance, "lease target kind mismatch")
 			return
 		}
+		prepared := false
 		if !target.isJob() {
+			_, ok, forbidden := createTimePreparedRun(host, vms, req.GetCaller(), caller, cur.VMID, cur.VMInstanceID)
+			if forbidden {
+				writePeerError(w, rdpForbidden, "caller did not create this vm run")
+				return
+			}
+			// A prepared run's extension is checked by BridgeHost against
+			// the run this node still has prepared.
+			prepared = ok
+		}
+		if !target.isJob() && !prepared {
 			vm, err := vms.ResolveLive(r.Context(), cur.VMID)
 			if err != nil || vm.InstanceID != cur.VMInstanceID {
 				writePeerError(w, rdpInstance, "vm instance changed")

@@ -253,6 +253,10 @@ type PreparedVMRun struct {
 	IP         string
 	Gateway    string
 	Owner      string
+	// CallerSubject is the authenticated caller that created the VM, empty
+	// when the create named no caller (auth disabled, loopback). A
+	// create-time bridge for this run is bound only for that caller.
+	CallerSubject string
 }
 
 // RemoteDeviceAttemptPreparer registers a job attempt being started on this

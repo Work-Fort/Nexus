@@ -455,3 +455,32 @@ func TestStartVMBootFailureCancelsPreparedRun(t *testing.T) {
 		t.Fatalf("activated %v cancelled %v released %v", prep.activated, prep.cancelled, rd.releasedIDs())
 	}
 }
+
+// The prepared first run records the authenticated caller that created the
+// VM, so only that caller's create-time attach may bind it; a create
+// without a named caller records none.
+func TestCreateVMPreparedRunRecordsCaller(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"no caller", context.Background(), ""},
+		{"mtls caller", auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-mtls", AuthMethod: "mtls"}), "agent-mtls"},
+		{"loopback", auth.WithPrincipal(context.Background(), auth.Principal{Subject: "local", AuthMethod: "loopback"}), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rd, prep := newFakeRemoteDevices(), &fakeRunPreparer{}
+			svc := app.NewVMService(newMockStore(), newMockRuntime(), &gatewayNetwork{}, app.WithRemoteDevices(rd))
+			svc.SetRemoteDeviceRunPreparer(prep)
+			p := remoteDeviceParams()
+			p.Principal = ""
+			if _, err := svc.CreateVM(tc.ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			if len(prep.prepared) != 1 || prep.prepared[0].CallerSubject != tc.want {
+				t.Fatalf("prepared %+v, want caller %q", prep.prepared, tc.want)
+			}
+		})
+	}
+}
