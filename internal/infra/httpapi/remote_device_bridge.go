@@ -106,24 +106,6 @@ func formatOptionalTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-// RegisterRemoteDeviceBridgeRoutes registers the peer-only routes that bind
-// cross-node remote device leases: the VM host's resolve-vm and bridges
-// routes (vms set) and the device node's confirm, stream and lease-ended
-// routes. All of them refuse anything but a cluster peer.
-func RegisterRemoteDeviceBridgeRoutes(mux *http.ServeMux, mgr *remotedev.Manager, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
-	if mgr != nil {
-		mux.HandleFunc("POST /v1/peer/remote-devices/leases/{lease_id}/confirm", handlePeerLeaseConfirm(mgr))
-		mux.HandleFunc("DELETE /v1/peer/remote-devices/leases/{lease_id}", handlePeerLeaseEnded(mgr))
-		mux.Handle("GET /v1/peer/remote-devices/leases/{lease_id}/stream", withoutDeadlines(http.HandlerFunc(handlePeerLeaseStream(mgr))))
-	}
-	if host != nil && vms != nil {
-		mux.HandleFunc("POST /v1/peer/remote-devices/resolve-vm", handlePeerResolveVM(vms))
-		mux.HandleFunc("POST /v1/peer/remote-devices/bridges", handlePeerBridgeCreate(host, vms))
-		mux.HandleFunc("PATCH /v1/peer/remote-devices/bridges/{lease_id}", handlePeerBridgeUpdate(host, vms))
-		mux.HandleFunc("DELETE /v1/peer/remote-devices/bridges/{lease_id}", handlePeerBridgeDelete(host))
-	}
-}
-
 // peerTransportID authenticates r as a cluster peer and returns its node ID
 // ("" when the transport names none), answering 403 otherwise.
 func peerTransportID(w http.ResponseWriter, r *http.Request) (string, bool) {

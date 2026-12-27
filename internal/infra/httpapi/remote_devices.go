@@ -95,6 +95,18 @@ func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 // every reachable peer, and the peer-only POST /v1/peer/remote-devices/query
 // serves this node's own devices to the other nodes.
 func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) {
+	registerRemoteDeviceRoutes(mux, mgr, policy, peers, nil, nil)
+}
+
+// RegisterClusterRemoteDeviceRoutesWithBridges is RegisterClusterRemoteDeviceRoutes
+// plus the peer-only routes that bind cross-node leases: the device node's
+// confirm, stream and lease-ended routes and, with host and vms set, the VM
+// host's resolve-vm and bridges routes.
+func RegisterClusterRemoteDeviceRoutesWithBridges(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
+	registerRemoteDeviceRoutes(mux, mgr, policy, peers, host, vms)
+}
+
+func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
 	if mgr == nil {
 		return
 	}
@@ -117,8 +129,50 @@ func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manage
 	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy, peers))
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", handleRemoteDeviceUnlease(mgr, policy, peers))
 	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceLease(mgr, policy))
-	mux.HandleFunc("PATCH /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceExtend(mgr, policy))
-	mux.HandleFunc("DELETE /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceUnlease(mgr, policy))
+	// PATCH and DELETE /v1/peer/remote-devices/{id}/lease share their shape
+	// with the bridge routes (bridges/{lease_id}, leases/{lease_id}), which
+	// ServeMux cannot tell apart: one pattern dispatches on the segments.
+	// Device IDs never are "bridges" or "leases" and lease IDs never "lease".
+	extend := handlePeerRemoteDeviceExtend(mgr, policy)
+	unlease := handlePeerRemoteDeviceUnlease(mgr, policy)
+	var bridgeUpdate, bridgeDelete http.HandlerFunc
+	if host != nil && vms != nil {
+		bridgeUpdate, bridgeDelete = handlePeerBridgeUpdate(host, vms), handlePeerBridgeDelete(host)
+		mux.HandleFunc("POST /v1/peer/remote-devices/resolve-vm", handlePeerResolveVM(vms))
+		mux.HandleFunc("POST /v1/peer/remote-devices/bridges", handlePeerBridgeCreate(host, vms))
+	}
+	leaseEnded := handlePeerLeaseEnded(mgr)
+	mux.HandleFunc("POST /v1/peer/remote-devices/leases/{lease_id}/confirm", handlePeerLeaseConfirm(mgr))
+	mux.Handle("GET /v1/peer/remote-devices/leases/{lease_id}/stream", withoutDeadlines(http.HandlerFunc(handlePeerLeaseStream(mgr))))
+	mux.HandleFunc("PATCH /v1/peer/remote-devices/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
+		a, b := r.PathValue("a"), r.PathValue("b")
+		switch {
+		case a == "bridges" && bridgeUpdate != nil:
+			r.SetPathValue("lease_id", b)
+			bridgeUpdate(w, r)
+		case b == "lease" && a != "bridges":
+			r.SetPathValue("id", a)
+			extend(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mux.HandleFunc("DELETE /v1/peer/remote-devices/{a}/{b}", func(w http.ResponseWriter, r *http.Request) {
+		a, b := r.PathValue("a"), r.PathValue("b")
+		switch {
+		case a == "bridges" && bridgeDelete != nil:
+			r.SetPathValue("lease_id", b)
+			bridgeDelete(w, r)
+		case a == "leases":
+			r.SetPathValue("lease_id", b)
+			leaseEnded(w, r)
+		case b == "lease" && a != "bridges":
+			r.SetPathValue("id", a)
+			unlease(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
 }
 
 // callerHas reports whether the authenticated caller holds one of caps. Without
