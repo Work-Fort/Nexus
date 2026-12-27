@@ -115,7 +115,7 @@ func TestRemoteDeviceLeaseForwardedToOwnerNode(t *testing.T) {
 	if gen2 <= gen1 {
 		t.Fatalf("generation did not increase: %d -> %d", gen1, gen2)
 	}
-	caller := &nexusv1.PeerCallerIdentity{Subject: "node:c", AuthMethod: "node", OriginNodeId: "c"}
+	caller := &nexusv1.PeerCallerIdentity{Subject: "node:c", AuthMethod: "unauthenticated", OriginNodeId: "c"}
 	stale := []struct {
 		method string
 		msg    interface{}

@@ -310,7 +310,10 @@ func (h *BridgeHost) lookupPinned(leaseID string, gen uint64, vmID, instance, tr
 	if gen != b.spec.Generation {
 		return nil, ErrBridgeStaleGeneration
 	}
-	if (vmID != "" && vmID != b.spec.VMID) || (instance != "" && instance != b.spec.VMInstanceID) {
+	if vmID == "" || instance == "" {
+		return nil, ErrBridgeValidation
+	}
+	if vmID != b.spec.VMID || instance != b.spec.VMInstanceID {
 		return nil, ErrBridgeVMInstance
 	}
 	return b, nil

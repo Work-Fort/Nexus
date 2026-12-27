@@ -70,17 +70,42 @@ func writePeerError(w http.ResponseWriter, code nexusv1.RemoteDevicePeerErrorCod
 
 // peerTransport returns the authenticated transport peer of r and whether r may
 // use the peer-only routes: a cluster peer (cluster:peers mTLS or the peer
-// token). With auth disabled (no principal) or on loopback, any caller may.
-// OIDC users, agent certificates and API keys may not.
+// token). Only with auth disabled (no principal at all) may any caller.
+// Loopback, OIDC users, agent certificates and API keys may not.
 func peerTransport(r *http.Request) (auth.Principal, bool) {
 	p, ok := auth.PrincipalFromContext(r.Context())
 	if !ok {
 		return auth.Principal{}, true
 	}
-	if p.IsClusterPeer() || p.AuthMethod == "loopback" {
+	if p.IsClusterPeer() {
 		return p, true
 	}
 	return p, false
+}
+
+// unauthenticatedAuthMethod marks a caller forwarded by a node running with
+// authentication disabled. It is accepted only by a receiving node that also
+// runs without authentication; it is never derived from an authenticated
+// (loopback included) principal.
+const unauthenticatedAuthMethod = "unauthenticated"
+
+// forwardableAuthMethods are the user credential kinds a node may forward on
+// behalf of a caller. Loopback, peer tokens and anything else are refused.
+var forwardableAuthMethods = map[string]bool{"oidc": true, "mtls": true, "api_key": true, "apikey": true}
+
+// callerIdentityKey carries the validated forwarded caller identity so a
+// relay (C -> A -> B) keeps the original origin_node_id.
+type callerIdentityKey struct{}
+
+// withForwardedCaller stores the validated forwarded caller c in ctx.
+func withForwardedCaller(ctx context.Context, c *nexusv1.PeerCallerIdentity) context.Context {
+	return context.WithValue(ctx, callerIdentityKey{}, proto.Clone(c).(*nexusv1.PeerCallerIdentity))
+}
+
+// forwardedCaller is the validated forwarded caller stored in ctx, if any.
+func forwardedCaller(ctx context.Context) (*nexusv1.PeerCallerIdentity, bool) {
+	c, ok := ctx.Value(callerIdentityKey{}).(*nexusv1.PeerCallerIdentity)
+	return c, ok && c != nil
 }
 
 // transportPeerID is the authenticated node ID of the transport peer, empty
@@ -114,13 +139,24 @@ var errForwardedCaller = errors.New("forwarded caller refused")
 // restriction, which this node cannot enforce on a forwarded caller (deny
 // closed).
 func PrincipalFromCaller(c *nexusv1.PeerCallerIdentity, transport auth.Principal) (auth.Principal, nexusv1.RemoteDevicePeerErrorCode, error) {
+	return principalFromCaller(c, transport, true)
+}
+
+// principalFromCaller is PrincipalFromCaller; pinOrigin requires
+// origin_node_id to equal the transport peer (false on a relay hop, where the
+// device node is pinned instead). The auth method must be a forwardable user
+// credential; the unauthenticated marker is accepted only when this node runs
+// without authentication (no transport principal).
+func principalFromCaller(c *nexusv1.PeerCallerIdentity, transport auth.Principal, pinOrigin bool) (auth.Principal, nexusv1.RemoteDevicePeerErrorCode, error) {
 	if c == nil || strings.TrimSpace(c.GetSubject()) == "" || strings.TrimSpace(c.GetAuthMethod()) == "" {
 		return auth.Principal{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN, fmt.Errorf("%w: caller subject and auth_method are required", errForwardedCaller)
 	}
-	if c.GetAuthMethod() == "loopback" {
-		return auth.Principal{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN, fmt.Errorf("%w: a loopback caller cannot be forwarded", errForwardedCaller)
+	method := c.GetAuthMethod()
+	authDisabled := transport.AuthMethod == ""
+	if !forwardableAuthMethods[method] && (method != unauthenticatedAuthMethod || !authDisabled) {
+		return auth.Principal{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_FORBIDDEN, fmt.Errorf("%w: auth method %q cannot be forwarded", errForwardedCaller, method)
 	}
-	if id := transportPeerID(transport); id != "" && c.GetOriginNodeId() != id {
+	if id := transportPeerID(transport); pinOrigin && id != "" && c.GetOriginNodeId() != id {
 		return auth.Principal{}, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAUTHORIZED_PEER, fmt.Errorf("%w: origin node %q is not the transport peer", errForwardedCaller, c.GetOriginNodeId())
 	}
 	if len(c.GetCredentialScopes()) > 0 {
@@ -151,8 +187,10 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 }
 
 // handlePeerRemoteDeviceQuery serves POST /v1/peer/remote-devices/query: this
-// node's own devices only (single hop, never recurses to other peers).
-func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, selfID func() string) http.HandlerFunc {
+// node's own devices only (single hop, never recurses to other peers),
+// filtered to what the forwarded caller may see. Lease fencing fields are
+// filled only for leases the caller may extend or end.
+func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), selfID func() string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		transport, ok := peerTransport(r)
 		if !ok {
@@ -169,15 +207,41 @@ func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, selfID func() string) h
 			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION, "invalid QueryLocalRemoteDevicesRequest")
 			return
 		}
-		if _, code, err := PrincipalFromCaller(req.GetCaller(), transport); err != nil {
+		caller, code, err := PrincipalFromCaller(req.GetCaller(), transport)
+		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
 		}
+		ctx := auth.WithPrincipal(r.Context(), caller)
 		writeProto(w, http.StatusOK, &nexusv1.QueryLocalRemoteDevicesResponse{
 			NodeId:  selfID(),
-			Devices: localRemoteDeviceRecords(mgr, selfID(), req.GetDeviceId()),
+			Devices: visibleRemoteDeviceRecords(ctx, policy, localRemoteDeviceRecords(mgr, selfID(), req.GetDeviceId())),
 		})
 	}
+}
+
+// visibleRemoteDeviceRecords filters recs to what ctx's caller may see. With
+// nexus rules, device:use, device:attach and node:admin see every device and
+// other callers only devices they own or lease. The active lease ID and
+// generation stay set only where the caller may extend or end the lease.
+func visibleRemoteDeviceRecords(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), recs []*nexusv1.LocalRemoteDeviceRecord) []*nexusv1.LocalRemoteDeviceRecord {
+	caller, hasCaller := auth.CallerFromContext(ctx)
+	seeAll := !hasCaller || callerHas(ctx, policy, caller, "device:use", "device:attach", "node:admin")
+	extend, end := mayExtendLease(ctx, policy), mayEndLease(ctx, policy)
+	out := make([]*nexusv1.LocalRemoteDeviceRecord, 0, len(recs))
+	for _, rec := range recs {
+		d := rec.GetDevice()
+		lessee := d.GetLease().GetLessee()
+		if !seeAll && d.GetOwner() != caller.Subject && (lessee == "" || lessee != caller.Subject) {
+			continue
+		}
+		mayFence := (extend == nil || extend(d.GetOwner())) || (end == nil || end(d.GetOwner(), lessee))
+		if !mayFence {
+			rec.ActiveLeaseId, rec.ActiveLeaseGeneration = "", 0
+		}
+		out = append(out, rec)
+	}
+	return out
 }
 
 // peerQueryResult is one peer's answer to a device query.
@@ -305,11 +369,18 @@ func publicCallerIdentity(ctx context.Context, peers RemoteDevicePeers) *nexusv1
 	if peers != nil {
 		self = peers.SelfID()
 	}
-	p, ok := auth.PrincipalFromContext(ctx)
-	if !ok || p.AuthMethod == "loopback" {
-		// Auth disabled or local: forward as this node itself.
-		p = auth.Principal{Subject: "node:" + self, AuthMethod: "node"}
+	if c, ok := forwardedCaller(ctx); ok {
+		// Relaying a caller another node forwarded: keep its origin.
+		return proto.Clone(c).(*nexusv1.PeerCallerIdentity)
 	}
+	p, ok := auth.PrincipalFromContext(ctx)
+	if !ok {
+		// Auth disabled: forward an explicit unauthenticated identity, which
+		// only nodes that also run without authentication accept.
+		p = auth.Principal{Subject: "node:" + self, AuthMethod: unauthenticatedAuthMethod}
+	}
+	// A loopback (or any other non-user) principal is forwarded as is, so the
+	// receiving node refuses it: loopback privilege never crosses nodes.
 	return CallerIdentity(p, self)
 }
 
@@ -427,7 +498,7 @@ func peerCallerContext(w http.ResponseWriter, r *http.Request, c *nexusv1.PeerCa
 		writePeerError(w, code, err.Error())
 		return nil, auth.Principal{}, false
 	}
-	return auth.WithPrincipal(r.Context(), p), p, true
+	return withForwardedCaller(auth.WithPrincipal(r.Context(), p), c), p, true
 }
 
 // readPeerBody decodes a peer route's body into m, answering on error.

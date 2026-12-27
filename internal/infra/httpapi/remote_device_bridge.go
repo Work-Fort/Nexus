@@ -59,12 +59,12 @@ const (
 // VM host. Unlike PrincipalFromCaller it does not pin origin_node_id to the
 // transport peer: in a C -> A -> B chain the origin is C while the transport
 // is A; the VM host pins device_node_id to the transport instead.
-func relayedCaller(c *nexusv1.PeerCallerIdentity) (auth.Principal, nexusv1.RemoteDevicePeerErrorCode, error) {
+func relayedCaller(r *http.Request, c *nexusv1.PeerCallerIdentity) (auth.Principal, nexusv1.RemoteDevicePeerErrorCode, error) {
 	if c == nil {
 		return auth.Principal{}, rdpForbidden, fmt.Errorf("%w: caller is required", errForwardedCaller)
 	}
-	relayed := proto.Clone(c).(*nexusv1.PeerCallerIdentity)
-	return PrincipalFromCaller(relayed, auth.Principal{})
+	transport, _ := peerTransport(r)
+	return principalFromCaller(c, transport, false)
 }
 
 // bridgeErrorCode maps a BridgeHost or Manager error to its peer error code.
@@ -106,6 +106,33 @@ func formatOptionalTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
+// missingPeerField names the first empty required field, or "".
+func missingPeerField(fields ...any) string {
+	for i := 0; i+1 < len(fields); i += 2 {
+		name := fields[i].(string)
+		switch v := fields[i+1].(type) {
+		case string:
+			if strings.TrimSpace(v) == "" {
+				return name
+			}
+		case uint64:
+			if v == 0 {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// requirePeerFields answers 400 VALIDATION naming the first missing field.
+func requirePeerFields(w http.ResponseWriter, fields ...any) bool {
+	if f := missingPeerField(fields...); f != "" {
+		writePeerError(w, rdpValidation, f+" is required")
+		return false
+	}
+	return true
+}
+
 // peerTransportID authenticates r as a cluster peer and returns its node ID
 // ("" when the transport names none), answering 403 otherwise.
 func peerTransportID(w http.ResponseWriter, r *http.Request) (string, bool) {
@@ -131,7 +158,7 @@ func handlePeerResolveVM(vms RemoteDeviceVMs) http.HandlerFunc {
 			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
 			return
 		}
-		caller, code, err := relayedCaller(req.GetCaller())
+		caller, code, err := relayedCaller(r, req.GetCaller())
 		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
@@ -167,11 +194,15 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		if !ok {
 			return
 		}
+		if !requirePeerFields(w, "device_node_id", req.GetDeviceNodeId(), "lease_id", req.GetLeaseId(), "lease_generation", req.GetLeaseGeneration(),
+			"device_id", req.GetDeviceId(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId(), "bridge_token", req.GetBridgeToken()) {
+			return
+		}
 		if tid != "" && req.GetDeviceNodeId() != tid {
 			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
 			return
 		}
-		caller, code, err := relayedCaller(req.GetCaller())
+		caller, code, err := relayedCaller(r, req.GetCaller())
 		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
@@ -184,6 +215,11 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		vm, err := vms.ResolveLive(r.Context(), req.GetVmId())
 		if err != nil {
 			writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found", req.GetVmId()))
+			return
+		}
+		if req.GetVmId() != vm.ID {
+			// A name or other reference instead of the canonical VM ID.
+			writePeerError(w, rdpValidation, "vm_id must be the canonical vm id")
 			return
 		}
 		if !vms.MayUse(r.Context(), caller, vm) {
@@ -213,6 +249,9 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		if !ok {
 			return
 		}
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId()) {
+			return
+		}
 		leaseID := r.PathValue("lease_id")
 		cur, _, found := host.Get(leaseID)
 		if !found {
@@ -223,7 +262,7 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpUnauthorized, "not the lease's device node")
 			return
 		}
-		caller, code, err := relayedCaller(req.GetCaller())
+		caller, code, err := relayedCaller(r, req.GetCaller())
 		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
@@ -263,8 +302,7 @@ func handlePeerBridgeDelete(host *remotedev.BridgeHost) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		if req.GetLeaseGeneration() == 0 {
-			writePeerError(w, rdpValidation, "lease_generation is required")
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(), "vm_instance_id", req.GetVmInstanceId()) {
 			return
 		}
 		if err := host.Delete(r.Context(), r.PathValue("lease_id"), req.GetLeaseGeneration(), req.GetVmId(), req.GetVmInstanceId(), tid, req.GetReason()); err != nil {
@@ -286,6 +324,10 @@ func handlePeerLeaseConfirm(mgr *remotedev.Manager) http.HandlerFunc {
 		}
 		tid, ok := peerTransportID(w, r)
 		if !ok {
+			return
+		}
+		if !requirePeerFields(w, "vm_node_id", req.GetVmNodeId(), "device_id", req.GetDeviceId(), "vm_id", req.GetVmId(),
+			"vm_instance_id", req.GetVmInstanceId(), "lease_generation", req.GetLeaseGeneration(), "bridge_token", req.GetBridgeToken()) {
 			return
 		}
 		leaseID := r.PathValue("lease_id")
@@ -313,6 +355,10 @@ func handlePeerLeaseEnded(mgr *remotedev.Manager) http.HandlerFunc {
 		}
 		tid, ok := peerTransportID(w, r)
 		if !ok {
+			return
+		}
+		if !requirePeerFields(w, "lease_generation", req.GetLeaseGeneration(), "vm_id", req.GetVmId(),
+			"vm_instance_id", req.GetVmInstanceId(), "bridge_token", req.GetBridgeToken()) {
 			return
 		}
 		err := mgr.RemoteEnded(remotedev.RemoteCheck{LeaseID: r.PathValue("lease_id"), Generation: req.GetLeaseGeneration(), VMID: req.GetVmId(),
@@ -363,6 +409,11 @@ func handlePeerLeaseStream(mgr *remotedev.Manager) http.HandlerFunc {
 		}
 		if open.GetLeaseId() != r.PathValue("lease_id") {
 			refuse(rdpValidation, "lease_id does not match the route")
+			return
+		}
+		if f := missingPeerField("vm_node_id", open.GetVmNodeId(), "device_id", open.GetDeviceId(), "vm_id", open.GetVmId(),
+			"vm_instance_id", open.GetVmInstanceId(), "lease_generation", open.GetLeaseGeneration(), "bridge_token", open.GetBridgeToken()); f != "" {
+			refuse(rdpValidation, f+" is required")
 			return
 		}
 		run, err := mgr.AttachRemoteStream(remotedev.RemoteCheck{LeaseID: open.GetLeaseId(), Generation: open.GetLeaseGeneration(), DeviceID: open.GetDeviceId(),

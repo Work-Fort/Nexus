@@ -669,6 +669,13 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		if err != nil {
 			return remotedev.VMNetwork{}, err
 		}
+		// A lease forwarded from another node targets this node's VM: the
+		// caller must hold live access to it, vm_scope included.
+		if caller, ok := auth.CallerFromContext(ctx); ok {
+			if _, pe := svc.CallerPolicy(ctx); pe != nil && pe.HasNexusRules() && !httpapi.PolicyVMAccess(pe, caller, vm.ID, vm.Owner, vm.Tags) {
+				return remotedev.VMNetwork{}, fmt.Errorf("caller may not use vm %s: %w", ref, domain.ErrForbidden)
+			}
+		}
 		return remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
 	})
 	h.remoteDevices = rdev

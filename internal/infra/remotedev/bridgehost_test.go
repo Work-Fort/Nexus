@@ -251,7 +251,7 @@ func TestBridgeHostPerSocketSourceIP(t *testing.T) {
 		d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}, Timeout: 2 * time.Second}
 		c, err := d.Dial("tcp", epY)
 		if err != nil {
-			t.Skipf("cannot dial from %s: %v", src, err)
+			t.Fatalf("cannot dial from %s: %v", src, err)
 		}
 		return c
 	}
@@ -347,5 +347,26 @@ func TestVMInstanceIDChangesPerRun(t *testing.T) {
 	}
 	if VMInstanceID("vm1", time.Time{}) != "" {
 		t.Fatal("instance id for a VM that is not running")
+	}
+}
+
+func TestBridgeHostPinnedCallsNeedVMIdentity(t *testing.T) {
+	h, vms, _, a := newTestBridgeHost(t, "")
+	a.reserved["rdl_1"] = 1
+	vms.set(BridgeVM{ID: "vm1", InstanceID: "i1", IP: "127.0.0.1", Gateway: "127.0.0.1"})
+	ctx := context.Background()
+	if _, err := h.Create(ctx, testSpec("rdl_1", 1, "vm1", "i1"), "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range [][2]string{{"", "i1"}, {"vm1", ""}, {"", ""}} {
+		if _, err := h.Update(ctx, "rdl_1", 1, c[0], c[1], time.Now().Add(time.Hour), "node-a"); !errors.Is(err, ErrBridgeValidation) {
+			t.Errorf("update vm=%q inst=%q: %v", c[0], c[1], err)
+		}
+		if err := h.Delete(ctx, "rdl_1", 1, c[0], c[1], "node-a", ""); !errors.Is(err, ErrBridgeValidation) {
+			t.Errorf("delete vm=%q inst=%q: %v", c[0], c[1], err)
+		}
+	}
+	if _, _, ok := h.Get("rdl_1"); !ok {
+		t.Fatal("bridge torn down by an unfenced call")
 	}
 }

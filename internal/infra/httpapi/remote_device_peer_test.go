@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
@@ -238,5 +239,116 @@ func TestPeerLeaseRoutesBoundary(t *testing.T) {
 	lb := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: "loopback", OriginNodeId: "c"}}
 	if w := send(&peerC, http.MethodPost, lb); w.Code != http.StatusForbidden || !bytes.Contains(w.Body.Bytes(), []byte("FORBIDDEN")) {
 		t.Errorf("loopback: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPrincipalFromCallerAuthMethodAllowlist(t *testing.T) {
+	transport := auth.Principal{AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	for _, m := range []string{"loopback", "node", "peer_token", "unauthenticated", "bogus"} {
+		c := &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: m, OriginNodeId: "c"}
+		if _, code, err := PrincipalFromCaller(c, transport); err == nil || RemoteDevicePeerStatus(code) != http.StatusForbidden {
+			t.Errorf("%s: want 403 refusal, got code %v err %v", m, code, err)
+		}
+	}
+	for _, m := range []string{"oidc", "mtls", "api_key", "apikey"} {
+		c := &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: m, OriginNodeId: "c"}
+		if _, _, err := PrincipalFromCaller(c, transport); err != nil {
+			t.Errorf("%s: refused: %v", m, err)
+		}
+	}
+	// The unauthenticated marker is accepted only by a node without auth.
+	c := &nexusv1.PeerCallerIdentity{Subject: "node:c", AuthMethod: unauthenticatedAuthMethod, OriginNodeId: "c"}
+	if _, _, err := PrincipalFromCaller(c, auth.Principal{}); err != nil {
+		t.Fatalf("auth-disabled node refused the unauthenticated marker: %v", err)
+	}
+}
+
+func TestLoopbackCallerIsNeverForwardedAsNode(t *testing.T) {
+	peers := &fakePeers{self: "c"}
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "local", AuthMethod: "loopback"})
+	fwd := publicCallerIdentity(ctx, peers)
+	if fwd.GetAuthMethod() != "loopback" {
+		t.Fatalf("loopback forwarded as %q", fwd.GetAuthMethod())
+	}
+	transport := auth.Principal{AuthMethod: "mtls", PeerID: "c", Groups: []string{"cluster:peers"}}
+	if _, code, err := PrincipalFromCaller(fwd, transport); err == nil || RemoteDevicePeerStatus(code) != http.StatusForbidden {
+		t.Fatalf("forwarded loopback caller accepted: %v %v", code, err)
+	}
+	// Auth disabled entirely: the explicit unauthenticated marker.
+	if got := publicCallerIdentity(context.Background(), peers); got.GetAuthMethod() != unauthenticatedAuthMethod {
+		t.Fatalf("auth-disabled identity = %q", got.GetAuthMethod())
+	}
+}
+
+func TestPublicCallerIdentityKeepsRelayedOrigin(t *testing.T) {
+	peers := &fakePeers{self: "a"}
+	ctx := withForwardedCaller(auth.WithPrincipal(context.Background(), auth.Principal{Subject: "oidc:u1", AuthMethod: "oidc"}), caller)
+	if got := publicCallerIdentity(ctx, peers); got.GetOriginNodeId() != "c" || got.GetSubject() != "oidc:u1" {
+		t.Fatalf("relayed caller = %v, want origin c", got)
+	}
+}
+
+func TestPeerRoutesRefuseLoopbackPrincipal(t *testing.T) {
+	mux := http.NewServeMux()
+	RegisterClusterRemoteDeviceRoutes(mux, emptyMgr(), nil, &fakePeers{self: "a"})
+	b, _ := wire.Marshal(&nexusv1.QueryLocalRemoteDevicesRequest{Caller: caller})
+	req := httptest.NewRequest(http.MethodPost, "/v1/peer/remote-devices/query", bytes.NewReader(b))
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Subject: "local", AuthMethod: "loopback"}))
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "UNAUTHORIZED_PEER") {
+		t.Fatalf("loopback on peer query: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPeerQueryHidesInvisibleDevicesAndFencing(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["user:viewer"], "capabilities": ["vm:read"]},
+		{"principals": ["user:admin"], "capabilities": ["device:attach"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := func(context.Context) (auth.Principal, *auth.PolicyEngine) { return auth.Principal{}, pe }
+	recs := func() []*nexusv1.LocalRemoteDeviceRecord {
+		return []*nexusv1.LocalRemoteDeviceRecord{
+			{Device: &nexusv1.RemoteDevice{Id: "rdev_other", Owner: "user:alice", Lease: &nexusv1.RemoteDeviceLease{LeaseId: "rdl_1", Lessee: "user:bob"}},
+				ActiveLeaseId: "rdl_1", ActiveLeaseGeneration: 7},
+			{Device: &nexusv1.RemoteDevice{Id: "rdev_mine", Owner: "user:viewer"}},
+			{Device: &nexusv1.RemoteDevice{Id: "rdev_leased", Owner: "user:alice", Lease: &nexusv1.RemoteDeviceLease{LeaseId: "rdl_2", Lessee: "user:viewer"}},
+				ActiveLeaseId: "rdl_2", ActiveLeaseGeneration: 9},
+		}
+	}
+	viewer := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "user:viewer", AuthMethod: "oidc"})
+	got := visibleRemoteDeviceRecords(viewer, policy, recs())
+	if len(got) != 2 {
+		t.Fatalf("viewer sees %d devices, want own + leased", len(got))
+	}
+	for _, r := range got {
+		if r.GetDevice().GetId() == "rdev_other" {
+			t.Fatal("viewer sees a device it neither owns nor leases")
+		}
+		if r.GetDevice().GetId() == "rdev_leased" && (r.GetActiveLeaseId() != "rdl_2" || r.GetActiveLeaseGeneration() != 9) {
+			t.Fatal("lessee lost fencing fields for its own lease")
+		}
+	}
+	// A caller who sees all devices but may neither extend nor end a lease
+	// gets no fencing fields.
+	pe2, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["user:user"], "capabilities": ["device:use"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy2 := func(context.Context) (auth.Principal, *auth.PolicyEngine) { return auth.Principal{}, pe2 }
+	user := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "user:user", AuthMethod: "oidc"})
+	for _, r := range visibleRemoteDeviceRecords(user, policy2, recs()) {
+		if r.GetActiveLeaseId() != "" || r.GetActiveLeaseGeneration() != 0 {
+			t.Fatalf("unauthorized caller got fencing fields for %s", r.GetDevice().GetId())
+		}
+	}
+	// device:attach sees everything with fencing.
+	admin := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "user:admin", AuthMethod: "oidc"})
+	got = visibleRemoteDeviceRecords(admin, policy, recs())
+	if len(got) != 3 || got[0].GetActiveLeaseGeneration() != 7 {
+		t.Fatalf("admin view = %v", got)
 	}
 }

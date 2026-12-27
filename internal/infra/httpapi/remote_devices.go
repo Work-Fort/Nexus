@@ -124,7 +124,7 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 		}
 		return peers.SelfID()
 	}
-	mux.HandleFunc("POST /v1/peer/remote-devices/query", handlePeerRemoteDeviceQuery(mgr, selfID))
+	mux.HandleFunc("POST /v1/peer/remote-devices/query", handlePeerRemoteDeviceQuery(mgr, policy, selfID))
 	mux.HandleFunc("POST /v1/remote-devices/{id}/lease", handleRemoteDeviceLease(mgr, policy, peers))
 	mux.HandleFunc("PATCH /v1/remote-devices/{id}/lease", handleRemoteDeviceExtend(mgr, policy, peers))
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", handleRemoteDeviceUnlease(mgr, policy, peers))
@@ -249,6 +249,10 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 					return
 				}
 				if rec.GetActiveLeaseId() == "" {
+					if rec.GetDevice().GetLease() != nil {
+						writeJSONError(w, http.StatusForbidden, fmt.Sprintf("not permitted to change the lease on remote device %s", id))
+						return
+					}
 					writeJSONError(w, http.StatusNotFound, fmt.Sprintf("remote device %s holds no lease", id))
 					return
 				}
@@ -292,6 +296,10 @@ func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Conte
 			if !owner.Local {
 				rec := owner.Record
 				if rec.GetActiveLeaseId() == "" {
+					if rec.GetDevice().GetLease() != nil {
+						writeJSONError(w, http.StatusForbidden, fmt.Sprintf("not permitted to change the lease on remote device %s", id))
+						return
+					}
 					writeJSONError(w, http.StatusNotFound, fmt.Sprintf("remote device %s holds no lease", id))
 					return
 				}

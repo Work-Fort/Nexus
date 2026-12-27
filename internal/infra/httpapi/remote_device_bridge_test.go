@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +104,16 @@ type testNode struct {
 	vms   *fakeNodeVMs
 	peers *pinnedPeers
 	srv   *httptest.Server
+
+	callersMu sync.Mutex
+	callers   []*nexusv1.PeerCallerIdentity // callers relayed to resolve-vm and bridge create
+}
+
+// relayedCallers are the callers n received on resolve-vm and bridge create.
+func (n *testNode) relayedCallers() []*nexusv1.PeerCallerIdentity {
+	n.callersMu.Lock()
+	defer n.callersMu.Unlock()
+	return slices.Clone(n.callers)
 }
 
 func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
@@ -135,10 +146,30 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		mux := http.NewServeMux()
 		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, nil, n.peers, host, n.vms)
 		n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && (r.URL.Path == "/v1/peer/remote-devices/resolve-vm" || r.URL.Path == "/v1/peer/remote-devices/bridges") {
+				b, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(b))
+				var m nexusv1.CreateRemoteDevicePeerBridgeRequest // caller field shared with resolve-vm
+				var rv nexusv1.ResolveRemoteDevicePeerVmRequest
+				c := (*nexusv1.PeerCallerIdentity)(nil)
+				if r.URL.Path == "/v1/peer/remote-devices/bridges" && wire.Unmarshal(b, &m) == nil {
+					c = m.GetCaller()
+				} else if wire.Unmarshal(b, &rv) == nil {
+					c = rv.GetCaller()
+				}
+				if c != nil {
+					n.callersMu.Lock()
+					n.callers = append(n.callers, c)
+					n.callersMu.Unlock()
+				}
+			}
 			if peer := r.Header.Get(hdrTestPeer); peer != "" {
 				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "node:" + peer, AuthMethod: "mtls", PeerID: peer, Groups: []string{"cluster:peers"}}))
 			} else if sub := r.Header.Get("X-Test-Subject"); sub != "" {
 				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: sub, AuthMethod: r.Header.Get("X-Test-Auth-Method")}))
+			} else {
+				// Authentication is on: public callers are OIDC users.
+				r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: "oidc:carol", AuthMethod: "oidc"}))
 			}
 			mux.ServeHTTP(w, r)
 		}))
@@ -213,6 +244,16 @@ func TestRemoteDeviceThreeNodeLeaseAcrossNodes(t *testing.T) {
 		t.Fatalf("lease via C: %d %v", code, l)
 	}
 	leaseID := l["lease_id"].(string)
+	// B sees the original caller: origin C, while its transport peer is A.
+	relayed := b.relayedCallers()
+	if len(relayed) == 0 {
+		t.Fatal("B received no relayed caller")
+	}
+	for _, rc := range relayed {
+		if rc.GetOriginNodeId() != "c" || rc.GetSubject() != "oidc:carol" || rc.GetAuthMethod() != "oidc" {
+			t.Fatalf("B got caller %v, want origin c / oidc:carol", rc)
+		}
+	}
 	spec, _, ok := b.host.Get(leaseID)
 	if !ok || spec.DeviceNodeID != "a" || spec.VMInstanceID != "inst-1" {
 		t.Fatalf("bridge on B: %+v %v", spec, ok)
@@ -268,10 +309,10 @@ func TestRemoteDeviceThreeNodeLeaseAcrossNodes(t *testing.T) {
 		from, url, method, path string
 		msg                     wireMsg
 	}{
-		{"c", b.srv.URL, http.MethodPatch, "/v1/peer/remote-devices/bridges/" + leaseID, &nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: spec.Generation, Caller: &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: "oidc"}}},
-		{"c", b.srv.URL, http.MethodDelete, "/v1/peer/remote-devices/bridges/" + leaseID, &nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: spec.Generation}},
-		{"c", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/" + leaseID + "/confirm", &nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation, BridgeToken: spec.BridgeToken}},
-		{"c", a.srv.URL, http.MethodDelete, "/v1/peer/remote-devices/leases/" + leaseID, &nexusv1.NotifyRemoteDevicePeerLeaseEndedRequest{LeaseGeneration: spec.Generation, BridgeToken: spec.BridgeToken}},
+		{"c", b.srv.URL, http.MethodPatch, "/v1/peer/remote-devices/bridges/" + leaseID, &nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: spec.Generation, VmId: "vm-b", VmInstanceId: "inst-1", Caller: &nexusv1.PeerCallerIdentity{Subject: "x", AuthMethod: "oidc"}}},
+		{"c", b.srv.URL, http.MethodDelete, "/v1/peer/remote-devices/bridges/" + leaseID, &nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: spec.Generation, VmId: "vm-b", VmInstanceId: "inst-1"}},
+		{"c", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/" + leaseID + "/confirm", &nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", VmNodeId: "b", BridgeToken: spec.BridgeToken}},
+		{"c", a.srv.URL, http.MethodDelete, "/v1/peer/remote-devices/leases/" + leaseID, &nexusv1.NotifyRemoteDevicePeerLeaseEndedRequest{LeaseGeneration: spec.Generation, VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: spec.BridgeToken}},
 	} {
 		code, body := peerCall(t, tc.from, tc.url, tc.method, tc.path, tc.msg)
 		if code != http.StatusForbidden || !bytes.Contains(body, []byte("UNAUTHORIZED_PEER")) {
@@ -290,11 +331,11 @@ func TestRemoteDeviceThreeNodeLeaseAcrossNodes(t *testing.T) {
 	// a pinned confirm with a bad token is 403 INVALID_TOKEN; a negative
 	// decision is 200 active:false
 	if code, body := peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/"+leaseID+"/confirm",
-		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: "bad"}); code != http.StatusForbidden || !bytes.Contains(body, []byte("INVALID_TOKEN")) {
+		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", VmNodeId: "b", BridgeToken: "bad"}); code != http.StatusForbidden || !bytes.Contains(body, []byte("INVALID_TOKEN")) {
 		t.Fatalf("bad token confirm: %d %s", code, body)
 	}
 	code, body := peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/"+leaseID+"/confirm",
-		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation + 9, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: spec.BridgeToken})
+		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: spec.Generation + 9, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", VmNodeId: "b", BridgeToken: spec.BridgeToken})
 	var cr nexusv1.ConfirmRemoteDevicePeerLeaseResponse
 	if code != http.StatusOK || wire.Unmarshal(body, &cr) != nil || cr.GetActive() || cr.GetError().GetCode() != nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION {
 		t.Fatalf("negative confirm: %d %s", code, body)
@@ -308,13 +349,13 @@ func TestRemoteDeviceThreeNodeLeaseAcrossNodes(t *testing.T) {
 		t.Fatalf("B expiry not extended: %v", s.ExpiresAt)
 	}
 	b.vms.mu.Lock()
-	b.vms.deny["node:c"] = true
+	b.vms.deny["oidc:carol"] = true
 	b.vms.mu.Unlock()
 	if code, _ := doJSON(t, http.MethodPatch, c.srv.URL+"/v1/remote-devices/"+id+"/lease", map[string]any{"ttl_sec": 900}); code == http.StatusOK {
 		t.Fatal("extension allowed after the caller lost VM access")
 	}
 	b.vms.mu.Lock()
-	delete(b.vms.deny, "node:c")
+	delete(b.vms.deny, "oidc:carol")
 	b.vms.mu.Unlock()
 
 	// end through C tears down B
@@ -334,7 +375,7 @@ func TestRemoteDeviceThreeNodeLeaseAcrossNodes(t *testing.T) {
 	// replaying the create for the torn-down generation never binds
 	code, body = peerCall(t, "a", b.srv.URL, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{
 		LeaseId: leaseID, LeaseGeneration: spec.Generation, DeviceId: id, VmId: "vm-b", VmInstanceId: "inst-1", DeviceNodeId: "a", BridgeToken: spec.BridgeToken,
-		Caller: &nexusv1.PeerCallerIdentity{Subject: "node:c", AuthMethod: "node"}})
+		Caller: &nexusv1.PeerCallerIdentity{Subject: "oidc:carol", AuthMethod: "oidc", OriginNodeId: "c"}})
 	if code != http.StatusConflict || !bytes.Contains(body, []byte("STALE_GENERATION")) {
 		t.Fatalf("replayed create: %d %s", code, body)
 	}
@@ -346,5 +387,51 @@ func TestRemoteDeviceVMNotFoundAnywhere(t *testing.T) {
 	code, body := doJSON(t, http.MethodPost, nodes["a"].srv.URL+"/v1/remote-devices/"+id+"/lease", map[string]any{"vm_id": "ghost", "ttl_sec": 60})
 	if code != http.StatusNotFound || !strings.Contains(body["detail"].(string), "vm ghost not found") {
 		t.Fatalf("missing vm: %d %v", code, body)
+	}
+}
+
+func TestPeerBridgeRoutesRequireFencingFields(t *testing.T) {
+	nodes := newTestCluster(t, "a", "b")
+	b := nodes["b"]
+	vm := remotedev.BridgeVM{ID: "vm-b", InstanceID: "inst-1", IP: "127.0.0.1", Gateway: "127.0.0.1", Owner: "bob"}
+	b.vms.vms["vm-b"] = vm
+	b.vms.vms["name-b"] = vm // resolvable by name, but not canonical
+	carol := &nexusv1.PeerCallerIdentity{Subject: "oidc:carol", AuthMethod: "oidc", OriginNodeId: "c"}
+	full := func() *nexusv1.CreateRemoteDevicePeerBridgeRequest {
+		return &nexusv1.CreateRemoteDevicePeerBridgeRequest{LeaseId: "rdl_x", LeaseGeneration: 1, DeviceId: "rdev_x", VmId: "vm-b", VmInstanceId: "inst-1",
+			DeviceNodeId: "a", BridgeToken: "tok", Caller: carol}
+	}
+	for name, mut := range map[string]func(*nexusv1.CreateRemoteDevicePeerBridgeRequest){
+		"device_node_id": func(r *nexusv1.CreateRemoteDevicePeerBridgeRequest) { r.DeviceNodeId = "" },
+		"vm_instance_id": func(r *nexusv1.CreateRemoteDevicePeerBridgeRequest) { r.VmInstanceId = "" },
+		"generation":     func(r *nexusv1.CreateRemoteDevicePeerBridgeRequest) { r.LeaseGeneration = 0 },
+		"vm name":        func(r *nexusv1.CreateRemoteDevicePeerBridgeRequest) { r.VmId = "name-b" },
+	} {
+		req := full()
+		mut(req)
+		code, body := peerCall(t, "a", b.srv.URL, http.MethodPost, "/v1/peer/remote-devices/bridges", req)
+		if code != http.StatusBadRequest || !bytes.Contains(body, []byte("VALIDATION")) {
+			t.Errorf("create without %s: %d %s", name, code, body)
+		}
+	}
+	for _, tc := range []struct {
+		method string
+		msg    wireMsg
+	}{
+		{http.MethodPatch, &nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: 1, VmId: "vm-b", Caller: carol}},
+		{http.MethodPatch, &nexusv1.UpdateRemoteDevicePeerBridgeRequest{VmId: "vm-b", VmInstanceId: "inst-1", Caller: carol}},
+		{http.MethodDelete, &nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: 1, VmInstanceId: "inst-1"}},
+		{http.MethodDelete, &nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: 1, VmId: "vm-b"}},
+	} {
+		code, body := peerCall(t, "a", b.srv.URL, tc.method, "/v1/peer/remote-devices/bridges/rdl_x", tc.msg)
+		if code != http.StatusBadRequest || !bytes.Contains(body, []byte("VALIDATION")) {
+			t.Errorf("%s %v: %d %s", tc.method, tc.msg, code, body)
+		}
+	}
+	a := nodes["a"]
+	code, body := peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/rdl_x/confirm",
+		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: 1, DeviceId: "rdev_x", VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: "tok"})
+	if code != http.StatusBadRequest || !bytes.Contains(body, []byte("vm_node_id")) {
+		t.Errorf("confirm without vm_node_id: %d %s", code, body)
 	}
 }
