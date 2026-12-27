@@ -238,6 +238,12 @@ var muxRequests = map[string]bool{
 	"DELETE /v1/peer/remote-devices/bridges/{lease_id}":      true,
 	"POST /v1/peer/remote-devices/leases/{lease_id}/confirm": true,
 	"DELETE /v1/peer/remote-devices/leases/{lease_id}":       true,
+	// leader ownership routes (remote_device_ownership.go)
+	"POST /v1/peer/remote-devices/ownership/claim":            true,
+	"POST /v1/peer/remote-devices/ownership/renew":            true,
+	"POST /v1/peer/remote-devices/ownership/release":          true,
+	"POST /v1/peer/remote-devices/ownership/lease-projection": true,
+	"POST /v1/peer/remote-devices/ownership/coverage":         true,
 }
 
 // Every field of each typed request is a key its handler reads, so no field a
