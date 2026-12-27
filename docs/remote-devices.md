@@ -43,6 +43,52 @@ restart.
 A shared ADB key can be mounted read-only with the existing `host_shares`
 (for example at `/run/workfort-adb/adbkey`).
 
+### Devices another node holds (create-time attach)
+
+When the device's tunnel is on another node, the node creating the VM asks
+the device node with the peer-only `POST /v1/peer/remote-devices/{id}/attach`
+(`PeerAttachRemoteDeviceRequest`). It never uses the interactive lease route
+or the owner-lend shortcut. The device node, in order:
+
+1. checks the single hop: `caller.origin_node_id`, `target_node_id` and the
+   authenticated mTLS transport peer must be the same node (`403
+   UNAUTHORIZED_PEER`);
+2. checks `expected_registration_epoch` (`409` when stale, `400` when missing
+   after the cutover);
+3. refuses a caller acting for another `worker_principal` without
+   `device:delegate` or `node:admin` (`403`, before anything is leased);
+4. matches `expected_owner`, `expected_kind` and `expected_serial` exactly
+   (`404 DEVICE_NOT_FOUND`);
+5. asks the authorizer about `worker_principal`, even when the caller owns
+   the device (`403`);
+6. admits `request_id`: a repeat with the same inputs (authorization
+   rechecked) returns the original lease and expiry (`ttl_sec` counts only
+   the first time); changed inputs, or a request_id whose lease or
+   reservation has ended, answer `409 REQUEST_ID_CONFLICT` and never lease
+   again; one still in flight waits briefly, then answers `503`;
+7. binds the lease to the exact `(vm_id, vm_instance_id)` or
+   `(job_id, attempt_id)` through the cross-node bridge path and commits it.
+
+`POST /v1/peer/remote-devices/leases/{lease_id}/confirm` reports
+`committed: true` only for a committed, unexpired create-time attach;
+`active` alone proves the reservation. A node without a binder fails closed
+with `503` and no side effect; older nodes without the route answer `404`.
+
+Job attempt targets travel to the target node only as a typed
+`PeerRemoteDeviceTarget` job target (never the legacy `vm_id`), so an older
+node refuses them before any side effect. The target node binds a job
+attempt's bridge only while it holds its own short-lived prepared
+reservation for that attempt, made when the attempt is started with its own
+network namespace: the bridge listens on the attempt's gateway, a per-lease
+firewall rule admits only the attempt's address, and without a namespace,
+addresses or firewall the attempt is never prepared (the attach fails
+closed). Streams start only once the device node's commit is known and the
+attempt is running; a started attempt never takes a new bind and job
+attempts are never visible to interactive hot-lend. A newer attempt, the
+reservation's expiry, a failed store, cancel or the attempt's end tears its
+bridges down and ends the device node's leases. Each job submission with
+`remote_devices` gets a fresh attempt id.
+
 ## Discovery and standalone leases
 
 | Method and path | Result |
@@ -96,11 +142,16 @@ has no `lease` key), and the request bodies accept lowerCamelCase names too.
   their handlers make these checks.
 - **Acting for another identity.** `principal` on `POST /v1/vms` and on a job
   document must be empty or the authenticated caller's own subject, unless
-  the caller holds `device:use` or `node:admin`; otherwise the request is
-  refused with `403`, with or without `remote_devices`. Because `device:use`
-  permits acting for other identities, only a super admin (`policy:admin`)
-  can add, change or remove a rule that grants it, or change a group such a
-  rule names.
+  the caller holds `device:delegate` or `node:admin`; otherwise the request
+  is refused with `403`, with or without `remote_devices`, before any device
+  is leased. Personal `device:use` rights alone never let a caller act for a
+  different worker, even one Hive allows to use the device. Because
+  `device:use` and `device:delegate` permit leasing other identities' devices
+  or acting for them, only a super admin (`policy:admin`) can add, change or
+  remove a rule that grants either, or change a group such a rule names.
+  Upgrading: a service that names other principals (for example a workflow
+  service launching VMs or jobs for agents) needs `device:delegate` added to
+  its rule before this release is deployed.
 - The tunnel's `lease_updated` message carries the lease, `lent_by` included,
   on every grant, extension and end.
 - An authenticated caller may end only a lease on a device it owns, a lease

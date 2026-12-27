@@ -32,13 +32,31 @@ type RemoteVMTarget struct {
 	VMID       string
 	InstanceID string
 	Owner      string
+	// JobID and AttemptID, set instead of VMID and InstanceID, name the job
+	// attempt of a create-time attach on NodeID. Never both.
+	JobID     string
+	AttemptID string
 	// Caller is the sanitized caller sent to the VM host.
 	Caller *nexusv1.PeerCallerIdentity
 }
 
 func (t *RemoteVMTarget) validate() error {
-	if t.NodeID == "" || t.VMID == "" || t.InstanceID == "" {
-		return fmt.Errorf("remote vm: node, vm and instance are required: %w", domain.ErrValidation)
+	if t.NodeID == "" {
+		return fmt.Errorf("remote target: node is required: %w", domain.ErrValidation)
+	}
+	vm := t.VMID != "" || t.InstanceID != ""
+	job := t.JobID != "" || t.AttemptID != ""
+	switch {
+	case vm && job:
+		return fmt.Errorf("remote target: a vm run and a job attempt are exclusive: %w", domain.ErrValidation)
+	case job:
+		if t.JobID == "" || t.AttemptID == "" {
+			return fmt.Errorf("remote job: job and attempt are required: %w", domain.ErrValidation)
+		}
+	default:
+		if t.VMID == "" || t.InstanceID == "" {
+			return fmt.Errorf("remote vm: node, vm and instance are required: %w", domain.ErrValidation)
+		}
 	}
 	return nil
 }
@@ -54,9 +72,13 @@ type RemoteBind struct {
 	VMNodeID     string
 	VMID         string
 	VMInstanceID string
-	BridgeToken  string
-	ExpiresAt    time.Time
-	Caller       *nexusv1.PeerCallerIdentity
+	// JobID and AttemptID name the job attempt of a create-time attach;
+	// empty for a VM run.
+	JobID       string
+	AttemptID   string
+	BridgeToken string
+	ExpiresAt   time.Time
+	Caller      *nexusv1.PeerCallerIdentity
 }
 
 // RemoteBridge reaches VM hosts over the peer transport.
@@ -127,7 +149,8 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		l.expiresAt = &exp
 	}
 	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
-		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, BridgeToken: tok, Caller: g.remote.Caller}
+		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, JobID: g.remote.JobID, AttemptID: g.remote.AttemptID,
+		BridgeToken: tok, Caller: g.remote.Caller}
 	if l.expiresAt != nil {
 		rb.ExpiresAt = *l.expiresAt
 	}
@@ -140,7 +163,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	m.mu.Unlock()
 	if obls != nil {
 		if err := obls.Record(CleanupObligation{DeviceKey: d.key, SessionID: d.session, RegistrationEpoch: d.epoch, DeviceID: d.id, LeaseID: l.id, LeaseGeneration: gen,
-			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID}); err != nil {
+			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID, JobID: rb.JobID, AttemptID: rb.AttemptID}); err != nil {
 			unreserve()
 			return nil, fmt.Errorf("%w: persist remote device cleanup obligation: %w", domain.ErrUnavailable, err)
 		}
@@ -261,6 +284,8 @@ type RemoteCheck struct {
 	DeviceID     string // optional for lease-ended
 	VMID         string
 	VMInstanceID string
+	JobID        string // job attempt leases only
+	AttemptID    string // job attempt leases only
 	VMNodeID     string // optional; checked when set
 	BridgeToken  string
 }
@@ -285,6 +310,7 @@ func (m *Manager) remoteLease(c RemoteCheck, transportPeer string) (*lease, erro
 		return nil, fmt.Errorf("lease %s generation %d: %w", c.LeaseID, c.Generation, ErrStaleGeneration)
 	}
 	if (c.DeviceID != "" && c.DeviceID != rb.DeviceID) || c.VMID != rb.VMID || c.VMInstanceID != rb.VMInstanceID ||
+		c.JobID != rb.JobID || c.AttemptID != rb.AttemptID ||
 		(c.VMNodeID != "" && c.VMNodeID != rb.VMNodeID) {
 		return nil, ErrRemoteMismatch
 	}
@@ -318,6 +344,16 @@ var ErrRemoteExpired = errors.New("lease expired")
 // bridge setup committed. It returns once the check passed; the stream runs
 // in the background.
 func (m *Manager) AttachRemoteStream(c RemoteCheck, transportPeer string) (func(conn net.Conn), error) {
+	// A stream open names no job: vm_id and vm_instance_id are empty only for
+	// the lease of a job attempt and never act as a wildcard.
+	if err := m.checkStreamTarget(c, transportPeer); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	if l, ok := m.leases[c.LeaseID]; ok && l.remote != nil {
+		c.JobID, c.AttemptID = l.remote.bind.JobID, l.remote.bind.AttemptID
+	}
+	m.mu.Unlock()
 	l, err := m.remoteLease(c, transportPeer)
 	if err != nil {
 		return nil, err
@@ -329,6 +365,35 @@ func (m *Manager) AttachRemoteStream(c RemoteCheck, transportPeer string) (func(
 		return nil, fmt.Errorf("lease %s: %w", l.id, ErrRemotePending)
 	}
 	return func(conn net.Conn) { m.handleConn(l, conn) }, nil
+}
+
+// checkStreamTarget applies the stream-open target rules: a VM lease needs
+// vm_id and vm_instance_id, a job attempt lease needs both empty. Either
+// violation is a validation error. Unknown leases and failed peer or token
+// checks fall through to remoteLease, which answers them.
+func (m *Manager) checkStreamTarget(c RemoteCheck, transportPeer string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[c.LeaseID]
+	if !ok || l.closed || l.remote == nil {
+		return nil
+	}
+	rb := l.remote.bind
+	// Reveal nothing about the lease to a caller that is not its VM host.
+	if (transportPeer != "" && transportPeer != rb.VMNodeID) ||
+		subtle.ConstantTimeCompare([]byte(c.BridgeToken), []byte(rb.BridgeToken)) != 1 {
+		return nil
+	}
+	if l.remote.bind.JobID != "" {
+		if c.VMID != "" || c.VMInstanceID != "" {
+			return fmt.Errorf("lease %s is a job attempt lease: vm_id and vm_instance_id must be empty: %w", c.LeaseID, domain.ErrValidation)
+		}
+		return nil
+	}
+	if c.VMID == "" || c.VMInstanceID == "" {
+		return fmt.Errorf("lease %s is a vm lease: vm_id and vm_instance_id are required: %w", c.LeaseID, domain.ErrValidation)
+	}
+	return nil
 }
 
 // RemoteEnded ends a lease the VM host tore down on its own (expiry, VM

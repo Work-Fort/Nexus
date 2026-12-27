@@ -229,6 +229,7 @@ var muxRequests = map[string]bool{
 	// peer-only routes (remote_device_peer.go)
 	"POST /v1/peer/remote-devices/query":        true,
 	"POST /v1/peer/remote-devices/{id}/lease":   true,
+	"POST /v1/peer/remote-devices/{id}/attach":  true,
 	"PATCH /v1/peer/remote-devices/{id}/lease":  true,
 	"DELETE /v1/peer/remote-devices/{id}/lease": true,
 	// cross-node lease bridges (remote_device_bridge.go)

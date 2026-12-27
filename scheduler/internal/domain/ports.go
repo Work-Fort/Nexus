@@ -227,8 +227,10 @@ type StepCommand struct {
 	WorkspaceTmpfsBytes int64
 	DeviceClasses       []rootdomain.DeviceClass
 	Capabilities        []string
-	// Network is the container's network mode (rootdomain.NetworkNone: loopback only).
-	Network rootdomain.NetworkMode
+	// Network is the container's network mode (rootdomain.NetworkNone: loopback only;
+	// rootdomain.NetworkNetNS: join NetNSPath, the job attempt's own namespace).
+	Network   rootdomain.NetworkMode
+	NetNSPath string
 	// ContainerName names the Podman container a synthesized "podman run" starts. A launcher
 	// removes it (podman rm -f) when the step is stopped, and a systemd launcher also after
 	// its unit ends, so no container outlives its step.

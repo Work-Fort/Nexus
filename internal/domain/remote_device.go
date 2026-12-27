@@ -184,10 +184,16 @@ type RemoteDeviceFirewall interface {
 // RemoteDeviceAttachRequest attaches devices to a VM or a job as it is
 // created.
 type RemoteDeviceAttachRequest struct {
-	VMID      string
-	JobID     string
-	Principal string
-	Selectors []RemoteDeviceSelector
+	VMID  string
+	JobID string
+	// VMInstanceID and AttemptID pin the exact VM run or job attempt a lease
+	// is for. A device another node owns is attached only to a complete
+	// target (VMID with VMInstanceID, or JobID with AttemptID); an empty one
+	// is never a wildcard.
+	VMInstanceID string
+	AttemptID    string
+	Principal    string
+	Selectors    []RemoteDeviceSelector
 	// BindIP is the host address the per-lease listener binds (the VM's CNI
 	// gateway); empty binds loopback.
 	BindIP string
@@ -237,4 +243,47 @@ type RemoteDeviceEndpointRuntime interface {
 	Prepare(vmID, instanceID string) (string, error)
 	Resume(vmID, instanceID string) error
 	Remove(vmID string)
+}
+
+// PreparedVMRun is a VM run being created on this node: the exact run a
+// create-time attach from a device on another node binds to before boot.
+type PreparedVMRun struct {
+	VMID       string
+	InstanceID string
+	IP         string
+	Gateway    string
+	Owner      string
+}
+
+// RemoteDeviceAttemptPreparer registers a job attempt being started on this
+// node with its own isolated network namespace, so devices other nodes own
+// can be bridged into that attempt only (never a shared host address). A
+// prepared attempt is never visible to interactive hot-lend and carries
+// traffic only once the device node committed the lease and activate was
+// called (the attempt started). end tears the attempt's network and bridges
+// down (failed store, cancel, completion); it is idempotent. Without
+// per-attempt isolation PrepareJobAttempt fails, and the attach fails closed.
+type RemoteDeviceAttemptPreparer interface {
+	PrepareJobAttempt(ctx context.Context, jobID, attemptID, owner string) (activate func() bool, end func(reason string), err error)
+}
+
+// RemoteDeviceAttemptNetNS is implemented by a RemoteDeviceAttemptPreparer
+// that gives each attempt its own network namespace: AttemptNetNS returns
+// the namespace prepared attempt attemptID of jobID runs in ("" when none).
+// The attempt's step containers join it, so only they reach its bridges.
+type RemoteDeviceAttemptNetNS interface {
+	AttemptNetNS(jobID, attemptID string) string
+}
+
+// RemoteDeviceRunPreparer registers VM runs being created, so devices other
+// nodes own can be bridged to them before they boot. A prepared run is never
+// visible to interactive hot-lend, and it only carries traffic once the
+// device node committed the lease and ActivateVMRun was called.
+type RemoteDeviceRunPreparer interface {
+	// PrepareVMRun registers run for at most ttl; cancel drops it (and tears
+	// down every bridge bound to it) at once.
+	PrepareVMRun(run PreparedVMRun, ttl time.Duration) (cancel func(reason string), err error)
+	// ActivateVMRun marks the prepared run as booted; false when it is not
+	// (or no longer) prepared.
+	ActivateVMRun(vmID, instanceID string) bool
 }

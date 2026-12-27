@@ -28,12 +28,16 @@ type CleanupObligation struct {
 	VMNodeID          string `json:"vm_node_id"`
 	VMID              string `json:"vm_id"`
 	VMInstanceID      string `json:"vm_instance_id"`
-	RecordedAt        int64  `json:"recorded_at_unix_ms"`
+	// JobID and AttemptID name the job attempt of a create-time attach
+	// (instead of VMID and VMInstanceID).
+	JobID      string `json:"job_id,omitempty"`
+	AttemptID  string `json:"attempt_id,omitempty"`
+	RecordedAt int64  `json:"recorded_at_unix_ms"`
 }
 
 func (o CleanupObligation) bind() RemoteBind {
 	return RemoteBind{LeaseID: o.LeaseID, Generation: o.LeaseGeneration, DeviceID: o.DeviceID,
-		VMNodeID: o.VMNodeID, VMID: o.VMID, VMInstanceID: o.VMInstanceID}
+		VMNodeID: o.VMNodeID, VMID: o.VMID, VMInstanceID: o.VMInstanceID, JobID: o.JobID, AttemptID: o.AttemptID}
 }
 
 // VerifiedUnbinder is implemented by a RemoteBridge that can prove teardown: UnbindVerified

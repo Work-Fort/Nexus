@@ -107,6 +107,7 @@ var Typed = map[string]Route{
 	// Proto's wire helpers).
 	"POST /v1/peer/remote-devices/query":        {Callers: []string{nexus}, Request: "workfort.nexus.v1.QueryLocalRemoteDevicesRequest", Response: "workfort.nexus.v1.QueryLocalRemoteDevicesResponse", Writer: WriterWire},
 	"POST /v1/peer/remote-devices/{id}/lease":   {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerLeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
+	"POST /v1/peer/remote-devices/{id}/attach":  {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerAttachRemoteDeviceRequest", Response: "workfort.nexus.v1.PeerAttachRemoteDeviceResponse", Writer: WriterWire},
 	"PATCH /v1/peer/remote-devices/{id}/lease":  {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/peer/remote-devices/{id}/lease": {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerUnleaseRemoteDeviceRequest"},
 	// Leader-side replicated remote-device ownership (owner node -> Raft leader).

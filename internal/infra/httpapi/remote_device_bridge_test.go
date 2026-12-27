@@ -127,12 +127,23 @@ func (n *testNode) relayedCallers() []*nexusv1.PeerCallerIdentity {
 
 func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 	t.Helper()
+	return newTestClusterWith(t, clusterOpts{}, ids...)
+}
+
+// clusterOpts configures every node of a test cluster.
+type clusterOpts struct {
+	authz  domain.RemoteDeviceAuthzChecker
+	policy *auth.PolicyEngine
+}
+
+func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*testNode {
+	t.Helper()
 	urls := map[string]string{}
 	nodes := map[string]*testNode{}
 	for _, id := range ids {
 		n := &testNode{id: id, vms: &fakeNodeVMs{self: id, vms: map[string]remotedev.BridgeVM{}, deny: map[string]bool{}}}
 		n.peers = &pinnedPeers{self: id, urls: urls}
-		n.mgr = remotedev.New(remotedev.Options{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
+		n.mgr = remotedev.New(remotedev.Options{Authz: o.authz, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
 		n.mgr.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 			return remotedev.VMNetwork{}, domain.ErrNotFound
 		})
@@ -140,7 +151,8 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		host, err := remotedev.NewBridgeHost(remotedev.BridgeHostOptions{
 			LiveVM:  func(ctx context.Context, id string) (remotedev.BridgeVM, error) { return n.vms.ResolveLive(ctx, id) },
 			Confirm: client.Confirm, OpenStream: client.OpenStream, NotifyEnded: client.NotifyEnded,
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Firewall: noopRemoteDeviceFirewall{},
+			Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -153,7 +165,14 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		n.mgr.SetRemoteVMResolver(bridge.ResolveVM)
 		n.mgr.SetVMReleaseHook(host.ReleaseVM)
 		mux := http.NewServeMux()
-		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, nil, n.peers, host, n.vms)
+		var policy func(context.Context) (auth.Principal, *auth.PolicyEngine)
+		if o.policy != nil {
+			policy = func(ctx context.Context) (auth.Principal, *auth.PolicyEngine) {
+				p, _ := auth.PrincipalFromContext(ctx)
+				return p, o.policy
+			}
+		}
+		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, policy, n.peers, host, n.vms)
 		n.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n.callersMu.Lock()
 			intercept := n.intercept
@@ -448,5 +467,68 @@ func TestPeerBridgeRoutesRequireFencingFields(t *testing.T) {
 		&nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: 1, DeviceId: "rdev_x", VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: "tok"})
 	if code != http.StatusBadRequest || !bytes.Contains(body, []byte("vm_node_id")) {
 		t.Errorf("confirm without vm_node_id: %d %s", code, body)
+	}
+}
+
+// Every bridge, confirm and lease-ended route refuses a body that sets both
+// the legacy vm_id/vm_instance_id and a typed target, even when they name the
+// same VM run.
+func TestPeerRoutesRejectMixedLegacyAndTypedTarget(t *testing.T) {
+	nodes := newTestCluster(t, "a", "b")
+	a, b := nodes["a"], nodes["b"]
+	b.vms.vms["vm-b"] = remotedev.BridgeVM{ID: "vm-b", InstanceID: "inst-1", IP: "127.0.0.1", Gateway: "127.0.0.1", Owner: "bob"}
+	carol := &nexusv1.PeerCallerIdentity{Subject: "oidc:carol", AuthMethod: "oidc", OriginNodeId: "b"}
+	same := &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Vm{Vm: &nexusv1.PeerAttachVMTarget{VmId: "vm-b", VmInstanceId: "inst-1"}}}
+	for _, tc := range []struct {
+		name, node, from, method, path string
+		msg                            wireMsg
+	}{
+		{"create", "b", "a", http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{LeaseId: "rdl_x", LeaseGeneration: 1,
+			DeviceId: "rdev_x", VmId: "vm-b", VmInstanceId: "inst-1", DeviceNodeId: "a", BridgeToken: "tok", Caller: carol, Target: same}},
+		{"update", "b", "a", http.MethodPatch, "/v1/peer/remote-devices/bridges/rdl_x", &nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: 1,
+			VmId: "vm-b", VmInstanceId: "inst-1", Caller: carol, Target: same}},
+		{"delete", "b", "a", http.MethodDelete, "/v1/peer/remote-devices/bridges/rdl_x", &nexusv1.DeleteRemoteDevicePeerBridgeRequest{LeaseGeneration: 1,
+			VmId: "vm-b", Target: same}},
+		{"confirm", "a", "b", http.MethodPost, "/v1/peer/remote-devices/leases/rdl_x/confirm", &nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: 1,
+			DeviceId: "rdev_x", VmNodeId: "b", VmInstanceId: "inst-1", BridgeToken: "tok", Target: same}},
+		{"ended", "a", "b", http.MethodDelete, "/v1/peer/remote-devices/leases/rdl_x", &nexusv1.NotifyRemoteDevicePeerLeaseEndedRequest{LeaseGeneration: 1,
+			VmId: "vm-b", VmInstanceId: "inst-1", BridgeToken: "tok", Target: same}},
+	} {
+		url := a.srv.URL
+		if tc.node == "b" {
+			url = b.srv.URL
+		}
+		code, body := peerCall(t, tc.from, url, tc.method, tc.path, tc.msg)
+		if code != http.StatusBadRequest || !bytes.Contains(body, []byte("VALIDATION")) {
+			t.Errorf("%s with mixed target: %d %s", tc.name, code, body)
+		}
+	}
+
+	// A typed VM target alone is read: an unknown run is VM_NOT_FOUND, not
+	// a validation error.
+	code, body := peerCall(t, "a", b.srv.URL, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{LeaseId: "rdl_y",
+		LeaseGeneration: 1, DeviceId: "rdev_x", DeviceNodeId: "a", BridgeToken: "tok", Caller: carol,
+		Target: &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Vm{Vm: &nexusv1.PeerAttachVMTarget{VmId: "vm-gone", VmInstanceId: "inst-1"}}}})
+	if code == http.StatusBadRequest || !bytes.Contains(body, []byte("VM_NOT_FOUND")) {
+		t.Errorf("typed vm target for an unknown vm: %d %s", code, body)
+	}
+
+	// A job attempt target this node has not prepared (no per-attempt
+	// network namespace) fails closed, before any bridge exists.
+	code, body = peerCall(t, "a", b.srv.URL, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{LeaseId: "rdl_job",
+		LeaseGeneration: 1, DeviceId: "rdev_x", DeviceNodeId: "a", BridgeToken: "tok", Caller: carol,
+		Target: &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: "job-1", AttemptId: "att-1"}}}})
+	if code != http.StatusNotFound || !bytes.Contains(body, []byte("VM_NOT_FOUND")) {
+		t.Errorf("job target create: %d %s", code, body)
+	}
+	if _, _, ok := b.host.Get("rdl_job"); ok {
+		t.Error("refused job target left a bridge")
+	}
+	// A typed job target without its attempt is refused.
+	code, body = peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/leases/rdl_x/confirm", &nexusv1.ConfirmRemoteDevicePeerLeaseRequest{LeaseGeneration: 1,
+		DeviceId: "rdev_x", VmNodeId: "b", BridgeToken: "tok",
+		Target: &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: "job-1"}}}})
+	if code != http.StatusBadRequest || !bytes.Contains(body, []byte("VALIDATION")) {
+		t.Errorf("job target without attempt_id: %d %s", code, body)
 	}
 }

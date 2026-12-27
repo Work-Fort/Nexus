@@ -70,9 +70,10 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 		LiveVM: func(ctx context.Context, vmID string) (remotedev.BridgeVM, error) {
 			return vms.ResolveLive(ctx, vmID)
 		},
-		Confirm:     client.Confirm,
-		OpenStream:  client.OpenStream,
-		NotifyEnded: client.NotifyEnded,
+		Confirm:          client.Confirm,
+		ConfirmCommitted: client.ConfirmCommitted,
+		OpenStream:       client.OpenStream,
+		NotifyEnded:      client.NotifyEnded,
 	})
 	if err != nil {
 		log.Warn("cross-node remote device bridges disabled", "err", err)
@@ -82,6 +83,28 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 		return httpapi.PublicCallerIdentity(ctx, fwd)
 	}}
 	mgr.SetRemoteBridge(bridge)
+	// Create-time attaches other nodes ask for (POST
+	// /v1/peer/remote-devices/{id}/attach) bind through the same bridge path,
+	// sending the VM host the forwarded caller of the attach.
+	mgr.SetAttachBinder(mgr.LeaseAttachBinder(func(ctx context.Context) *nexusv1.PeerCallerIdentity {
+		return httpapi.PublicCallerIdentity(ctx, fwd)
+	}))
+	// Attaches this node's VM runs and job attempts ask for at create time
+	// fall back to devices other nodes own through their /attach route. It
+	// acts only on an exact target (VM run or job attempt); a request without
+	// one keeps failing closed.
+	mgr.SetCrossNodeAttacher(&httpapi.PeerCrossNodeAttacher{Peers: fwd, Bridges: host,
+		Caller: func(ctx context.Context) *nexusv1.PeerCallerIdentity { return httpapi.PublicCallerIdentity(ctx, fwd) }})
+	// New VMs with remote_devices prepare their first run here before the
+	// create-time attach, and activate it once StartVM booted it.
+	vmRT.svc.SetRemoteDeviceRunPreparer(host)
+	// Job attempts with remote_devices get their own CNI network namespace
+	// (never a host address) before the create-time attach; their step
+	// containers join it. Without networking every such attach fails closed.
+	if vmRT.attemptPreparer != nil {
+		vmRT.attemptPreparer.Set(&remotedev.JobAttemptPreparer{Host: host,
+			Network: &remotedev.NetworkAttemptAllocator{Net: vmRT.network}})
+	}
 	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
 		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
 	} else {

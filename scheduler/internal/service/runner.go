@@ -61,6 +61,12 @@ type Runner struct {
 
 	// remoteDevices: the bridge holding the jobs' remote device leases (nil: none).
 	remoteDevices rootdomain.RemoteDeviceManager
+	// attemptNetNS returns the network namespace a job attempt bridged to
+	// devices other nodes own runs in ("" when none; nil: never).
+	attemptNetNS func(jobID string) string
+	// attempts: the prepared job attempts, failed closed when expired and
+	// ended when the runner stops; nil: none.
+	attempts *jobAttempts
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -383,6 +389,9 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 	r.led.Start(work, r.bgSlots(), r.buildSlots())
 	defer r.led.Stop(work)
+	// Stopping the runner ends every prepared job attempt, so no attempt's network
+	// namespace or remote leases outlive it. (Deferred before helpers.Wait: runs after it.)
+	defer r.attempts.endAll("runner stopping")
 	// The helper goroutines use the store; Run returns only after they have, so the caller
 	// can close the store as soon as Run returns. (Deferred after led.Stop: runs before it.)
 	var helpers sync.WaitGroup
@@ -1295,6 +1304,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				return finish(domain.OutcomeSpawnFailed)
 			}
 			rec.Container = cmd.ContainerName
+		}
+		if err := r.attemptStepNetwork(job.ID, &cmd); err != nil {
+			job.Run.ErrorDetail = err.Error()
+			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+			return finish(domain.OutcomeSpawnFailed)
 		}
 		var oldTask string
 		if cmd.Remote != nil {
@@ -2517,6 +2531,36 @@ func (r *Runner) removeStepContainer(ctx context.Context, job *domain.Job, rec *
 		cr.RemoveContainer(ctx, rec.Container)
 		r.log.Info("removed a left-over step container", "job", job.ID, "container", rec.Container)
 	}
+}
+
+// attemptStepNetwork puts a step of a job attempt bridged to devices other
+// nodes own into the attempt's own network namespace, where only it reaches
+// those bridges. A step that cannot join it (no container step runner, a
+// cloud step) fails closed rather than run where the bridges are unreachable
+// or, worse, shared.
+func (r *Runner) attemptStepNetwork(jobID string, cmd *domain.StepCommand) error {
+	if err := r.attempts.failure(jobID); err != nil {
+		return err
+	}
+	if r.attemptNetNS == nil {
+		return nil
+	}
+	ns := r.attemptNetNS(jobID)
+	if ns == "" {
+		return nil
+	}
+	// A step that asked for no network keeps none: replacing it with the
+	// attempt's namespace would hand it network it never asked for.
+	if cmd.Network == rootdomain.NetworkNone {
+		return errors.New("remote devices: a step with network none cannot reach the job attempt's bridges to devices other nodes own")
+	}
+	csr, ok := r.steps.(containerStepRunner)
+	if !ok || !csr.RunsStepInContainer() || cmd.Remote != nil {
+		return errors.New("remote devices: this step cannot join the job attempt's isolated network namespace")
+	}
+	cmd.Network = rootdomain.NetworkNetNS
+	cmd.NetNSPath = ns
+	return nil
 }
 
 // stepEnv is a step's env: the tool's, plus the endpoints of the job's remote device leases.

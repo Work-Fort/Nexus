@@ -99,6 +99,9 @@ type Options struct {
 	ContainerdRuntime *ctrd.Runtime
 	// RemoteDevices is the remote device bridge jobs lease devices from (nil: none).
 	RemoteDevices rootdomain.RemoteDeviceManager
+	// AttemptPreparer gives job attempts bridged to devices other nodes own
+	// their own network namespace (nil: such attaches fail closed).
+	AttemptPreparer rootdomain.RemoteDeviceAttemptPreparer
 	// OnWebhooksReady is handed the function that queues an event (type, time, labels and
 	// its workfort.nexus.v1 payload) for the webhook subscriptions, the same outbox the job
 	// events use; the VM service sends its vm.* events through it.
@@ -734,7 +737,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
 		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
-		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
+		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, AttemptPreparer: opts.AttemptPreparer, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
 		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
 		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
 		AuthPolicy:  policyFn,
