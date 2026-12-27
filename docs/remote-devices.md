@@ -177,7 +177,7 @@ stream at a time: a second TCP connection is closed at once. When a stream
 ends, Nexus sends `stream_close`, so the client resets the interface before
 the next connection.
 
-## Exclusive ownership in the cluster (in progress)
+## Exclusive ownership in the cluster
 
 In a cluster, each remote device registration is owned by exactly one node, recorded in the
 replicated cluster state (`ClusterFSM`). Ownership is keyed by a stable device key derived from the
@@ -205,6 +205,24 @@ ephemeral node that owns no device is not on the lease path.
   `remote-device-cleanup-obligations.json` (state directory) before sending the create, and clears
   it only after a verified teardown. After a restart it drives every recorded VM host to verified
   teardown and never resumes the old session.
+- **Registration.** Each device of a `"register"` frame is claimed in the cluster before it
+  appears in `"registered"`. A refused device (`bad_device` for a missing or duplicated kind or
+  serial, `already_owned` when another node owns it, `unavailable` when the claim cannot be
+  confirmed) gets its own `"error"` frame; the other devices of the frame still register. A
+  reconnect on the same node releases the old session once its teardown is verified and claims
+  again at the next epoch, keeping the device ID.
+
+### Cutover
+
+Ownership is switched on cluster-wide in two phases, driven by the Raft leader once every
+non-removed node (witnesses included) has recorded the `remote-device-ownership-v1` capability:
+
+1. **Preparing.** From the prepare barrier on, every new registration is claimed in the cluster.
+   Each workload node claims the devices it registered before the barrier and then records its
+   coverage barrier.
+2. **Active.** The leader activates once every non-removed non-witness node has recorded coverage.
+   Activation is irreversible. From then on listings and lease calls ask only the nodes that own
+   devices in the replicated state, so an offline node that owns nothing is never contacted.
 
 ### Limitation
 
