@@ -539,15 +539,23 @@ type PeerRemoteBridge struct {
 	Caller func(ctx context.Context) *nexusv1.PeerCallerIdentity
 }
 
-// ResolveVM asks every peer for ref. Exactly one may run it: none is
-// domain.ErrNotFound, several is a conflict, and an unreachable peer fails
-// closed with domain.ErrUnavailable.
+// ResolveVM finds the node running ref. When the cluster's replicated
+// placement records ref, only its owner node is asked, with the canonical VM
+// ID; an unreachable, refusing or VM-less owner fails closed and the name is
+// never rebound on another node. Without a record it asks every peer. Exactly
+// one may run it: none is domain.ErrNotFound, several is a conflict, and an
+// unreachable peer fails closed with domain.ErrUnavailable.
 func (b *PeerRemoteBridge) ResolveVM(ctx context.Context, ref string) (*remotedev.RemoteVMTarget, error) {
 	caller := b.Caller(ctx)
 	self := b.Peers.SelfID()
+	if owners, ok := b.Peers.(RemoteDeviceVMOwners); ok {
+		if canonicalID, owner, found := owners.ResolveVMOwner(ref); found {
+			return b.resolveVMOn(ctx, caller, self, owner, canonicalID)
+		}
+	}
 	var hits []*remotedev.RemoteVMTarget
 	var unreachable error
-	for _, peer := range b.Peers.Peers() {
+	for _, peer := range otherPeers(b.Peers) {
 		var resp nexusv1.ResolveRemoteDevicePeerVmResponse
 		err := callPeerProto(ctx, b.Peers, peer, http.MethodPost, "/v1/peer/remote-devices/resolve-vm",
 			&nexusv1.ResolveRemoteDevicePeerVmRequest{Caller: caller, VmRef: ref, DeviceNodeId: self}, &resp)
@@ -572,6 +580,23 @@ func (b *PeerRemoteBridge) ResolveVM(ctx context.Context, ref string) (*remotede
 		return nil, fmt.Errorf("vm %s not found: %w", ref, domain.ErrNotFound)
 	}
 	return hits[0], nil
+}
+
+// resolveVMOn asks only owner, the recorded host of canonicalID, for it.
+func (b *PeerRemoteBridge) resolveVMOn(ctx context.Context, caller *nexusv1.PeerCallerIdentity, self, owner, canonicalID string) (*remotedev.RemoteVMTarget, error) {
+	if owner == self {
+		// This node's own VM was already looked up locally and is not live.
+		return nil, fmt.Errorf("vm %s not found: %w", canonicalID, domain.ErrNotFound)
+	}
+	var resp nexusv1.ResolveRemoteDevicePeerVmResponse
+	if err := callPeerProto(ctx, b.Peers, owner, http.MethodPost, "/v1/peer/remote-devices/resolve-vm",
+		&nexusv1.ResolveRemoteDevicePeerVmRequest{Caller: caller, VmRef: canonicalID, DeviceNodeId: self}, &resp); err != nil {
+		return nil, fmt.Errorf("vm %s on node %s: %w", canonicalID, owner, err)
+	}
+	if resp.GetVmId() != canonicalID || resp.GetVmInstanceId() == "" {
+		return nil, fmt.Errorf("vm %s: node %s answered another or no live instance: %w", canonicalID, owner, domain.ErrNotFound)
+	}
+	return &remotedev.RemoteVMTarget{NodeID: owner, VMID: resp.GetVmId(), InstanceID: resp.GetVmInstanceId(), Owner: resp.GetVmOwner(), Caller: caller}, nil
 }
 
 // Bind implements remotedev.RemoteBridge.

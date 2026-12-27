@@ -81,14 +81,50 @@ func (f *clusterVMForwarder) PeerTransport() http.RoundTripper {
 	return rt
 }
 
+// Peers lists the other nodes that may hold VMs or remote devices: never this
+// node, and with the cluster directory known never a witness (witnesses hold no
+// workloads and serve no VM or remote device routes) or a removed node.
+// Ephemeral non-voters stay: an unreachable one must fail closed, since a
+// timeout cannot tell sleep from a partition.
 func (f *clusterVMForwarder) Peers() []string {
 	f.mu.RLock()
 	pool := f.pool
+	fsm := f.fsm
+	selfID := f.selfID
 	f.mu.RUnlock()
 	if pool == nil {
 		return nil
 	}
-	return pool.Peers()
+	all := pool.Peers()
+	out := make([]string, 0, len(all))
+	for _, peer := range all {
+		if peer == "" || peer == selfID {
+			continue
+		}
+		if fsm != nil {
+			if rec, ok, err := fsm.Node(peer); err == nil && ok && (rec.Role == consensus.RoleWitness || rec.Removed) {
+				continue
+			}
+		}
+		out = append(out, peer)
+	}
+	return out
+}
+
+// ResolveVMOwner reports the replicated placement of vmRef: its canonical VM
+// ID and owner node, when the cluster directory records it.
+func (f *clusterVMForwarder) ResolveVMOwner(vmRef string) (canonicalID, ownerNodeID string, ok bool) {
+	f.mu.RLock()
+	fsm := f.fsm
+	f.mu.RUnlock()
+	if fsm == nil {
+		return "", "", false
+	}
+	rec, found, err := fsm.ResolveVM(vmRef)
+	if err != nil || !found || rec.ID == "" || rec.Owner() == "" {
+		return "", "", false
+	}
+	return rec.ID, rec.Owner(), true
 }
 
 func (f *clusterVMForwarder) FetchPeerVMs(ctx context.Context, peer, rawQuery string) ([]byte, int, error) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
@@ -123,5 +124,85 @@ func TestClusterVMForwarder_FetchPeerVMs(t *testing.T) {
 	}
 	if string(body) != `[{"id":"vm-peer-1","name":"peer-vm"}]` {
 		t.Errorf("body = %s", string(body))
+	}
+}
+
+func TestClusterVMForwarder_PeersExcludeSelfWitnessAndRemoved(t *testing.T) {
+	t.Parallel()
+	fsm, err := consensus.NewClusterFSM(nil)
+	if err != nil {
+		t.Fatalf("NewClusterFSM: %v", err)
+	}
+	defer func() { _ = fsm.Close() }()
+	apply := func(op consensus.CoordinationOp, id string, payload any) {
+		var raw []byte
+		if payload != nil {
+			raw, _ = json.Marshal(payload)
+		}
+		cmd, _ := json.Marshal(consensus.CoordinationCommand{Op: op, Key: id, NodeID: id, Payload: raw})
+		if err := fsm.Apply(cmd); err != nil {
+			t.Fatalf("Apply %s %s: %v", op, id, err)
+		}
+	}
+	apply(consensus.OpUpsertNode, "node-a", consensus.ClusterNodeRecord{ID: "node-a", Role: consensus.RoleVoter})
+	apply(consensus.OpUpsertNode, "node-b", consensus.ClusterNodeRecord{ID: "node-b", Role: consensus.RoleVoter})
+	apply(consensus.OpUpsertNode, "laptop", consensus.ClusterNodeRecord{ID: "laptop", Role: consensus.RoleNonVoter, Ephemeral: true})
+	apply(consensus.OpUpsertNode, "witness", consensus.ClusterNodeRecord{ID: "witness", Role: consensus.RoleWitness})
+	apply(consensus.OpUpsertNode, "gone", consensus.ClusterNodeRecord{ID: "gone", Role: consensus.RoleVoter})
+	apply(consensus.OpDeleteNode, "gone", nil)
+
+	pool := transport.NewEndpointPool(map[string][]string{
+		"node-a":  {"http://a.invalid"},
+		"node-b":  {"http://b.invalid"},
+		"laptop":  {"http://l.invalid"},
+		"witness": {"http://w.invalid"},
+		"gone":    {"http://g.invalid"},
+		"unknown": {"http://u.invalid"},
+	})
+	fwd := newClusterVMForwarder()
+	fwd.SetFSMForTest("node-a", fsm)
+	fwd.SetPool(pool)
+
+	got := fwd.Peers()
+	slices.Sort(got)
+	want := []string{"laptop", "node-b", "unknown"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Peers() = %v, want %v (no self, witness or removed node; ephemeral kept)", got, want)
+	}
+
+	// Without the directory, self is still left out.
+	noFSM := newClusterVMForwarder()
+	noFSM.SetFSMForTest("node-a", nil)
+	noFSM.SetPool(pool)
+	if slices.Contains(noFSM.Peers(), "node-a") {
+		t.Fatalf("Peers() without FSM includes self: %v", noFSM.Peers())
+	}
+}
+
+func TestClusterVMForwarder_ResolveVMOwner(t *testing.T) {
+	t.Parallel()
+	fsm, err := consensus.NewClusterFSM(nil)
+	if err != nil {
+		t.Fatalf("NewClusterFSM: %v", err)
+	}
+	defer func() { _ = fsm.Close() }()
+	payload, _ := json.Marshal(consensus.ClusterVMRecord{ID: "vm-id-9", NodeID: "node-b", Name: "builder", State: "running"})
+	cmd, _ := json.Marshal(consensus.CoordinationCommand{Op: consensus.OpUpsertVM, Key: "vm-id-9", NodeID: "node-b", Payload: payload})
+	if err := fsm.Apply(cmd); err != nil {
+		t.Fatalf("Apply OpUpsertVM: %v", err)
+	}
+	fwd := newClusterVMForwarder()
+	if _, _, ok := fwd.ResolveVMOwner("builder"); ok {
+		t.Fatal("ResolveVMOwner without FSM reported a record")
+	}
+	fwd.SetFSMForTest("node-a", fsm)
+	for _, ref := range []string{"builder", "vm-id-9"} {
+		id, owner, ok := fwd.ResolveVMOwner(ref)
+		if !ok || id != "vm-id-9" || owner != "node-b" {
+			t.Fatalf("ResolveVMOwner(%q) = (%q, %q, %v), want (vm-id-9, node-b, true)", ref, id, owner, ok)
+		}
+	}
+	if _, _, ok := fwd.ResolveVMOwner("missing"); ok {
+		t.Fatal("ResolveVMOwner(missing) reported a record")
 	}
 }

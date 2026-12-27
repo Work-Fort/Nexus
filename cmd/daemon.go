@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -207,7 +208,18 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		ready := make(chan struct{})
 		return runVMService(ctx, ready)
 	}
-	err = sched.RunDaemon(ctx)
+	// A broker-only node holds no VMs or devices, but answers the other nodes'
+	// remote device lookups (empty, VM not found) instead of a route 404.
+	var brokerSelf atomic.Value
+	brokerSelf.Store("")
+	err = sched.RunDaemonWithOptions(ctx, schedcmd.DaemonOptions{
+		ExtraRoutes: func(mux *http.ServeMux) {
+			httpapi.RegisterBrokerRemoteDevicePeerRoutes(mux, func() string { return brokerSelf.Load().(string) })
+		},
+		OnConsensusReady: func(nodeID string, _ *consensus.RaftNode) {
+			brokerSelf.Store(nodeID)
+		},
+	})
 	if errors.Is(err, schedcmd.ErrRestartRequested) {
 		return reexecSelf()
 	}
