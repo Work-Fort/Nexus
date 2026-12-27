@@ -29,6 +29,7 @@ type clusterVMForwarder struct {
 	mu     sync.RWMutex
 	selfID string
 	fsm    *consensus.ClusterFSM
+	rn     *consensus.RaftNode
 	pool   *transport.EndpointPool
 	rt     http.RoundTripper
 }
@@ -52,6 +53,7 @@ func (f *clusterVMForwarder) SetPool(pool *transport.EndpointPool) {
 func (f *clusterVMForwarder) SetConsensus(nodeID string, rn *consensus.RaftNode) {
 	f.mu.Lock()
 	f.selfID = nodeID
+	f.rn = rn
 	if rn != nil {
 		f.fsm = rn.ClusterFSM()
 	} else {
@@ -406,4 +408,31 @@ func (f *clusterVMForwarder) DialPeerWebSocket(ctx context.Context, peer, path s
 		lastErr = fmt.Errorf("peer %s has no endpoints", peer)
 	}
 	return nil, lastErr
+}
+
+// remoteDeviceReadTimeout bounds the linearizable read behind remote-device routing.
+const remoteDeviceReadTimeout = 3 * time.Second
+
+// ActiveRemoteDeviceRows implements httpapi.RemoteDeviceOwnerDirectory: once the remote-device
+// cutover is active it returns every ownership row after a linearizable read, failing closed
+// (503) on quorum loss; before that it reports inactive so the legacy fan-out stays.
+func (f *clusterVMForwarder) ActiveRemoteDeviceRows(ctx context.Context) ([]consensus.ClusterRemoteDevice, bool, error) {
+	f.mu.RLock()
+	fsm, rn := f.fsm, f.rn
+	f.mu.RUnlock()
+	if fsm == nil || rn == nil {
+		return nil, false, nil
+	}
+	c, err := fsm.RemoteDeviceCutoverState()
+	if err != nil {
+		return nil, false, err
+	}
+	if c.State != consensus.RemoteDeviceCutoverActive {
+		return nil, false, nil
+	}
+	if _, err := rn.LinearizableRead(ctx, remoteDeviceReadTimeout); err != nil {
+		return nil, true, err
+	}
+	rows, err := fsm.RemoteDevices()
+	return rows, true, err
 }

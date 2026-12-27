@@ -97,9 +97,18 @@ type Manager struct {
 	conns   map[*tunnel]struct{}
 	vmRes   VMResolver
 	bridge  RemoteBridge
-	remRes  RemoteVMResolver
-	relHook func(ctx context.Context, vmID string)
-	epw     *EndpointWriter
+	// obligations persists cross-node cleanup obligations (nil: best-effort unbinds).
+	obligations *ObligationStore
+	remRes      RemoteVMResolver
+	relHook     func(ctx context.Context, vmID string)
+	epw         *EndpointWriter
+	// own, when set, replicates exclusive device ownership in the cluster.
+	own    Ownership
+	selfID string
+	// regMu orders registrations against the cutover backfill: a register
+	// holds it shared across its claims, the backfill exclusively, so no
+	// registration lands unclaimed after a coverage barrier.
+	regMu sync.RWMutex
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -116,6 +125,18 @@ type device struct {
 	tun         *tunnel
 	lease       *lease
 	reserved    bool // a lease is being set up
+	// cluster ownership incarnation (zero without ownership)
+	key     string
+	session string
+	epoch   uint64
+	// projMu serializes this device's lease projection updates; projRev is
+	// the last committed projection_revision (guarded by projMu).
+	projMu  sync.Mutex
+	projRev uint64
+	// streamWG counts this device's local stream goroutines (handleConn and
+	// pumpToTCP); Add only under m.mu while the device is registered, so a
+	// Wait after unregistering joins every one of them.
+	streamWG sync.WaitGroup
 }
 
 type lease struct {
@@ -271,6 +292,18 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 			}
 			return nil, err
 		}
+		// Replicate the caller-safe projection before answering; without a
+		// committed projection the whole attach is rolled back (fail closed).
+		m.mu.Lock()
+		view := l.view()
+		m.mu.Unlock()
+		if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
+			m.release(l, "lease projection not committed")
+			for _, g := range got {
+				m.release(g, "attach rolled back")
+			}
+			return nil, err
+		}
 		got = append(got, l)
 		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
 	}
@@ -384,8 +417,15 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 		return domain.RemoteDeviceLease{}, err
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return l.view(), nil
+	view := l.view()
+	m.mu.Unlock()
+	// Replicate the caller-safe projection before answering; without a
+	// committed projection the grant is rolled back (fail closed).
+	if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
+		m.release(l, "lease projection not committed")
+		return domain.RemoteDeviceLease{}, err
+	}
+	return view, nil
 }
 
 // ExtendRequest moves the expiry of a device's lease.
@@ -440,6 +480,13 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	if may != nil && !may(owner) {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
 	}
+	m.mu.Lock()
+	var prevExp *time.Time
+	if l.expiresAt != nil {
+		pe := *l.expiresAt
+		prevExp = &pe
+	}
+	m.mu.Unlock()
 	if l.remote != nil {
 		// The VM host extends its own expiry first and rechecks the
 		// caller's live VM authorization; a refusal leaves the lease as is.
@@ -451,14 +498,30 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 			return domain.RemoteDeviceLease{}, err
 		}
 	}
+	exp := m.opts.Now().UTC().Add(ttl)
+	if !req.ExpiresAt.IsZero() {
+		exp = req.ExpiresAt.UTC()
+	}
+	// Replicate the extended projection first: an extension the cluster
+	// did not commit is refused (503) and leaves the lease as is.
+	m.mu.Lock()
+	next := l.view()
+	m.mu.Unlock()
+	next.ExpiresAt = &exp
+	if err := m.syncProjection(ctx, d, l, &next); err != nil {
+		if l.remote != nil && prevExp != nil {
+			// Best effort: put the VM host's expiry back to the lease's
+			// unchanged one, so it does not outlive the refused extension.
+			if rerr := m.updateRemote(ctx, l, *prevExp, req.Caller); rerr != nil {
+				m.opts.Log.Warn("remote device: restore VM host expiry after refused extension", "device", req.DeviceID, "err", rerr)
+			}
+		}
+		return domain.RemoteDeviceLease{}, err
+	}
 	m.mu.Lock()
 	if d.lease != l || l.closed {
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", l.id, req.DeviceID, domain.ErrRemoteDeviceLeased)
-	}
-	exp := m.opts.Now().UTC().Add(ttl)
-	if !req.ExpiresAt.IsZero() {
-		exp = req.ExpiresAt.UTC()
 	}
 	l.expiresAt = &exp
 	if l.timer != nil {
@@ -735,6 +798,7 @@ func (m *Manager) release(l *lease, reason string) {
 	if connected {
 		tun.sendLeaseUpdated(d.id, nil)
 	}
+	go m.clearProjection(d)
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
 }
 

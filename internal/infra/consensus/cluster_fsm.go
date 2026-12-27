@@ -121,6 +121,9 @@ type raftSnapshotData struct {
 	// AppliedIndex is the Raft index of the last entry the snapshot includes (0 in snapshots
 	// from before it was recorded).
 	AppliedIndex uint64 `json:"applied_index,omitempty"`
+	// remoteDeviceSnapshot is the private remote-device ownership state (never part of the
+	// public ClusterStateSnapshot).
+	remoteDeviceSnapshot
 }
 
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
@@ -161,6 +164,9 @@ type ClusterFSM struct {
 	tx *sql.Tx
 	// appliedIdx is the Raft index of the last entry applied (persisted in cluster_fsm_local).
 	appliedIdx uint64
+	// applyingIdx is the Raft index of the entry being applied (0 for a direct Apply); set with
+	// mu held for writing.
+	applyingIdx uint64
 	// stopped is the failure of the entry after appliedIdx. Once set, no later entry
 	// applies (skipping one would diverge for good); a restart replays from that entry.
 	stopped error
@@ -426,7 +432,8 @@ func (f *ClusterFSM) applyTxLocked(index uint64, cmd CoordinationCommand) (notif
 	}
 	defer func() { _ = tx.Rollback() }()
 	f.tx = tx
-	defer func() { f.tx = nil }()
+	f.applyingIdx = index
+	defer func() { f.tx, f.applyingIdx = nil, 0 }()
 
 	if _, err := tx.Exec(`SAVEPOINT apply_cmd`); err != nil {
 		return nil, nil, err
@@ -482,6 +489,9 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) (notify func(), err error) {
 			return nil, err
 		}
 		return func() { f.notifyAPIKeyRevoked([]ClusterAPIKeyRevocation{rev}) }, nil
+	}
+	if handled, err := f.applyRemoteDeviceLocked(cmd); handled {
+		return nil, err
 	}
 	return nil, f.applyRowLocked(cmd)
 }
@@ -567,6 +577,9 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		if rec.ID == "" {
 			rec.ID = cmd.NodeID
 		}
+		if err := f.checkNodeAdmissionLocked(rec.ID); err != nil {
+			return err
+		}
 		return f.upsertNodeLocked(rec, ts)
 
 	case OpRegisterNode:
@@ -576,6 +589,9 @@ func (f *ClusterFSM) applyRowLocked(cmd CoordinationCommand) error {
 		}
 		if p.Node.ID == "" {
 			p.Node.ID = cmd.NodeID
+		}
+		if err := f.checkNodeAdmissionLocked(p.Node.ID); err != nil {
+			return err
 		}
 		return f.registerNodeLocked(p, ts)
 
@@ -753,7 +769,12 @@ func (f *ClusterFSM) Snapshot() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	remote, err := f.remoteDeviceSnapshotLocked()
+	if err != nil {
+		return nil, err
+	}
 	return json.Marshal(raftSnapshotData{
+		remoteDeviceSnapshot: remote,
 		ClusterStateSnapshot: snap,
 		APIKeys:              keys,
 		APIKeyRevocations:    revocations,
@@ -1011,6 +1032,9 @@ func (f *ClusterFSM) restore(snap raftSnapshotData) error {
 		}
 	}
 
+	if err := restoreRemoteDevicesTx(tx, snap.remoteDeviceSnapshot); err != nil {
+		return err
+	}
 	if err := writeAppliedIndex(tx, snap.AppliedIndex); err != nil {
 		return err
 	}

@@ -116,6 +116,14 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 			writeProto(w, http.StatusOK, RemoteDeviceListProto(mgr.List()))
 			return
 		}
+		if list, active, err := replicatedRemoteDeviceList(r.Context(), policy, peers); active || err != nil {
+			if err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			writeProto(w, http.StatusOK, list)
+			return
+		}
 		writeProto(w, http.StatusOK, listClusterRemoteDevices(r.Context(), mgr, peers, publicCallerIdentity(r.Context(), peers)))
 	})
 	selfID := func() string {
@@ -258,7 +266,8 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 				}
 				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPatch, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
 					&nexusv1.PeerExtendRemoteDeviceLeaseRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body,
-						ExpectedLeaseId: rec.GetActiveLeaseId(), ExpectedLeaseGeneration: rec.GetActiveLeaseGeneration()}, true)
+						ExpectedLeaseId: rec.GetActiveLeaseId(), ExpectedLeaseGeneration: rec.GetActiveLeaseGeneration(),
+						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, true)
 				return
 			}
 		}
@@ -306,7 +315,8 @@ func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Conte
 				// Bodyless DELETE targets the lease current at lookup.
 				forwardToOwner(w, r, peers, owner.NodeID, http.MethodDelete, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
 					&nexusv1.PeerUnleaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers),
-						LeaseId: rec.GetActiveLeaseId(), LeaseGeneration: rec.GetActiveLeaseGeneration(), Reason: "released"}, false)
+						LeaseId: rec.GetActiveLeaseId(), LeaseGeneration: rec.GetActiveLeaseGeneration(), Reason: "released",
+						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, false)
 				return
 			}
 		}
@@ -371,7 +381,8 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context
 				return
 			}
 			if !owner.Local {
-				fwd := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body}
+				fwd := &nexusv1.PeerLeaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body,
+					ExpectedRegistrationEpoch: owner.Record.GetRegistrationEpoch()}
 				if p, ok := auth.PrincipalFromContext(r.Context()); ok && p.IsOIDC() {
 					// Only for the device node's authorizer; never logged or stored.
 					fwd.OidcAuthorization = r.Header.Get("Authorization")

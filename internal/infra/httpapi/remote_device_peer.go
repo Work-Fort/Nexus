@@ -11,13 +11,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
 
@@ -77,7 +80,10 @@ func RemoteDevicePeerStatus(code nexusv1.RemoteDevicePeerErrorCode) int {
 		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_LEASED,
 		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION,
 		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VM_INSTANCE_MISMATCH,
-		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_EXPIRED:
+		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_EXPIRED,
+		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_REGISTRATION_EPOCH,
+		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_OWNED,
+		nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_PROJECTION_REVISION:
 		return http.StatusConflict
 	case nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_UNAVAILABLE:
 		return http.StatusServiceUnavailable
@@ -203,6 +209,7 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 		}
 		rec := &nexusv1.LocalRemoteDeviceRecord{Device: d, OwnerNodeId: selfID}
 		rec.ActiveLeaseId, rec.ActiveLeaseGeneration = mgr.ActiveLease(d.GetId())
+		rec.RegistrationEpoch = mgr.RegistrationEpoch(d.GetId())
 		out = append(out, rec)
 	}
 	return out
@@ -276,7 +283,10 @@ type peerQueryResult struct {
 // queryPeerRemoteDevices asks every peer for its local devices (deviceID
 // filters when set). Each result carries its own error.
 func queryPeerRemoteDevices(ctx context.Context, peers RemoteDevicePeers, caller *nexusv1.PeerCallerIdentity, deviceID string) []peerQueryResult {
-	ids := otherPeers(peers)
+	ids, err := remoteDeviceQueryTargets(ctx, peers, deviceID)
+	if err != nil {
+		return []peerQueryResult{{peer: "cluster", err: err}}
+	}
 	out := make([]peerQueryResult, len(ids))
 	body, err := wire.Marshal(&nexusv1.QueryLocalRemoteDevicesRequest{Caller: caller, DeviceId: deviceID})
 	var wg sync.WaitGroup
@@ -391,6 +401,55 @@ func listClusterRemoteDevices(ctx context.Context, mgr *remotedev.Manager, peers
 		}
 	}
 	return out
+}
+
+// replicatedRemoteDeviceList answers the public listing from the replicated ownership once the
+// cutover is active (active == true), after a linearizable read, with zero peer RPCs: rows whose
+// advisory liveness passed are hidden, and the caller sees only what visibleRemoteDeviceRecords
+// allows. Before the cutover, or when peers cannot read the ownership, active is false and the
+// caller keeps the legacy fan-out. A failed read (quorum loss) is an error: fail closed.
+func replicatedRemoteDeviceList(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) (*nexusv1.RemoteDeviceList, bool, error) {
+	dir, ok := peers.(RemoteDeviceOwnerDirectory)
+	if !ok {
+		return nil, false, nil
+	}
+	rows, active, err := dir.ActiveRemoteDeviceRows(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", errOwnerUnavailable, err)
+	}
+	if !active {
+		return nil, false, nil
+	}
+	now := time.Now().UnixMilli()
+	recs := make([]*nexusv1.LocalRemoteDeviceRecord, 0, len(rows))
+	for _, r := range rows {
+		if !r.LiveAt(now) {
+			continue
+		}
+		recs = append(recs, &nexusv1.LocalRemoteDeviceRecord{Device: replicatedRemoteDeviceProto(r), OwnerNodeId: r.OwnerNodeID})
+	}
+	out := &nexusv1.RemoteDeviceList{Devices: []*nexusv1.RemoteDevice{}}
+	for _, rec := range visibleRemoteDeviceRecords(ctx, policy, recs) {
+		out.Devices = append(out.Devices, rec.GetDevice())
+	}
+	slices.SortFunc(out.Devices, func(a, b *nexusv1.RemoteDevice) int { return strings.Compare(a.GetId(), b.GetId()) })
+	return out, true, nil
+}
+
+// replicatedRemoteDeviceProto is the caller-safe public view of one replicated ownership row.
+// The replicated lease projection never carries the bridge endpoint; an undecodable projection
+// is omitted rather than guessed.
+func replicatedRemoteDeviceProto(r consensus.ClusterRemoteDevice) *nexusv1.RemoteDevice {
+	d := &nexusv1.RemoteDevice{Id: r.DeviceID, Kind: r.Kind, Serial: r.Serial, Label: r.Label,
+		Owner: r.DeviceOwner, ConnectedAt: rfc3339ms(r.ConnectedAt), Busy: r.Busy}
+	if len(r.Lease) > 0 && string(r.Lease) != "null" {
+		var l nexusv1.RemoteDeviceLease
+		if err := protojson.Unmarshal(r.Lease, &l); err == nil {
+			l.Endpoint = ""
+			d.Lease = &l
+		}
+	}
+	return d
 }
 
 // publicCallerIdentity is the forwarded identity of the public route's caller.
@@ -570,6 +629,9 @@ func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Con
 			body = &nexusv1.LeaseRemoteDeviceRequest{}
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		l, err := leaseRemoteDevice(ctx, mgr, policy, id, body, authorization)
 		if err != nil {
 			writePeerLeaseError(w, id, err)
@@ -596,6 +658,9 @@ func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Co
 			return
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		body := &nexusv1.ExtendRemoteDeviceLeaseRequest{}
 		if req.GetRequest() != nil {
 			body = proto.Clone(req.GetRequest()).(*nexusv1.ExtendRemoteDeviceLeaseRequest)
@@ -635,6 +700,9 @@ func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.C
 			return
 		}
 		id := r.PathValue("id")
+		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
+			return
+		}
 		if err := mgr.UnleaseFenced(ctx, id, req.GetLeaseId(), req.GetLeaseGeneration(), mayEndLease(ctx, policy)); err != nil {
 			writePeerLeaseError(w, id, err)
 			return
@@ -687,4 +755,64 @@ func RegisterBrokerRemoteDevicePeerRoutes(mux *http.ServeMux, selfID func() stri
 		}
 		writePeerError(w, rdpVMNotFound, fmt.Sprintf("vm %s not found: this node runs no VMs", req.GetVmRef()))
 	})
+}
+
+// RemoteDeviceOwnerDirectory is optionally implemented by a RemoteDevicePeers that reads the
+// replicated remote-device ownership. Once the cutover is active, ActiveRemoteDeviceRows returns
+// every ownership row after a linearizable read (ReadIndex and local apply), and active is true;
+// before that it returns active == false and callers keep the legacy fan-out.
+type RemoteDeviceOwnerDirectory interface {
+	ActiveRemoteDeviceRows(ctx context.Context) (rows []consensus.ClusterRemoteDevice, active bool, err error)
+}
+
+// remoteDeviceQueryTargets lists the peers a remote-device query must ask. Before the cutover it
+// is every other peer. After it, only the owner nodes in the replicated ownership: for one device
+// its active owner (even past advisory liveness, so a lease on a lost owner fails closed with
+// 503 rather than 404), for a listing every node owning a live row. Nodes owning nothing, such
+// as an offline ephemeral laptop, are never asked.
+func remoteDeviceQueryTargets(ctx context.Context, peers RemoteDevicePeers, deviceID string) ([]string, error) {
+	dir, ok := peers.(RemoteDeviceOwnerDirectory)
+	if !ok {
+		return otherPeers(peers), nil
+	}
+	rows, active, err := dir.ActiveRemoteDeviceRows(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errOwnerUnavailable, err)
+	}
+	if !active {
+		return otherPeers(peers), nil
+	}
+	self := peers.SelfID()
+	now := time.Now().UnixMilli()
+	seen := map[string]bool{}
+	var ids []string
+	for _, r := range rows {
+		if !r.Active || r.OwnerNodeID == "" || r.OwnerNodeID == self || seen[r.OwnerNodeID] {
+			continue
+		}
+		if deviceID != "" && r.DeviceID != deviceID {
+			continue
+		}
+		if deviceID == "" && !r.LiveAt(now) {
+			continue
+		}
+		seen[r.OwnerNodeID] = true
+		ids = append(ids, r.OwnerNodeID)
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// checkPeerEpoch enforces expected_registration_epoch on a targeted peer lease call: 400 when
+// missing after the cutover, 409 STALE_REGISTRATION_EPOCH when it names another registration.
+func checkPeerEpoch(w http.ResponseWriter, mgr *remotedev.Manager, id string, epoch uint64) bool {
+	switch err := mgr.CheckRegistrationEpoch(id, epoch); {
+	case err == nil:
+		return true
+	case errors.Is(err, remotedev.ErrEpochRequired):
+		writePeerError(w, rdpValidation, "expected_registration_epoch is required")
+	default:
+		writePeerError(w, rdpStaleEpoch, "expected_registration_epoch does not match the device's registration")
+	}
+	return false
 }

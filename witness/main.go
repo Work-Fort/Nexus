@@ -106,14 +106,20 @@ func newWitnessServerWithTLS(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfi
 }
 
 func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig, peerToken string, logger ...*slog.Logger) (*consensus.RaftNode, http.Handler, *tls.Config, error) {
+	node, handler, serverTLS, _, err := newWitnessServerFull(id, dataDir, peersRaw, tlsCfg, peerToken, logger...)
+	return node, handler, serverTLS, err
+}
+
+// newWitnessServerFull is newWitnessServerWithAuth also returning the authenticated peer client.
+func newWitnessServerFull(id, dataDir, peersRaw string, tlsCfg auth.MTLSConfig, peerToken string, logger ...*slog.Logger) (*consensus.RaftNode, http.Handler, *tls.Config, *http.Client, error) {
 	peers, err := parsePeers(peersRaw)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	var dbPath string
 	if dataDir != "" {
 		if err := os.MkdirAll(dataDir, 0o700); err != nil {
-			return nil, nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
+			return nil, nil, nil, nil, fmt.Errorf("create data dir %s: %w", dataDir, err)
 		}
 		dbPath = filepath.Join(dataDir, "raft-witness.db")
 	}
@@ -123,11 +129,11 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 	if tlsCfg.Enabled {
 		st, err := auth.ServerTLSConfig(tlsCfg)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init witness server tls: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("init witness server tls: %w", err)
 		}
 		ct, err := auth.ClientTLSConfig(tlsCfg)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("init witness client tls: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("init witness client tls: %w", err)
 		}
 		serverTLS = st
 		httpTr.TLSClientConfig = ct
@@ -137,6 +143,7 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 	peerTok := strings.TrimSpace(peerToken)
 	outRT = auth.NewPeerTokenTransport(outRT, peerTok)
 
+	peerClient := &http.Client{Timeout: 5 * time.Second, Transport: outRT}
 	var raftLog *slog.Logger
 	if len(logger) > 0 {
 		raftLog = logger[0]
@@ -150,14 +157,11 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 		DBPath:        dbPath,
 		UseClusterFSM: true,
 		Transport: &consensus.HTTPTransport{
-			Client: &http.Client{
-				Timeout:   5 * time.Second,
-				Transport: outRT,
-			},
+			Client: peerClient,
 		},
 	})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	handler := witnessHandler(node)
 	if peerTok != "" || tlsCfg.Enabled {
@@ -167,7 +171,7 @@ func newWitnessServerWithAuth(id, dataDir, peersRaw string, tlsCfg auth.MTLSConf
 			RequireAuth: true,
 		}, handler)
 	}
-	return node, handler, serverTLS, nil
+	return node, handler, serverTLS, peerClient, nil
 }
 
 // witnessHandler serves the Raft RPC endpoints plus GET /metrics with the nexus_raft_* metrics.
@@ -224,7 +228,7 @@ func main() {
 		resolvedPeerToken = tok
 	}
 
-	node, handler, serverTLS, err := newWitnessServerWithAuth(*id, *dataDir, *peersRaw, tlsCfg, resolvedPeerToken, log)
+	node, handler, serverTLS, peerClient, err := newWitnessServerFull(*id, *dataDir, *peersRaw, tlsCfg, resolvedPeerToken, log)
 	if err != nil {
 		log.Error("init nexus-witness", "err", err)
 		os.Exit(1)
@@ -253,6 +257,10 @@ func main() {
 			}
 		}
 	}()
+
+	// Record that this replica applies the remote-device ownership ops, so the cluster's
+	// remote-device cutover can see it.
+	go node.RunCapabilityRecorder(ctx, peerClient, consensus.RemoteDeviceOwnershipCapability, 5*time.Second)
 
 	go func() {
 		<-ctx.Done()

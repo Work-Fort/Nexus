@@ -176,3 +176,57 @@ arrive within 5 s, Nexus closes the stream. An `adb` device carries one
 stream at a time: a second TCP connection is closed at once. When a stream
 ends, Nexus sends `stream_close`, so the client resets the interface before
 the next connection.
+
+## Exclusive ownership in the cluster
+
+In a cluster, each remote device registration is owned by exactly one node, recorded in the
+replicated cluster state (`ClusterFSM`). Ownership is keyed by a stable device key derived from the
+device's owner, kind and serial, carries a registration epoch that grows with every new claim, and
+is bound to one tunnel session. Lease lookups and listings use a linearizable read (Raft
+`ReadIndex` plus local apply), so they never need to ask every peer: an offline or sleeping
+ephemeral node that owns no device is not on the lease path.
+
+- **Claims, renewals, releases, lease projections and cutover coverage** go to the Raft leader's
+  peer routes (`/v1/peer/remote-devices/ownership/*`). Only cluster peers that are known,
+  non-removed and not witnesses may call them, and the owner is pinned to the authenticated
+  transport peer. A lost reply is reconciled with a linearizable read of the exact session, epoch
+  and projection revision, never retried blindly.
+- **No timeout takeover.** An owner's advisory liveness only hides a stale row from public listings;
+  it never hands the device to another node. Lease calls on a device whose owner is unreachable
+  fail closed with `503`.
+- **Release needs verified isolation.** Before an owner releases a session it stops admission,
+  closes the tunnel and joins its streams, and gets a verified teardown (`204 No Content`) from
+  every VM host holding a pending or active bridge. A bare `404` or `409` is not proof.
+- **VM host DELETE fence.** `DELETE /v1/peer/remote-devices/bridges/{lease_id}` is serialized with
+  bridge creation, persists a fence keyed by the authenticated peer and lease id (with the
+  generation and VM instance) even when it arrives before the create, joins the bridge's stream
+  goroutines, and answers `204`. A later create for that tuple fails with `STALE_GENERATION`.
+- **Owner cleanup obligations.** The device node records each bridge it asks a VM host to bind in
+  `remote-device-cleanup-obligations.json` (state directory) before sending the create, and clears
+  it only after a verified teardown. After a restart it drives every recorded VM host to verified
+  teardown and never resumes the old session.
+- **Registration.** Each device of a `"register"` frame is claimed in the cluster before it
+  appears in `"registered"`. A refused device (`bad_device` for a missing or duplicated kind or
+  serial, `already_owned` when another node owns it, `unavailable` when the claim cannot be
+  confirmed) gets its own `"error"` frame; the other devices of the frame still register. A
+  reconnect on the same node releases the old session once its teardown is verified and claims
+  again at the next epoch, keeping the device ID.
+
+### Cutover
+
+Ownership is switched on cluster-wide in two phases, driven by the Raft leader once every
+non-removed node (witnesses included) has recorded the `remote-device-ownership-v1` capability:
+
+1. **Preparing.** From the prepare barrier on, every new registration is claimed in the cluster.
+   Each workload node claims the devices it registered before the barrier and then records its
+   coverage barrier.
+2. **Active.** The leader activates once every non-removed non-witness node has recorded coverage.
+   Activation is irreversible. From then on listings are answered from the replicated state alone
+   (no peer calls, so an owner that is slow or unreachable never stalls them), and lease calls ask
+   only the device's owner node, so an offline node that owns nothing is never contacted.
+
+### Limitation
+
+Without an external fence (for example power control), a permanently lost owner node strands the
+devices it had registered: they stay owned and their lease calls answer `503` until the node
+returns or is shut down and removed. Devices registered on other, healthy nodes are not affected.
