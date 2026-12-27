@@ -176,3 +176,38 @@ arrive within 5 s, Nexus closes the stream. An `adb` device carries one
 stream at a time: a second TCP connection is closed at once. When a stream
 ends, Nexus sends `stream_close`, so the client resets the interface before
 the next connection.
+
+## Exclusive ownership in the cluster (in progress)
+
+In a cluster, each remote device registration is owned by exactly one node, recorded in the
+replicated cluster state (`ClusterFSM`). Ownership is keyed by a stable device key derived from the
+device's owner, kind and serial, carries a registration epoch that grows with every new claim, and
+is bound to one tunnel session. Lease lookups and listings use a linearizable read (Raft
+`ReadIndex` plus local apply), so they never need to ask every peer: an offline or sleeping
+ephemeral node that owns no device is not on the lease path.
+
+- **Claims, renewals, releases, lease projections and cutover coverage** go to the Raft leader's
+  peer routes (`/v1/peer/remote-devices/ownership/*`). Only cluster peers that are known,
+  non-removed and not witnesses may call them, and the owner is pinned to the authenticated
+  transport peer. A lost reply is reconciled with a linearizable read of the exact session, epoch
+  and projection revision, never retried blindly.
+- **No timeout takeover.** An owner's advisory liveness only hides a stale row from public listings;
+  it never hands the device to another node. Lease calls on a device whose owner is unreachable
+  fail closed with `503`.
+- **Release needs verified isolation.** Before an owner releases a session it stops admission,
+  closes the tunnel and joins its streams, and gets a verified teardown (`204 No Content`) from
+  every VM host holding a pending or active bridge. A bare `404` or `409` is not proof.
+- **VM host DELETE fence.** `DELETE /v1/peer/remote-devices/bridges/{lease_id}` is serialized with
+  bridge creation, persists a fence keyed by the authenticated peer and lease id (with the
+  generation and VM instance) even when it arrives before the create, joins the bridge's stream
+  goroutines, and answers `204`. A later create for that tuple fails with `STALE_GENERATION`.
+- **Owner cleanup obligations.** The device node records each bridge it asks a VM host to bind in
+  `remote-device-cleanup-obligations.json` (state directory) before sending the create, and clears
+  it only after a verified teardown. After a restart it drives every recorded VM host to verified
+  teardown and never resumes the old session.
+
+### Limitation
+
+Without an external fence (for example power control), a permanently lost owner node strands the
+devices it had registered: they stay owned and their lease calls answer `503` until the node
+returns or is shut down and removed. Devices registered on other, healthy nodes are not affected.
