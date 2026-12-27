@@ -105,6 +105,10 @@ type Manager struct {
 	// own, when set, replicates exclusive device ownership in the cluster.
 	own    Ownership
 	selfID string
+	// regMu orders registrations against the cutover backfill: a register
+	// holds it shared across its claims, the backfill exclusively, so no
+	// registration lands unclaimed after a coverage barrier.
+	regMu sync.RWMutex
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)

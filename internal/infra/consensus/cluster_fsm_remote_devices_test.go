@@ -378,3 +378,50 @@ func TestRemoteDevice_CallerSafeFieldsAndSnapshot(t *testing.T) {
 		t.Fatalf("reclaim = %+v", d)
 	}
 }
+
+// The read-only cutover readiness agrees with the barriers the state machine enforces.
+func TestRemoteDevice_CutoverReadinessMatchesBarriers(t *testing.T) {
+	t.Parallel()
+	h := newRDHarness(t)
+	capOf := func(n string) {
+		if err := h.apply(OpRecordNodeCapability, n, NodeCapabilityPayload{NodeID: n, Capability: RemoteDeviceOwnershipCapability}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nodes, _ := h.fsm.Nodes()
+	for _, n := range nodes {
+		if n.ID != "wit" {
+			capOf(n.ID)
+		}
+	}
+	if prep, _, err := h.fsm.RemoteDeviceCutoverReadiness(""); err != nil || prep {
+		t.Fatalf("prepare ready without the witness capability: %v %v", prep, err)
+	}
+	capOf("wit")
+	if prep, _, _ := h.fsm.RemoteDeviceCutoverReadiness(""); !prep {
+		t.Fatal("prepare not ready with every capability")
+	}
+	if err := h.apply(OpPrepareRemoteDeviceCutover, "", RemoteDeviceCutoverPayload{CutoverID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, act, _ := h.fsm.RemoteDeviceCutoverReadiness("c1"); act {
+		t.Fatal("activate ready without coverage")
+	}
+	for _, n := range nodes {
+		if n.Role == RoleWitness || n.Removed {
+			continue
+		}
+		if err := h.apply(OpRecordRemoteDeviceCoverage, n.ID, RemoteDeviceCoverage{NodeID: n.ID, CutoverID: "c1", CoveredAtIndex: h.idx}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := h.fsm.RemoteDeviceCoverageRecorded(n.ID, "c1"); !ok {
+			t.Fatalf("coverage of %s not reported", n.ID)
+		}
+	}
+	if _, act, _ := h.fsm.RemoteDeviceCutoverReadiness("c1"); !act {
+		t.Fatal("activate not ready with every barrier")
+	}
+	if err := h.apply(OpActivateRemoteDeviceCutover, "", RemoteDeviceCutoverPayload{CutoverID: "c1"}); err != nil {
+		t.Fatalf("activate refused although ready: %v", err)
+	}
+}

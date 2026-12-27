@@ -764,3 +764,66 @@ func restoreRemoteDevicesTx(tx *sql.Tx, s remoteDeviceSnapshot) error {
 	}
 	return nil
 }
+
+// RemoteDeviceCutoverReadiness reports, read-only, whether the leader may propose the next
+// cutover step: prepare (every non-removed node, witnesses included, recorded
+// RemoteDeviceOwnershipCapability) and activate (additionally every non-removed non-witness node
+// has a coverage barrier for cutoverID at or after the preparing index). The state machine
+// enforces the same rules when the step applies; this only avoids proposing refused steps.
+func (f *ClusterFSM) RemoteDeviceCutoverReadiness(cutoverID string) (prepare, activate bool, err error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	cur, err := f.remoteDeviceCutoverLocked()
+	if err != nil {
+		return false, false, err
+	}
+	nodes, err := f.nodesLocked()
+	if err != nil {
+		return false, false, err
+	}
+	prepare, activate = len(nodes) > 0, cur.State == RemoteDeviceCutoverPreparing && cur.CutoverID == cutoverID
+	for _, n := range nodes {
+		if n.Removed {
+			continue
+		}
+		has, err := f.hasCapabilityLocked(n.ID, RemoteDeviceOwnershipCapability)
+		if err != nil {
+			return false, false, err
+		}
+		if !has {
+			return false, false, nil
+		}
+		if n.Role == RoleWitness || !activate {
+			continue
+		}
+		var covered int64
+		err = f.x().QueryRow(
+			`SELECT covered_at_index FROM cluster_remote_device_coverage WHERE node_id = ? AND cutover_id = ?`,
+			n.ID, cutoverID,
+		).Scan(&covered)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			activate = false
+		case err != nil:
+			return false, false, err
+		case uint64(covered) < cur.PreparingIndex:
+			activate = false
+		}
+	}
+	return prepare, activate, nil
+}
+
+// RemoteDeviceCoverageRecorded reports whether nodeID has a coverage barrier for cutoverID.
+func (f *ClusterFSM) RemoteDeviceCoverageRecorded(nodeID, cutoverID string) (bool, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	var covered int64
+	err := f.x().QueryRow(
+		`SELECT covered_at_index FROM cluster_remote_device_coverage WHERE node_id = ? AND cutover_id = ?`,
+		nodeID, cutoverID,
+	).Scan(&covered)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}

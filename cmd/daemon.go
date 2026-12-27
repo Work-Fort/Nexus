@@ -155,7 +155,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			OnConsensusReady: func(nodeID string, rn *consensus.RaftNode) {
 				vmRT.svc.SetClusterSync(newRaftClusterSyncer(rn, peerRT), nodeID)
 				vmForwarder.SetConsensus(nodeID, rn)
-				wireRemoteDeviceOwnership(vmRT, vmForwarder, nodeID, rn)
+				wireRemoteDeviceOwnership(ctx, vmRT, vmForwarder, nodeID, rn)
 				// Reports to the cluster go through the durable outbox; it also
 				// resyncs and reconciles ownership on (re)connect and every 10 min.
 				vmRT.svc.StartClusterOutbox(ctx)

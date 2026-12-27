@@ -17,6 +17,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 // remoteDeviceVMs is the VM host's view of its VMs for cross-node remote
@@ -116,16 +117,48 @@ func wireRemoteDeviceBridges(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder) *re
 // wireRemoteDeviceOwnership turns on cluster ownership for remote devices:
 // once the replicated cutover is preparing or active, every registration is
 // claimed through the Raft leader before "registered", renewed while
-// connected, and released only after verified quiescence.
-func wireRemoteDeviceOwnership(vmRT *vmRuntimeHandle, fwd *clusterVMForwarder, nodeID string, rn *consensus.RaftNode) {
-	mgr := vmRT.remoteDevices
-	if mgr == nil || rn == nil || rn.ClusterFSM() == nil {
+// connected, and released only after verified quiescence. It also runs the
+// two-phase cutover driver on every node, with or without remote devices, so
+// each node's coverage barrier is recorded.
+func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd *clusterVMForwarder, nodeID string, rn *consensus.RaftNode) {
+	if rn == nil || rn.ClusterFSM() == nil {
 		return
 	}
+	fsm := rn.ClusterFSM()
 	local := &httpapi.RemoteDeviceOwnershipRoutes{Backend: func() httpapi.RemoteDeviceOwnershipBackend {
 		return httpapi.RaftOwnershipBackend{Node: rn}
 	}}
 	client := httpapi.NewRaftPeerOwnershipClient(fwd, rn, local)
-	fsm := rn.ClusterFSM()
-	mgr.SetOwnership(&httpapi.RemoteDeviceOwnershipAdapter{Client: client, Cutover: fsm.RemoteDeviceCutoverState}, nodeID)
+	mgr := vmRT.remoteDevices
+	if mgr != nil {
+		mgr.SetOwnership(&httpapi.RemoteDeviceOwnershipAdapter{Client: client, Cutover: fsm.RemoteDeviceCutoverState}, nodeID)
+	}
+	be := httpapi.RaftOwnershipBackend{Node: rn}
+	drv := &remotedev.CutoverDriver{
+		Manager: mgr,
+		SelfID:  nodeID,
+		State: func() (remotedev.CutoverState, error) {
+			c, err := fsm.RemoteDeviceCutoverState()
+			return remotedev.CutoverState{CutoverID: c.CutoverID, State: c.State, PreparingIndex: c.PreparingIndex}, err
+		},
+		Readiness: fsm.RemoteDeviceCutoverReadiness,
+		Covered: func(id string) (bool, error) {
+			return fsm.RemoteDeviceCoverageRecorded(nodeID, id)
+		},
+		AppliedIndex: fsm.AppliedIndex,
+		IsLeader:     be.IsLeader,
+		Prepare: func(ctx context.Context, id string) error {
+			_, err := rn.PrepareRemoteDeviceCutover(ctx, id)
+			return err
+		},
+		Activate: func(ctx context.Context, id string) error {
+			_, err := rn.ActivateRemoteDeviceCutover(ctx, id)
+			return err
+		},
+		RecordCoverage: func(ctx context.Context, id string, at uint64) error {
+			return client.RecordCoverage(ctx, &nexusv1.RecordRemoteDeviceCoverageRequest{NodeId: nodeID, CutoverId: id, CoveredAtIndex: at})
+		},
+		NewID: func() string { return "rdc_" + nxid.New() },
+	}
+	go drv.Run(ctx, 5*time.Second)
 }

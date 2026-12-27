@@ -302,6 +302,8 @@ func (t *tunnel) handleData(data []byte) {
 // register applies a full snapshot of the client's attached devices.
 func (t *tunnel) register(devs []RegisteredDevice) {
 	m := t.m
+	m.regMu.RLock()
+	defer m.regMu.RUnlock()
 	now := m.opts.Now().UTC()
 	set := make([]RegisterDevice, len(devs))
 	for i, rd := range devs {

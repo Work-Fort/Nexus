@@ -219,3 +219,73 @@ func (t *tunnel) renewDevices() {
 		t.sendError("stale_epoch", "device "+d.id+" is no longer owned by this session")
 	}
 }
+
+// BackfillOwnership claims, in the cluster, every connected device registered before ownership
+// was enabled (the cutover's preparing barrier). It blocks new registrations while it runs, so
+// once it returns true every device of this node is covered. A device another node already owns
+// is unregistered locally (it can never be dual-owned). It returns false when a claim could not
+// be confirmed; the caller retries and records no coverage.
+func (m *Manager) BackfillOwnership(ctx context.Context) bool {
+	own, _, _ := m.ownership()
+	if own == nil {
+		return false
+	}
+	m.regMu.Lock()
+	defer m.regMu.Unlock()
+	m.mu.Lock()
+	var pending []*device
+	for _, d := range m.devices {
+		if d.epoch == 0 {
+			pending = append(pending, d)
+		}
+	}
+	m.mu.Unlock()
+	ok := true
+	for _, d := range pending {
+		m.mu.Lock()
+		label, busy := d.label, d.busy
+		m.mu.Unlock()
+		key, id, epoch, err := m.claimDevice(ctx, d.owner, d.kind, d.serial, label, busy, d.tun.session, d.id)
+		switch {
+		case err == nil && id == d.id:
+			m.mu.Lock()
+			d.key, d.session, d.epoch = key, d.tun.session, epoch
+			m.mu.Unlock()
+		case err == nil || errors.Is(err, ErrAlreadyOwned):
+			// Owned elsewhere, or the cluster keeps another ID for this device:
+			// drop the local registration; the client re-registers it.
+			if err == nil {
+				m.mu.Lock()
+				d.key, d.session, d.epoch = key, d.tun.session, epoch
+				m.mu.Unlock()
+			}
+			m.dropDevice(d, "device ownership moved at cutover")
+		default:
+			m.opts.Log.Warn("remote device ownership backfill pending", "device", d.id, "err", err)
+			ok = false
+		}
+	}
+	return ok
+}
+
+// dropDevice unregisters d locally, ends its lease and releases it in the cluster if this
+// session claimed it.
+func (m *Manager) dropDevice(d *device, reason string) {
+	m.mu.Lock()
+	t := d.tun
+	if t != nil && t.devices[devKey(d.kind, d.serial)] == d {
+		delete(t.devices, devKey(d.kind, d.serial))
+	}
+	if m.devices[d.id] == d {
+		delete(m.devices, d.id)
+	}
+	l := d.lease
+	m.mu.Unlock()
+	if l != nil {
+		m.release(l, reason)
+	}
+	m.releaseDevices([]*device{d}, reason)
+	if t != nil {
+		t.sendError("unavailable", "device "+d.id+" unregistered: "+reason)
+	}
+}
