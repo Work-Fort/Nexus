@@ -110,6 +110,9 @@ func TestOwnershipRoutes_AuthPinningAndWitness(t *testing.T) {
 	code, pe = callOwnership(t, mux, peerMTLS("wit"), "coverage",
 		&nexusv1.RecordRemoteDeviceCoverageRequest{NodeId: "wit", CutoverId: "c1", CoveredAtIndex: 1}, nil)
 	wantPeerErr(t, code, pe, http.StatusForbidden, rdpUnauthorized)
+	// unknown (never joined or removed) nodes never own devices
+	code, pe = callOwnership(t, mux, peerMTLS("ghost"), "claim", claimReq("ghost", "s1", 0), nil)
+	wantPeerErr(t, code, pe, http.StatusForbidden, rdpUnauthorized)
 	// coverage pins node_id
 	code, pe = callOwnership(t, mux, peerMTLS("a2"), "coverage",
 		&nexusv1.RecordRemoteDeviceCoverageRequest{NodeId: "a1", CutoverId: "c1", CoveredAtIndex: 1}, nil)
