@@ -123,6 +123,23 @@ func (h *BridgeHost) EndJob(jobID, attemptID, reason string) {
 	}
 }
 
+// HasJobBridges reports whether attempt attemptID of jobID has a live
+// bridge on this node.
+func (h *BridgeHost) HasJobBridges(jobID, attemptID string) bool {
+	if jobID == "" || attemptID == "" {
+		return false
+	}
+	key := JobBridgeKey(jobID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, b := range h.bridges {
+		if !b.closed && b.spec.VMID == key && b.spec.VMInstanceID == attemptID {
+			return true
+		}
+	}
+	return false
+}
+
 // JobAttemptNetwork gives a job attempt its own isolated network namespace:
 // ip is the attempt's address inside it, gateway the host side, netNSPath
 // the namespace the attempt's containers join. release tears it down.
@@ -139,6 +156,9 @@ type JobAttemptPreparer struct {
 	Network JobAttemptNetwork
 	// TTL bounds how long an attempt stays prepared before it starts.
 	TTL time.Duration
+
+	mu    sync.Mutex
+	netns map[string]string // job id NUL attempt id -> namespace path
 }
 
 // PrepareJobAttempt implements domain.RemoteDeviceAttemptPreparer.
@@ -161,9 +181,11 @@ func (p *JobAttemptPreparer) PrepareJobAttempt(ctx context.Context, jobID, attem
 		}
 		return nil, nil, err
 	}
+	p.setNetNS(jobID, attemptID, ns)
 	var once sync.Once
 	end := func(reason string) {
 		once.Do(func() {
+			p.setNetNS(jobID, attemptID, "")
 			cancel(reason)
 			p.Host.EndJob(jobID, attemptID, reason)
 			if release != nil {

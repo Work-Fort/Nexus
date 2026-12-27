@@ -61,6 +61,9 @@ type Runner struct {
 
 	// remoteDevices: the bridge holding the jobs' remote device leases (nil: none).
 	remoteDevices rootdomain.RemoteDeviceManager
+	// attemptNetNS returns the network namespace a job attempt bridged to
+	// devices other nodes own runs in ("" when none; nil: never).
+	attemptNetNS func(jobID string) string
 
 	wakeCh   chan struct{}
 	cancelCh chan string
@@ -1296,6 +1299,11 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			rec.Container = cmd.ContainerName
 		}
+		if err := r.attemptStepNetwork(job.ID, &cmd); err != nil {
+			job.Run.ErrorDetail = err.Error()
+			r.log.Error("step not started", "job", job.ID, "step", rec.Name, "error", err)
+			return finish(domain.OutcomeSpawnFailed)
+		}
 		var oldTask string
 		if cmd.Remote != nil {
 			// A cloud step: what finds the task again is stored before it is submitted,
@@ -2517,6 +2525,28 @@ func (r *Runner) removeStepContainer(ctx context.Context, job *domain.Job, rec *
 		cr.RemoveContainer(ctx, rec.Container)
 		r.log.Info("removed a left-over step container", "job", job.ID, "container", rec.Container)
 	}
+}
+
+// attemptStepNetwork puts a step of a job attempt bridged to devices other
+// nodes own into the attempt's own network namespace, where only it reaches
+// those bridges. A step that cannot join it (no container step runner, a
+// cloud step) fails closed rather than run where the bridges are unreachable
+// or, worse, shared.
+func (r *Runner) attemptStepNetwork(jobID string, cmd *domain.StepCommand) error {
+	if r.attemptNetNS == nil {
+		return nil
+	}
+	ns := r.attemptNetNS(jobID)
+	if ns == "" {
+		return nil
+	}
+	csr, ok := r.steps.(containerStepRunner)
+	if !ok || !csr.RunsStepInContainer() || cmd.Remote != nil {
+		return errors.New("remote devices: this step cannot join the job attempt's isolated network namespace")
+	}
+	cmd.Network = rootdomain.NetworkNetNS
+	cmd.NetNSPath = ns
+	return nil
 }
 
 // stepEnv is a step's env: the tool's, plus the endpoints of the job's remote device leases.

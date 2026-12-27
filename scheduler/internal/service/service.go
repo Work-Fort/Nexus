@@ -433,6 +433,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	}
 	r := newRunner(cfg, d, fsm)
 	r.remoteDevices = d.RemoteDevices
+	r.attemptNetNS = attempts.netNS
 	r.events = events
 	r.changes = changes
 	if d.Peers != nil {
@@ -901,7 +902,12 @@ func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (boo
 		if err != nil {
 			return false, err
 		}
-		s.attempts.put(job.ID, jobAttempt{id: attemptID, activate: activate, end: end})
+		at := jobAttempt{id: attemptID, activate: activate, end: end}
+		if nsp, ok := s.attemptPrep.(rootdomain.RemoteDeviceAttemptNetNS); ok {
+			jobID := job.ID
+			at.netns = func() string { return nsp.AttemptNetNS(jobID, attemptID) }
+		}
+		s.attempts.put(job.ID, at)
 	}
 	if _, err := rd.Attach(ctx, rootdomain.RemoteDeviceAttachRequest{JobID: job.ID, AttemptID: attemptID, Principal: job.Spec.Principal,
 		Selectors: job.Spec.RemoteDevices}); err != nil {

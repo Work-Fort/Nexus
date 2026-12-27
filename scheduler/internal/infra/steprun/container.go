@@ -188,6 +188,14 @@ func (r *ContainerRunner) buildSpec(ctx context.Context, c domain.StepCommand, i
 			return rootdomain.WorkloadSpec{}, fmt.Errorf("network none is not supported with kata: %w", rootdomain.ErrValidation)
 		}
 		spec.Network.Mode = rootdomain.NetworkNone
+	case rootdomain.NetworkNetNS:
+		// A job attempt's own namespace: never the host's, which would put
+		// the step beside every other workload on this node.
+		if rootdomain.IsHostNetNSPath(c.NetNSPath) {
+			return rootdomain.WorkloadSpec{}, fmt.Errorf("step netns must be the job attempt's own namespace: %w", rootdomain.ErrValidation)
+		}
+		spec.Network.Mode = rootdomain.NetworkNetNS
+		spec.Network.NetNSPath = c.NetNSPath
 	default:
 		return rootdomain.WorkloadSpec{}, fmt.Errorf("step network mode %q is not supported: %w", c.Network, rootdomain.ErrValidation)
 	}

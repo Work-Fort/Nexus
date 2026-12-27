@@ -98,6 +98,13 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd *cl
 	// New VMs with remote_devices prepare their first run here before the
 	// create-time attach, and activate it once StartVM booted it.
 	vmRT.svc.SetRemoteDeviceRunPreparer(host)
+	// Job attempts with remote_devices get their own CNI network namespace
+	// (never a host address) before the create-time attach; their step
+	// containers join it. Without networking every such attach fails closed.
+	if vmRT.attemptPreparer != nil {
+		vmRT.attemptPreparer.Set(&remotedev.JobAttemptPreparer{Host: host,
+			Network: &remotedev.NetworkAttemptAllocator{Net: vmRT.network}})
+	}
 	if obls, err := remotedev.OpenObligationStore(filepath.Join(config.GlobalPaths.StateDir, "remote-device-cleanup-obligations.json"), nil); err != nil {
 		log.Warn("remote device cleanup obligations not loaded; unbinds stay best effort", "err", err)
 	} else {

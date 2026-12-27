@@ -9,6 +9,9 @@ type jobAttempt struct {
 	id       string
 	activate func() bool
 	end      func(reason string)
+	// netns returns the attempt's own network namespace once it has bridges
+	// to devices other nodes own ("" otherwise); nil: none.
+	netns func() string
 }
 
 // jobAttempts tracks prepared attempts by job id: the attempt is activated
@@ -58,4 +61,18 @@ func (a *jobAttempts) end(jobID, reason string) {
 	if ok && at.end != nil {
 		at.end(reason)
 	}
+}
+
+// netNS returns the network namespace jobID's attempt steps must join, or "".
+func (a *jobAttempts) netNS(jobID string) string {
+	if a == nil {
+		return ""
+	}
+	a.mu.Lock()
+	at, ok := a.byJob[jobID]
+	a.mu.Unlock()
+	if !ok || at.netns == nil {
+		return ""
+	}
+	return at.netns()
 }

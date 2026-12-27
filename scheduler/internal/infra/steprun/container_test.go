@@ -385,6 +385,46 @@ func TestContainerRunner_NetworkNone(t *testing.T) {
 	}
 }
 
+// A step of a job attempt bridged to devices other nodes own joins the
+// attempt's own network namespace; the host's namespace is refused.
+func TestContainerRunner_AttemptNetNS(t *testing.T) {
+	rt := newFakeWorkloadRuntime()
+	r := steprun.NewContainerRunner(rt, "ghcr.io/example/default:latest")
+	dir := t.TempDir()
+	proc, err := r.Start(context.Background(), domain.StepCommand{
+		Name:       "nexus-step-attempt",
+		Image:      "ghcr.io/example/adb:1",
+		Argv:       []string{"adb", "devices"},
+		StatusPath: filepath.Join(dir, "a.status.json"),
+		Network:    rootdomain.NetworkNetNS,
+		NetNSPath:  "/run/netns/job-attempt-att-1",
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	rt.handles["nexus-step-attempt"].waitCh <- rootdomain.ExitRecord{ExitCode: 0}
+	<-proc.Done()
+	rt.mu.Lock()
+	sp := rt.runSpecs[0]
+	rt.mu.Unlock()
+	if sp.Network.Mode != rootdomain.NetworkNetNS || sp.Network.NetNSPath != "/run/netns/job-attempt-att-1" {
+		t.Errorf("Network = %+v, want the attempt's netns", sp.Network)
+	}
+	for _, ns := range []string{"", "/proc/1/ns/net", "/proc/self/ns/net"} {
+		_, err = r.Start(context.Background(), domain.StepCommand{
+			Name:       "nexus-step-hostns",
+			Image:      "ghcr.io/example/adb:1",
+			Argv:       []string{"adb"},
+			StatusPath: filepath.Join(dir, "h.status.json"),
+			Network:    rootdomain.NetworkNetNS,
+			NetNSPath:  ns,
+		})
+		if !errors.Is(err, rootdomain.ErrValidation) {
+			t.Errorf("netns %q: %v, want ErrValidation", ns, err)
+		}
+	}
+}
+
 // fakeClock hands out the channels a time limit waits on, so a test fires them.
 type fakeClock struct {
 	now   time.Time

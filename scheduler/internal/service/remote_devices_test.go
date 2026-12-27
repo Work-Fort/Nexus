@@ -274,6 +274,7 @@ func TestSubmitPrincipalNeedsDeviceUse(t *testing.T) {
 type fakeAttemptPrep struct {
 	mu        sync.Mutex
 	err       error
+	netns     string   // the namespace a bridged attempt joins ("" none)
 	prepared  []string // job/attempt
 	activated []string
 	ended     []string // job/attempt:reason
@@ -297,6 +298,12 @@ func (f *fakeAttemptPrep) PrepareJobAttempt(_ context.Context, jobID, attemptID,
 			defer f.mu.Unlock()
 			f.ended = append(f.ended, key+":"+reason)
 		}, nil
+}
+
+func (f *fakeAttemptPrep) AttemptNetNS(string, string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.netns
 }
 
 func (f *fakeAttemptPrep) snapshot() (p, a, e []string) {
@@ -354,5 +361,31 @@ func TestSubmitAttemptPreparationFailuresFailClosed(t *testing.T) {
 	}
 	if attached, _ := rd2.snapshot(); len(attached) != 0 {
 		t.Fatalf("attached without isolation: %v", attached)
+	}
+}
+
+// A job attempt bridged to devices other nodes own runs its steps only in
+// the attempt's own network namespace: a step runner that cannot put it
+// there (host steps) fails the step closed before anything starts, and the
+// attempt is ended.
+func TestAttemptStepsWithoutContainerRunnerFailClosed(t *testing.T) {
+	e := newEnv(t)
+	rd := &fakeJobDevices{}
+	prep := &fakeAttemptPrep{netns: "/run/netns/job-attempt-x"}
+	e.rdev, e.attemptPrep = rd, prep
+	e.build()
+	job := e.submit(withRemoteDevices(e.doc("rd-ns", base, 0, "fake")))
+	e.runAll()
+	j := e.job(job.ID)
+	if j.State != domain.JobFailed {
+		t.Fatalf("state = %v, want failed", j.State)
+	}
+	last := j.Run.Steps[len(j.Run.Steps)-1]
+	eq(t, "outcome", last.Outcome, domain.OutcomeSpawnFailed)
+	if !strings.Contains(j.Run.ErrorDetail, "isolated network namespace") {
+		t.Fatalf("error detail %q", j.Run.ErrorDetail)
+	}
+	if _, _, ended := prep.snapshot(); len(ended) != 1 {
+		t.Fatalf("ended = %v", ended)
 	}
 }

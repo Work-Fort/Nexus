@@ -267,6 +267,14 @@ type RemoteDeviceAttemptPreparer interface {
 	PrepareJobAttempt(ctx context.Context, jobID, attemptID, owner string) (activate func() bool, end func(reason string), err error)
 }
 
+// RemoteDeviceAttemptNetNS is implemented by a RemoteDeviceAttemptPreparer
+// that gives each attempt its own network namespace: AttemptNetNS returns
+// the namespace prepared attempt attemptID of jobID runs in ("" when none).
+// The attempt's step containers join it, so only they reach its bridges.
+type RemoteDeviceAttemptNetNS interface {
+	AttemptNetNS(jobID, attemptID string) string
+}
+
 // RemoteDeviceRunPreparer registers VM runs being created, so devices other
 // nodes own can be bridged to them before they boot. A prepared run is never
 // visible to interactive hot-lend, and it only carries traffic once the

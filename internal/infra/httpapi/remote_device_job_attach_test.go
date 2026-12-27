@@ -160,3 +160,70 @@ func TestCrossNodeJobAttemptAttachFailsClosedWithoutPreparedAttempt(t *testing.T
 		t.Fatalf("attach after prepare: %v", err)
 	}
 }
+
+// attemptNet hands each attempt its own namespace path, as the CNI
+// allocator does on a live node.
+type attemptNet struct{ released map[string]int }
+
+func (n *attemptNet) AllocateAttempt(_ context.Context, _, attemptID string) (string, string, string, func(), error) {
+	return "127.0.0.1", "127.0.0.1", "/run/netns/" + remotedev.AttemptNetworkID(attemptID), func() { n.released[attemptID]++ }, nil
+}
+
+// Over the live preparer path: once A's device is bridged into the attempt
+// on B, the attempt's steps must join its own namespace; a sibling job
+// attempt on B prepared at the same time has no bridge and no namespace to
+// join (it cannot reach the first attempt's bridge, which only the
+// attempt's address is let through to), and the attempt's end releases its
+// namespace once and drops A's lease.
+func TestCrossNodeJobAttemptStepsJoinOnlyTheirOwnNamespace(t *testing.T) {
+	nodes := newTestCluster(t, "a", "b")
+	a, b := nodes["a"], nodes["b"]
+	_, id := connectDevice(t, a, "SERN")
+
+	net := &attemptNet{released: map[string]int{}}
+	prep := &remotedev.LazyAttemptPreparer{}
+	prep.Set(&remotedev.JobAttemptPreparer{Host: b.host, Network: net})
+	_, end, err := prep.PrepareJobAttempt(context.Background(), "job-1", "att-1", "agent-w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, endSibling, err := prep.PrepareJobAttempt(context.Background(), "job-2", "att-2", "agent-w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endSibling("test done")
+	if ns := prep.AttemptNetNS("job-1", "att-1"); ns != "" {
+		t.Fatalf("netns before any bridge = %q", ns)
+	}
+
+	bind := a.mgr.LeaseAttachBinder(jobCaller)
+	bound, err := bind(context.Background(), remotedev.AttachBindRequest{RequestID: "req-ns", Binding: jobAttachBinding(id), ExpiresAt: time.Now().Add(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ns := prep.AttemptNetNS("job-1", "att-1"); ns != "/run/netns/"+remotedev.AttemptNetworkID("att-1") {
+		t.Fatalf("attempt netns = %q", ns)
+	}
+	if ns := prep.AttemptNetNS("job-2", "att-2"); ns != "" {
+		t.Fatalf("sibling netns = %q", ns)
+	}
+	if b.host.HasJobBridges("job-2", "att-2") || b.host.HasJobBridges("job-1", "att-other") {
+		t.Fatal("bridge visible to another attempt")
+	}
+
+	end("job ended")
+	end("job ended")
+	if net.released["att-1"] != 1 {
+		t.Fatalf("released = %v", net.released)
+	}
+	if ns := prep.AttemptNetNS("job-1", "att-1"); ns != "" {
+		t.Fatalf("netns after end = %q", ns)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for a.mgr.LeaseActive(bound.LeaseID) {
+		if time.Now().After(deadline) {
+			t.Fatal("A kept the lease after the attempt ended")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

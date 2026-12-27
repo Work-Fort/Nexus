@@ -132,6 +132,15 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		var peerRT http.RoundTripper
 		var policyFn func() *auth.PolicyEngine
 		vmForwarder := newClusterVMForwarder()
+		// Per-attempt namespaces need CNI networking: without it no attempt
+		// preparer is wired, local-only remote devices keep working, and an
+		// attach to a device another node owns fails closed on that node
+		// (it never bridges into an unprepared job attempt).
+		var attemptPrep domain.RemoteDeviceAttemptPreparer
+		if _, noop := vmRT.network.(*cni.NoopNetwork); !noop && vmRT.network != nil && vmRT.remoteDevices != nil {
+			vmRT.attemptPreparer = &remotedev.LazyAttemptPreparer{}
+			attemptPrep = vmRT.attemptPreparer
+		}
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
@@ -139,7 +148,8 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, vmForwarder,
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
-			RemoteDevices: vmRT.remoteDevices,
+			RemoteDevices:   vmRT.remoteDevices,
+			AttemptPreparer: attemptPrep,
 			ExtraMetrics: []prometheus.Collector{
 				vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem)),
 				vmmetrics.NewSnapshotSpace(vmRT.svc),
@@ -257,6 +267,13 @@ type vmRuntimeHandle struct {
 	// remoteDeviceEndpoints writes each VM run's endpoint snapshot, for
 	// local leases and the cross-node bridges this node hosts alike.
 	remoteDeviceEndpoints *remotedev.EndpointWriter
+
+	// network is the node's CNI network (a no-op one when networking is
+	// off); job attempts bridged to devices other nodes own get their own
+	// namespace on it.
+	network domain.Network
+	// attemptPreparer prepares those attempts once the bridge host exists.
+	attemptPreparer *remotedev.LazyAttemptPreparer
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -702,6 +719,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	health := h.startHealth(healthChecks)
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
+	h.network = network
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
 	svcRef = svc
 	shmCheck.SetKataMemory(svc.RunningKataMemory)
