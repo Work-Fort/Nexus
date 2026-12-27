@@ -255,6 +255,18 @@ type PreparedVMRun struct {
 	Owner      string
 }
 
+// RemoteDeviceAttemptPreparer registers a job attempt being started on this
+// node with its own isolated network namespace, so devices other nodes own
+// can be bridged into that attempt only (never a shared host address). A
+// prepared attempt is never visible to interactive hot-lend and carries
+// traffic only once the device node committed the lease and activate was
+// called (the attempt started). end tears the attempt's network and bridges
+// down (failed store, cancel, completion); it is idempotent. Without
+// per-attempt isolation PrepareJobAttempt fails, and the attach fails closed.
+type RemoteDeviceAttemptPreparer interface {
+	PrepareJobAttempt(ctx context.Context, jobID, attemptID, owner string) (activate func() bool, end func(reason string), err error)
+}
+
 // RemoteDeviceRunPreparer registers VM runs being created, so devices other
 // nodes own can be bridged to them before they boot. A prepared run is never
 // visible to interactive hot-lend, and it only carries traffic once the

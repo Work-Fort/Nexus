@@ -90,14 +90,11 @@ func (m *Manager) CheckDeviceUseFor(ctx context.Context, id, principal string) e
 // (vm_id, vm_instance_id) through the cross-node bridge path (cleanup
 // obligation before POST /bridges, confirm-before-bind, generation fencing,
 // SyncLeaseProjection CAS). The authorizer checks worker_principal; the
-// owner-lend path is never used. Job-attempt targets need the target node's
-// typed bridge support and fail closed (503) until it is wired.
+// owner-lend path is never used. Job-attempt targets (job_id, attempt_id)
+// bind the same way through a typed job target on the target node.
 func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCallerIdentity) AttachBinder {
 	return func(ctx context.Context, req AttachBindRequest) (AttachBound, error) {
 		b := req.Binding
-		if b.Target.VMID == "" {
-			return AttachBound{}, fmt.Errorf("job attempt targets are not supported by this node yet: %w", domain.ErrUnavailable)
-		}
 		node := b.CallerOrigin
 		if b.TransportPeer != "" {
 			node = b.TransportPeer
@@ -115,7 +112,7 @@ func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCa
 			Lessee:    b.WorkerPrincipal,
 			Principal: b.WorkerPrincipal,
 			RemoteVM: &RemoteVMTarget{NodeID: node, VMID: b.Target.VMID, InstanceID: b.Target.VMInstanceID,
-				Owner: b.WorkerPrincipal, Caller: caller(ctx)},
+				JobID: b.Target.JobID, AttemptID: b.Target.AttemptID, Owner: b.WorkerPrincipal, Caller: caller(ctx)},
 		})
 		if err != nil {
 			return AttachBound{}, err

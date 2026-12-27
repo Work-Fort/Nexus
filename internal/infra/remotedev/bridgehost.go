@@ -113,8 +113,12 @@ type BridgeHost struct {
 	// that tuple waits for it before answering 204.
 	inflight map[string]chan struct{}
 	epw      *EndpointWriter
-	// prepared holds VM runs being created, by VM id.
+	// prepared holds VM runs being created, by VM id, and job attempts
+	// being started, by JobBridgeKey(job id).
 	prepared map[string]*preparedVM
+	// activeJobs holds started job attempts, by JobBridgeKey(job id). A
+	// job attempt is never a live VM: it is reachable only from here.
+	activeJobs map[string]BridgeVM
 }
 
 // deleteFence is a persisted DELETE fence. Node B does not need to know the
@@ -186,7 +190,7 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}, prepared: map[string]*preparedVM{}}
+	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}, prepared: map[string]*preparedVM{}, activeJobs: map[string]BridgeVM{}}
 	if opts.FencePath != "" {
 		b, err := os.ReadFile(opts.FencePath)
 		switch {
@@ -346,6 +350,11 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	if vm.InstanceID != spec.VMInstanceID {
 		return "", ErrBridgeVMInstance
 	}
+	if IsJobBridgeKey(spec.VMID) && (!prepared || h.opts.Firewall == nil) {
+		// A job attempt is bridged only at create time, into the attempt's
+		// own network namespace behind a per-lease firewall rule.
+		return "", fmt.Errorf("%w: job attempt is not prepared for a create-time attach", ErrBridgeVMNotFound)
+	}
 
 	// Ask the device node before every new bind, so a delayed create it
 	// already rolled back can never bind.
@@ -389,7 +398,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	}
 
 	var issued func(string) bool
-	if w := h.endpointWriter(); w != nil {
+	if w := h.endpointWriter(); w != nil && !IsJobBridgeKey(spec.VMID) {
 		issued = func(ep string) bool { return w.Issued(spec.VMID, spec.VMInstanceID, ep) }
 	}
 	ln, err := listenFresh(h.opts.Listen, vm.Gateway, issued)
@@ -403,7 +412,9 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	b := &hostBridge{spec: spec, vm: vm, endpoint: net.JoinHostPort(vm.Gateway, strconv.Itoa(port)), ln: ln, conns: map[net.Conn]struct{}{}, createTime: prepared}
 	// Bound is issued: never handed to another lease of this run, even if
 	// this bridge rolls back before its commit.
-	h.endpointWriter().MarkIssued(spec.VMID, spec.VMInstanceID, b.endpoint)
+	if !IsJobBridgeKey(spec.VMID) {
+		h.endpointWriter().MarkIssued(spec.VMID, spec.VMInstanceID, b.endpoint)
+	}
 	if h.opts.Firewall != nil {
 		fwd := domain.RemoteDeviceForward{LeaseID: spec.LeaseID, SrcIP: vm.IP, DstIP: vm.Gateway, DstPort: port}
 		if err := h.opts.Firewall.AllowRemoteDeviceForward(ctx, fwd); err != nil {
@@ -706,7 +717,14 @@ func (h *BridgeHost) serveConn(b *hostBridge, c net.Conn) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), defaultBridgeConfirmBudget)
-	vm, err := h.opts.LiveVM(ctx, b.spec.VMID)
+	// A started job attempt resolves from this node's own attempt records,
+	// never from the VMs.
+	var vm BridgeVM
+	if IsJobBridgeKey(b.spec.VMID) {
+		vm, _, err = h.resolveVM(ctx, b.spec.VMID)
+	} else {
+		vm, err = h.opts.LiveVM(ctx, b.spec.VMID)
+	}
 	cancel()
 	if err != nil || vm.InstanceID != b.spec.VMInstanceID || !sameIP(vm.IP, b.vm.IP) {
 		_ = c.Close()
@@ -772,6 +790,10 @@ func (h *BridgeHost) endpointWriter() *EndpointWriter {
 // notifyEndpoints republishes the snapshot of spec's VM run; a callback for
 // an earlier run is dropped. h.mu must not be held.
 func (h *BridgeHost) notifyEndpoints(spec BridgeSpec) {
+	if IsJobBridgeKey(spec.VMID) {
+		// A job attempt reads its endpoints from its environment.
+		return
+	}
 	h.endpointWriter().Notify(spec.VMID, spec.VMInstanceID)
 }
 
@@ -813,6 +835,15 @@ func (h *BridgeHost) resolveVM(ctx context.Context, vmID string) (BridgeVM, bool
 	h.mu.Unlock()
 	if p != nil {
 		return p.vm, true, nil
+	}
+	if IsJobBridgeKey(vmID) {
+		h.mu.Lock()
+		j, ok := h.activeJobs[vmID]
+		h.mu.Unlock()
+		if !ok {
+			return BridgeVM{}, false, ErrBridgeVMNotFound
+		}
+		return j, false, nil
 	}
 	if h.opts.LiveVM == nil {
 		return BridgeVM{}, false, ErrBridgeVMNotFound

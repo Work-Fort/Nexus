@@ -13,15 +13,19 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-// Job-attempt targets fail closed until the target node binds typed job
-// bridges; an expired reservation never leases.
+// A job-attempt target needs a target node like a VM target; an expired
+// reservation never leases.
 func TestLeaseAttachBinderFailsClosed(t *testing.T) {
 	m := New(Options{})
 	defer m.Close()
 	bind := m.LeaseAttachBinder(func(context.Context) *nexusv1.PeerCallerIdentity { return nil })
 	job := AttachBinding{DeviceID: "d", WorkerPrincipal: "w", Target: AttachTarget{JobID: "j", AttemptID: "a"}}
-	if _, err := bind(context.Background(), AttachBindRequest{RequestID: "r", Binding: job, ExpiresAt: time.Now().Add(time.Minute)}); !errors.Is(err, domain.ErrUnavailable) {
-		t.Fatalf("job target err = %v, want ErrUnavailable", err)
+	if _, err := bind(context.Background(), AttachBindRequest{RequestID: "r", Binding: job, ExpiresAt: time.Now().Add(time.Minute)}); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("job target without node err = %v, want ErrValidation", err)
+	}
+	job.CallerOrigin = "node-b"
+	if _, err := bind(context.Background(), AttachBindRequest{RequestID: "r", Binding: job, ExpiresAt: time.Now().Add(time.Minute)}); !errors.Is(err, domain.ErrRemoteDeviceNotFound) {
+		t.Fatalf("job target missing device err = %v, want ErrRemoteDeviceNotFound", err)
 	}
 	vm := AttachBinding{DeviceID: "d", CallerOrigin: "node-b", WorkerPrincipal: "w", Target: AttachTarget{VMID: "v", VMInstanceID: "i"}}
 	if _, err := bind(context.Background(), AttachBindRequest{RequestID: "r", Binding: vm, ExpiresAt: time.Now().Add(-time.Second)}); !errors.Is(err, domain.ErrConflict) {

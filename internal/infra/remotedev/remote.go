@@ -32,13 +32,31 @@ type RemoteVMTarget struct {
 	VMID       string
 	InstanceID string
 	Owner      string
+	// JobID and AttemptID, set instead of VMID and InstanceID, name the job
+	// attempt of a create-time attach on NodeID. Never both.
+	JobID     string
+	AttemptID string
 	// Caller is the sanitized caller sent to the VM host.
 	Caller *nexusv1.PeerCallerIdentity
 }
 
 func (t *RemoteVMTarget) validate() error {
-	if t.NodeID == "" || t.VMID == "" || t.InstanceID == "" {
-		return fmt.Errorf("remote vm: node, vm and instance are required: %w", domain.ErrValidation)
+	if t.NodeID == "" {
+		return fmt.Errorf("remote target: node is required: %w", domain.ErrValidation)
+	}
+	vm := t.VMID != "" || t.InstanceID != ""
+	job := t.JobID != "" || t.AttemptID != ""
+	switch {
+	case vm && job:
+		return fmt.Errorf("remote target: a vm run and a job attempt are exclusive: %w", domain.ErrValidation)
+	case job:
+		if t.JobID == "" || t.AttemptID == "" {
+			return fmt.Errorf("remote job: job and attempt are required: %w", domain.ErrValidation)
+		}
+	default:
+		if t.VMID == "" || t.InstanceID == "" {
+			return fmt.Errorf("remote vm: node, vm and instance are required: %w", domain.ErrValidation)
+		}
 	}
 	return nil
 }
@@ -131,7 +149,8 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		l.expiresAt = &exp
 	}
 	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
-		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, BridgeToken: tok, Caller: g.remote.Caller}
+		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, JobID: g.remote.JobID, AttemptID: g.remote.AttemptID,
+		BridgeToken: tok, Caller: g.remote.Caller}
 	if l.expiresAt != nil {
 		rb.ExpiresAt = *l.expiresAt
 	}
@@ -144,7 +163,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	m.mu.Unlock()
 	if obls != nil {
 		if err := obls.Record(CleanupObligation{DeviceKey: d.key, SessionID: d.session, RegistrationEpoch: d.epoch, DeviceID: d.id, LeaseID: l.id, LeaseGeneration: gen,
-			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID}); err != nil {
+			VMNodeID: rb.VMNodeID, VMID: rb.VMID, VMInstanceID: rb.VMInstanceID, JobID: rb.JobID, AttemptID: rb.AttemptID}); err != nil {
 			unreserve()
 			return nil, fmt.Errorf("%w: persist remote device cleanup obligation: %w", domain.ErrUnavailable, err)
 		}

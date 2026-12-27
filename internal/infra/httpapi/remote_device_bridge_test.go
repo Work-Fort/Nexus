@@ -140,7 +140,8 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 		host, err := remotedev.NewBridgeHost(remotedev.BridgeHostOptions{
 			LiveVM:  func(ctx context.Context, id string) (remotedev.BridgeVM, error) { return n.vms.ResolveLive(ctx, id) },
 			Confirm: client.Confirm, OpenStream: client.OpenStream, NotifyEnded: client.NotifyEnded,
-			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Firewall: noopRemoteDeviceFirewall{},
+			Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -494,12 +495,12 @@ func TestPeerRoutesRejectMixedLegacyAndTypedTarget(t *testing.T) {
 		t.Errorf("typed vm target for an unknown vm: %d %s", code, body)
 	}
 
-	// A job attempt target fails closed on a node without per-attempt
-	// network isolation, before any bridge exists.
+	// A job attempt target this node has not prepared (no per-attempt
+	// network namespace) fails closed, before any bridge exists.
 	code, body = peerCall(t, "a", b.srv.URL, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{LeaseId: "rdl_job",
 		LeaseGeneration: 1, DeviceId: "rdev_x", DeviceNodeId: "a", BridgeToken: "tok", Caller: carol,
 		Target: &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: "job-1", AttemptId: "att-1"}}}})
-	if code != http.StatusBadRequest || !bytes.Contains(body, []byte("VALIDATION")) {
+	if code != http.StatusNotFound || !bytes.Contains(body, []byte("VM_NOT_FOUND")) {
 		t.Errorf("job target create: %d %s", code, body)
 	}
 	if _, _, ok := b.host.Get("rdl_job"); ok {

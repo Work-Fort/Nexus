@@ -408,6 +408,9 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			return domain.RemoteDeviceLease{}, err
 		}
 		g.vmID, g.remote = req.RemoteVM.VMID, req.RemoteVM
+		if req.RemoteVM.JobID != "" {
+			g.jobID = req.RemoteVM.JobID
+		}
 		if g.ownerLend != "" {
 			g.lessee = req.RemoteVM.Owner
 		}

@@ -224,6 +224,10 @@ type Deps struct {
 	// RemoteDevices leases bridged client devices to jobs that ask for remote_devices (nil:
 	// such jobs are refused).
 	RemoteDevices rootdomain.RemoteDeviceManager
+	// AttemptPreparer, when set, gives each job attempt with remote_devices its own isolated
+	// network namespace before the attach, so devices other nodes own can be bridged into it.
+	// Without it, such cross-node attaches fail closed (local devices are unaffected).
+	AttemptPreparer rootdomain.RemoteDeviceAttemptPreparer
 	// PeerPool and LinkMonitor enable multi-link failover and carrier-triggered undock evacuation.
 	PeerPool    *transport.EndpointPool
 	LinkMonitor *transport.LinkMonitor
@@ -314,6 +318,11 @@ func (t *transitions) fireLocked(ctx context.Context, id string, trigger domain.
 // Service is the job service. Every front end goes through it, so the same validation
 // applies to REST, MCP and CLI input.
 type Service struct {
+	// attempts holds the prepared job attempts of jobs with remote_devices;
+	// attemptPrep prepares them (nil: no per-attempt network isolation).
+	attempts    *jobAttempts
+	attemptPrep rootdomain.RemoteDeviceAttemptPreparer
+
 	cfg     Config
 	store   domain.Store
 	units   domain.UnitControl
@@ -405,9 +414,22 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		evStore := d.Store
 		fsm.after = func(ctx context.Context, id string, to domain.JobState) { events.stateChanged(ctx, evStore, id, to) }
 	}
+	attempts := &jobAttempts{byJob: map[string]jobAttempt{}}
 	if d.RemoteDevices != nil {
 		rd := d.RemoteDevices
-		fsm.ended = func(ctx context.Context, id string) { rd.ReleaseJob(context.WithoutCancel(ctx), id) }
+		fsm.ended = func(ctx context.Context, id string) {
+			rd.ReleaseJob(context.WithoutCancel(ctx), id)
+			attempts.end(id, "job ended")
+		}
+		prev := fsm.after
+		fsm.after = func(ctx context.Context, id string, to domain.JobState) {
+			if to == domain.JobRunning {
+				attempts.activate(id)
+			}
+			if prev != nil {
+				prev(ctx, id, to)
+			}
+		}
 	}
 	r := newRunner(cfg, d, fsm)
 	r.remoteDevices = d.RemoteDevices
@@ -449,6 +471,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		bootstrapAdmins:  append([]string(nil), d.BootstrapAdmins...),
 		events:           events,
 		webhooks:         d.Webhooks,
+		attempts:         attempts,
+		attemptPrep:      d.AttemptPreparer,
 	}
 	r.preempt = s.preemptFor
 	r.linkOverlay = s.EffectiveLinks
@@ -819,6 +843,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err := s.store.CreateJob(ctx, job); err != nil {
 		if leased {
 			s.runner.remoteDevices.ReleaseJob(context.WithoutCancel(ctx), job.ID)
+			s.attempts.end(job.ID, "job store failed")
 		}
 		return nil, err
 	}
@@ -868,7 +893,19 @@ func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (boo
 			job.Spec.Principal = caller.Subject
 		}
 	}
-	if _, err := rd.Attach(ctx, rootdomain.RemoteDeviceAttachRequest{JobID: job.ID, Principal: job.Spec.Principal, Selectors: job.Spec.RemoteDevices}); err != nil {
+	// Each attempt gets its own id, so a lease another node binds to it is
+	// never reused by a later attempt (or a retried submission).
+	attemptID := "att_" + uuid.NewString()
+	if s.attemptPrep != nil {
+		activate, end, err := s.attemptPrep.PrepareJobAttempt(ctx, job.ID, attemptID, job.Spec.Principal)
+		if err != nil {
+			return false, err
+		}
+		s.attempts.put(job.ID, jobAttempt{id: attemptID, activate: activate, end: end})
+	}
+	if _, err := rd.Attach(ctx, rootdomain.RemoteDeviceAttachRequest{JobID: job.ID, AttemptID: attemptID, Principal: job.Spec.Principal,
+		Selectors: job.Spec.RemoteDevices}); err != nil {
+		s.attempts.end(job.ID, "remote device attach failed")
 		return false, err
 	}
 	return true, nil
