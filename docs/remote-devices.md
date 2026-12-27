@@ -221,8 +221,9 @@ non-removed node (witnesses included) has recorded the `remote-device-ownership-
    Each workload node claims the devices it registered before the barrier and then records its
    coverage barrier.
 2. **Active.** The leader activates once every non-removed non-witness node has recorded coverage.
-   Activation is irreversible. From then on listings and lease calls ask only the nodes that own
-   devices in the replicated state, so an offline node that owns nothing is never contacted.
+   Activation is irreversible. From then on listings are answered from the replicated state alone
+   (no peer calls, so an owner that is slow or unreachable never stalls them), and lease calls ask
+   only the device's owner node, so an offline node that owns nothing is never contacted.
 
 ### Limitation
 
