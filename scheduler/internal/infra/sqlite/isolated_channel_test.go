@@ -83,3 +83,46 @@ func TestChannelGrantRevokedByCancelAndRevoke(t *testing.T) {
 		t.Fatalf("unknown grant: %v", err)
 	}
 }
+
+// A grant must name the member's current attempt, refuses use after final success and while
+// isolated work is quarantined (admission/start), and never survives a daemon restart.
+func TestChannelGrantAttemptFinalQuarantineAndRestart(t *testing.T) {
+	ctx := context.Background()
+	s := openIsolated(t, "")
+	b := claimed(t, s, 1)
+	id, at := b.MemberJobID, int(b.Attempt)
+	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, "g1"))
+	if err := s.CreateChannelGrant(ctx, grantFor(id, "g1", at+1)); !errors.Is(err, domain.ErrChannelRefused) {
+		t.Fatalf("grant for a stale/future attempt: %v", err)
+	}
+	mustOK(t, "grant", s.CreateChannelGrant(ctx, grantFor(id, "g1", at)))
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
+	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
+	if _, err := s.CheckChannelGrant(ctx, id, "g1", at, true); err != nil {
+		t.Fatalf("released use: %v", err)
+	}
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "g1", "sink/"+id, outDigest))
+	if _, err := s.CheckChannelGrant(ctx, id, "g1", at, true); !errors.Is(err, domain.ErrChannelGrantRevoked) {
+		t.Fatalf("use after final success: %v", err)
+	}
+
+	// quarantine refuses admission/start checks
+	other := claimed(t, s, 2)
+	oid, oat := other.MemberJobID, int(other.Attempt)
+	mustOK(t, "begin other", s.BeginIsolatedSandbox(ctx, oid, "o1"))
+	mustOK(t, "grant other", s.CreateChannelGrant(ctx, grantFor(oid, "o1", oat)))
+	bad := claimed(t, s, 3)
+	mustOK(t, "finish bad", s.FinishIsolated(ctx, bad.MemberJobID, domain.JobFailed.String(), "x", false, domain.CleanupFailed))
+	if _, err := s.CheckChannelGrant(ctx, oid, "o1", oat, false); !errors.Is(err, domain.ErrChannelGrantRevoked) {
+		t.Fatalf("start check while quarantined: %v", err)
+	}
+
+	n, err := s.RevokeActiveChannelGrants(ctx, "restart")
+	if err != nil || n != 2 { // both still-active rows (the finalized one and the quarantined one)
+		t.Fatalf("restart revoke: %d %v", n, err)
+	}
+	g, err := s.CheckChannelGrant(ctx, oid, "o1", oat, false)
+	if !errors.Is(err, domain.ErrChannelGrantRevoked) || g.State != domain.ChannelGrantRevoked || g.Reason != "restart" {
+		t.Fatalf("stale grant survived restart: %+v %v", g, err)
+	}
+}

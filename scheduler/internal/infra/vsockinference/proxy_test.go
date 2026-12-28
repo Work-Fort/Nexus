@@ -138,6 +138,11 @@ func ceiling(origin string) domain.InferenceCeiling {
 
 func newFixture(t *testing.T, h http.HandlerFunc) *fixture {
 	t.Helper()
+	return newFixtureWith(t, h, nil)
+}
+
+func newFixtureWith(t *testing.T, h http.HandlerFunc, mod func(*Config, *fakeGrant)) *fixture {
+	t.Helper()
 	up := newUpstream(t, h)
 	c := ceiling(up.URL)
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: up.Certificate().Raw})
@@ -154,7 +159,11 @@ func newFixture(t *testing.T, h http.HandlerFunc) *fixture {
 	}
 	ln := &cidListener{Listener: tl}
 	ln.cid.Store(guestCID)
-	s, err := New(Config{Ceiling: c, Grant: g, ExpectedCID: guestCID, Upstream: client, UpstreamAuth: "Bearer host-secret"}, ln)
+	cfg := Config{Ceiling: c, Grant: g, ExpectedCID: guestCID, Upstream: client, UpstreamAuth: "Bearer host-secret"}
+	if mod != nil {
+		mod(&cfg, g)
+	}
+	s, err := New(cfg, ln)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,3 +469,159 @@ func selfSignedPEM(t *testing.T) []byte {
 	}
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
+
+// The grant's MaxConcurrency is enforced even when the ceiling allows more.
+func TestGrantConcurrencyBelowCeiling(t *testing.T) {
+	started := make(chan struct{}, 4)
+	hold := make(chan struct{})
+	f := newFixtureWith(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: 1\n\n")
+		w.(http.Flusher).Flush()
+		started <- struct{}{}
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+		}
+	}, func(c *Config, g *fakeGrant) {
+		c.Ceiling.MaxConcurrency = 4
+		g.g.MaxConcurrency = 1
+	})
+	defer close(hold)
+	c, err := net.Dial("tcp", f.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(c, post("/v1/chat/completions", "vsock.local", okBody))
+	if resp, err := http.ReadResponse(bufio.NewReader(c), nil); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("first stream: %v", err)
+	}
+	<-started
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code != http.StatusTooManyRequests {
+		t.Fatalf("grant concurrency 1 under ceiling 4: %d", code)
+	}
+}
+
+// Token caps are route specific, and JSON smuggling (duplicate keys at any level, trailing
+// bytes) is refused; the upstream receives the canonical re-encoding.
+func TestRouteTokenCapsAndStrictJSON(t *testing.T) {
+	var got atomic.Value
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got.Store(string(b))
+		okUpstream(w, r)
+	})
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"max_output_tokens on chat", `{"model":"m1","max_output_tokens":10}`, http.StatusBadRequest},
+		{"mixed caps on chat", `{"model":"m1","max_tokens":10,"max_output_tokens":10}`, http.StatusBadRequest},
+		{"duplicate model", `{"model":"m1","model":"evil","max_tokens":10}`, http.StatusBadRequest},
+		{"duplicate cap", `{"model":"m1","max_tokens":10,"max_tokens":100000}`, http.StatusBadRequest},
+		{"nested duplicate", `{"model":"m1","max_tokens":10,"messages":[{"a":1,"a":2}]}`, http.StatusBadRequest},
+		{"trailing object", `{"model":"m1","max_tokens":10}{"model":"evil"}`, http.StatusBadRequest},
+		{"trailing garbage", `{"model":"m1","max_tokens":10} x`, http.StatusBadRequest},
+		{"not an object", `["m1"]`, http.StatusBadRequest},
+		{"fractional cap", `{"model":"m1","max_tokens":10.5}`, http.StatusBadRequest},
+		{"no cap", `{"model":"m1"}`, http.StatusForbidden},
+		{"max_completion_tokens ok", `{"model":"m1",  "max_completion_tokens":10, "messages":[]}`, http.StatusOK},
+	}
+	for _, c := range cases {
+		if code := f.raw(t, post("/v1/chat/completions", "vsock.local", c.body)); code != c.want {
+			t.Errorf("%s: %d, want %d", c.name, code, c.want)
+		}
+	}
+	if b, _ := got.Load().(string); b != `{"max_completion_tokens":10,"messages":[],"model":"m1"}` {
+		t.Fatalf("upstream body not canonical: %q", b)
+	}
+	if f.up.hits.Load() != 1 {
+		t.Fatalf("refused requests reached upstream: %d", f.up.hits.Load())
+	}
+}
+
+func TestResponsesRouteTokenCap(t *testing.T) {
+	f := newFixtureWith(t, okUpstream, func(_ *Config, g *fakeGrant) { g.g.Route = "/v1/responses" })
+	for body, want := range map[string]int{
+		`{"model":"m1","max_tokens":10}`:            http.StatusBadRequest,
+		`{"model":"m1","max_completion_tokens":10}`: http.StatusBadRequest,
+		`{"model":"m1","max_output_tokens":10}`:     http.StatusOK,
+	} {
+		if code := f.raw(t, post("/v1/responses", "vsock.local", body)); code != want {
+			t.Errorf("%s: %d, want %d", body, code, want)
+		}
+	}
+}
+
+// A channel prepared before launch is unbound and denies everything until BindLiveTarget, and
+// a dead VMM denies use even for the right CID.
+func TestUnboundDeniesUntilLiveTargetBound(t *testing.T) {
+	var alive atomic.Bool
+	alive.Store(true)
+	f := newFixtureWith(t, okUpstream, func(c *Config, _ *fakeGrant) { c.ExpectedCID = 0 })
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code == http.StatusOK {
+		t.Fatalf("unbound channel served: %d", code)
+	}
+	if err := f.srv.BindLiveTarget(1, nil); !errors.Is(err, ErrAlreadyBound) {
+		t.Fatalf("host CID accepted as target: %v", err)
+	}
+	if err := f.srv.BindLiveTarget(guestCID, alive.Load); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.BindLiveTarget(guestCID+1, nil); !errors.Is(err, ErrAlreadyBound) {
+		t.Fatalf("rebind: %v", err)
+	}
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code != http.StatusOK {
+		t.Fatalf("bound channel: %d", code)
+	}
+	alive.Store(false)
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code == http.StatusOK {
+		t.Fatalf("dead VMM served: %d", code)
+	}
+	if f.up.hits.Load() != 1 {
+		t.Fatalf("upstream hits %d", f.up.hits.Load())
+	}
+	if f.srv.Revoked() {
+		t.Fatal("revoked early")
+	}
+	if err := f.srv.Revoke(context.Background(), "exit"); err != nil {
+		t.Fatal(err)
+	}
+	if !f.srv.Revoked() || f.srv.ActiveConns() != 0 {
+		t.Fatal("revoke state")
+	}
+}
+
+// Revoke reports both the grant revocation and listener close errors.
+func TestRevokeJoinsErrors(t *testing.T) {
+	gerr, lerr := errors.New("grant store down"), errors.New("close failed")
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Ceiling: ceiling("https://up.invalid"), Grant: errGrant{Grant: &fakeGrant{}, err: gerr},
+		Upstream: &http.Client{}, UpstreamAuth: "Bearer x"}, errCloseListener{Listener: tl, err: lerr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.Revoke(context.Background(), "cancel")
+	if !errors.Is(err, gerr) || !errors.Is(err, lerr) || !s.Revoked() {
+		t.Fatalf("joined errors: %v", err)
+	}
+}
+
+type errGrant struct {
+	Grant
+	err error
+}
+
+func (g errGrant) Revoke(context.Context, string) error { return g.err }
+
+type errCloseListener struct {
+	net.Listener
+	err error
+}
+
+func (l errCloseListener) Close() error { _ = l.Listener.Close(); return l.err }

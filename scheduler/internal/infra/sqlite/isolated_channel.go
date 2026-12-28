@@ -30,9 +30,15 @@ func (s *Store) CreateChannelGrant(ctx context.Context, g domain.ChannelGrant) e
 		if err := e.requireRunning(g.MemberJobID); err != nil {
 			return err
 		}
-		if e.cancel || g.SandboxGeneration == "" || e.gen != g.SandboxGeneration {
+		if e.cancel || e.final || g.SandboxGeneration == "" || e.gen != g.SandboxGeneration {
 			return fmt.Errorf("isolated job %s: generation %q is not the live sandbox: %w",
 				g.MemberJobID, g.SandboxGeneration, domain.ErrChannelRefused)
+		}
+		if err := requireAttempt(ctx, c, g.MemberJobID, g.Attempt); err != nil {
+			return fmt.Errorf("%w: %w", domain.ErrChannelRefused, err)
+		}
+		if err := refuseIfQuarantined(ctx, c, g.MemberJobID); err != nil {
+			return fmt.Errorf("%w: %w", domain.ErrChannelRefused, err)
 		}
 		now := nowStamp()
 		_, err = c.ExecContext(ctx, `INSERT INTO isolated_channel_grants (sandbox_generation, member_job_id,
@@ -88,6 +94,19 @@ func checkGrant(ctx context.Context, c *sql.Conn, id, gen string, attempt int, r
 	}
 	if e.cancel || e.gen != gen {
 		return g, fmt.Errorf("isolated job %s generation %q is not live: %w", id, gen, domain.ErrChannelGrantRevoked)
+	}
+	// no channel use after the final success committed
+	if e.final {
+		return g, fmt.Errorf("isolated job %s generation %q already finalized: %w", id, gen, domain.ErrChannelGrantRevoked)
+	}
+	if err := requireAttempt(ctx, c, id, attempt); err != nil {
+		return g, fmt.Errorf("%w: %w", domain.ErrChannelGrantRevoked, err)
+	}
+	if !released {
+		// admission and start refuse while isolated work is quarantined on this node
+		if err := refuseIfQuarantined(ctx, c, id); err != nil {
+			return g, fmt.Errorf("%w: %w", domain.ErrChannelGrantRevoked, err)
+		}
 	}
 	if released && (!e.released || e.releasedGen != gen) {
 		return g, fmt.Errorf("isolated job %s generation %q: %w", id, gen, domain.ErrChannelNotReleased)
@@ -146,4 +165,35 @@ func (s *Store) RevokeChannelGrant(ctx context.Context, id, gen string, attempt 
 		  WHERE sandbox_generation = ? AND member_job_id = ? AND attempt = ?`, reason, nowStamp(), gen, id, attempt)
 		return err
 	})
+}
+
+// requireAttempt checks attempt is the member job's current placement attempt. A job with no
+// placement-attempt row (a local isolated job) is on attempt 1.
+func requireAttempt(ctx context.Context, c *sql.Conn, id string, attempt int) error {
+	var cur int
+	err := c.QueryRowContext(ctx, `SELECT COALESCE((SELECT attempt FROM isolated_placement_attempts
+	  WHERE member_job_id = ?), 1)`, id).Scan(&cur)
+	if err != nil {
+		return err
+	}
+	if attempt != cur {
+		return fmt.Errorf("isolated job %s: grant attempt %d is not the current attempt %d", id, attempt, cur)
+	}
+	return nil
+}
+
+// RevokeActiveChannelGrants durably revokes every active grant. Startup reconciliation calls it
+// so no grant from a prior daemon lifetime survives a restart. It returns how many it revoked.
+func (s *Store) RevokeActiveChannelGrants(ctx context.Context, reason string) (int, error) {
+	var n int64
+	err := s.immediate(ctx, func(c *sql.Conn) error {
+		res, err := c.ExecContext(ctx, `UPDATE isolated_channel_grants SET state = 'revoked', reason = ?,
+		  updated_at = ? WHERE state = 'active'`, reason, nowStamp())
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		return err
+	})
+	return int(n), err
 }
