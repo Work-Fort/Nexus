@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
@@ -94,6 +95,89 @@ func TestUpdateImagePrivateImageNeedsCallerImageScope(t *testing.T) {
 	}
 	// The node's own (loopback) calls are not limited.
 	if _, err := e.svc.UpdateImage(e.loopback, vmB.ID, imgA); err != nil {
+		t.Fatalf("loopback: %v", err)
+	}
+}
+
+// Importing an archive is checked like creating a VM: a manifest naming
+// project A's cached private image is refused for project B and creates
+// nothing, while its own and public images stay allowed.
+func TestImportPrivateImageNeedsCallerImageScope(t *testing.T) {
+	e := newPolicyEnv(t, imagePullScopePolicy)
+	e.openGate()
+	e.svc.SetImagePullAuthorizer(privateRegistry("factory.example"))
+	as := func(who string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})
+	}
+	imgA := "factory.example/proj-a/app@sha256:" + strings.Repeat("a", 64)
+	if _, err := e.svc.CreateVM(as("proj-a"), domain.CreateVMParams{Name: "a1", Image: imgA, Cores: 1}); err != nil {
+		t.Fatalf("project A first run: %v", err)
+	}
+	imp := func(ctx context.Context, name, image string) error {
+		_, err := e.svc.ImportVM(ctx, archive(t, app.ExportManifest{VM: app.ManifestVM{Name: name, Image: image}}, 0), false)
+		return err
+	}
+
+	wantForbidden(t, "project B importing project A's cached image", imp(as("proj-b"), "b1", imgA))
+	if _, err := e.svc.GetVM(context.Background(), "b1"); err == nil {
+		t.Fatal("refused import created a VM")
+	}
+
+	if err := imp(as("proj-b"), "b2", "factory.example/proj-b/app:v1"); err != nil {
+		t.Fatalf("project B own image: %v", err)
+	}
+	if err := imp(as("proj-b"), "b3", "docker.io/library/alpine:3"); err != nil {
+		t.Fatalf("project B public image: %v", err)
+	}
+	if err := imp(as("proj-a"), "a2", imgA); err != nil {
+		t.Fatalf("project A own image: %v", err)
+	}
+	// The node's own (loopback) calls are not limited.
+	if err := imp(e.loopback, "l1", imgA); err != nil {
+		t.Fatalf("loopback: %v", err)
+	}
+}
+
+// Cloning a snapshot runs the source VM's image, so it is checked like
+// creating a VM: project B may not clone its VM that runs project A's private
+// image (put there by the node), while clones of public images stay allowed.
+func TestCloneSnapshotPrivateImageNeedsCallerImageScope(t *testing.T) {
+	e := newPolicyEnv(t, imagePullScopePolicy)
+	e.openGate()
+	e.svc.SetImagePullAuthorizer(privateRegistry("factory.example"))
+	as := func(who string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})
+	}
+	imgA := "factory.example/proj-a/app@sha256:" + strings.Repeat("a", 64)
+	stored := func(name, owner, image string) *domain.VM {
+		t.Helper()
+		vm, err := e.svc.CreateVM(e.loopback, domain.CreateVMParams{Name: name, Owner: owner, Image: image, Cores: 1})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		if _, err := e.svc.CreateSnapshot(e.loopback, vm.ID, "s"); err != nil {
+			t.Fatalf("snapshot %s: %v", name, err)
+		}
+		return vm
+	}
+	foreign := stored("b-foreign", "proj-b", imgA)
+	public := stored("b-public", "proj-b", "docker.io/library/alpine:3")
+	own := stored("a-own", "proj-a", imgA)
+
+	_, err := e.svc.CloneSnapshot(as("proj-b"), foreign.ID, "s", "b-clone")
+	wantForbidden(t, "project B cloning a VM on project A's private image", err)
+	if _, err := e.svc.GetVM(context.Background(), "b-clone"); err == nil {
+		t.Fatal("refused clone created a VM")
+	}
+
+	if _, err := e.svc.CloneSnapshot(as("proj-b"), public.ID, "s", "b-public-clone"); err != nil {
+		t.Fatalf("project B public image: %v", err)
+	}
+	if _, err := e.svc.CloneSnapshot(as("proj-a"), own.ID, "s", "a-clone"); err != nil {
+		t.Fatalf("project A own image: %v", err)
+	}
+	// The node's own (loopback) calls are not limited.
+	if _, err := e.svc.CloneSnapshot(e.loopback, foreign.ID, "s", "l-clone"); err != nil {
 		t.Fatalf("loopback: %v", err)
 	}
 }

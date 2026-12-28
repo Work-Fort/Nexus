@@ -36,7 +36,9 @@ func rawArchive(t *testing.T, m app.ExportManifest, streamLen int) *bytes.Reader
 	if m.VM.Name == "" {
 		m.VM.Name = "imported"
 	}
-	m.VM.Image = "alpine:latest"
+	if m.VM.Image == "" {
+		m.VM.Image = "alpine:latest"
+	}
 	manifest, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)

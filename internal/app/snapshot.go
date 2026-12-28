@@ -283,6 +283,11 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if err := s.authorizePrivileged(ctx, owner, nil, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
 		return nil, err
 	}
+	// As on create: the clone runs the source's image, which must be inside the
+	// caller's image_scope when it comes from a private registry.
+	if err := s.mayRunImage(principal, remote, pe, vm.Image); err != nil {
+		return nil, err
+	}
 
 	// Check name conflict.
 	if _, err := s.store.GetByName(ctx, newName); err == nil {
