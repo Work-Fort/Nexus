@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -688,4 +689,55 @@ func GetAuthzConfig() AuthzConfig {
 		KeyFile:   get("key_file"),
 		TokenFile: get("token_file"),
 	}
+}
+
+// CredentialIssuerProfileConfig is one operator-configured named issuer
+// profile for drive credentials (enrollment.issuer-profiles.<name>).
+type CredentialIssuerProfileConfig struct {
+	Name string
+	// Type of issuer. Only "starport" is supported.
+	Type        string
+	URL         string
+	ClientCert  string
+	ClientKey   string
+	CACert      string
+	TrustBundle string
+}
+
+// GetCredentialIssuerProfiles returns the named issuer profiles of
+// enrollment.issuer-profiles, sorted by name. The default (Hive) issuer is not
+// one of them.
+func GetCredentialIssuerProfiles() ([]CredentialIssuerProfileConfig, error) {
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	const root = "enrollment.issuer-profiles"
+	if !kInst.Exists(root) {
+		return nil, nil
+	}
+	names := kInst.MapKeys(root)
+	sort.Strings(names)
+	out := make([]CredentialIssuerProfileConfig, 0, len(names))
+	str := func(name string, keys ...string) string {
+		for _, k := range keys {
+			if v := kInst.String(root + "." + name + "." + k); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	for _, name := range names {
+		if strings.TrimSpace(name) != name || name == "" || strings.ContainsAny(name, " \t/") {
+			return nil, fmt.Errorf("config %s: invalid profile name %q", root, name)
+		}
+		p := CredentialIssuerProfileConfig{
+			Name: name, Type: str(name, "type"), URL: str(name, "url"),
+			ClientCert: str(name, "client-cert", "client_cert"), ClientKey: str(name, "client-key", "client_key"),
+			CACert: str(name, "ca-cert", "ca_cert"), TrustBundle: str(name, "trust-bundle", "trust_bundle"),
+		}
+		if p.Type != "starport" {
+			return nil, fmt.Errorf("config %s.%s.type: %q is not supported (want \"starport\")", root, name, p.Type)
+		}
+		out = append(out, p)
+	}
+	return out, nil
 }

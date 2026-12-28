@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func TestCapability(t *testing.T) {
 		{"no client auth", Config{HiveURL: "https://hive.example.test", ClientCert: serverOnly, ClientKey: serverOnlyKey, NodeID: node("node-1")}, app.CSRIssuerCapability{UnavailableReason: "no_enrollment_certificate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := New(tc.cfg).Capability(); got != tc.want {
+			if got := New(tc.cfg).Capability(); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})

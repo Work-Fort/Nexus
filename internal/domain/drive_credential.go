@@ -24,6 +24,9 @@ var (
 	ErrCredentialFenced = errors.New("credential outcome unknown; reissue fenced")
 	// ErrIssuerUnavailable: this node can't enroll drive credentials.
 	ErrIssuerUnavailable = errors.New("csr issuer unavailable")
+	// ErrUnknownIssuerProfile: the named issuer profile is not configured on
+	// this node. Nothing falls back to another issuer.
+	ErrUnknownIssuerProfile = errors.New("unknown issuer profile")
 )
 
 // CSRIssuerCapability is workfort.nexus.v1.CsrIssuerCapability: whether
@@ -32,6 +35,11 @@ type CSRIssuerCapability struct {
 	Available         bool   `json:"available"`
 	NodeID            string `json:"node_id,omitempty"`
 	UnavailableReason string `json:"unavailable_reason,omitempty"`
+	// IssuerProfiles names the operator-configured issuer profiles this node
+	// accepts in EnrollDriveCredentialRequest.issuer_profile. A caller sends
+	// a profile only after it sees the name here, so an older node never
+	// silently enrolls through the default issuer instead.
+	IssuerProfiles []string `json:"issuer_profiles,omitempty"`
 }
 
 // DriveCredential is the stored, non-secret state of a credential on a drive.
@@ -41,6 +49,10 @@ type DriveCredential struct {
 	EnrollmentID string
 	NodeID       string
 	PrincipalID  string
+	// IssuerProfile is the named issuer profile the credential was enrolled
+	// through ("" for the node's default issuer). Recovery and renewal always
+	// go to this profile, never to another one.
+	IssuerProfile string
 	// IdempotencyKey of the enroll call that created the record.
 	IdempotencyKey string
 	// RequestHash covers the enroll request without its key and token.

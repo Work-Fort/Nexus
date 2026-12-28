@@ -42,6 +42,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/secretfs"
+	"github.com/Work-Fort/Nexus/internal/infra/starportissuer"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/internal/infra/vmmetrics"
@@ -648,23 +649,41 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	// Host-local drive credentials, signed by Hive with this node's own
 	// enrollment certificate. Without one, csr_issuer reports why.
 	var svcRef *app.VMService
+	credNodeID := func() string {
+		if id := config.GetString("enrollment.node-id"); id != "" {
+			return id
+		}
+		if svcRef != nil {
+			return svcRef.NodeID()
+		}
+		return ""
+	}
 	credIssuer := hiveissuer.New(hiveissuer.Config{
 		HiveURL:     config.GetString("enrollment.hive-url"),
 		ClientCert:  config.GetString("enrollment.client-cert"),
 		ClientKey:   config.GetString("enrollment.client-key"),
 		CACert:      config.GetString("enrollment.ca-cert"),
 		SharedCerts: config.GetStringSlice("enrollment.shared-certs"),
-		NodeID: func() string {
-			if id := config.GetString("enrollment.node-id"); id != "" {
-				return id
-			}
-			if svcRef != nil {
-				return svcRef.NodeID()
-			}
-			return ""
-		},
+		NodeID:      credNodeID,
 	})
 	svcOpts = append(svcOpts, app.WithDriveCredentials(store, credIssuer, nil))
+	// Operator-configured named issuer profiles (enrollment.issuer-profiles).
+	// A credential enrolled through one always goes back to it; nothing falls
+	// back to the default issuer.
+	issuerProfiles, err := config.GetCredentialIssuerProfiles()
+	if err != nil {
+		return nil, err
+	}
+	if len(issuerProfiles) > 0 {
+		profiles := make(map[string]app.CredentialIssuer, len(issuerProfiles))
+		for _, p := range issuerProfiles {
+			profiles[p.Name] = starportissuer.New(starportissuer.Config{
+				URL: p.URL, ClientCert: p.ClientCert, ClientKey: p.ClientKey, CACert: p.CACert, TrustBundle: p.TrustBundle,
+				NodeID: credNodeID,
+			})
+		}
+		svcOpts = append(svcOpts, app.WithCredentialIssuerProfiles(profiles))
+	}
 	svcOpts = append(svcOpts, app.WithNetworkStore(store))
 	svcOpts = append(svcOpts, app.WithPublishStore(store))
 

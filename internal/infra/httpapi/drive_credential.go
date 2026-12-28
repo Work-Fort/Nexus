@@ -22,6 +22,7 @@ type driveCredentialBody struct {
 	DriveID        string `json:"drive_id"`
 	EnrollmentID   string `json:"enrollment_id"`
 	NodeID         string `json:"node_id"`
+	IssuerProfile  string `json:"issuer_profile,omitempty"`
 	Status         string `json:"status" doc:"DRIVE_CREDENTIAL_STATUS_*"`
 	CSRFingerprint string `json:"csr_fingerprint,omitempty"`
 	CertSerial     string `json:"cert_serial,omitempty"`
@@ -40,7 +41,7 @@ func protoTime(t time.Time) string {
 
 func toDriveCredentialBody(c *domain.DriveCredential) driveCredentialBody {
 	return driveCredentialBody{
-		DriveID: c.DriveID, EnrollmentID: c.EnrollmentID, NodeID: c.NodeID,
+		DriveID: c.DriveID, EnrollmentID: c.EnrollmentID, NodeID: c.NodeID, IssuerProfile: c.IssuerProfile,
 		Status: "DRIVE_CREDENTIAL_STATUS_" + c.Status, CSRFingerprint: c.CSRFingerprint,
 		CertSerial: c.CertSerial, CertSHA256: c.CertSHA256,
 		NotBefore: protoTime(c.NotBefore), NotAfter: protoTime(c.NotAfter), LastRenewedAt: protoTime(c.LastRenewedAt),
@@ -67,6 +68,7 @@ type EnrollDriveCredentialInput struct {
 		SubjectCommonName string   `json:"subject_common_name"`
 		DNSSANs           []string `json:"dns_sans,omitempty"`
 		URISANs           []string `json:"uri_sans,omitempty"`
+		IssuerProfile     string   `json:"issuer_profile,omitempty" doc:"Operator-configured issuer profile advertised in csr_issuer.issuer_profiles; empty for the default issuer"`
 		EnrollmentToken   string   `json:"enrollment_token,omitempty" doc:"SECRET single-use token; kept in memory only"`
 	}
 }
@@ -105,6 +107,8 @@ type DriveCustodyOutput struct {
 // ProvisioningError.
 func mapCredentialError(err error) error {
 	switch {
+	case errors.Is(err, domain.ErrUnknownIssuerProfile):
+		return newProvisioningError(http.StatusServiceUnavailable, "UNAVAILABLE", "the issuer profile is not configured on this node")
 	case errors.Is(err, domain.ErrIssuerUnavailable):
 		return newProvisioningError(http.StatusServiceUnavailable, "UNAVAILABLE", "this node can't enroll drive credentials")
 	case errors.Is(err, domain.ErrForbidden):
@@ -146,7 +150,7 @@ func registerDriveCredentialRoutes(api huma.API, svc *app.VMService) {
 		c, err := svc.EnrollDriveCredential(ctx, app.EnrollCredentialParams{
 			IdempotencyKey: in.Body.IdempotencyKey, DriveID: in.DriveID, EnrollmentID: in.Body.EnrollmentID,
 			NodeID: in.Body.NodeID, PrincipalID: in.Body.PrincipalID, SubjectCommonName: in.Body.SubjectCommonName,
-			DNSSANs: in.Body.DNSSANs, URISANs: in.Body.URISANs, EnrollmentToken: in.Body.EnrollmentToken,
+			DNSSANs: in.Body.DNSSANs, URISANs: in.Body.URISANs, IssuerProfile: in.Body.IssuerProfile, EnrollmentToken: in.Body.EnrollmentToken,
 		})
 		in.Body.EnrollmentToken = ""
 		if err != nil {
