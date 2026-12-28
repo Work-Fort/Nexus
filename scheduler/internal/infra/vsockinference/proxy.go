@@ -65,8 +65,8 @@ type PeerConn interface {
 
 // Config configures one channel.
 type Config struct {
-	Ceiling     domain.InferenceCeiling
-	Grant       Grant
+	Ceiling domain.InferenceCeiling
+	Grant   Grant
 	// ExpectedCID is the live sandbox's guest CID; any other peer is refused. Zero means
 	// unbound: every connection and request is denied until BindLiveTarget.
 	ExpectedCID uint32
