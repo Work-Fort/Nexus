@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"maps"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -16,6 +17,12 @@ type IsolatedCapabilityProbe func(ctx context.Context, req domain.IsolationReq) 
 
 // SetIsolatedCapabilityProbe wires the live capability check (composition root).
 func (s *Service) SetIsolatedCapabilityProbe(p IsolatedCapabilityProbe) { s.isoProbe = p }
+
+// SetInferenceCeilings wires the bootstrap inference endpoint allowlist (composition root,
+// before any isolated work). None: every KATA_INFERENCE job is refused.
+func (s *Service) SetInferenceCeilings(c map[string]domain.InferenceCeiling) {
+	s.isoCeilings = maps.Clone(c)
+}
 
 func (s *Service) isolatedLedger() (domain.IsolatedLedger, error) {
 	l := s.isoLedger
@@ -71,6 +78,9 @@ func (s *Service) AdmitIsolatedPlacement(ctx context.Context, peer string, b dom
 		}
 		if quarantined {
 			return domain.AdmitRefusedCapability, "isolated work is quarantined on this machine (an isolated teardown failed)"
+		}
+		if _, err := domain.PlanInferenceChannel(b.Isolation, s.isoCeilings); err != nil {
+			return domain.AdmitRefusedCapability, err.Error()
 		}
 		if ok, why := s.isoProbe(ctx, b.Isolation); !ok {
 			return domain.AdmitRefusedCapability, why
@@ -130,7 +140,8 @@ func (s *Service) CancelIsolated(ctx context.Context, peer string, b domain.Isol
 // PreExecuteIsolated is Gate 2: before an admitted, pending isolated job is launched, the live
 // capability is checked again against the job's stored requirement; when it is gone the job
 // fails closed (failed_pre_execution, isolation_unavailable) and is never run under another
-// runtime. A job that is no longer pending is refused.
+// runtime. The inference channel is planned again against this node's ceilings, so a job whose
+// endpoint is no longer allowlisted fails the same way. A job that is no longer pending is refused.
 func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) error {
 	l, err := s.isolatedLedger()
 	if err != nil {
@@ -139,6 +150,10 @@ func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) er
 	quarantined := s.isolatedQuarantined(ctx) // read before the ledger's write transaction
 	return l.PreExecuteIsolated(ctx, memberJobID, func(req domain.IsolationReq) bool {
 		if s.isoProbe == nil || quarantined {
+			return false
+		}
+		if _, err := domain.PlanInferenceChannel(req, s.isoCeilings); err != nil {
+			s.log.Warn("isolated job refused at start", "job", memberJobID, "err", err)
 			return false
 		}
 		ok, _ := s.isoProbe(ctx, req)

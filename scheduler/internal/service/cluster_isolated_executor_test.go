@@ -93,8 +93,8 @@ func execClaim(t *testing.T, be *buildEnv, headJob string) domain.IsolatedBindin
 
 func twoSteps() []service.IsolatedOfflineStep {
 	return []service.IsolatedOfflineStep{
-		{Name: "build", Image: "img@sha256:" + reconDigest, Argv: []string{"make"}},
-		{Name: "test", Image: "img@sha256:" + reconDigest, Argv: []string{"make", "test"}, Final: true},
+		{Name: "build", Image: "img@sha256:" + reconDigest, Argv: []string{"make"}, Profile: domain.IsolationProfileKataOffline},
+		{Name: "test", Image: "img@sha256:" + reconDigest, Argv: []string{"make", "test"}, Profile: domain.IsolationProfileKataOffline, Final: true},
 	}
 }
 
@@ -295,5 +295,50 @@ func TestRunIsolatedOfflineDoneWithFailedCleanupQuarantines(t *testing.T) {
 	}
 	if a := record(t, be, b); a.JobState != domain.JobDone.String() || a.CleanupStatus != domain.CleanupVerified {
 		t.Fatalf("record after recovery %+v", a)
+	}
+}
+
+// A step that differs from the admitted binding is refused before anything is launched.
+func TestRunIsolatedOfflineStepDriftNeverLaunches(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		admitted string // inference endpoint; "" is KATA_OFFLINE
+		profile  int32
+		endpoint string
+	}{
+		"offline job, inference step": {"", domain.IsolationProfileKataInference, "main"},
+		"offline job, endpoint only":  {"", domain.IsolationProfileKataOffline, "main"},
+		"inference job, offline step": {"main", domain.IsolationProfileKataOffline, ""},
+		"endpoint A, step B":          {"main", domain.IsolationProfileKataInference, "other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			be, _ := reconEnv(t)
+			var b domain.IsolatedBinding
+			if tc.admitted == "" {
+				b = execClaim(t, be, "d1")
+			} else {
+				be = inferenceEnv(t)
+				be.svc.SetInferenceCeilings(inferenceCeilings())
+				var raw []byte
+				b, raw = inferenceReq(be, "d1", tc.admitted)
+				if res, err := be.svc.AdmitIsolatedPlacement(context.Background(), "head", b, raw, false, false); err != nil || res.Outcome != domain.AdmitAdmitted {
+					t.Fatalf("admit: %+v %v", res, err)
+				}
+				if err := be.svc.PreExecuteIsolated(context.Background(), b.MemberJobID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The first step matches; only the second drifts.
+			steps := twoSteps()
+			steps[0].Profile, steps[0].InferenceEndpoint = b.Isolation.Profile, b.Isolation.InferenceEndpoint
+			steps[1].Profile, steps[1].InferenceEndpoint = tc.profile, tc.endpoint
+			l := &fakeLauncher{b: b}
+			run := service.IsolatedRun{Launcher: l, Ops: &fakeOps{teardownOK: true, uploads: map[string]string{}},
+				Sink: &fakeIsoSink{}, PolicyAllows: allowPolicy, NewGeneration: seqGen()}
+			err := be.svc.RunIsolatedOffline(context.Background(), b.MemberJobID, steps, run)
+			if !errors.Is(err, domain.ErrIsolatedFenceRefused) || len(l.launched) != 0 {
+				t.Fatalf("drift: err %v, launched %v", err, l.launched)
+			}
+		})
 	}
 }

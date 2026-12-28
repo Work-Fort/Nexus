@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package isolatedkata is the host backend of the offline isolated executor
-// (ISOLATION_PROFILE_KATA_OFFLINE, QEMU/KVM only): it creates the Option 2 child
+// Package isolatedkata is the host backend of the isolated executor
+// (ISOLATION_PROFILE_KATA_OFFLINE and KATA_INFERENCE, QEMU/KVM only): it creates the Option 2 child
 // netns C, launches a Kata sandbox whose first process is the pinned host-owned
 // nexus-isolated-gate, verifies host and guest before the workload is released,
 // and tears everything down with independent verification.
@@ -64,6 +64,8 @@ type Step struct {
 	Profile  int32 // requested isolation profile enum value
 	Final    bool
 	Surfaces []string // non-empty: host shares, volumes, caches, devices, remote devices, reuse, network
+	// InferenceEndpoint is required for, and only allowed on, ProfileKataInference.
+	InferenceEndpoint string
 }
 
 // ChildNS is the live child netns C of one sandbox generation.
@@ -153,6 +155,13 @@ type Config struct {
 	ReportTimeout   time.Duration
 	GateTimeout     time.Duration
 
+	// BindInference binds the KATA_INFERENCE listener; nil refuses that profile.
+	BindInference BindInferenceFunc
+	// InferencePort is the channel port, default 1025; 1024 and below are refused.
+	InferencePort uint32
+	// Sysctls reads the host root vsock sysctls; default procfs under ProcRoot.
+	Sysctls isolatedteardown.HostVsockSysctls
+
 	// Overridable for tests.
 	VerifyShim func(procRoot string, o vsockproof.ShimProcessOptions) (int, error)
 	Verify     func(isolatedverify.Expect) (isolatedverify.Result, error)
@@ -187,6 +196,15 @@ func New(cfg Config) (*Launcher, error) {
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
+	}
+	if cfg.InferencePort == 0 {
+		cfg.InferencePort = minInferencePort
+	}
+	if cfg.InferencePort < minInferencePort {
+		return nil, fmt.Errorf("%w: port %d (must be >= %d)", ErrChannelRefused, cfg.InferencePort, minInferencePort)
+	}
+	if cfg.Sysctls == nil {
+		cfg.Sysctls = isolatedteardown.HostSysctls{ProcRoot: cfg.ProcRoot}
 	}
 	if cfg.ReportTimeout <= 0 {
 		cfg.ReportTimeout = 2 * time.Minute
@@ -232,6 +250,11 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	if len(st.Argv) == 0 || st.Image == "" || token == "" {
 		return nil, errors.New("isolated kata: step needs an image, argv and token")
 	}
+	if inference := st.Profile == ProfileKataInference; inference != (st.InferenceEndpoint != "") {
+		return nil, fmt.Errorf("%w: profile %d with endpoint %q", ErrChannelRefused, st.Profile, st.InferenceEndpoint)
+	} else if inference && l.cfg.BindInference == nil {
+		return nil, fmt.Errorf("%w: no channel backend", ErrChannelRefused)
+	}
 	sb := &Sandbox{l: l, memberJobID: memberJobID, gen: gen, step: st, scratch: l.scratch(gen)}
 	l.mu.Lock()
 	if _, dup := l.sbx[gen]; dup {
@@ -267,18 +290,23 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	l.mu.Lock()
 	sb.ns = ns
 	l.mu.Unlock()
+	// The listener must be bound before anything runs in C.
+	channelEnv, err := sb.bindChannel(ctx)
+	if err != nil {
+		return sb, err
+	}
 	args := append([]string{GateGuestPath, "-timeout", l.cfg.GateTimeout.String(), "--"}, st.Argv...)
 	task, err := l.cfg.Runtime.Start(ctx, TaskSpec{
 		ID: ContainerID(gen), Image: st.Image, RuntimeHandler: RuntimeHandler, NetNSPath: ns.Path(),
 		GateHostPath: l.cfg.GateHostPath, OutputHostDir: outDir,
-		Args: args, Env: []string{tokenEnv + "=" + token},
+		Args: args, Env: append([]string{tokenEnv + "=" + token}, channelEnv...),
 		Labels: map[string]string{
 			LabelIsolated: "true", LabelMemberJob: memberJobID, LabelAttempt: fmt.Sprint(st.Attempt),
 			LabelStep: st.Name, LabelGeneration: gen,
 		},
 	})
 	if err != nil {
-		return sb, fmt.Errorf("isolated kata: start sandbox: %w", err)
+		return sb, errors.Join(fmt.Errorf("isolated kata: start sandbox: %w", err), sb.revokeChannel(ctx, "launch failed"))
 	}
 	sb.task = task
 	sb.report, sb.reportErr = readReport(ctx, task.Stdout(), l.cfg.ReportTimeout)
@@ -333,6 +361,7 @@ type Sandbox struct {
 	mu      sync.Mutex
 	procs   []isolatedteardown.ProcRef
 	revoked bool // the release and report pipes are closed
+	channel InferenceChannel
 }
 
 // revoke closes the task's pipes (gate EOF = abort if not released).
@@ -376,6 +405,7 @@ type Evidence struct {
 	GuestInterfaces    *strValue `json:"guest_interfaces,omitempty"`
 	GuestRoutes        *strValue `json:"guest_routes,omitempty"`
 	ChannelMode        string    `json:"channel_mode"`
+	EnforcedEndpoint   string    `json:"enforced_inference_endpoint,omitempty"`
 	VerificationResult string    `json:"verification_result"`
 }
 
@@ -387,6 +417,7 @@ const (
 	resultPassed = "ISOLATION_VERIFICATION_RESULT_PASSED"
 	resultFailed = "ISOLATION_VERIFICATION_RESULT_FAILED"
 	channelNone  = "ISOLATION_CHANNEL_MODE_NONE"
+	channelOne   = "ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT"
 )
 
 // Verify runs the live host+guest verifier and returns the evidence entry.
@@ -397,6 +428,12 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 		ChannelMode: channelNone, VerificationResult: resultFailed,
 	}
 	res, verr := s.verify(ctx)
+	if verr == nil && s.inferencePort() != 0 {
+		// Bound here, before the caller can commit the release fence.
+		if verr = s.bindLiveTarget(res.GuestCID, res.VMMPID); verr == nil {
+			ev.ChannelMode, ev.EnforcedEndpoint = channelOne, s.step.InferenceEndpoint
+		}
+	}
 	if verr == nil {
 		ev.ActualVMM = res.VMM
 		ev.KVMVMActive, ev.KVMVCPUActive = true, true
@@ -468,7 +505,7 @@ func (s *Sandbox) verify(ctx context.Context) (isolatedverify.Result, error) {
 	if err != nil {
 		return isolatedverify.Result{}, err
 	}
-	res, err := cfg.Verify(isolatedverify.Expect{
+	expect := isolatedverify.Expect{
 		ProcRoot: cfg.ProcRoot, ShimPID: shim, ChildNetNS: s.ns.Inode(), HostNetNS: hostNS,
 		ConfiguredVMM: cfg.ConfiguredVMM, RequiredVMM: vmmQEMU,
 		VirtiofsExports: exports(cfg.VirtiofsExports, ContainerID(s.gen)),
@@ -476,7 +513,16 @@ func (s *Sandbox) verify(ctx context.Context) (isolatedverify.Result, error) {
 		GuestReport:     s.report, HostKernel: cfg.HostKernel, ChannelMode: "NONE",
 		HostListeners:     child,
 		GlobalVsockInodes: vsockproof.InodeSet(global), ChildVsockInodes: vsockproof.InodeSet(child),
-	})
+	}
+	if port := s.inferencePort(); port != 0 {
+		childMode, nsMode, g2h, err := cfg.Sysctls.Read()
+		if err != nil {
+			return isolatedverify.Result{}, fmt.Errorf("host vsock sysctls: %w", err)
+		}
+		expect.InferenceProfile, expect.InferencePort, expect.ChannelMode = true, port, "SINGLE_ENDPOINT"
+		expect.HostSysctls = &isolatedverify.VsockSysctls{ChildNSMode: childMode, NSMode: nsMode, G2HFallback: g2h}
+	}
+	res, err := cfg.Verify(expect)
 	if err != nil {
 		return isolatedverify.Result{}, err
 	}
@@ -526,7 +572,8 @@ func (s *Sandbox) Wait(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, s.abort(ctx))
 	}
-	if err := s.revoke(); err != nil {
+	cerr := s.revokeChannel(ctx, "step exited")
+	if err := errors.Join(cerr, s.revoke()); err != nil {
 		return fmt.Errorf("isolated kata: close pipes: %w", err)
 	}
 	if code != 0 {
@@ -535,14 +582,16 @@ func (s *Sandbox) Wait(ctx context.Context) error {
 	return nil
 }
 
-// Kill closes the release pipe (gate EOF = abort), kills the task and closes the pipes.
+// Kill revokes the inference channel, closes the release pipe (gate EOF = abort),
+// kills the task and closes the pipes.
 func (s *Sandbox) Kill(ctx context.Context) error {
+	cerr := s.revokeChannel(ctx, "sandbox killed")
 	if s.task == nil {
-		return nil
+		return cerr
 	}
 	_ = s.task.Stdin().Close()
 	err := s.task.Kill(ctx)
-	return errors.Join(err, s.revoke())
+	return errors.Join(cerr, err, s.revoke())
 }
 
 // Output archives the step's output dir deterministically into the durable staged

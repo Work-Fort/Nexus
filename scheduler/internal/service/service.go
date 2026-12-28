@@ -319,6 +319,8 @@ type Service struct {
 	isoProbe IsolatedCapabilityProbe
 	// isoAdvertise lists the verified isolated capabilities for discovery (nil: none).
 	isoAdvertise IsolatedCapabilityAdvertiser
+	// isoCeilings is the bootstrap inference endpoint allowlist (nil: no endpoint is allowed).
+	isoCeilings map[string]domain.InferenceCeiling
 	// isoQuarantine latches the isolated quarantine (orphan cleanup failed).
 	isoQuarantine atomic.Bool
 	// isoRuns tracks the active offline isolated executions so CancelIsolated can interrupt them.

@@ -261,3 +261,49 @@ func TestReconcileIsolatedNetNSStateKeepSet(t *testing.T) {
 		t.Fatal("advertised after netns state cleanup failed")
 	}
 }
+
+// Startup reconciliation durably revokes every inference channel grant left active by the
+// prior daemon lifetime, before any row is reconciled.
+func TestReconcileIsolatedRevokesStaleChannelGrants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	be := inferenceEnv(t)
+	be.svc.SetInferenceCeilings(inferenceCeilings())
+	ex := be.store.(domain.IsolatedExecutor)
+	b, raw := inferenceReq(be, "r1", "main")
+	if res, err := be.svc.AdmitIsolatedPlacement(ctx, "head", b, raw, false, false); err != nil || res.Outcome != domain.AdmitAdmitted {
+		t.Fatalf("admit: %+v %v", res, err)
+	}
+	if err := be.svc.PreExecuteIsolated(ctx, b.MemberJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.BeginIsolatedSandbox(ctx, b.MemberJobID, "g-r1"); err != nil {
+		t.Fatal(err)
+	}
+	gs, ok := be.store.(domain.ChannelGrantStore)
+	if !ok {
+		t.Fatal("store is not a channel grant store")
+	}
+	g := domain.ChannelGrant{SandboxGeneration: "g-r1", MemberJobID: b.MemberJobID, Attempt: int(b.Attempt),
+		Endpoint: "main", Route: "/v1/chat/completions", Models: []string{"m1"}, MaxTokens: 10,
+		RequestBudget: 1, TokenBudget: 10, MaxConcurrency: 1}
+	if err := gs.CreateChannelGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.AppendIsolatedEvidence(ctx, b.MemberJobID, inferenceEvidence(b, "g-r1", "main"), hypervisor); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.ReleaseIsolatedWorkload(ctx, b.MemberJobID, "g-r1", func() bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gs.CheckChannelGrant(ctx, b.MemberJobID, "g-r1", int(b.Attempt), true); err != nil {
+		t.Fatalf("grant before restart: %v", err)
+	}
+	if err := be.svc.ReconcileIsolated(ctx, &fakeOps{teardownOK: true, uploads: map[string]string{}}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got, err := gs.CheckChannelGrant(ctx, b.MemberJobID, "g-r1", int(b.Attempt), false)
+	if !errors.Is(err, domain.ErrChannelGrantRevoked) || got.State != domain.ChannelGrantRevoked || got.Reason != "daemon restart" {
+		t.Fatalf("stale grant survived restart: %+v %v", got, err)
+	}
+}

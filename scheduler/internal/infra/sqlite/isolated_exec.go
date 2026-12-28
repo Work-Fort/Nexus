@@ -64,6 +64,20 @@ func refuseIfQuarantined(ctx context.Context, c *sql.Conn, id string) error {
 
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+// IsolatedAdmittedIsolation returns the isolation the job was admitted with.
+func (s *Store) IsolatedAdmittedIsolation(ctx context.Context, id string) (domain.IsolationReq, error) {
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return domain.IsolationReq{}, err
+	}
+	defer func() { _ = c.Close() }()
+	a, err := jobRecord(ctx, c, id)
+	if err != nil {
+		return domain.IsolationReq{}, err
+	}
+	return a.Binding.Isolation, nil
+}
+
 // BeginIsolatedSandbox persists a step's sandbox generation on the claimed job before any OS or
 // containerd resource is allocated for the step. A generation is never reused, in this job or
 // any other: every begun generation is recorded in isolated_sandbox_generations.
@@ -219,6 +233,9 @@ func (s *Store) ReleaseIsolatedWorkload(ctx context.Context, id, gen string, pol
 		if !domain.EvidencePassedForGeneration(a.IsolationEvidence, gen) {
 			return fmt.Errorf("isolated job %s: no persisted PASSED evidence for generation %q: %w", id, gen,
 				domain.ErrIsolatedFenceRefused)
+		}
+		if err := checkReleaseChannel(ctx, c, a, id, gen); err != nil {
+			return fmt.Errorf("isolated job %s: channel: %w: %w", id, domain.ErrIsolatedFenceRefused, err)
 		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET workload_released = 1, released_generation = ?,
 		  version = version + 1, updated_at = ? WHERE id = ? AND state = 'running' AND cancel_requested = 0

@@ -299,3 +299,118 @@ containerd runtime is available. It needs no Kata configuration for teardown
 and orphan cleanup. Launching refuses unless the handler's Kata configuration
 names QEMU. Uploads and upload reconciliation fail closed until an output sink
 is bound.
+
+## Inference channel (`ISOLATION_PROFILE_KATA_INFERENCE`)
+
+`KATA_INFERENCE` is `KATA_OFFLINE` plus exactly one host `AF_VSOCK` channel to
+one allowlisted inference endpoint (`channel_mode = SINGLE_ENDPOINT`). It is
+opt-in: isolated capability probing and advertisement stay off by default, and
+`KATA_OFFLINE` never gets a channel (`channel_mode = NONE`, zero guest data
+listeners, no `NEXUS_VSOCK_*` variables). An offline job that names an
+`inference_endpoint` is refused.
+
+### Bootstrap ceilings
+
+The host bootstrap config declares ceilings only (`scheduler.isolated.inference_endpoints.<name>`). The API can never loosen
+them, and a job spec names only the allowlist key (`isolation.inference_endpoint`),
+never a URL, host or port.
+
+```yaml
+scheduler:
+  isolated:
+    inference_endpoints:
+      local:
+        origin: https://inference.example:8443  # exact https origin, no path
+        ca_file: /etc/nexus/inference-ca.pem    # pinned CA; system roots are not used
+        auth_env: INFERENCE_UPSTREAM_TOKEN      # host-side credential source
+        route: /v1/chat/completions             # the single exact POST route
+        models: [model-a]
+        max_tokens: 4096                        # per request
+        max_requests: 200                       # per grant
+        max_token_budget: 400000                # per grant
+        max_concurrency: 2
+        max_request_bytes: 1048576
+        idle_timeout: 60s
+        total_timeout: 10m
+```
+
+An invalid entry fails config load. Each endpoint names exactly one `route`:
+`/v1/chat/completions`
+or `/v1/responses` (a grant takes that route, never a silent choice); prefixes, `GET /v1/models` and `/v1/completions` are never
+allowed.
+
+### Durable grants
+
+Each claimed `(sandbox_generation, member_job_id, attempt)` gets one durable
+grant in `isolated_channel_grants` within the ceiling: endpoint, one exact
+route, model set, per-request token cap, request and token budgets,
+concurrency and `state = active|revoked`. The grant is checked at admission
+(Gate 1), at start (Gate 2) and on every accepted connection and request. It
+must name the member's current attempt and the live, uncancelled generation;
+it refuses use after final success, refuses admission/start while isolated
+work is quarantined, and refuses every request until the release fence has
+committed `workload_released = 1` for that exact generation. Exhausting a
+budget revokes it durably. Startup reconciliation revokes every grant still
+active from a prior daemon lifetime.
+
+### Lifecycle
+
+1. The launcher selects a port `>= 1025` (port `1024` is reserved for Kata
+   control) and binds the listener synchronously inside the child network
+   namespace before the sandbox starts. A bind failure aborts the launch.
+2. The step gets only `NEXUS_VSOCK_HOST_CID=2` and
+   `NEXUS_VSOCK_INFERENCE_PORT=<port>`. No URL, credential or product variable
+   enters the guest; the trusted job launcher formats its own client URL, for
+   example `vsock://${NEXUS_VSOCK_HOST_CID}:${NEXUS_VSOCK_INFERENCE_PORT}/v1`.
+   The launcher handoff contract (`domain.LauncherClientEnv`): check
+   `NEXUS_VSOCK_HOST_CID` is `2` and `NEXUS_VSOCK_INFERENCE_PORT` is `>= 1025`,
+   set `<CLIENT>_OPENAI_BASE_URL=vsock://2:<port>/v1` and a positive
+   `<CLIENT>_MAX_OUTPUT_TOKENS` no larger than the grant's `max_tokens`, then
+   unset both `NEXUS_VSOCK_*` variables before exec, so a guest check that
+   refuses any `NEXUS_*` variable still holds.
+3. The prepared listener is unbound and denies everything. Verification
+   observes the live guest CID and VMM and binds the channel to them; any
+   other peer CID, or a dead VMM, is refused. The verifier accepts exactly one
+   host vsock listener in the child namespace, on the selected port.
+4. Evidence records `channel_mode = SINGLE_ENDPOINT` and
+   `enforced_inference_endpoint` before the release fence.
+5. On revocation, exhaustion, cancel, timeout, step exit or daemon shutdown
+   the grant is revoked durably, the listener closed, in-flight upstream
+   requests cancelled and every open stream closed, all before the Kata task
+   is killed. Teardown treats a channel that is not revoked or still has open
+   streams as an open listener.
+
+### Request enforcement
+
+Raw HTTP/1.1 only, `Host: vsock.local` only, origin-form URI equal to the
+grant's route, `POST` only. The body must be exactly one JSON object within
+`max_request_bytes`, with no duplicate keys at any level and no trailing bytes;
+the canonical re-encoding is what goes upstream. The model must be in both the
+grant and the ceiling. The token cap is route specific and required:
+`max_tokens` or `max_completion_tokens` on `/v1/chat/completions`,
+`max_output_tokens` on `/v1/responses`; any other token cap field is refused.
+Chat completions take exactly one of `max_tokens` and `max_completion_tokens`,
+and `n`, if present, must be `1`.
+
+Each route has a strict positive allowlist of top-level and nested keys; any
+other key is refused and only validated content is re-encoded upstream.
+Images are inline `data:image/` URIs only (no remote URLs, `file_id` or
+`input_file`). Tools are inline `function` tools only; provider-executed tools
+(`web_search`, `file_search`, `code_interpreter`, `mcp`, ...) are refused.
+Opaque `extra_content` is refused. On `/v1/responses`, `store` is required
+and must be literal `false` (missing, `null` or `true` is refused); replayed
+items carry no `id` and reasoning items no `encrypted_content`; and `background`, `previous_response_id`, `conversation`, `include`,
+`metadata`, `user`, `prompt` and `service_tier` are refused. Replayed
+assistant, reasoning and tool items are checked by the same rules as fresh
+input.
+
+The whole exchange is bounded: simultaneous connections are capped, the
+total deadline starts before the body is read, and idle and total deadlines
+apply to every guest read and write, so a stalled body or a stalled reader
+frees its slot. Revocation closes the listener and every guest connection,
+cancels upstream requests, closes idle upstream connections and waits for
+in-flight handlers to drain.
+Concurrency is limited to the smaller of the grant and the ceiling. The
+upstream request carries only an explicit header allowlist (`Content-Type`,
+`Accept`) plus the host-side `Authorization`; the upstream CA and origin are
+pinned and redirects are refused.

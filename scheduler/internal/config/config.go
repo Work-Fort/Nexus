@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -673,6 +674,30 @@ type Config struct {
 	// the database, never returned by an API. Absent or disabled: cross-node
 	// remote devices are off when auth is on (no fallback to legacy peer auth).
 	RemoteDevicePeers *RemoteDevicePeersConfig `koanf:"remote_device_peers" json:"-"`
+	// Isolated holds the isolated-job ceilings. Bootstrap-only: never stored in the database
+	// or changed over the API.
+	Isolated IsolatedConfig `koanf:"isolated" json:"-"`
+}
+
+// IsolatedConfig is the isolated block.
+type IsolatedConfig struct {
+	// InferenceEndpoints is the allowlist of KATA_INFERENCE upstreams, keyed by endpoint name.
+	// Ceilings only: each use is authorized by a durable per-generation grant within them.
+	InferenceEndpoints map[string]domain.InferenceCeiling `koanf:"inference_endpoints"`
+}
+
+// loadInferenceEndpoints names every ceiling after its map key and refuses an invalid one.
+func (c *Config) loadInferenceEndpoints() error {
+	eps := c.Isolated.InferenceEndpoints
+	for _, name := range slices.Sorted(maps.Keys(eps)) {
+		e := eps[name]
+		e.Name = name
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("config: isolated.inference_endpoints.%s: %w", name, err)
+		}
+		eps[name] = e
+	}
+	return nil
 }
 
 // AuthOIDCConfig configures OpenID Connect JWT verification for API callers.
@@ -1724,6 +1749,9 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := k.Unmarshal("", &c); err != nil {
 		return nil, fmt.Errorf("read configuration: %w", err)
+	}
+	if err := c.loadInferenceEndpoints(); err != nil {
+		return nil, err
 	}
 	c.DeniedHostPaths = whole.Strings("denied_host_paths")
 	setDeniedHostPaths(c.DeniedHostPaths)

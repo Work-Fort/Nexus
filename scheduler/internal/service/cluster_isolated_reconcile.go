@@ -57,6 +57,12 @@ func reconcileTeardown(ctx context.Context, ops IsolatedSandboxOps, r domain.Iso
 // Any failure quarantines isolated work on this node and is never silently skipped, except a
 // committed output whose upload is still pending after a verified teardown
 // (ErrIsolatedUploadPending): it is returned and retried on the next start.
+// activeChannelGrantRevoker is the store capability startup reconciliation uses to revoke
+// every inference channel grant left active by a prior daemon lifetime.
+type activeChannelGrantRevoker interface {
+	RevokeActiveChannelGrants(ctx context.Context, reason string) (int, error)
+}
+
 func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps) error {
 	l, err := s.isolatedLedger()
 	if err != nil {
@@ -65,6 +71,14 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 	ex, ok := l.(domain.IsolatedExecutor)
 	if !ok {
 		return nil // no isolated executor state in this store
+	}
+	// No inference channel grant from a prior daemon lifetime survives a restart: every
+	// still-active grant is durably revoked before any row is reconciled.
+	if gr, ok := l.(activeChannelGrantRevoker); ok {
+		if _, err := gr.RevokeActiveChannelGrants(ctx, "daemon restart"); err != nil {
+			s.QuarantineIsolated("revoking stale inference channel grants: " + err.Error())
+			return err
+		}
 	}
 	rows, err := ex.IsolatedRowsToReconcile(ctx)
 	if err != nil {
