@@ -371,8 +371,12 @@ type IsolatedLedger interface {
 	// asked about the job's own stored isolation requirement. When it says no, the job (still
 	// pending) fails before execution and ErrIsolationUnavailable is returned.
 	PreExecuteIsolated(ctx context.Context, memberJobID string, available func(IsolationReq) bool) error
-	// FinishIsolated records an isolated job's terminal state and evidence. A job already
-	// terminal is never overwritten (ErrAlreadyFinished).
+	// FinishIsolated records an isolated job's terminal state. A job already terminal is never
+	// overwritten (ErrAlreadyFinished). The target must be a canonical terminal state reached
+	// from a legal predecessor (ErrIsolatedInvalidTransition otherwise, row unchanged): done
+	// only from running (claimed at Gate 2); failed with failedPreExecution only from pending
+	// (never after a claim); failed otherwise, and cancelled (never failedPreExecution), from
+	// pending or running.
 	FinishIsolated(ctx context.Context, memberJobID, state, errorCode string, failedPreExecution bool, cleanupStatus string) error
 	// IsolatedJobState looks an isolated job up by id; ErrIsolatedAmbiguous when legacy jobs
 	// hold the same id, ErrNotFound when neither does.
@@ -436,6 +440,10 @@ const CodeIsolationUnavailable = "isolation_unavailable"
 // ErrIsolatedCancelled: Gate 2 found a cancel requested on the pending job; it was cancelled
 // and is never launched.
 var ErrIsolatedCancelled = errors.New("isolated job: cancel requested before execution; cancelled, not launched")
+
+// ErrIsolatedInvalidTransition: a requested isolated job transition is not legal from the job's
+// current state (or names no canonical terminal state); nothing was changed.
+var ErrIsolatedInvalidTransition = errors.New("isolated job: invalid state transition")
 
 // ErrIsolationUnavailable: Gate 2 found the isolated capability gone; the job failed closed.
 var ErrIsolationUnavailable = errors.New("isolated job: isolation unavailable before execution; failed closed")

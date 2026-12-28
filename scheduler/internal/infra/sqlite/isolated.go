@@ -347,12 +347,16 @@ func (s *Store) RecordIsolatedEvidence(ctx context.Context, id, evidence, sinkRe
 		if domain.IsolatedStateTerminal(a.JobState) {
 			return fmt.Errorf("isolated job %s: %w", id, domain.ErrAlreadyFinished)
 		}
+		if a.JobState != domain.JobRunning.String() {
+			return fmt.Errorf("isolated job %s is %s; execution evidence needs a job claimed at Gate 2 (running): %w",
+				id, a.JobState, domain.ErrIsolatedInvalidTransition)
+		}
 		a.IsolationEvidence, a.SinkReceipt, a.VerifiedHypervisor = evidence, sinkReceipt, verifiedHypervisor
 		if _, err := isowire.AttemptToWire(&a); err != nil {
 			return err
 		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET isolation_evidence_json = ?, sink_receipt_json = ?,
-		  verified_hypervisor = ?, version = version + 1, updated_at = ? WHERE id = ?`+notTerminal, evidence, sinkReceipt,
+		  verified_hypervisor = ?, version = version + 1, updated_at = ? WHERE id = ? AND state = 'running'`, evidence, sinkReceipt,
 			verifiedHypervisor, time.Now().UTC().Format(time.RFC3339Nano), id)
 		if err != nil {
 			return err
@@ -435,8 +439,16 @@ func (s *Store) PreExecuteIsolated(ctx context.Context, id string, available fun
 	return err
 }
 
-// FinishIsolated records an isolated job's terminal state. The resulting record must be valid (a
-// completion needs passed, bound evidence) and a finished job is never overwritten.
+// FinishIsolated records an isolated job's terminal state. The target must be a canonical
+// terminal state reached from a legal predecessor, and the update is conditional on that
+// predecessor, so a rejected transition leaves the row unchanged:
+//   - done: only from running (claimed at Gate 2), never failed before execution, no error code;
+//   - failed before execution: only from pending (once claimed, absence of evidence after a
+//     crash is no proof the job never ran);
+//   - failed otherwise, and cancelled (never failed before execution): from pending or running.
+//
+// The resulting record must be valid (a completion needs passed, bound evidence and a receipt)
+// and a finished job is never overwritten.
 func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string, failedPre bool, cleanup string) error {
 	return s.immediate(ctx, func(c *sql.Conn) error {
 		a, err := jobRecord(ctx, c, id)
@@ -446,18 +458,57 @@ func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string,
 		if domain.IsolatedStateTerminal(a.JobState) {
 			return fmt.Errorf("isolated job %s: %w", id, domain.ErrAlreadyFinished)
 		}
+		if err := isolatedFinishLegal(a.JobState, state, errorCode, failedPre); err != nil {
+			return fmt.Errorf("isolated job %s: %w", id, err)
+		}
+		from := a.JobState
 		a.JobState, a.ErrorCode, a.FailedPreExecution, a.CleanupStatus = state, errorCode, failedPre, cleanup
 		if _, err := isowire.AttemptToWire(&a); err != nil {
 			return err
 		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = ?, cleanup_status = ?,
-		  version = version + 1, updated_at = ? WHERE id = ?`+notTerminal, state, errorCode, failedPre, cleanup,
-			time.Now().UTC().Format(time.RFC3339Nano), id)
+		  version = version + 1, updated_at = ? WHERE id = ? AND state = ?`, state, errorCode, failedPre, cleanup,
+			time.Now().UTC().Format(time.RFC3339Nano), id, from)
 		if err != nil {
 			return err
 		}
 		return requireOneUpdate(r, id)
 	})
+}
+
+// isolatedFinishLegal checks a FinishIsolated target against the job's current (non-terminal)
+// state; see FinishIsolated.
+func isolatedFinishLegal(from, to, errorCode string, failedPre bool) error {
+	pending, running := domain.JobPending.String(), domain.JobRunning.String()
+	bad := func(why string) error {
+		return fmt.Errorf("%s -> %q (failed_pre_execution=%t): %s: %w", from, to, failedPre, why, domain.ErrIsolatedInvalidTransition)
+	}
+	switch to {
+	case domain.JobDone.String():
+		if from != running {
+			return bad("done needs a job claimed at Gate 2 (running)")
+		}
+		if failedPre || errorCode != "" {
+			return bad("done carries no pre-execution failure or error code")
+		}
+	case domain.JobFailed.String():
+		if failedPre && from != pending {
+			return bad("a failure before execution is only possible while unclaimed (pending)")
+		}
+		if from != pending && from != running {
+			return bad("failed needs a pending or running job")
+		}
+	case domain.JobCancelled.String():
+		if failedPre {
+			return bad("a cancellation is not a failure before execution")
+		}
+		if from != pending && from != running {
+			return bad("cancelled needs a pending or running job")
+		}
+	default:
+		return bad("not a canonical terminal state (done, failed, cancelled)")
+	}
+	return nil
 }
 
 // IsolatedJobState looks an isolated job up; an id also present in legacy jobs (an older binary

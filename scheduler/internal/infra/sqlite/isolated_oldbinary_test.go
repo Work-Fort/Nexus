@@ -119,10 +119,13 @@ func TestIsolatedDowngradeOldBinary(t *testing.T) {
 		if _, err := s.AdmitIsolated(ctx, b, raw, false, nil); err != nil {
 			t.Fatal(err)
 		}
+		if st == "running" || st == "done" {
+			Claim(t, s, id)
+		}
 		if st == "done" {
 			RecordPassed(t, s, id)
 		}
-		if st != "pending" {
+		if st != "pending" && st != "running" {
 			if err := s.FinishIsolated(ctx, id, st, "", false, domain.CleanupVerified); err != nil {
 				t.Fatal(err)
 			}

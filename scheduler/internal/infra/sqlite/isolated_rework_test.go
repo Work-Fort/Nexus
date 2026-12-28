@@ -44,6 +44,7 @@ func TestIsolatedEvidenceRoundTrip(t *testing.T) {
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
 	ctx := context.Background()
 	ev, rc := sqlite.EvidenceJSON(t, b.MemberJobID, sqlite.Passed), sqlite.ReceiptJSON(t)
+	sqlite.Claim(t, s, b.MemberJobID)
 	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, ev, rc, sqlite.Hypervisor); err != nil {
 		t.Fatal(err)
 	}

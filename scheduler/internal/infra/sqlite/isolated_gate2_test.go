@@ -110,6 +110,7 @@ func TestIsolatedDoneNeedsReceipt(t *testing.T) {
 	s := openIsolated(t, "")
 	b, raw := isoBinding(1)
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
+	sqlite.Claim(t, s, b.MemberJobID)
 	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, sqlite.EvidenceJSON(t, b.MemberJobID, sqlite.Passed), "", sqlite.Hypervisor); err != nil {
 		t.Fatal(err)
 	}

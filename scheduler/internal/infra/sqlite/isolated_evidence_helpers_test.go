@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -54,7 +55,16 @@ const Hypervisor = "qemu"
 
 const Passed = nexusv1.IsolationVerificationResult_ISOLATION_VERIFICATION_RESULT_PASSED
 
-// recordPassed gives a pending job the evidence a completion needs.
+// Claim takes a pending job through Gate 2 (pending -> running), as the runner does before
+// launching it.
+func Claim(t *testing.T, s *Store, id string) {
+	t.Helper()
+	if err := s.PreExecuteIsolated(context.Background(), id, func(domain.IsolationReq) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// RecordPassed gives a claimed (running) job the evidence and receipt a completion needs.
 func RecordPassed(t *testing.T, s *Store, id string) {
 	t.Helper()
 	if err := s.RecordIsolatedEvidence(context.Background(), id, EvidenceJSON(t, id, Passed), ReceiptJSON(t), Hypervisor); err != nil {

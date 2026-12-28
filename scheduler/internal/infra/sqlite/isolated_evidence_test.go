@@ -18,6 +18,7 @@ func TestIsolatedEvidenceRejected(t *testing.T) {
 	b, raw := isoBinding(1)
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
 	id := b.MemberJobID
+	sqlite.Claim(t, s, id)
 	for name, c := range map[string][2]string{
 		"arbitrary receipt":  {sqlite.EvidenceJSON(t, id, sqlite.Passed), `{"r":1}`},
 		"empty receipt":      {sqlite.EvidenceJSON(t, id, sqlite.Passed), `{}`},
@@ -39,10 +40,10 @@ func TestIsolatedEvidenceRejected(t *testing.T) {
 	if err := s.FinishIsolated(ctx, id, "done", "", false, domain.CleanupVerified); err == nil {
 		t.Error("completion with unverified evidence accepted")
 	}
-	// passed evidence contradicts a pre-execution failure
+	// a pre-execution failure is refused once the job was claimed
 	sqlite.RecordPassed(t, s, id)
 	if err := s.FinishIsolated(ctx, id, "failed", "x", true, domain.CleanupVerified); err == nil {
-		t.Error("pre-execution failure with a passed sandbox accepted")
+		t.Error("pre-execution failure of a claimed job accepted")
 	}
 }
 
@@ -53,6 +54,7 @@ func TestIsolatedTerminalNotOverwritten(t *testing.T) {
 	b, raw := isoBinding(1)
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
 	id, ev, rc := b.MemberJobID, sqlite.EvidenceJSON(t, b.MemberJobID, sqlite.Passed), sqlite.ReceiptJSON(t)
+	sqlite.Claim(t, s, id)
 	if err := s.RecordIsolatedEvidence(ctx, id, ev, rc, "qemu"); err != nil {
 		t.Fatal(err)
 	}
