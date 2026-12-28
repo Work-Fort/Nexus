@@ -34,6 +34,10 @@ func (c callerPolicy) IsNodeAdmin(p rootdomain.Principal) bool {
 	return ok
 }
 
+func (c callerPolicy) GrantsAnyCapability(p rootdomain.Principal, caps ...string) bool {
+	return c.e.GrantsAnyCapability(p, caps...)
+}
+
 func (c callerPolicy) MayActFor(caller rootdomain.Principal, requested string) bool {
 	return auth.MayActFor(c.e, caller, requested)
 }

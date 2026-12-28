@@ -11,6 +11,9 @@ type CallerPolicy interface {
 	ImageAccess(p rootdomain.Principal) ImageAccess
 	// IsNodeAdmin reports whether p holds node:admin; true when there is no policy.
 	IsNodeAdmin(p rootdomain.Principal) bool
+	// GrantsAnyCapability reports whether p may use a route that needs one of caps: true when
+	// there is no policy or capabilities don't apply to p (as for the HTTP routes).
+	GrantsAnyCapability(p rootdomain.Principal, caps ...string) bool
 	// MayActFor reports whether caller may name requested as the principal of a request.
 	MayActFor(caller rootdomain.Principal, requested string) bool
 }

@@ -71,6 +71,9 @@ func (s *Service) readBuildsLocked(ctx context.Context) (*config.BuildsConfig, e
 
 // ListBuildProfiles returns the stored build profiles.
 func (s *Service) ListBuildProfiles(ctx context.Context) (map[string]*config.BuildProfileConfig, error) {
+	if err := s.requireProfileAccess(ctx); err != nil {
+		return nil, err
+	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	b, err := s.readBuildsLocked(ctx)
@@ -115,6 +118,9 @@ func (s *Service) guardProfileLocked(ctx context.Context, name string, old, next
 
 // PutBuildProfile creates or replaces build profile name and applies it at once.
 func (s *Service) PutBuildProfile(ctx context.Context, name string, raw json.RawMessage) error {
+	if err := s.requireProfileAccess(ctx); err != nil {
+		return err
+	}
 	if !domain.ValidBuildName(name) {
 		return fmt.Errorf("build profile name %q: lower case letters, digits, '_' and '-', starting with a letter, at most 32: %w", name, rootdomain.ErrValidation)
 	}
@@ -129,6 +135,9 @@ func (s *Service) PutBuildProfile(ctx context.Context, name string, raw json.Raw
 
 // DeleteBuildProfile removes build profile name and applies it at once.
 func (s *Service) DeleteBuildProfile(ctx context.Context, name string) error {
+	if err := s.requireProfileAccess(ctx); err != nil {
+		return err
+	}
 	return s.writeBuildProfile(ctx, name, nil)
 }
 
