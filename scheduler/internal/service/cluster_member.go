@@ -76,6 +76,9 @@ func (s *Service) AdmitPlacement(ctx context.Context, req domain.AdmitRequest) (
 	if s.policy().Cluster == nil {
 		return nil, &domain.ValidationError{Problems: []string{"cluster: this machine is not in a cluster (it has no cluster block)"}}
 	}
+	if domain.RawJobHasIsolation(req.Job) {
+		return nil, &domain.ValidationError{Problems: []string{domain.ErrIsolatedLegacyRoute.Error()}}
+	}
 	if !domain.ValidID(req.HeadJob) || req.Head == "" || len(req.Head) > 63 {
 		return nil, &domain.ValidationError{Problems: []string{"head and head_job: the head's machine name and its job's id"}}
 	}

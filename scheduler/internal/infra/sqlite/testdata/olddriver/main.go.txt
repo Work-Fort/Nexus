@@ -1,0 +1,85 @@
+// Old-code driver for the downgrade test: compiled inside a `git archive a3b5b22b` tree (copied to
+// scheduler/cmd/olddowngrade/main.go there), so it runs that commit's real sqlite store and
+// migrations against a database written by the upgraded binary.
+//
+//	olddowngrade <db> check <id>...   every legacy read/control path sees none of the ids
+//	olddowngrade <db> collide <id>    create an ordinary legacy job with that id
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
+)
+
+func fail(f string, a ...any) {
+	fmt.Fprintf(os.Stderr, "FAIL: "+f+"\n", a...)
+	os.Exit(1)
+}
+
+func main() {
+	ctx := context.Background()
+	s, err := sqlite.Open(os.Args[1])
+	if err != nil {
+		fail("old binary cannot open the upgraded database: %v", err)
+	}
+	defer func() { _ = s.Close() }()
+	switch os.Args[2] {
+	case "check":
+		list, n, err := s.ListJobs(ctx, domain.JobFilter{})
+		if err != nil || n != 0 || len(list) != 0 {
+			fail("list: %d %d %v", len(list), n, err)
+		}
+		for _, st := range []domain.JobState{domain.JobPending, domain.JobRunning, domain.JobFailed, domain.JobCancelled, domain.JobDone} {
+			if l, n, err := s.ListJobs(ctx, domain.JobFilter{States: []domain.JobState{st}}); err != nil || n != 0 || len(l) != 0 {
+				fail("list state %v: %d %v", st, n, err)
+			}
+		}
+		for _, lane := range []string{"main", "background"} {
+			if j, err := s.NextPending(ctx, lane, ""); j != nil || err != nil && !errors.Is(err, domain.ErrNotFound) {
+				fail("next pending %s: %v %v", lane, j, err)
+			}
+			if p, err := s.PendingInOrder(ctx, lane, ""); err != nil || len(p) != 0 {
+				fail("pending in order %s: %d %v", lane, len(p), err)
+			}
+		}
+		if p, err := s.ListPlacedBy(ctx, "head"); err != nil || len(p) != 0 {
+			fail("placed: %d %v", len(p), err)
+		}
+		for _, id := range os.Args[3:] {
+			if _, err := s.GetJob(ctx, id); !errors.Is(err, domain.ErrNotFound) {
+				fail("get %s: %v", id, err)
+			}
+			if _, err := s.JobState(ctx, id); !errors.Is(err, domain.ErrNotFound) {
+				fail("state %s: %v", id, err)
+			}
+			// cancel / move / requeue paths of the old service go through these
+			_ = s.RequestCancel(ctx, id)
+			if err := s.SetPriority(ctx, id, 5); !errors.Is(err, domain.ErrNotFound) {
+				fail("move %s: %v", id, err)
+			}
+			if err := s.UpdateJob(ctx, &domain.Job{ID: id}); !errors.Is(err, domain.ErrNotFound) {
+				fail("update %s: %v", id, err)
+			}
+			if c, err := s.CountAttempts(ctx, id); err != nil || c != 0 {
+				fail("attempts %s: %d %v", id, c, err)
+			}
+		}
+		if counts, err := s.CountJobs(ctx); err != nil || len(counts) != 0 {
+			fail("counts after cancel attempts: %v %v", counts, err)
+		}
+		fmt.Println("OK")
+	case "collide":
+		j := &domain.Job{ID: os.Args[3], Owner: "legacy", Spec: domain.JobSpec{Owner: "legacy"}}
+		if err := s.CreateJob(ctx, j); err != nil {
+			fail("create colliding job: %v", err)
+		}
+		fmt.Println("OK")
+	default:
+		fail("unknown command %q", os.Args[2])
+	}
+}

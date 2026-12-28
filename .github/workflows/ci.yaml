@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the isolated downgrade test builds the pre-isolation commit
       - uses: jdx/mise-action@v4
       - run: mise run ci
 
@@ -32,6 +34,8 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # the isolated downgrade test builds the pre-isolation commit
       - uses: jdx/mise-action@v4
       - run: mise run ci
         env:

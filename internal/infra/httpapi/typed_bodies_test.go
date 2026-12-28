@@ -213,6 +213,11 @@ func TestTypedBodiesUnknownAndInvalid(t *testing.T) {
 // schedulerRequests are typed request routes the scheduler API serves; its
 // own tests check them (scheduler/internal/infra/httpapi).
 var schedulerRequests = map[string]bool{
+	// isolated placement v2 (scheduler/internal/infra/httpapi/cluster_isolated.go)
+	"POST /v1/cluster/placements/v2/isolated":                  true,
+	"POST /v1/cluster/placements/v2/isolated/resolve-or-fence": true,
+	"POST /v1/cluster/placements/v2/isolated/cancel":           true,
+	"GET /v1/cluster/placements/v2/isolated/capabilities":      true,
 	"POST /v1/jobs": true,
 	// shared policy API (scheduler/internal/infra/httpapi/shared_policy.go)
 	"PUT /v1/policy/shared":           true,
