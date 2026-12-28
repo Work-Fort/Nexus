@@ -126,7 +126,8 @@ func newScopeNodeOn(t *testing.T, store infra.Store, policy string, fwd httpapi.
 	n := &scopeNode{store: store, dir: t.TempDir()}
 	n.svc = app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
 		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: "runc", VMLogDir: n.dir}),
-		app.WithStorage(store, copyStorage{vols}), app.WithSnapshotStore(store), app.WithDeviceStore(store), app.WithTemplateStore(store))
+		app.WithStorage(store, copyStorage{vols}), app.WithSnapshotStore(store), app.WithDeviceStore(store), app.WithTemplateStore(store),
+		app.WithKeyedStore(store))
 	health := app.NewHealthService()
 	t.Cleanup(health.Stop)
 	mux := http.NewServeMux()
@@ -705,7 +706,13 @@ func TestProtectedTags(t *testing.T) {
 
 func scopeArchive(t *testing.T, name string, tags ...string) []byte {
 	t.Helper()
-	manifest, err := json.Marshal(app.ExportManifest{Version: 1, VM: app.ManifestVM{Name: name, Image: "alpine", Tags: tags}})
+	return healthArchive(t, name, tags, nil)
+}
+
+// healthArchive is scopeArchive for a VM with this health check.
+func healthArchive(t *testing.T, name string, tags []string, check *domain.HealthCheck) []byte {
+	t.Helper()
+	manifest, err := json.Marshal(app.ExportManifest{Version: 1, VM: app.ManifestVM{Name: name, Image: "alpine", Tags: tags, HealthCheck: check}})
 	if err != nil {
 		t.Fatal(err)
 	}

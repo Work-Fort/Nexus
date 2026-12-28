@@ -154,6 +154,21 @@ func (s *VMService) authorizePrivileged(ctx context.Context, owner string, tags 
 	return fmt.Errorf("%s needs the %s permission for this VM: %w", what, capVMPrivileged, domain.ErrForbidden)
 }
 
+// authorizeHealthCommand checks that the caller may give a new VM a health
+// check that runs a command in it, which needs vm:exec on that VM as
+// UpdateHealthCheck does. An HTTP check needs nothing beyond creating the VM.
+// A cluster peer migrating a VM keeps the check the VM already had.
+func (s *VMService) authorizeHealthCommand(ctx context.Context, ref, owner string, tags []string, check *domain.HealthCheck) error {
+	if check == nil || len(check.Command) == 0 {
+		return nil
+	}
+	p, pe := s.CallerPolicy(ctx)
+	if p.IsClusterPeer() || pe.VMExecAccess(p, ref).Allows(owner, tags) {
+		return nil
+	}
+	return fmt.Errorf("a health check that runs a command needs %s for that VM: %w", capVMExec, domain.ErrForbidden)
+}
+
 // CheckExec reports whether the caller may run commands in a VM.
 func (s *VMService) CheckExec(ctx context.Context, ref string) error {
 	_, err := s.resolveFor(ctx, ref, capVMExec)

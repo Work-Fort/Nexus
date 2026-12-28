@@ -902,6 +902,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := s.authorizePrivileged(ctx, owner, params.Tags, params.Runtime, params.Init, params.NestedContainers); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeHealthCommand(ctx, params.Name, owner, params.Tags, params.HealthCheck); err != nil {
+		return nil, err
+	}
 	// A cordoned, draining or tainted node refuses the VM before any drive,
 	// network or runtime resource is allocated or the VM is stored.
 	if err := s.checkNodeAdmits(params.Tags); err != nil {
