@@ -91,7 +91,9 @@ func TestIsolatedHeadOutcomeStatusMismatchStaysUncertain(t *testing.T) {
 func TestIsolatedHeadCompletedReceiptAdoption(t *testing.T) {
 	ctx := context.Background()
 	s, f, c, raw := headFixture(t, 3, "head")
-	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) { return nil, errors.New("timeout") }
+	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
+		return nil, errors.New("timeout")
+	}
 	_, _ = c.Dispatch(ctx, "hj", "a", raw, isoP1)
 	receipt := ""
 	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
@@ -120,7 +122,9 @@ func TestIsolatedHeadCancelTransitions(t *testing.T) {
 	ctx := context.Background()
 	t.Run("fenced", func(t *testing.T) {
 		s, f, c, raw := headFixture(t, 3, "head")
-		f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) { return nil, errors.New("timeout") }
+		f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
+			return nil, errors.New("timeout")
+		}
 		_, _ = c.Dispatch(ctx, "hj", "a", raw, isoP1)
 		f.cancel = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
 			return &domain.IsolatedCancelResult{Outcome: domain.CancelFencedNeverAdmitted,
@@ -153,7 +157,9 @@ func TestIsolatedHeadCancelTransitions(t *testing.T) {
 	})
 	t.Run("mismatch", func(t *testing.T) {
 		s, f, c, raw := headFixture(t, 3, "head")
-		f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) { return nil, errors.New("timeout") }
+		f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
+			return nil, errors.New("timeout")
+		}
 		_, _ = c.Dispatch(ctx, "hj", "a", raw, isoP1)
 		f.cancel = func(string, domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
 			return &domain.IsolatedCancelResult{Outcome: domain.CancelMismatch}, nil
