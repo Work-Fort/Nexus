@@ -58,7 +58,7 @@ MBMGByqGSM49AgEGCCqGSM49AwEHA0IABEhLW0D0gGZxW8hUu6Ql6g1E9e4a2B3n
 func binder(g *memGrants, listen func(string, uint32) (net.Listener, error), ca []byte) InferenceBinder {
 	return InferenceBinder{
 		Ceilings: map[string]domain.InferenceCeiling{"local": {Origin: "https://up.invalid", CAFile: "/ca.pem",
-			AuthEnv: "UP_KEY", Routes: []string{"/v1/responses"}, Models: []string{"m1"}, MaxTokens: 10,
+			AuthEnv: "UP_KEY", Route: "/v1/responses", Models: []string{"m1"}, MaxTokens: 10,
 			MaxRequests: 2, MaxTokenBudget: 20, MaxConcurrency: 1, MaxRequestBytes: 1024,
 			IdleTimeout: time.Second, TotalTimeout: time.Second}},
 		Grants:   g,

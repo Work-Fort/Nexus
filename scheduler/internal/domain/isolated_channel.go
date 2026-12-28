@@ -62,7 +62,7 @@ type InferenceCeiling struct {
 	Origin          string        `koanf:"origin" json:"origin"`             // https://host[:port], no path
 	CAFile          string        `koanf:"ca_file" json:"ca_file"`           // pinned upstream CA bundle
 	AuthEnv         string        `koanf:"auth_env" json:"auth_env"`         // host-side env var holding the upstream credential
-	Routes          []string      `koanf:"routes" json:"routes"`             // exact POST routes
+	Route           string        `koanf:"route" json:"route"`               // the single exact POST route
 	Models          []string      `koanf:"models" json:"models"`             // model ceiling
 	MaxTokens       int           `koanf:"max_tokens" json:"max_tokens"`     // per request
 	MaxRequests     int           `koanf:"max_requests" json:"max_requests"` // per grant
@@ -89,13 +89,8 @@ func (c InferenceCeiling) Validate() error {
 	if c.CAFile == "" || c.AuthEnv == "" {
 		return bad("ca_file and auth_env are required")
 	}
-	if len(c.Routes) == 0 {
-		return bad("no routes")
-	}
-	for _, r := range c.Routes {
-		if !slices.Contains(InferenceRoutes, r) {
-			return bad("route %q is not an allowed exact POST route", r)
-		}
+	if !slices.Contains(InferenceRoutes, c.Route) {
+		return bad("route %q is not an allowed exact POST route (one of %v)", c.Route, InferenceRoutes)
 	}
 	if len(c.Models) == 0 {
 		return bad("no models")
@@ -137,7 +132,7 @@ func (g ChannelGrant) WithinCeiling(c InferenceCeiling) error {
 		return bad("needs sandbox_generation, member_job_id and attempt")
 	case g.Endpoint != c.Name:
 		return bad("endpoint %q is not %q", g.Endpoint, c.Name)
-	case !slices.Contains(c.Routes, g.Route):
+	case g.Route != c.Route:
 		return bad("route %q outside the ceiling", g.Route)
 	case len(g.Models) == 0:
 		return bad("no models")

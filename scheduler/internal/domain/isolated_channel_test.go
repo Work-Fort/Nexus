@@ -10,7 +10,7 @@ import (
 
 func testCeiling() InferenceCeiling {
 	return InferenceCeiling{Name: "local", Origin: "https://up.example:8443", CAFile: "/ca.pem", AuthEnv: "UP_KEY",
-		Routes: []string{"/v1/chat/completions"}, Models: []string{"m1"}, MaxTokens: 100, MaxRequests: 10,
+		Route: "/v1/chat/completions", Models: []string{"m1"}, MaxTokens: 100, MaxRequests: 10,
 		MaxTokenBudget: 500, MaxConcurrency: 2, MaxRequestBytes: 1 << 20, IdleTimeout: time.Minute, TotalTimeout: time.Hour}
 }
 
@@ -46,9 +46,9 @@ func TestInferenceCeilingValidate(t *testing.T) {
 		"http origin":  func(c *InferenceCeiling) { c.Origin = "http://up.example" },
 		"origin path":  func(c *InferenceCeiling) { c.Origin = "https://up.example/v1" },
 		"origin user":  func(c *InferenceCeiling) { c.Origin = "https://u:p@up.example" },
-		"prefix route": func(c *InferenceCeiling) { c.Routes = []string{"/v1/"} },
-		"models route": func(c *InferenceCeiling) { c.Routes = []string{"/v1/models"} },
-		"legacy route": func(c *InferenceCeiling) { c.Routes = []string{"/v1/completions"} },
+		"prefix route": func(c *InferenceCeiling) { c.Route = "/v1/" },
+		"models route": func(c *InferenceCeiling) { c.Route = "/v1/models" },
+		"legacy route": func(c *InferenceCeiling) { c.Route = "/v1/completions" },
 		"no models":    func(c *InferenceCeiling) { c.Models = nil },
 		"no ca":        func(c *InferenceCeiling) { c.CAFile = "" },
 		"no auth":      func(c *InferenceCeiling) { c.AuthEnv = "" },

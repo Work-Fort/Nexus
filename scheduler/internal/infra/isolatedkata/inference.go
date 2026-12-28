@@ -38,11 +38,11 @@ func listenAt(nsPath string, port uint32) (net.Listener, error) {
 	return vsockinference.ListenInNetNS(f, port)
 }
 
-// GrantFor is the grant one generation receives: the ceiling's first exact route and its
+// GrantFor is the grant one generation receives: the ceiling's single exact route and its
 // full model set and limits. A grant never exceeds its ceiling.
 func GrantFor(c domain.InferenceCeiling, b ik.InferenceBind) domain.ChannelGrant {
 	return domain.ChannelGrant{SandboxGeneration: b.Generation, MemberJobID: b.MemberJobID, Attempt: b.Attempt,
-		Endpoint: c.Name, Route: c.Routes[0], Models: append([]string(nil), c.Models...), MaxTokens: c.MaxTokens,
+		Endpoint: c.Name, Route: c.Route, Models: append([]string(nil), c.Models...), MaxTokens: c.MaxTokens,
 		RequestBudget: c.MaxRequests, TokenBudget: c.MaxTokenBudget, MaxConcurrency: c.MaxConcurrency}
 }
 

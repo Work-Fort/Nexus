@@ -131,7 +131,7 @@ type fixture struct {
 
 func ceiling(origin string) domain.InferenceCeiling {
 	return domain.InferenceCeiling{Name: "local", Origin: origin, CAFile: "/ca.pem", AuthEnv: "UP_KEY",
-		Routes: []string{"/v1/chat/completions", "/v1/responses"}, Models: []string{"m1", "m2"}, MaxTokens: 100,
+		Route: "/v1/chat/completions", Models: []string{"m1", "m2"}, MaxTokens: 100,
 		MaxRequests: 10, MaxTokenBudget: 1000, MaxConcurrency: 1, MaxRequestBytes: 1024,
 		IdleTimeout: 5 * time.Second, TotalTimeout: 10 * time.Second}
 }
@@ -543,7 +543,7 @@ func TestRouteTokenCapsAndStrictJSON(t *testing.T) {
 }
 
 func TestResponsesRouteTokenCap(t *testing.T) {
-	f := newFixtureWith(t, okUpstream, func(_ *Config, g *fakeGrant) { g.g.Route = "/v1/responses" })
+	f := newFixtureWith(t, okUpstream, func(c *Config, g *fakeGrant) { g.g.Route = "/v1/responses"; c.Ceiling.Route = "/v1/responses" })
 	for body, want := range map[string]int{
 		`{"model":"m1","max_tokens":10}`:            http.StatusBadRequest,
 		`{"model":"m1","max_completion_tokens":10}`: http.StatusBadRequest,

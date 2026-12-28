@@ -323,7 +323,7 @@ scheduler:
         origin: https://inference.example:8443  # exact https origin, no path
         ca_file: /etc/nexus/inference-ca.pem    # pinned CA; system roots are not used
         auth_env: INFERENCE_UPSTREAM_TOKEN      # host-side credential source
-        routes: [/v1/chat/completions]          # exact POST routes only
+        route: /v1/chat/completions             # the single exact POST route
         models: [model-a]
         max_tokens: 4096                        # per request
         max_requests: 200                       # per grant
@@ -334,8 +334,9 @@ scheduler:
         total_timeout: 10m
 ```
 
-An invalid entry fails config load. Allowed routes are `/v1/chat/completions`
-and `/v1/responses`; prefixes, `GET /v1/models` and `/v1/completions` are never
+An invalid entry fails config load. Each endpoint names exactly one `route`:
+`/v1/chat/completions`
+or `/v1/responses` (a grant takes that route, never a silent choice); prefixes, `GET /v1/models` and `/v1/completions` are never
 allowed.
 
 ### Durable grants

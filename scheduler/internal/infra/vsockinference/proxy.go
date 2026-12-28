@@ -401,7 +401,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	// exact origin-form route, POST only, synthetic host only
 	if r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Method != http.MethodPost || r.Host != domain.InferenceHost ||
 		r.RequestURI != g.Route || r.URL.Path != g.Route || r.URL.RawQuery != "" || r.URL.IsAbs() ||
-		!slices.Contains(s.cfg.Ceiling.Routes, g.Route) {
+		g.Route != s.cfg.Ceiling.Route {
 		deny(w, http.StatusForbidden, "route not allowed")
 		return
 	}

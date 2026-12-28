@@ -18,7 +18,7 @@ const inferenceDoc = `scheduler:
         origin: https://models.example.org:8443
         ca_file: /etc/nexus/models-ca.pem
         auth_env: MODELS_TOKEN
-        routes: [/v1/chat/completions]
+        route: /v1/chat/completions
         models: [small]
         max_tokens: 1000
         max_requests: 10

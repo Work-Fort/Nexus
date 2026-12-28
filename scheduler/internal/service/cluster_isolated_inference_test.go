@@ -14,7 +14,7 @@ import (
 func inferenceCeilings() map[string]domain.InferenceCeiling {
 	return map[string]domain.InferenceCeiling{"main": {
 		Name: "main", Origin: "https://models.example.org", CAFile: "/ca.pem", AuthEnv: "MODELS_TOKEN",
-		Routes: []string{"/v1/chat/completions"}, Models: []string{"small"},
+		Route: "/v1/chat/completions", Models: []string{"small"},
 		MaxTokens: 100, MaxRequests: 10, MaxTokenBudget: 1000, MaxConcurrency: 1, MaxRequestBytes: 1 << 16,
 		IdleTimeout: time.Second, TotalTimeout: time.Minute,
 	}}
