@@ -145,6 +145,39 @@ the configuration file, with the same client certificate, key, CA
 `NEXUS_SCHEDULER__URL` still name a daemon explicitly; `scheduler.url` is not
 used for them.
 
+### Private registries
+
+By default image pulls are anonymous and trust the system CA store. To pull
+from a private OCI registry, configure the trust bundle and credentials:
+
+| Daemon setting | Scheduler (`registry:`) | Meaning |
+|---|---|---|
+| `registry-ca-file` | `ca_file` | PEM CA bundle trusted in addition to the system roots |
+| `registry-auth-file` | `auth_file` | Docker/Podman `auth.json`; its hosts are trusted with credentials |
+| `registry-cert-file`, `registry-key-file` | `cert_file`, `key_file` | Client mTLS identity, reloaded when the files change |
+| `registry-trusted-origins` | `trusted_origins` | Further origins (`host[:port]` or `scheme://host[:port]`) allowed to receive credentials, e.g. a token realm on another host |
+| `registry-hosts-dir` | `hosts_dir` | containerd `certs.d` style directory (`<host>/hosts.toml`, `ca.crt`) |
+
+The scheduler also trusts `caches.registry_url`'s host with
+`caches.registry_username`/`registry_password`. OCI artifact push and pull use
+the same settings.
+
+- **Credentials stay on their origin.** Credentials and the client certificate
+  go only to trusted origins, matched on exact scheme, host and port: not to
+  subdomains, sibling hosts or other ports. A `WWW-Authenticate` realm on
+  another origin must be listed in `trusted_origins` to receive credentials.
+- **Blob redirects are followed without credentials.** A registry that
+  redirects blob downloads to presigned object storage is followed over a
+  separate transport that never sends `Authorization` or cookies and never
+  presents the client certificate. Redirects from HTTPS to plain HTTP on
+  another origin are refused.
+- **Cached private images are re-authorized.** Before a VM or job reuses an
+  image already in containerd from a trusted registry, Nexus resolves the
+  reference at the registry with the configured credentials. A refusal fails the
+  start, so a pull made earlier with other credentials never authorizes a later
+  one. When the tag now points at another digest, the image is pulled again.
+  Images from other registries are reused from the cache as before.
+
 ### Snapshotter
 
 `snapshotter` picks the containerd snapshotter for new VMs' root filesystems.
