@@ -9,10 +9,10 @@
 // Usage:
 //
 //	nexus-vsock-proof preflight
-//	nexus-vsock-proof selftest [--mode offline|inference] [--root DIR] -- HELPER...
-//	nexus-vsock-proof child --generation G [--root DIR] [--listen]   (privileged; fd 3 = unix socket)
+//	nexus-vsock-proof selftest [--mode offline|inference] [--control-fd] -- HELPER...
+//	nexus-vsock-proof child --generation G [--root DIR] [--listen] [--control SOCK]   (privileged)
 //	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
-//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] PID...
+//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR...] PID...
 //	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
 //	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR...] [--guest-links F --guest-routes F]
 //	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
@@ -317,6 +317,9 @@ func verifyProc(args []string) error {
 	nsPath := fs.String("ns", "", "bind-mounted child netns")
 	mode := fs.String("mode", string(vsockproof.ModeOffline), "offline or inference")
 	nexusInode := fs.Uint64("nexus-inode", 0, "inode of the Nexus listener (inference)")
+	virtiofsd := fs.Int("virtiofsd-pid", 0, "virtiofsd pid: checked in its own private netns (sandbox intact), not C")
+	var exports stringList
+	fs.Var(&exports, "export", "expected virtiofsd export dir, optional :ro suffix (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -362,6 +365,13 @@ func verifyProc(args []string) error {
 			return fmt.Errorf("pid %d: %w", pid, err)
 		}
 		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
+	}
+	if *virtiofsd != 0 {
+		v, err := vsockproof.VerifyVirtiofsExports("/proc", *virtiofsd, exports)
+		if err != nil {
+			return fmt.Errorf("virtiofsd pid %d: %w", *virtiofsd, err)
+		}
+		out["virtiofsd"] = v
 	}
 	return emit(out)
 }

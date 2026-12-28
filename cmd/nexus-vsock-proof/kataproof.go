@@ -16,9 +16,12 @@ package main
 // runtime options are out of scope. `ctr run` refuses --rm with -d, so
 // containers are removed explicitly.
 //
-// The guest CID is chosen by the Kata runtime, not by this driver. --guest-cid
-// is the value the same-CID cases require; they fail, with the observed CIDs,
-// if the runtime did not assign it.
+// The guest CID is chosen by the Kata runtime (a random 32-bit value), not by
+// this driver: the Kata cases record the CIDs Kata assigned and never fail on
+// them. Same-CID concurrency and CID reuse are proven deterministically by the
+// qemu-same-cid case (qemusamecid.go), which launches QEMU/KVM microVMs with
+// one fixed --guest-cid through the same CreateLocalChild and SCM_RIGHTS
+// listener hand-off.
 
 import (
 	"bytes"
@@ -148,7 +151,9 @@ func mountsUnder(mountinfo, prefix string) []string {
 type kataOpts struct {
 	ctr, image, runtime, root string
 	guestProbe, guestListen   string
+	guestConnect, guestDiag   string
 	guestCID                  uint32
+	qemu                      qemuOpts
 	timeout                   time.Duration
 	jsonOut                   bool
 }
@@ -157,12 +162,18 @@ func parseKataArgs(args []string) (kataOpts, error) {
 	var o kataOpts
 	fs := flag.NewFlagSet("kata-proof", flag.ContinueOnError)
 	fs.StringVar(&o.ctr, "ctr", "ctr", "ctr binary")
-	fs.StringVar(&o.image, "image", "docker.io/library/busybox:latest", "guest image; must carry the probe tool (stock busybox has no socat)")
+	fs.StringVar(&o.image, "image", "", "guest image pinned by digest (name@sha256:...); must carry the probe tool (stock busybox has no socat)")
 	fs.StringVar(&o.runtime, "runtime", "io.containerd.kata-vsock-proof.v2", "proof-only runtime handler")
 	fs.StringVar(&o.root, "root", vsockproof.DefaultNetNSRoot, "netns bind-mount root")
 	fs.StringVar(&o.guestProbe, "guest-probe", "socat - VSOCK-CONNECT:2:%d", "guest connect command; %d is the port")
 	fs.StringVar(&o.guestListen, "guest-listen", "timeout 8 socat VSOCK-LISTEN:%d,fork STDOUT", "guest listen command; %d is the port")
-	cid := fs.Uint("guest-cid", 3, "guest CID the same-CID cases require the runtime to assign")
+	fs.StringVar(&o.guestConnect, "guest-connect", "timeout 5 socat -u OPEN:/dev/null VSOCK-CONNECT:{cid}:{port}", "guest connect-only command (sends no bytes); {cid} and {port} are replaced")
+	fs.StringVar(&o.guestDiag, "guest-diag", "ss -a -n --vsock", "guest AF_VSOCK socket listing (report only)")
+	cid := fs.Uint("guest-cid", 4242, "fixed guest CID the qemu-same-cid case gives every microVM")
+	fs.StringVar(&o.qemu.binary, "qemu", "/opt/kata/bin/qemu-system-x86_64", "QEMU binary for qemu-same-cid")
+	fs.StringVar(&o.qemu.kernel, "qemu-kernel", "/opt/kata/share/kata-containers/vmlinux.container", "guest kernel for qemu-same-cid (Kata's)")
+	fs.StringVar(&o.qemu.initrd, "qemu-initrd", "", "harmless probe initramfs for qemu-same-cid (see docs/vsock-netns-proof.md)")
+	fs.UintVar(&o.qemu.memMiB, "qemu-memory-mib", 256, "memory per qemu-same-cid microVM")
 	fs.DurationVar(&o.timeout, "timeout", 10*time.Minute, "overall deadline")
 	fs.BoolVar(&o.jsonOut, "json", false, "JSON report")
 	if err := fs.Parse(args); err != nil {
@@ -170,6 +181,12 @@ func parseKataArgs(args []string) (kataOpts, error) {
 	}
 	if fs.NArg() != 0 {
 		return o, fmt.Errorf("kata-proof: unexpected arguments %q", fs.Args())
+	}
+	if err := requireDigestImage(o.image); err != nil {
+		return o, err
+	}
+	if !strings.Contains(o.guestConnect, "{cid}") || !strings.Contains(o.guestConnect, "{port}") {
+		return o, errors.New("kata-proof: --guest-connect needs {cid} and {port}")
 	}
 	if o.runtime == "io.containerd.kata.v2" {
 		return o, errors.New("kata-proof: refusing to use the production runtime handler")
@@ -184,6 +201,23 @@ func parseKataArgs(args []string) (kataOpts, error) {
 		}
 	}
 	return o, nil
+}
+
+var digestRefRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$`)
+
+// requireDigestImage refuses mutable references (":latest" or any tag
+// without a digest): the proof must name exactly which image it ran.
+func requireDigestImage(ref string) error {
+	if !digestRefRE.MatchString(ref) {
+		return fmt.Errorf("kata-proof: --image %q must be pinned by digest (name@sha256:<64 hex>); mutable tags are refused", ref)
+	}
+	return nil
+}
+
+// formatConnect fills the connect-only template.
+func formatConnect(tmpl string, cid, port uint32) string {
+	r := strings.NewReplacer("{cid}", strconv.FormatUint(uint64(cid), 10), "{port}", strconv.FormatUint(uint64(port), 10))
+	return r.Replace(tmpl)
 }
 
 // vsockStub is the harmless inference stub: it serves a fixed reply on an
@@ -538,7 +572,10 @@ func (k *kataRun) lateHostListener(c *kataCase, mode vsockproof.Mode) (err error
 	return nil
 }
 
-func (k *kataRun) sameCID(c *kataCase) (err error) {
+// concurrentDistinct runs two Kata sandboxes at once in C1 and C2 and proves
+// cross-child refusal. Kata picks random CIDs; they are recorded, not
+// required (same-CID concurrency is the qemu-same-cid case).
+func (k *kataRun) concurrentDistinct(c *kataCase) (err error) {
 	c1, err := k.start(c, "b1", vsockproof.ModeInference)
 	defer func() { err = errors.Join(err, k.stop(c1)) }()
 	if err != nil {
@@ -565,9 +602,7 @@ func (k *kataRun) sameCID(c *kataCase) (err error) {
 	if c2.stub.count.Load() != before || c1.stub.count.Load() != 1 {
 		return fmt.Errorf("stub counters saw foreign traffic: c1=%d c2=%d", c1.stub.count.Load(), c2.stub.count.Load())
 	}
-	if c1.cid != k.o.guestCID || c2.cid != k.o.guestCID {
-		return fmt.Errorf("same-CID not exercised: guest CIDs %d and %d, want both %d", c1.cid, c2.cid, k.o.guestCID)
-	}
+	c.note("Kata-assigned guest CIDs: C1=%d C2=%d", c1.cid, c2.cid)
 	return nil
 }
 
@@ -627,9 +662,7 @@ func (k *kataRun) cancelReuse(c *kataCase) (err error) {
 	if err := k.requireRefused(c, c3, c1.port, "old port after reuse"); err != nil {
 		return err
 	}
-	if c3.cid != c1.cid || c3.cid != k.o.guestCID {
-		return fmt.Errorf("CID reuse not exercised: C1 had %d, C3 has %d, want both %d", c1.cid, c3.cid, k.o.guestCID)
-	}
+	c.note("Kata-assigned guest CIDs: C1=%d C3=%d (exact reuse is proven by qemu-same-cid)", c1.cid, c3.cid)
 	return nil
 }
 
@@ -691,6 +724,30 @@ func (k *kataRun) guestControl(c *kataCase) (err error) {
 	}
 	if err := k.requireRefused(c, sb, kataControlPort, "guest to Kata control port"); err != nil {
 		return err
+	}
+	// Guest-local Kata control boundary: connect only, never a control byte.
+	for _, t := range []struct {
+		cid  uint32
+		what string
+	}{{vsockproof.VMAddrCIDHost, "host CID 2"}, {1, "VMADDR_CID_LOCAL"}, {sb.cid, "own guest CID"}} {
+		cmd := formatConnect(k.o.guestConnect, t.cid, kataControlPort)
+		out, err := k.ctr(k.ctx, 30*time.Second, execArgs(sb.id, cmd+" </dev/null; echo nexus-probe-rc=$?")...)
+		if err != nil {
+			return err
+		}
+		rc, err := parseProbeRC(out)
+		if err != nil {
+			return err
+		}
+		if rc == 0 {
+			return fmt.Errorf("guest connected to Kata control (%s, CID %d port %d); closed without writing", t.what, t.cid, kataControlPort)
+		}
+		c.note("guest connect-only to %s (CID %d port %d) refused (rc=%d)", t.what, t.cid, kataControlPort, rc)
+	}
+	if out, err := k.ctr(k.ctx, 30*time.Second, execArgs(sb.id, k.o.guestDiag+" 2>&1; echo nexus-probe-rc=$?")...); err == nil {
+		c.note("guest AF_VSOCK sockets: %s", strings.Join(strings.Fields(probeRCRE.ReplaceAllString(out, "")), " "))
+	} else {
+		c.note("guest AF_VSOCK diag unavailable: %v", err)
 	}
 	const port = 40000
 	listen, err := formatProbe(k.o.guestListen, port)
@@ -762,10 +819,11 @@ func kataProof(args []string) error {
 	rep := &kataReport{Run: strings.TrimSuffix(k.prefix, "-")}
 	rep.add("late-host-listener/offline", func(c *kataCase) error { return k.lateHostListener(c, vsockproof.ModeOffline) })
 	rep.add("late-host-listener/inference", func(c *kataCase) error { return k.lateHostListener(c, vsockproof.ModeInference) })
-	rep.add("same-cid", k.sameCID)
+	rep.add("concurrent-distinct-cid", k.concurrentDistinct)
 	rep.add("cancel-reuse", k.cancelReuse)
 	rep.add("reconcile", k.reconcileRun)
 	rep.add("guest-control", k.guestControl)
+	rep.add("qemu-same-cid", k.qemuSameCID)
 	rep.add("host-root-unchanged", func(*kataCase) error {
 		after, err := vsockproof.SnapshotHost("/proc")
 		if err != nil {
