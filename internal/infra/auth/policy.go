@@ -459,6 +459,12 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if reqPath == "/v1/config/builds/profiles" || strings.HasPrefix(reqPath, "/v1/config/builds/profiles/") {
 		return []string{CapBuildProfile, "node:admin"}, false
 	}
+	// operator configuration (the aggregate and every section, reads included: they hold
+	// tools, engines, peers, listeners and the build profiles' env): node:admin only, so a
+	// job-only client (build:submit) can't read it through the any-capability read rule
+	if reqPath == "/v1/config" || strings.HasPrefix(reqPath, "/v1/config/") {
+		return []string{"node:admin"}, false
+	}
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys", CapPolicyAdmin, CapPolicyDelegate}, false
 	}
@@ -705,4 +711,27 @@ func isEndpointMetricsPath(vmRest string) bool {
 	}
 	i := strings.LastIndex(rest, "/endpoints/")
 	return i > 0 && rest[i+len("/endpoints/"):] != ""
+}
+
+// GrantsAnyCapability reports whether p may use a route needing one of caps, the way Evaluate
+// decides after the acls: true without a policy or without a "nexus" section (capabilities
+// don't apply), for the loopback principal and peer-token principals, and otherwise only when
+// a nexus rule grants p one of caps. Services use it to apply a route's capability to
+// equivalent interfaces (such as MCP tools) that the HTTP check doesn't cover.
+func (e *PolicyEngine) GrantsAnyCapability(p Principal, caps ...string) bool {
+	if p.AuthMethod == AuthMethodDevicePeer {
+		return false
+	}
+	if e == nil || len(e.nexusRules) == 0 {
+		return true
+	}
+	if (p.AuthMethod == "loopback" && p.Subject == "loopback") || p.AuthMethod == "peer_token" {
+		return true
+	}
+	for _, c := range caps {
+		if ok, _ := e.CheckCapability(p, c); ok {
+			return true
+		}
+	}
+	return false
 }

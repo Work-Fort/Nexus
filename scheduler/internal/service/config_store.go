@@ -121,6 +121,9 @@ func (s *Service) validateProposedSnapshot(snap domain.DBConfigSnapshot) error {
 
 // GetDBConfig returns the full dynamic configuration snapshot currently stored in SQLite.
 func (s *Service) GetDBConfig(ctx context.Context) (domain.DBConfigSnapshot, error) {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	return s.readDBSnapshotLocked(ctx)
@@ -128,11 +131,17 @@ func (s *Service) GetDBConfig(ctx context.Context) (domain.DBConfigSnapshot, err
 
 // ListConfigTools returns all tool definitions persisted in SQLite.
 func (s *Service) ListConfigTools(ctx context.Context) (map[string]json.RawMessage, error) {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return nil, err
+	}
 	return s.store.ListConfigTools(ctx)
 }
 
 // PutConfigTool validates and persists a named tool definition in SQLite.
 func (s *Service) PutConfigTool(ctx context.Context, name string, payload json.RawMessage) error {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return err
+	}
 	if !configKeyRE.MatchString(name) {
 		return fmt.Errorf("invalid tool name %q: %w", name, rootdomain.ErrValidation)
 	}
@@ -158,6 +167,9 @@ func (s *Service) PutConfigTool(ctx context.Context, name string, payload json.R
 
 // DeleteConfigTool removes a tool definition from SQLite after validating the resulting config.
 func (s *Service) DeleteConfigTool(ctx context.Context, name string) error {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return err
+	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	snap, err := s.readDBSnapshotLocked(ctx)
@@ -176,11 +188,17 @@ func (s *Service) DeleteConfigTool(ctx context.Context, name string) error {
 
 // ListConfigEngines returns all engine definitions persisted in SQLite.
 func (s *Service) ListConfigEngines(ctx context.Context) (map[string]json.RawMessage, error) {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return nil, err
+	}
 	return s.store.ListConfigEngines(ctx)
 }
 
 // PutConfigEngine validates and persists a named engine definition in SQLite.
 func (s *Service) PutConfigEngine(ctx context.Context, name string, payload json.RawMessage) error {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return err
+	}
 	if !configKeyRE.MatchString(name) {
 		return fmt.Errorf("invalid engine name %q: %w", name, rootdomain.ErrValidation)
 	}
@@ -206,6 +224,9 @@ func (s *Service) PutConfigEngine(ctx context.Context, name string, payload json
 
 // DeleteConfigEngine removes an engine definition from SQLite after validating the resulting config.
 func (s *Service) DeleteConfigEngine(ctx context.Context, name string) error {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return err
+	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	snap, err := s.readDBSnapshotLocked(ctx)
@@ -224,6 +245,9 @@ func (s *Service) DeleteConfigEngine(ctx context.Context, name string) error {
 
 // GetConfigSection returns one SQLite-backed config section (cluster_links, baseline, or gpu_clocks).
 func (s *Service) GetConfigSection(ctx context.Context, section string) (json.RawMessage, bool, error) {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return nil, false, err
+	}
 	if !isValidConfigSection(section) {
 		return nil, false, fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
@@ -237,6 +261,9 @@ func (s *Service) GetConfigSection(ctx context.Context, section string) (json.Ra
 
 // PutConfigSection validates and persists a SQLite-backed config section.
 func (s *Service) PutConfigSection(ctx context.Context, section string, payload json.RawMessage) error {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return err
+	}
 	if !isValidConfigSection(section) {
 		return fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
@@ -299,6 +326,9 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 
 // ImportDBConfig validates and writes multiple DB-backed configuration sections at once.
 func (s *Service) ImportDBConfig(ctx context.Context, in domain.DBConfigSnapshot, overwrite bool) (domain.DBConfigSnapshot, error) {
+	if err := s.requireConfigAccess(ctx); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 
