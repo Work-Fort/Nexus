@@ -3,6 +3,7 @@ package domain
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // Head side of isolated placement (single-authority static head). The head keeps one durable
@@ -84,20 +85,49 @@ func PlanIsolatedRequeue(in IsolatedHeadIntent) (IsolatedHeadIntent, error) {
 	return out, nil
 }
 
-// ApplyIsolatedResolution folds a resolve-or-fence answer into the intent. An ambiguous answer
-// changes nothing. A conclusive one clears uncertainty; replacement is then allowed only by
-// ReplacementAllowed (other_attempts override a fence or refusal for attempt N).
+// ApplyIsolatedResolution folds a resolve-or-fence answer into the intent. An ambiguous answer,
+// a MISMATCH, an unknown outcome, an attempt whose binding or status contradicts the outcome, or
+// an other_attempts entry that is not a consistent record of this head job's generation changes
+// nothing: the attempt stays uncertain (quarantined, fail closed). A conclusive one clears
+// uncertainty; replacement is then allowed only by ReplacementAllowed (other_attempts override a
+// fence or refusal for attempt N).
 func ApplyIsolatedResolution(in IsolatedHeadIntent, kind IsolatedAnswerKind, outcome string, a *StoredIsolatedAttempt, others []StoredIsolatedAttempt) (IsolatedHeadIntent, bool) {
-	if kind != AnswerConclusive || in.Binding == nil || a == nil || !a.Binding.Equal(*in.Binding) {
+	if kind != AnswerConclusive || in.Binding == nil || a == nil || !a.Binding.Equal(*in.Binding) || !IsolatedAttemptConsistent(*a) {
+		return in, false
+	}
+	for _, o := range others {
+		if o.Binding.Head != in.Binding.Head || o.Binding.HeadJob != in.HeadJob || o.Binding.HeadGeneration != in.HeadGeneration ||
+			o.Binding.Attempt == in.Binding.Attempt || !IsolatedAttemptConsistent(o) {
+			return in, false
+		}
+	}
+	state := strings.ToLower(a.JobState)
+	switch outcome {
+	case string(ResolveFencedNeverAdmitted):
+		if a.Status != IsolatedFencedNeverAdmitted {
+			return in, false
+		}
+	case string(ResolveAdmittedActive):
+		if a.Status != IsolatedAdmitted || IsolatedStateTerminal(state) {
+			return in, false
+		}
+		out := in
+		out.Version++
+		out.Uncertain = false // the attempt is known live; it stays the target
+		return out, false
+	case string(ResolveAdmittedCompleted):
+		if a.Status != IsolatedAdmitted || state != JobDone.String() {
+			return in, false
+		}
+	case string(ResolveAdmittedTerminal):
+		if a.Status != IsolatedAdmitted || !IsolatedStateTerminal(state) || state == JobDone.String() {
+			return in, false
+		}
+	default: // MISMATCH and anything unknown never clear uncertainty
 		return in, false
 	}
 	out := in
 	out.Version++
-	switch outcome {
-	case string(ResolveAdmittedActive):
-		out.Uncertain = false // the attempt is known live; it stays the target
-		return out, false
-	}
 	out.Uncertain = false
 	// replay_safe is the head's own intent, never the member's echo
 	view := *a

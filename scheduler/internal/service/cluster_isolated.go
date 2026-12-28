@@ -88,6 +88,9 @@ func (s *Service) ResolveOrFenceIsolated(ctx context.Context, peer string, b dom
 	if err := s.isolatedPreamble(ctx, peer, b); err != nil {
 		return nil, err
 	}
+	if err := domain.ValidateIsolatedBindingShape(b); err != nil {
+		return nil, err // never touch the ledger with a malformed binding
+	}
 	l, err := s.isolatedLedger()
 	if err != nil {
 		return nil, err
@@ -101,6 +104,9 @@ func (s *Service) ResolveOrFenceIsolated(ctx context.Context, peer string, b dom
 func (s *Service) CancelIsolated(ctx context.Context, peer string, b domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
 	if err := s.isolatedPreamble(ctx, peer, b); err != nil {
 		return nil, err
+	}
+	if err := domain.ValidateIsolatedBindingShape(b); err != nil {
+		return nil, err // never touch the ledger with a malformed binding
 	}
 	l, err := s.isolatedLedger()
 	if err != nil {

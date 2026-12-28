@@ -107,16 +107,123 @@ func RawJobHasIsolation(raw []byte) bool {
 	return ok
 }
 
-// isolatedRawJob is the strict parse of an isolated raw job: only these keys are accepted.
-type isolatedRawJob struct {
-	ID        string        `json:"id"`
-	Isolation *IsolationReq `json:"isolation"`
-	Network   string        `json:"network,omitempty"`
+// Isolation profile numbers (workfort.nexus.v1.IsolationProfile).
+const (
+	IsolationProfileKataOffline   int32 = 1
+	IsolationProfileKataInference int32 = 2
+)
+
+var isolationProfileNames = map[string]int32{
+	"ISOLATION_PROFILE_KATA_OFFLINE":   IsolationProfileKataOffline,
+	"ISOLATION_PROFILE_KATA_INFERENCE": IsolationProfileKataInference,
 }
 
-// isolatedForbiddenKeys may never appear in an isolated raw job: no host access, no shared
-// devices, no shared caches, no workspace reuse.
-var isolatedForbiddenKeys = []string{"host_shares", "volumes", "gpu", "npu", "rdma", "devices", "cache", "caches", "workspace_reuse", "keep_workspace"}
+// isolatedAllowedKeys are the only top-level raw-job keys an isolated job may carry. Anything
+// else (device_classes, remote_devices, lease, build, host shares, volumes, caches, gpu, npu,
+// rdma, workspace reuse, cluster/engine/server keys, unknown keys) is refused.
+var isolatedAllowedKeys = map[string]bool{
+	"id": true, "kind": true, "isolation": true, "network": true, "steps": true, "labels": true,
+	"notes": true, "owner": true, "principal": true, "priority": true, "guards": true,
+	"output_sink": true, "outputSink": true, "quiet": true, "notify": true, "start_after": true,
+	"startAfter": true, "start_when": true, "startWhen": true, "tolerations": true,
+	"capabilities": true,
+}
+
+// ParseIsolationReq strictly parses a ProtoJSON IsolationRequirement: profile as a defined enum
+// name or number (never 0 or unknown), snake_case or lowerCamel field names, no unknown keys, and
+// the profile/inference-endpoint consistency rules.
+func ParseIsolationReq(raw json.RawMessage) (IsolationReq, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+		return IsolationReq{}, errors.New("isolation: not a JSON object")
+	}
+	var r IsolationReq
+	for k, v := range m {
+		switch k {
+		case "profile":
+			var name string
+			var num int32
+			if json.Unmarshal(v, &name) == nil {
+				n, ok := isolationProfileNames[name]
+				if !ok {
+					return r, fmt.Errorf("isolation.profile: unknown value %q", name)
+				}
+				r.Profile = n
+			} else if err := json.Unmarshal(v, &num); err == nil {
+				if num != IsolationProfileKataOffline && num != IsolationProfileKataInference {
+					return r, fmt.Errorf("isolation.profile: unknown value %d", num)
+				}
+				r.Profile = num
+			} else {
+				return r, errors.New("isolation.profile: not an enum name or number")
+			}
+		case "required_vmm", "requiredVmm":
+			if err := json.Unmarshal(v, &r.RequiredVMM); err != nil {
+				return r, errors.New("isolation.required_vmm: not a string")
+			}
+		case "inference_endpoint", "inferenceEndpoint":
+			if err := json.Unmarshal(v, &r.InferenceEndpoint); err != nil {
+				return r, errors.New("isolation.inference_endpoint: not a string")
+			}
+		default:
+			return r, fmt.Errorf("isolation.%s: unknown field", k)
+		}
+	}
+	return r, ValidateIsolationReq(r)
+}
+
+// ValidateIsolationReq checks a requirement's profile and its inference endpoint rule.
+func ValidateIsolationReq(r IsolationReq) error {
+	switch r.Profile {
+	case IsolationProfileKataOffline:
+		if r.InferenceEndpoint != "" {
+			return errors.New("isolation: KATA_OFFLINE takes no inference_endpoint")
+		}
+	case IsolationProfileKataInference:
+		if r.InferenceEndpoint == "" {
+			return errors.New("isolation: KATA_INFERENCE requires an inference_endpoint")
+		}
+	default:
+		return fmt.Errorf("isolation.profile: %d is not a defined profile", r.Profile)
+	}
+	return nil
+}
+
+// ValidateIsolatedBindingShape checks a binding's own fields (no raw job, no identity): head,
+// head_job, head_generation >= 1, attempt >= 1, the exact derived member_job_id, a sha256 digest
+// and a valid isolation requirement. Resolve-or-fence and cancel run it before the ledger.
+func ValidateIsolatedBindingShape(b IsolatedBinding) error {
+	var probs []string
+	if b.Head == "" || len(b.Head) > 63 || !ValidID(b.HeadJob) || b.HeadGeneration < 1 || b.Attempt < 1 || b.Member == "" {
+		probs = append(probs, "binding: head, head_job, member, head_generation >= 1 and attempt >= 1 are required")
+	}
+	if want := IsolatedMemberJobID(b.Head, b.HeadJob, b.HeadGeneration, b.Attempt); b.MemberJobID != want {
+		probs = append(probs, fmt.Sprintf("binding.member_job_id must be %q", want))
+	}
+	if !validDigest(b.JobDigest) {
+		probs = append(probs, "binding.job_digest must be sha256:<64 lowercase hex>")
+	}
+	if err := ValidateIsolationReq(b.Isolation); err != nil {
+		probs = append(probs, "binding."+err.Error())
+	}
+	if len(probs) > 0 {
+		return &ValidationError{Problems: probs}
+	}
+	return nil
+}
+
+func validDigest(d string) bool {
+	h, ok := strings.CutPrefix(d, "sha256:")
+	if !ok || len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidateIsolatedBinding is the member's Gate 1 check of an admission (identity, digest,
 // isolation, bounded ids and the strict raw-job rules). machine is this node's name.
@@ -125,37 +232,40 @@ func ValidateIsolatedBinding(b IsolatedBinding, raw []byte, machine string) erro
 	if b.Member != machine {
 		probs = append(probs, fmt.Sprintf("binding.member %q is not this machine", b.Member))
 	}
-	if b.Head == "" || len(b.Head) > 63 || !ValidID(b.HeadJob) || b.HeadGeneration < 1 || b.Attempt < 1 {
-		probs = append(probs, "binding: head, head_job, head_generation >= 1 and attempt >= 1 are required")
-	}
-	if want := IsolatedMemberJobID(b.Head, b.HeadJob, b.HeadGeneration, b.Attempt); b.MemberJobID != want {
-		probs = append(probs, fmt.Sprintf("binding.member_job_id must be %q", want))
+	if err := ValidateIsolatedBindingShape(b); err != nil {
+		var ve *ValidationError
+		if errors.As(err, &ve) {
+			probs = append(probs, ve.Problems...)
+		}
 	}
 	if JobDigest(raw) != b.JobDigest {
 		probs = append(probs, "binding.job_digest does not match sha256(raw_job)")
 	}
 	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &keys); err != nil {
-		probs = append(probs, "raw_job: not a JSON object: "+err.Error())
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := dec.Decode(&keys); err != nil || keys == nil || dec.More() {
+		probs = append(probs, "raw_job: not a single JSON object")
 		return &ValidationError{Problems: probs}
 	}
-	for _, k := range isolatedForbiddenKeys {
-		if _, ok := keys[k]; ok {
+	for k := range keys {
+		if !isolatedAllowedKeys[k] {
 			probs = append(probs, fmt.Sprintf("raw_job.%s: not allowed for an isolated job", k))
 		}
 	}
-	var j isolatedRawJob
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	_ = dec.Decode(&j) // keys checked above; unknown non-forbidden keys are the job's own
-	if j.ID != b.MemberJobID {
+	var id, network string
+	if v, ok := keys["id"]; !ok || json.Unmarshal(v, &id) != nil || id != b.MemberJobID {
 		probs = append(probs, "raw_job.id must equal binding.member_job_id")
 	}
-	if j.Network != "" && j.Network != "none" {
-		probs = append(probs, "raw_job.network: an isolated job has network none")
+	if v, ok := keys["network"]; ok {
+		if json.Unmarshal(v, &network) != nil || (network != "" && network != "none") {
+			probs = append(probs, "raw_job.network: an isolated job has network none")
+		}
 	}
-	if j.Isolation == nil {
+	if v, ok := keys["isolation"]; !ok {
 		probs = append(probs, "raw_job.isolation: required")
-	} else if *j.Isolation != b.Isolation {
+	} else if iso, err := ParseIsolationReq(v); err != nil {
+		probs = append(probs, "raw_job."+err.Error())
+	} else if iso != b.Isolation {
 		probs = append(probs, "raw_job.isolation does not equal binding.isolation")
 	}
 	if len(probs) > 0 {
@@ -233,33 +343,59 @@ type IsolatedLedger interface {
 	IsolatedJobState(ctx context.Context, id string) (string, error)
 }
 
-// ReplacementAllowed is the head's automatic-retry rule for a resolved attempt: replacement is
-// allowed only after a conclusive never-admitted/refused answer with no conflicting other
-// attempts, or a terminal attempt whose cleanup is verified AND that provably had no side
-// effects (failed before execution, or explicitly replay-safe) while retries remain and no
-// cancel was requested. Cleanup alone never proves zero side effects.
+// ReplacementAllowed is the head's automatic-retry rule for a resolved attempt
+// (isolated_placement.proto): an operator cancel always blocks; replacement is allowed only after
+// a conclusive never-admitted/refused answer whose attempt is a consistent fence, or a failed
+// (never member-cancelled) terminal attempt whose cleanup is verified AND that provably had no
+// side effects (failed before execution, or replay-safe by the head's own intent) while retries
+// remain — and only when every other attempt of the generation is itself a consistent fence or
+// such a replaceable failure. Cleanup alone never proves zero side effects.
 func ReplacementAllowed(outcome string, a *StoredIsolatedAttempt, others []StoredIsolatedAttempt, retriesLeft bool, cancelRequested bool) bool {
+	if cancelRequested || !retriesLeft {
+		return false
+	}
 	for _, o := range others {
-		if o.Status == IsolatedAdmitted && !isolatedFailedTerminal(o) {
-			return false // a live or completed prior attempt overrides this fence/refusal
+		if !IsolatedAttemptConsistent(o) {
+			return false
+		}
+		if o.Status == IsolatedFencedNeverAdmitted {
+			continue
+		}
+		if !isolatedReplaceableFailure(o) {
+			return false // a live, completed, cancelled or side-effecting prior attempt
 		}
 	}
 	switch outcome {
 	case string(ResolveFencedNeverAdmitted), string(AdmitRefusedCapacity), string(AdmitRefusedCapability):
-		return true
+		return a == nil || (a.Status == IsolatedFencedNeverAdmitted && IsolatedAttemptConsistent(*a))
 	case string(ResolveAdmittedTerminal):
-		if a == nil || !retriesLeft || cancelRequested || a.CleanupStatus != CleanupVerified {
-			return false
-		}
-		return a.FailedPreExecution || a.ReplaySafe
+		return a != nil && a.Status == IsolatedAdmitted && IsolatedAttemptConsistent(*a) && isolatedReplaceableFailure(*a)
 	}
 	return false
 }
 
-// isolatedFailedTerminal: a prior attempt that ended without completing (failed or cancelled).
-func isolatedFailedTerminal(a StoredIsolatedAttempt) bool {
-	s := strings.ToLower(a.JobState)
-	return s == JobFailed.String() || s == JobCancelled.String()
+// isolatedReplaceableFailure: an admitted attempt that failed (not cancelled), with verified
+// cleanup and proof of no side effects.
+func isolatedReplaceableFailure(a StoredIsolatedAttempt) bool {
+	return strings.ToLower(a.JobState) == JobFailed.String() && a.CleanupStatus == CleanupVerified &&
+		(a.FailedPreExecution || a.ReplaySafe)
+}
+
+// IsolatedAttemptConsistent rejects contradictory attempt records: a fence carrying any
+// admitted-only field, or a pre-execution failure that is active, done, or has a sink receipt or
+// a verified hypervisor.
+func IsolatedAttemptConsistent(a StoredIsolatedAttempt) bool {
+	switch a.Status {
+	case IsolatedFencedNeverAdmitted:
+		return a.JobState == "" && !a.FailedPreExecution && a.SinkReceipt == "" && a.VerifiedHypervisor == "" &&
+			a.IsolationEvidence == "" && (a.CleanupStatus == "" || a.CleanupStatus == CleanupUnknown)
+	case IsolatedAdmitted:
+		if a.FailedPreExecution {
+			return strings.ToLower(a.JobState) == JobFailed.String() && a.SinkReceipt == "" && a.VerifiedHypervisor == ""
+		}
+		return true
+	}
+	return false
 }
 
 // IsolatedStateTerminal reports whether a stored isolated job state name is terminal.

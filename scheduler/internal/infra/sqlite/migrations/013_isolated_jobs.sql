@@ -14,6 +14,7 @@ CREATE TABLE isolated_jobs (
   cleanup_status           TEXT NOT NULL DEFAULT 'unknown',
   isolation_evidence_json  TEXT NOT NULL DEFAULT '[]',
   sink_receipt_json        TEXT NOT NULL DEFAULT '',
+  verified_hypervisor      TEXT NOT NULL DEFAULT '',
   cluster_run_json         TEXT NOT NULL DEFAULT '',
   replay_safe              INTEGER NOT NULL DEFAULT 0,
   cancel_requested         INTEGER NOT NULL DEFAULT 0,

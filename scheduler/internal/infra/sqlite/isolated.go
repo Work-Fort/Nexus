@@ -40,6 +40,8 @@ type attemptRow struct {
 	state, errCode    string
 	failedPre, replay bool
 	cleanup           string
+	evidence, sink    string
+	hypervisor        string
 	hasJob            bool
 }
 
@@ -47,13 +49,16 @@ func (r attemptRow) stored() domain.StoredIsolatedAttempt {
 	return domain.StoredIsolatedAttempt{
 		Binding: r.b, Status: r.status, JobState: r.state, ErrorCode: r.errCode,
 		FailedPreExecution: r.failedPre, CleanupStatus: r.cleanup, ReplaySafe: r.replay,
+		IsolationEvidence: r.evidence, SinkReceipt: r.sink, VerifiedHypervisor: r.hypervisor,
 	}
 }
 
 const attemptSelect = `SELECT a.head, a.head_job, a.head_generation, a.attempt, a.member, a.member_job_id,
   a.job_digest, a.isolation_json, a.status,
   COALESCE(j.state, ''), COALESCE(j.error, ''), COALESCE(j.failed_pre_execution, 0),
-  COALESCE(j.replay_safe, 0), COALESCE(j.cleanup_status, ''), j.id IS NOT NULL
+  COALESCE(j.replay_safe, 0), COALESCE(j.cleanup_status, ''),
+  COALESCE(NULLIF(j.isolation_evidence_json, '[]'), ''), COALESCE(j.sink_receipt_json, ''),
+  COALESCE(j.verified_hypervisor, ''), j.id IS NOT NULL
   FROM isolated_placement_attempts a LEFT JOIN isolated_jobs j ON j.id = a.member_job_id `
 
 func scanAttempts(rows *sql.Rows) ([]attemptRow, error) {
@@ -64,7 +69,7 @@ func scanAttempts(rows *sql.Rows) ([]attemptRow, error) {
 		var iso string
 		if err := rows.Scan(&r.b.Head, &r.b.HeadJob, &r.b.HeadGeneration, &r.b.Attempt, &r.b.Member,
 			&r.b.MemberJobID, &r.b.JobDigest, &iso, &r.status, &r.state, &r.errCode, &r.failedPre,
-			&r.replay, &r.cleanup, &r.hasJob); err != nil {
+			&r.replay, &r.cleanup, &r.evidence, &r.sink, &r.hypervisor, &r.hasJob); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(iso), &r.b.Isolation); err != nil {
@@ -155,6 +160,9 @@ func (s *Store) AdmitIsolated(ctx context.Context, b domain.IsolatedBinding, raw
 			switch {
 			case !r.b.Equal(b):
 				res.Outcome, res.Reason = domain.AdmitConflictMismatch, "a stored attempt differs from this binding"
+			if r.b.Head != b.Head {
+				res.Attempt = nil // never leak another head's attempt
+			}
 			case r.status == domain.IsolatedFencedNeverAdmitted:
 				res.Outcome, res.Reason = domain.AdmitFenced, "this attempt was fenced and is never admitted"
 			default:
@@ -226,6 +234,9 @@ func (s *Store) ResolveOrFenceIsolated(ctx context.Context, b domain.IsolatedBin
 		switch {
 		case !r.b.Equal(b):
 			res.Outcome, res.Reason = domain.ResolveMismatch, "a stored attempt differs from this binding"
+			if r.b.Head != b.Head {
+				res.Attempt = nil // never leak another head's attempt
+			}
 		case r.status == domain.IsolatedFencedNeverAdmitted:
 			res.Outcome = domain.ResolveFencedNeverAdmitted
 		case r.state == domain.JobDone.String():
@@ -269,6 +280,9 @@ func (s *Store) CancelIsolated(ctx context.Context, b domain.IsolatedBinding) (*
 		switch {
 		case !r.b.Equal(b):
 			res.Outcome, res.Reason = domain.CancelMismatch, "a stored attempt differs from this binding"
+			if r.b.Head != b.Head {
+				res.Attempt = nil // never leak another head's attempt
+			}
 		case r.status == domain.IsolatedFencedNeverAdmitted:
 			res.Outcome = domain.CancelFencedNeverAdmitted
 		case r.state == domain.JobDone.String():
@@ -285,6 +299,26 @@ func (s *Store) CancelIsolated(ctx context.Context, b domain.IsolatedBinding) (*
 		return nil
 	})
 	return res, err
+}
+
+// RecordIsolatedEvidence stores an isolated job's isolation evidence, sink receipt and verified
+// hypervisor (opaque JSON / name), reported back in attempt records.
+func (s *Store) RecordIsolatedEvidence(ctx context.Context, id, evidence, sinkReceipt, verifiedHypervisor string) error {
+	if evidence == "" {
+		evidence = "[]"
+	}
+	return s.immediate(ctx, func(c *sql.Conn) error {
+		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET isolation_evidence_json = ?, sink_receipt_json = ?,
+		  verified_hypervisor = ?, version = version + 1, updated_at = ? WHERE id = ?`, evidence, sinkReceipt,
+			verifiedHypervisor, time.Now().UTC().Format(time.RFC3339Nano), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := r.RowsAffected(); n == 0 {
+			return fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+		}
+		return nil
+	})
 }
 
 // FinishIsolated records an isolated job's terminal state.
