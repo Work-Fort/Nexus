@@ -32,6 +32,8 @@ type HealthCheck struct {
 	FailureThreshold    int              `json:"failure_threshold,omitempty"`
 	TimeoutThresholdSec int              `json:"timeout_threshold_sec,omitempty"`
 	MaxRestarts         int              `json:"max_restarts,omitempty"`
+	// ObserveOnly reports the VM's health without ever restarting it for it.
+	ObserveOnly bool `json:"observe_only,omitempty"`
 }
 
 // HTTPHealthCheck is an HTTP GET to a VM's own address.

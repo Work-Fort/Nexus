@@ -459,6 +459,17 @@ func testVMHealth(t *testing.T, s Store) {
 			t.Fatalf("command check = %+v, want %+v", got.HealthCheck, cmdCheck)
 		}
 	}
+	observeCheck := &domain.HealthCheck{
+		HTTP: &domain.HTTPHealthCheck{Port: 8080, Path: "/"}, IntervalSec: 5, TimeoutSec: 2,
+		StartPeriodSec: 10, FailureThreshold: 3, TimeoutThresholdSec: 60, ObserveOnly: true,
+	}
+	must(t, s.UpdateHealthCheck(ctx, "vm-1", observeCheck))
+	for _, got := range bothVM(t, s, "vm-1") {
+		if !reflect.DeepEqual(got.HealthCheck, observeCheck) {
+			t.Fatalf("observe-only check = %+v, want %+v", got.HealthCheck, observeCheck)
+		}
+	}
+	must(t, s.UpdateHealthCheck(ctx, "vm-1", cmdCheck))
 
 	status := domain.HealthStatus{
 		State: domain.HealthStateUnhealthy, Restarts: 2, GaveUp: true,

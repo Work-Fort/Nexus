@@ -38,7 +38,10 @@ type HealthCheck struct {
 	// TimeoutThresholdSec is separate from FailureThreshold because a VM that
 	// does not answer in time may only be busy.
 	TimeoutThresholdSec int `json:"timeout_threshold_sec,omitempty" doc:"Seconds of timeouts without a healthy answer in between before the VM is restarted (default 600)"`
-	MaxRestarts         int `json:"max_restarts,omitempty" doc:"Restarts without recovering before Nexus gives up and leaves the VM running (default 3)"`
+	MaxRestarts         int `json:"max_restarts,omitempty" doc:"Restarts without recovering before Nexus gives up and leaves the VM running (default 3; must be unset with observe_only)"`
+	// ObserveOnly runs the check for its state and events only: Nexus never
+	// restarts the VM for its health. Crash restarts are unaffected.
+	ObserveOnly bool `json:"observe_only,omitempty" doc:"Only report the VM's health in its state and events; never restart it for its health. max_restarts must then be unset"`
 }
 
 // HTTPHealthCheck is the HTTP form of a HealthCheck.
@@ -53,6 +56,9 @@ func (c *HealthCheck) Normalize() (*HealthCheck, error) {
 		return nil, fmt.Errorf("health_check: "+format+": %w", append(args, ErrValidation)...)
 	}
 	n := *c
+	if n.ObserveOnly && n.MaxRestarts != 0 {
+		return bad("max_restarts can't be combined with observe_only")
+	}
 	if (n.HTTP != nil) == (len(n.Command) > 0) {
 		return bad("set exactly one of http and command")
 	}
@@ -101,6 +107,9 @@ func (c *HealthCheck) Normalize() (*HealthCheck, error) {
 		{"timeout_threshold_sec", &n.TimeoutThresholdSec, DefaultHealthTimeoutThresholdSec, 86400},
 		{"max_restarts", &n.MaxRestarts, DefaultHealthMaxRestarts, MaxRestartTries},
 	} {
+		if f.v == &n.MaxRestarts && n.ObserveOnly {
+			continue // stays 0: the VM is never restarted for its health
+		}
 		if *f.v == 0 {
 			*f.v = f.def
 		}

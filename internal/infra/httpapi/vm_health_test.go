@@ -77,6 +77,52 @@ func TestHealthCheckAPI(t *testing.T) {
 	send("PUT", policy, `{"restart_policy":"always","restart_strategy":"fixed","restart_max_tries":-1}`, http.StatusBadRequest)
 }
 
+func TestHealthCheckAPIObserveOnly(t *testing.T) {
+	handler, _, _ := setupHandlerWithStorage(t)
+	send := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := doRequest(handler, method, path, json.RawMessage(body))
+		if rec.Code != want {
+			t.Fatalf("%s %s %s = %d %s, want %d", method, path, body, rec.Code, rec.Body, want)
+		}
+		var v map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &v)
+		return v
+	}
+	check := func(v map[string]any) map[string]any { t.Helper(); return v["health_check"].(map[string]any) }
+
+	vm := send("POST", "/v1/vms", `{"name":"obs","health_check":{"http":{"port":8080},"observe_only":true}}`, http.StatusCreated)
+	if c := check(vm); c["observe_only"] != true || c["max_restarts"] != nil {
+		t.Fatalf("created = %v", c)
+	}
+	if c := check(send("GET", "/v1/vms/obs", "", http.StatusOK)); c["observe_only"] != true || c["max_restarts"] != nil {
+		t.Fatalf("read back = %v", c)
+	}
+	for _, body := range []string{
+		`{"name":"bad1","health_check":{"http":{"port":8080},"observe_only":true,"max_restarts":2}}`,
+		`{"name":"bad2","health_check":{"http":{"port":8080},"observe_only":true,"max_restarts":-1}}`,
+	} {
+		send("POST", "/v1/vms", body, http.StatusBadRequest)
+	}
+
+	// The default stays restarting.
+	vm = send("POST", "/v1/vms", `{"name":"def","health_check":{"http":{"port":8080}}}`, http.StatusCreated)
+	if c := check(vm); c["observe_only"] != nil || c["max_restarts"] != 3.0 {
+		t.Fatalf("default = %v", c)
+	}
+	const url = "/v1/vms/def/health-check"
+	send("PUT", url, `{"http":{"port":8080},"observe_only":true,"max_restarts":1}`, http.StatusBadRequest)
+	send("PUT", url, `{"http":{"port":8080},"observe_only":true,"max_restarts":-3}`, http.StatusBadRequest)
+	send("PUT", url, `{"http":{"port":8080},"observe_only":true}`, http.StatusOK)
+	if c := check(send("GET", "/v1/vms/def", "", http.StatusOK)); c["observe_only"] != true || c["max_restarts"] != nil {
+		t.Fatalf("updated = %v", c)
+	}
+	send("PUT", url, `{"http":{"port":8080}}`, http.StatusOK)
+	if c := check(send("GET", "/v1/vms/def", "", http.StatusOK)); c["observe_only"] != nil || c["max_restarts"] != 3.0 {
+		t.Fatalf("switched back = %v", c)
+	}
+}
+
 // Setting a command check runs commands in the VM, so vm:launch is not enough,
 // on this host or through it.
 func TestHealthCheckCommandNeedsExec(t *testing.T) {

@@ -21,6 +21,7 @@ type healthFlags struct {
 	exitCodes                                      []int
 	interval, timeout, startPeriod, timeoutsBefore time.Duration
 	failures, maxRestarts                          int
+	observeOnly                                    bool
 }
 
 func (f *healthFlags) register(cmd *cobra.Command, prefix string) {
@@ -35,12 +36,13 @@ func (f *healthFlags) register(cmd *cobra.Command, prefix string) {
 	fs.IntVar(&f.failures, prefix+"failures", 0, "Failures, other than timeouts, before the VM is restarted (default 5)")
 	fs.DurationVar(&f.timeoutsBefore, prefix+"timeout-threshold", 0, "Time with nothing but timeouts before the VM is restarted (default 10m)")
 	fs.IntVar(&f.maxRestarts, prefix+"max-restarts", 0, "Restarts without recovering before giving up (default 3)")
+	fs.BoolVar(&f.observeOnly, prefix+"observe-only", false, "Only report the VM's health; never restart it for its health")
 }
 
 // check returns the health check the flags describe, nil if none was given.
 func (f *healthFlags) check(cmd *cobra.Command) (*client.HealthCheck, error) {
 	given := false
-	for _, name := range []string{"http", "cmd", "failure-exit-codes", "interval", "timeout", "start-period", "failures", "timeout-threshold", "max-restarts"} {
+	for _, name := range []string{"http", "cmd", "failure-exit-codes", "interval", "timeout", "start-period", "failures", "timeout-threshold", "max-restarts", "observe-only"} {
 		given = given || cmd.Flags().Changed(f.prefix+name)
 	}
 	if !given {
@@ -49,7 +51,7 @@ func (f *healthFlags) check(cmd *cobra.Command) (*client.HealthCheck, error) {
 	if (f.http == "") == (len(f.cmd) == 0) {
 		return nil, fmt.Errorf("a health check needs one of --%shttp and --%scmd", f.prefix, f.prefix)
 	}
-	c := &client.HealthCheck{Command: f.cmd, FailureExitCodes: f.exitCodes, FailureThreshold: f.failures, MaxRestarts: f.maxRestarts}
+	c := &client.HealthCheck{Command: f.cmd, FailureExitCodes: f.exitCodes, FailureThreshold: f.failures, MaxRestarts: f.maxRestarts, ObserveOnly: f.observeOnly}
 	if f.http != "" {
 		port, path, _ := strings.Cut(f.http, "/")
 		n, err := strconv.Atoi(port)
@@ -92,7 +94,10 @@ command that can't be run is reported but never restarts the VM.
 A timeout may only mean that the VM is busy, so timeouts have a threshold of
 their own. After --max-restarts restarts without recovering, the VM is left
 running and "vm get" shows that Nexus gave up. Ten healthy minutes, an explicit
-start, or setting the check again start over.`,
+start, or setting the check again start over.
+
+--observe-only only reports the VM's health, in "vm get" and in events: Nexus
+never restarts the VM for it. It can't be combined with --max-restarts.`,
 		Example: `  nexus vm health-check web --http 8080/livez
   nexus vm health-check db --cmd pg_isready --cmd=-q --interval 1m
   nexus vm health-check web --off`,
@@ -133,7 +138,11 @@ func describeCheck(c *client.HealthCheck) string {
 	if c.HTTP != nil {
 		what = fmt.Sprintf("GET :%d%s", c.HTTP.Port, c.HTTP.Path)
 	}
-	return fmt.Sprintf("%s every %v", what, time.Duration(c.IntervalSec)*time.Second)
+	desc := fmt.Sprintf("%s every %v", what, time.Duration(c.IntervalSec)*time.Second)
+	if c.ObserveOnly {
+		desc += ", observe only"
+	}
+	return desc
 }
 
 func printHealth(w io.Writer, vm *client.VM) {
@@ -153,7 +162,9 @@ func printHealth(w io.Writer, vm *client.VM) {
 		state += " (gave up)"
 	}
 	fmt.Fprintf(w, "Health:\t%s\n", state)
-	fmt.Fprintf(w, "Health Restarts:\t%d of %d\n", h.Restarts, vm.HealthCheck.MaxRestarts)
+	if !vm.HealthCheck.ObserveOnly {
+		fmt.Fprintf(w, "Health Restarts:\t%d of %d\n", h.Restarts, vm.HealthCheck.MaxRestarts)
+	}
 	if h.LastFailure != "" {
 		at := ""
 		if h.LastFailureAt != nil {

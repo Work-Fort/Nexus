@@ -312,7 +312,9 @@ func (s *VMService) recordCheck(vm *domain.VM, m *healthMonitor, res checkResult
 			st.State = domain.HealthStateUnhealthy
 		}
 	}
-	giveUp := reached && !st.GaveUp && st.Restarts >= m.check.MaxRestarts
+	// An observe-only check never restarts the VM, so it never gives up either.
+	restarts := reached && !m.check.ObserveOnly
+	giveUp := restarts && !st.GaveUp && st.Restarts >= m.check.MaxRestarts
 	if giveUp {
 		st.GaveUp = true
 	}
@@ -331,7 +333,7 @@ func (s *VMService) recordCheck(vm *domain.VM, m *healthMonitor, res checkResult
 		log.Error("vm still unhealthy, giving up on restarting it", "id", vm.ID, "name", vm.Name, "restarts", st.Restarts, "reason", res.detail)
 		s.publishEvent(s.vmEvent(VMEventGaveUp, vm, nil, GaveUpReasonHealth, ended))
 	}
-	if reached && !st.GaveUp && !ended.Before(m.notBefore) {
+	if restarts && !st.GaveUp && !ended.Before(m.notBefore) {
 		s.beginHealthRestart(m, vm, res.detail)
 	}
 }
@@ -427,6 +429,12 @@ func (s *VMService) finishHealthRestart(ctx context.Context, id string, st *vmSt
 // resumeHealthRestart carries on with a health restart that an earlier daemon
 // process began. st is the resumed stop, or nil if the VM has stopped.
 func (s *VMService) resumeHealthRestart(ctx context.Context, vm *domain.VM, st *vmStop) {
+	if observeOnly(vm) {
+		// Never resumed: the check no longer restarts the VM.
+		log.Info("not resuming health restart of observe-only vm", "id", vm.ID, "name", vm.Name)
+		s.endHealthRestart(vm.ID)
+		return
+	}
 	p := &pendingRestart{health: true, recorded: true, strategy: vm.RestartStrategy, cancel: func() {}}
 	log.Info("resuming health restart", "id", vm.ID, "name", vm.Name)
 	if st == nil {
@@ -435,6 +443,19 @@ func (s *VMService) resumeHealthRestart(ctx context.Context, vm *domain.VM, st *
 		s.healthActive.Add(1)
 		go s.finishHealthRestart(ctx, vm.ID, st, p)
 	}
+}
+
+// healthRestartPending reports whether VM id has a pending health restart.
+func (s *VMService) healthRestartPending(id string) bool {
+	s.restartsMu.Lock()
+	defer s.restartsMu.Unlock()
+	p := s.restartsPending[id]
+	return p != nil && p.health
+}
+
+// observeOnly reports whether vm's health check never restarts it.
+func observeOnly(vm *domain.VM) bool {
+	return vm.HealthCheck != nil && vm.HealthCheck.ObserveOnly
 }
 
 // storeHealth stores a status that has to be stored even if the caller is
@@ -492,6 +513,10 @@ func (s *VMService) UpdateHealthCheck(ctx context.Context, ref string, check *do
 	defer unlock()
 	if vm, err = s.store.Get(ctx, vm.ID); err != nil {
 		return nil, err
+	}
+	// A health restart under way would carry on regardless of the new check.
+	if check != nil && check.ObserveOnly && (vm.Health.Restarting || s.healthRestartPending(vm.ID)) {
+		return nil, fmt.Errorf("vm is being restarted for its health; set an observe-only check once it runs again: %w", domain.ErrInvalidState)
 	}
 	if err := s.store.UpdateHealthCheck(ctx, vm.ID, check); err != nil {
 		return nil, fmt.Errorf("store update health check: %w", err)

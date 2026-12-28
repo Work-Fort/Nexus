@@ -173,6 +173,12 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			log.Info("vm finished draining", "id", vm.ID, "name", vm.Name)
 		}
 
+		if vm.Health.Restarting && observeOnly(vm) {
+			// An observe-only check never restarts the VM: forget the stale
+			// health restart and treat the VM like any other.
+			s.endHealthRestart(vm.ID)
+			vm.Health.Restarting = false
+		}
 		if vm.Health.Restarting && !vm.StopHold && !vm.Held {
 			if vm.State == domain.VMStateRunning {
 				now := time.Now().UTC()
