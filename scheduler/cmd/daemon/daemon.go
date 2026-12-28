@@ -104,6 +104,10 @@ type Options struct {
 	// those files nor reuse their certificates' public keys.
 	DevicePeerReservedCredentials []string
 	OnPolicyProviderReady         func(func() *auth.PolicyEngine)
+	// OnNodeScheduleReady is handed a live view of this node's schedule state
+	// (cordon, ephemeral, taints): the VM service refuses VMs the node does
+	// not admit.
+	OnNodeScheduleReady func(func() rootdomain.EvictionPeer)
 	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
 	OnRuntimePolicyLoaded func()
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
@@ -802,6 +806,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		CloudBroker:      opts.CloudBroker || cfg.IsCloudBroker(),
 		NoLocalWorkloads: !cfg.AllowsLocalWorkloads(),
 	}, deps)
+	if opts.OnNodeScheduleReady != nil {
+		opts.OnNodeScheduleReady(svc.LocalEvictionPeer)
+	}
 	linkSvc.Store(svc)
 	// build profile writes by build:profile holders are bounded by the bootstrap builds block
 	svc.SetBuildsBootstrap(cfg.Builds)

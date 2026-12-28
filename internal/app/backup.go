@@ -468,6 +468,11 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := s.checkShareAttach(importShareAccess(pe, principal, remote, manifest.VM.Owner), manifest.VM.Shares); err != nil {
 		return nil, err
 	}
+	// A cordoned, draining or tainted node refuses the VM before anything is
+	// created (a migration picks a target that admits it).
+	if err := s.checkNodeAdmits(manifest.VM.Tags); err != nil {
+		return nil, err
+	}
 	shareMounts, err := s.hostShareMountsForVM(&domain.VM{Name: manifest.VM.Name, Shares: manifest.VM.Shares})
 	if err != nil {
 		return nil, err

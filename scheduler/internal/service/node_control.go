@@ -865,6 +865,23 @@ func (n *NodeControl) recordEvictions(list []rootdomain.MigratedWorkload) {
 	n.mu.Unlock()
 }
 
+// LocalEvictionPeer returns this node's live schedule state (cordon,
+// ephemeral, taints) as seen by POST /v1/node/cordon and /v1/node/taints, so
+// the VM service can refuse VMs this node does not admit.
+func (s *Service) LocalEvictionPeer() rootdomain.EvictionPeer {
+	nc := s.nodeCtrl
+	nc.mu.RLock()
+	defer nc.mu.RUnlock()
+	st := nc.scheduleStateLocked()
+	return rootdomain.EvictionPeer{
+		Name:      st.Name,
+		Ephemeral: st.Ephemeral,
+		Cordoned:  st.Cordoned,
+		Draining:  st.Draining,
+		Taints:    toEvictionTaints(st.Taints),
+	}
+}
+
 func toEvictionTaints(taints []domain.Taint) []rootdomain.EvictionTaint {
 	out := make([]rootdomain.EvictionTaint, 0, len(taints))
 	for _, t := range taints {

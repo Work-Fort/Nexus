@@ -288,6 +288,11 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if err := s.mayRunImage(principal, remote, pe, vm.Image); err != nil {
 		return nil, err
 	}
+	// The clone is a new VM on this node: a cordoned, draining or tainted
+	// node refuses it (it has no tags, so it tolerates nothing).
+	if err := s.checkNodeAdmits(nil); err != nil {
+		return nil, err
+	}
 
 	// Check name conflict.
 	if _, err := s.store.GetByName(ctx, newName); err == nil {
