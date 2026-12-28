@@ -181,3 +181,76 @@ func TestCloneSnapshotPrivateImageNeedsCallerImageScope(t *testing.T) {
 		t.Fatalf("loopback: %v", err)
 	}
 }
+
+const privateDefaultDenyPolicy = `{"nexus": [
+	{"principals": ["launcher"], "capabilities": ["vm:launch", "image:import"]},
+	{"principals": ["proj-a"], "capabilities": ["vm:launch", "image:import"], "image_scope": {"repositories": ["factory.example/proj-a/*"]}},
+	{"principals": ["admin"], "capabilities": ["node:admin"]}
+]}`
+
+// A remote caller with vm:launch but no image_scope may not run a private
+// image on any path, cold or warm cache, while public images stay allowed;
+// a covering image_scope, node:admin and loopback may.
+func TestPrivateImageDefaultDenyWithoutImageScope(t *testing.T) {
+	e := newPolicyEnv(t, privateDefaultDenyPolicy)
+	e.openGate()
+	e.svc.SetImagePullAuthorizer(privateRegistry("factory.example"))
+	as := func(who string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})
+	}
+	imgA := "factory.example/proj-a/app@sha256:" + strings.Repeat("a", 64)
+	imgB := "factory.example/proj-b/app:v1"
+	public := "docker.io/library/alpine:3"
+
+	// Cold cache: nobody has pulled imgA yet.
+	_, err := e.svc.CreateVM(as("launcher"), domain.CreateVMParams{Name: "l-cold", Image: imgA, Cores: 1})
+	wantForbidden(t, "unscoped launcher on a cold private image", err)
+	if err != nil && !strings.Contains(err.Error(), "requires a covering image_scope") {
+		t.Errorf("unscoped refusal message: %v", err)
+	}
+	// Warm cache.
+	if _, err := e.svc.CreateVM(as("proj-a"), domain.CreateVMParams{Name: "a1", Image: imgA, Cores: 1}); err != nil {
+		t.Fatalf("project A own image: %v", err)
+	}
+	_, err = e.svc.CreateVM(as("launcher"), domain.CreateVMParams{Name: "l-warm", Image: imgA, Cores: 1})
+	wantForbidden(t, "unscoped launcher on a warm private image", err)
+	_, err = e.svc.CreateVM(as("proj-a"), domain.CreateVMParams{Name: "a-other", Image: imgB, Cores: 1})
+	wantForbidden(t, "project A on a private image outside its scope", err)
+
+	vm, err := e.svc.CreateVM(as("launcher"), domain.CreateVMParams{Name: "l-pub", Image: public, Cores: 1})
+	if err != nil {
+		t.Fatalf("unscoped launcher public image: %v", err)
+	}
+	_, err = e.svc.UpdateImage(as("launcher"), vm.ID, imgA)
+	wantForbidden(t, "unscoped launcher updating to a private image", err)
+	if _, err := e.svc.UpdateImage(as("launcher"), vm.ID, "docker.io/library/alpine:3.21"); err != nil {
+		t.Fatalf("unscoped launcher public update: %v", err)
+	}
+
+	imp := func(ctx context.Context, name, image string) error {
+		_, err := e.svc.ImportVM(ctx, archive(t, app.ExportManifest{VM: app.ManifestVM{Name: name, Image: image}}, 0), false)
+		return err
+	}
+	wantForbidden(t, "unscoped launcher importing a private image", imp(as("launcher"), "l-imp", imgA))
+	if err := imp(as("launcher"), "l-imp-pub", public); err != nil {
+		t.Fatalf("unscoped launcher public import: %v", err)
+	}
+
+	stored, err := e.svc.CreateVM(e.loopback, domain.CreateVMParams{Name: "l-own", Owner: "launcher", Image: imgA, Cores: 1})
+	if err != nil {
+		t.Fatalf("loopback create: %v", err)
+	}
+	if _, err := e.svc.CreateSnapshot(e.loopback, stored.ID, "s"); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	_, err = e.svc.CloneSnapshot(as("launcher"), stored.ID, "s", "l-clone")
+	wantForbidden(t, "unscoped launcher cloning a private image", err)
+
+	// node:admin without an image_scope and loopback are not limited.
+	if _, err := e.svc.CreateVM(as("admin"), domain.CreateVMParams{Name: "adm", Image: imgB, Cores: 1}); err != nil {
+		t.Fatalf("admin: %v", err)
+	}
+	if _, err := e.svc.CreateVM(e.loopback, domain.CreateVMParams{Name: "lb", Image: imgB, Cores: 1}); err != nil {
+		t.Fatalf("loopback: %v", err)
+	}
+}
