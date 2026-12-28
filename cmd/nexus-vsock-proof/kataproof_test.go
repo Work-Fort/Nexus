@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -105,17 +106,57 @@ func TestProbeHelpers(t *testing.T) {
 	}
 }
 
+const testImage = "docker.io/library/busybox@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 func TestParseKataArgs(t *testing.T) {
-	o, err := parseKataArgs(nil)
-	if err != nil || o.guestCID != 3 || o.ctr != "ctr" || o.runtime != "io.containerd.kata-vsock-proof.v2" {
+	o, err := parseKataArgs([]string{"--image", testImage})
+	if err != nil || o.guestCID != 4242 || o.ctr != "ctr" || o.runtime != "io.containerd.kata-vsock-proof.v2" {
 		t.Fatalf("got %+v, %v", o, err)
 	}
 	for _, args := range [][]string{
-		{"--runtime", "io.containerd.kata.v2"}, {"--guest-cid", "2"}, {"--guest-probe", "nc"}, {"extra"},
+		nil,
+		{"--image", "docker.io/library/busybox:latest"},
+		{"--image", "busybox@sha256:abc"},
+		{"--image", testImage + ":latest"},
+		{"--image", testImage, "--runtime", "io.containerd.kata.v2"},
+		{"--image", testImage, "--guest-cid", "2"},
+		{"--image", testImage, "--guest-probe", "nc"},
+		{"--image", testImage, "--guest-connect", "socat - VSOCK-CONNECT:2:1024"},
+		{"--image", testImage, "extra"},
 	} {
 		if _, err := parseKataArgs(args); err == nil {
 			t.Errorf("%v accepted", args)
 		}
+	}
+}
+
+func TestFormatConnect(t *testing.T) {
+	got := formatConnect("socat -u OPEN:/dev/null VSOCK-CONNECT:{cid}:{port}", 1, 1024)
+	if got != "socat -u OPEN:/dev/null VSOCK-CONNECT:1:1024" {
+		t.Fatal(got)
+	}
+}
+
+func TestQEMUSameCIDHelpers(t *testing.T) {
+	o := qemuOpts{binary: "/q", kernel: "/k", initrd: "/i", memMiB: 128}
+	argv := strings.Join(qemuArgs(o, 4242, "/tmp/c", []uint32{1025, 2000}), " ")
+	for _, want := range []string{"vhost-vsock-pci,guest-cid=4242", "nexus.probe=1025,2000", "-serial file:/tmp/c", "accel=kvm", "-nodefaults"} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("argv %q lacks %q", argv, want)
+		}
+	}
+	if strings.Contains(argv, "-netdev") || strings.Contains(argv, "-drive") {
+		t.Errorf("microVM must have no network or disk: %q", argv)
+	}
+	if cid, err := parseGuestCID(argv); err != nil || cid != 4242 {
+		t.Fatalf("cid %d %v", cid, err)
+	}
+	res, done := parseConsole("boot\nnexus-probe port=1025 rc=0\r\nnexus-probe port=2000 rc=1\n")
+	if done || res[1025] != 0 || res[2000] != 1 || len(res) != 2 {
+		t.Fatalf("got %v %v", res, done)
+	}
+	if _, done := parseConsole("nexus-probe-done\n"); !done {
+		t.Fatal("done not seen")
 	}
 }
 

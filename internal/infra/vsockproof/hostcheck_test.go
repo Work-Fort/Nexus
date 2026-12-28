@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,40 +106,219 @@ func TestGuestKernelIdentity(t *testing.T) {
 	}
 }
 
-func TestVerifyVirtiofsExports(t *testing.T) {
-	const dir = "/run/kata/sb/shared"
-	mounted := "30 1 0:5 / " + dir + " rw - tmpfs tmpfs rw\n"
-	pivoted := "30 1 0:5 /kata/sb/shared / rw - tmpfs tmpfs rw\n"
-	plain := "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
-	run := func(mountinfo string, args ...string) error {
-		root := fakePID(t, map[string]string{"cmdline": nulArgs(args...), "mountinfo": mountinfo})
-		_, err := VerifyVirtiofsExports(root, hostPID, []string{dir})
-		return err
+// virtiofsFake describes a fake sandboxed virtiofsd and its host (pid 1).
+type virtiofsFake struct {
+	args             []string
+	mountinfo, netns string
+	hostMountinfo    string
+	hostUnix         string
+	fds              []string
+}
+
+func (f virtiofsFake) root(t *testing.T) string {
+	t.Helper()
+	files := map[string]string{"cmdline": nulArgs(f.args...)}
+	if f.mountinfo != "" {
+		files["mountinfo"] = f.mountinfo
 	}
-	for _, args := range [][]string{
-		{"virtiofsd", "--shared-dir", dir},
-		{"virtiofsd", "--shared-dir=" + dir + "/"},
-		{"virtiofsd", "-o", "cache=auto,source=" + dir},
-	} {
-		for _, mi := range []string{mounted, pivoted} {
-			if err := run(mi, args...); err != nil {
-				t.Errorf("%q: %v", args, err)
-			}
+	root := fakePID(t, files, f.fds...)
+	for pid, ns := range map[string]string{"1": "net:[4026531840]", strconv.Itoa(hostPID): f.netns} {
+		dir := filepath.Join(root, pid, "ns")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(ns, filepath.Join(dir, "net")); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for name, err := range map[string]error{
-		"wrong dir":    run(mounted, "virtiofsd", "--shared-dir", "/"),
-		"extra export": run(mounted, "virtiofsd", "--shared-dir", dir, "-o", "source=/etc"),
-		"no export":    run(mounted, "virtiofsd"),
-		"not mounted":  run(plain, "virtiofsd", "--shared-dir", dir),
+	if err := os.MkdirAll(filepath.Join(root, "1", "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]string{"mountinfo": f.hostMountinfo, "net/unix": f.hostUnix} {
+		if err := os.WriteFile(filepath.Join(root, "1", name), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestVerifyVirtiofsExports(t *testing.T) {
+	const dir = "/run/kata/shared/sandboxes/abc/shared"
+	const sub = "/kata/shared/sandboxes/abc/shared" // dir within the /run tmpfs
+	line := func(dev, root, point, opts, fstype string) string {
+		return "30 1 " + dev + " " + root + " " + point + " " + opts + " shared:1 - " + fstype + " src rw\n"
+	}
+	rootMount := line("0:5", sub, "/", "rw,nosuid", "tmpfs")
+	procMount := line("0:20", "/", "/proc", "rw", "proc")
+	base := virtiofsFake{
+		args:          []string{"virtiofsd", "--shared-dir", dir},
+		mountinfo:     rootMount + procMount,
+		netns:         "net:[4026532999]",
+		hostMountinfo: line("8:1", "/", "/", "rw", "ext4") + line("0:5", "/", "/run", "rw", "tmpfs"),
+		hostUnix:      "Num RefCount Protocol Flags Type St Inode Path\n0000: 2 0 0 1 1 777 /x.sock\n",
+		fds:           []string{"socket:[777]", "/dev/null"},
+	}
+	verify := func(edit func(*virtiofsFake), expected ...string) (VirtiofsExports, error) {
+		f := base
+		if edit != nil {
+			edit(&f)
+		}
+		if expected == nil {
+			expected = []string{dir}
+		}
+		return VerifyVirtiofsExports(f.root(t), hostPID, expected, nil)
+	}
+	mi := func(s string) func(*virtiofsFake) { return func(f *virtiofsFake) { f.mountinfo = s } }
+
+	got, err := verify(nil)
+	if err != nil || !got.PrivateNetNS || got.NetNS != base.netns || got.VsockFDs != 0 || len(got.Mounts) != 2 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for name, edit := range map[string]func(*virtiofsFake){
+		"--shared-dir=":   func(f *virtiofsFake) { f.args = []string{"virtiofsd", "--shared-dir=" + dir + "/"} },
+		"-o source":       func(f *virtiofsFake) { f.args = []string{"virtiofsd", "-o", "cache=auto,source=" + dir} },
+		"nested beneath":  mi(rootMount + line("0:5", sub+"/c1", "/c1", "rw", "tmpfs")),
+		"escaped nesting": mi(rootMount + line("0:5", sub+`/a\040b`, `/a\040b`, "rw", "tmpfs")),
 	} {
-		if !errors.Is(err, ErrRefused) {
+		if _, err := verify(edit); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	roMount := line("0:5", sub, "/", "ro", "tmpfs")
+	if _, err := verify(mi(roMount), dir+":ro"); err != nil {
+		t.Errorf("read-only: %v", err)
+	}
+
+	for name, edit := range map[string]func(*virtiofsFake){
+		"wrong dir":              func(f *virtiofsFake) { f.args = []string{"virtiofsd", "--shared-dir", "/"} },
+		"extra export":           func(f *virtiofsFake) { f.args = append(slices.Clone(f.args), "-o", "source=/etc") },
+		"no export":              func(f *virtiofsFake) { f.args = []string{"virtiofsd"} },
+		"unexpected export path": mi(line("0:5", "/kata/shared/sandboxes/other/shared", "/", "rw", "tmpfs")),
+		"suffix spoofing":        mi(line("0:5", "/evil"+dir, "/", "rw", "tmpfs")),
+		"prefix spoofing":        mi(rootMount + line("0:5", sub+"-evil", "/c1", "rw", "tmpfs")),
+		"wrong device":           mi(line("8:1", sub, "/", "rw", "ext4")),
+		"unpivoted root":         mi(line("8:1", "/", "/", "rw", "ext4")),
+		"nested writable":        mi(rootMount + line("8:1", "/etc", "/etc", "rw", "ext4")),
+		"nested read-only":       mi(rootMount + line("8:1", "/etc", "/etc", "ro", "ext4")),
+		"dot-dot nesting":        mi(rootMount + line("0:5", sub+"/../x", "/c1", "rw", "tmpfs")),
+		"pseudo fs":              mi(rootMount + line("0:21", "/", "/sys", "rw", "sysfs")),
+		"stacked root":           mi(rootMount + rootMount),
+		"malformed line":         mi(rootMount + "junk\n"),
+		"missing mountinfo":      mi(""),
+		"host netns":             func(f *virtiofsFake) { f.netns = "net:[4026531840]" },
+		"bad netns link":         func(f *virtiofsFake) { f.netns = "junk" },
+		"vsock fd":               func(f *virtiofsFake) { f.fds = []string{"socket:[777]", "socket:[888]"} },
+		"vhost-vsock fd":         func(f *virtiofsFake) { f.fds = []string{VhostVsockDev} },
+	} {
+		if _, err := verify(edit); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		} else if strings.Contains(err.Error(), "sandboxes") {
+			t.Errorf("%s: host path leaked: %v", name, err)
+		}
+	}
+	if _, err := verify(nil, dir+":ro"); !errors.Is(err, ErrRefused) {
+		t.Errorf("writable read-only export: got %v", err)
+	}
+}
+
+func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
+	const (
+		dir   = "/run/kata/shared/sandboxes/abc/shared"
+		sub   = "/kata/shared/sandboxes/abc/shared"
+		point = "/passthrough/abc/rootfs"
+		snaps = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots"
+	)
+	rootMount := "30 1 0:5 " + sub + " / ro,nosuid shared:1 - tmpfs tmpfs rw\n"
+	procMount := "31 30 0:20 / /proc rw - proc proc rw\n"
+	layers := func(lower, upper, work string) string {
+		return "rw,lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",index=off"
+	}
+	lower, upper, work := snaps+"/2/fs:"+snaps+"/1/fs", snaps+"/3/fs", snaps+"/3/work"
+	good := layers(lower, upper, work)
+	overlayAt := func(point, fstype, opts string) string {
+		return "32 30 0:61 / " + point + " rw,relatime shared:2 - " + fstype + " overlay " + opts + "\n"
+	}
+	allow := ExpectedNestedMount{Point: point, FSType: "overlay", SnapshotDir: snaps}
+	verify := func(mounts string, nested ...ExpectedNestedMount) error {
+		f := virtiofsFake{
+			args:          []string{"virtiofsd", "--shared-dir", dir},
+			mountinfo:     rootMount + procMount + mounts,
+			netns:         "net:[4026532999]",
+			hostMountinfo: "1 0 8:1 / / rw - ext4 src rw\n2 1 0:5 / /run rw - tmpfs tmpfs rw\n",
+		}
+		_, err := VerifyVirtiofsExports(f.root(t), hostPID, []string{dir + ":ro"}, nested)
+		return err
+	}
+
+	kata := overlayAt(point, "overlay", good)
+	for name, mounts := range map[string]string{
+		"kata":      kata,
+		"lowerdir+": overlayAt(point, "overlay", "rw,lowerdir+="+snaps+"/1/fs,upperdir="+upper+",workdir="+work),
+	} {
+		if err := verify(mounts, allow); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := verify(kata); !errors.Is(err, ErrRefused) {
+		t.Errorf("without allowlist: got %v", err)
+	}
+
+	evil := snaps + "-evil/3/fs"
+	for name, mounts := range map[string]string{
+		"wrong fstype":        overlayAt(point, "tmpfs", good),
+		"upper outside":       overlayAt(point, "overlay", layers(lower, "/etc", work)),
+		"upper prefix spoof":  overlayAt(point, "overlay", layers(lower, evil, work)),
+		"work prefix spoof":   overlayAt(point, "overlay", layers(lower, upper, evil)),
+		"one lower outside":   overlayAt(point, "overlay", layers(snaps+"/1/fs:"+evil, upper, work)),
+		"lower+ outside":      overlayAt(point, "overlay", good+",lowerdir+=/etc"),
+		"dot-dot upper":       overlayAt(point, "overlay", layers(lower, snaps+"/../x", work)),
+		"relative lower":      overlayAt(point, "overlay", layers("1/fs", upper, work)),
+		"escaped lower":       overlayAt(point, "overlay", layers(snaps+`/1\134:/etc`, upper, work)),
+		"no upperdir":         overlayAt(point, "overlay", "rw,lowerdir="+lower),
+		"second upperdir":     overlayAt(point, "overlay", good+",upperdir="+upper),
+		"no super options":    overlayAt(point, "overlay", ""),
+		"subtree bind":        strings.Replace(kata, "0:61 / ", "0:61 /etc ", 1),
+		"stacked":             kata + kata,
+		"suffix spoof":        overlayAt(point+"2", "overlay", good),
+		"prefix spoof":        overlayAt("/x"+point, "overlay", good),
+		"extra suffix":        kata + overlayAt(point+"2", "overlay", good),
+		"beneath the point":   kata + overlayAt(point+"/x", "overlay", good),
+		"listed but absent":   "",
+		"unlisted write bind": kata + "33 30 8:1 /etc /etc rw - ext4 src rw\n",
+	} {
+		if err := verify(mounts, allow); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		} else if strings.Contains(err.Error(), "snapshots") || strings.Contains(err.Error(), "passthrough") {
+			t.Errorf("%s: path leaked: %v", name, err)
+		}
+	}
+
+	for name, nested := range map[string][]ExpectedNestedMount{
+		"listed twice": {allow, allow},
+		"unvalidated":  {{Point: point, FSType: "overlay", SnapshotDir: "/"}},
+	} {
+		if err := verify(kata, nested...); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
-	root := fakePID(t, map[string]string{"cmdline": nulArgs("virtiofsd", "--shared-dir", dir)})
-	if _, err := VerifyVirtiofsExports(root, hostPID, []string{dir}); !errors.Is(err, ErrRefused) {
-		t.Errorf("missing mountinfo: got %v", err)
+}
+
+func TestParseExpectedNestedMount(t *testing.T) {
+	got, err := ParseExpectedNestedMount("/passthrough/abc/rootfs=overlay:/var/lib/snapshots")
+	want := ExpectedNestedMount{Point: "/passthrough/abc/rootfs", FSType: "overlay", SnapshotDir: "/var/lib/snapshots"}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, s := range []string{
+		"", "/p", "/p=overlay", "/p:overlay=/s",
+		"p=overlay:/s", "/p=overlay:s", "=overlay:/s", "/p=overlay:",
+		"/=overlay:/s", "/p=overlay:/",
+		"/p/=overlay:/s", "/p/../q=overlay:/s", "/p=overlay:/s/", "/p=overlay://s",
+		"/p=:/s", "/p=tmpfs:/s",
+	} {
+		if _, err := ParseExpectedNestedMount(s); !errors.Is(err, ErrRefused) {
+			t.Errorf("%q: got %v", s, err)
+		}
 	}
 }
 
