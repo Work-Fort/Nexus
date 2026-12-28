@@ -559,6 +559,9 @@ type driveResponse struct {
 	PinHot        bool       `json:"pin_hot" doc:"The drive is kept on the hot tier: idle tiering never moves it"`
 	TierUpdatedAt *time.Time `json:"tier_updated_at,omitempty" doc:"When the tier last changed"`
 
+	CredentialProtected bool   `json:"credential_protected,omitempty" doc:"The drive holds or held a credential: it never leaves this node and mounts read-only in one VM"`
+	CredentialVMID      string `json:"credential_vm_id,omitempty" doc:"The one VM a protected drive may be attached to"`
+
 	SnapshotCount      int    `json:"snapshot_count" doc:"Live drive snapshots of this drive"`
 	SnapshotSpaceBytes uint64 `json:"snapshot_space_bytes" doc:"How much the drive's snapshots may hold beyond its size: the largest of the matching schedules', else the drive's own setting, else its size"`
 	SnapshotSpaceFull  bool   `json:"snapshot_space_full,omitempty" doc:"The snapshot space is full: writes to the drive fail until an admin raises it or deletes snapshots"`
@@ -780,9 +783,11 @@ func driveToResponse(d *domain.Drive) driveResponse {
 
 		Attachments: make([]driveAttachmentResponse, 0, len(d.Attachments)),
 
-		Tier:          string(d.EffectiveTier()),
-		PinHot:        d.PinHot,
-		TierUpdatedAt: d.TierUpdatedAt,
+		Tier:                string(d.EffectiveTier()),
+		PinHot:              d.PinHot,
+		CredentialProtected: d.CredentialProtected,
+		CredentialVMID:      d.CredentialVMID,
+		TierUpdatedAt:       d.TierUpdatedAt,
 	}
 	if sn := d.Snapshots; sn != nil {
 		r.SnapshotCount, r.SnapshotSpaceBytes, r.SnapshotSpaceFull = sn.Count, sn.SpaceBytes, sn.Full
