@@ -88,6 +88,9 @@ func OpenReadOnly(path string) (*Store, error) {
 // LatestAttempt returns the newest job of a retry chain: the job rootID or the job requeued
 // from it with the highest attempt. ErrNotFound when the chain has none.
 func (s *Store) LatestAttempt(ctx context.Context, rootID string) (*domain.Job, error) {
+	if err := s.guardLegacyID(ctx, "latest attempt of", rootID); err != nil {
+		return nil, err
+	}
 	j, err := scanJob(s.db.QueryRowContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE id = ? OR retry_of = ? ORDER BY attempt DESC, submitted_at DESC LIMIT 1", rootID, rootID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, domain.ErrNotFound
@@ -96,6 +99,23 @@ func (s *Store) LatestAttempt(ctx context.Context, rootID string) (*domain.Job, 
 		return nil, fmt.Errorf("latest attempt of %s: %w", rootID, err)
 	}
 	return j, nil
+}
+
+// notIsolated excludes legacy rows whose id the isolated tables also hold (a downgrade
+// collision): legacy scans never pick, list or run them.
+const notIsolated = " AND id NOT IN (SELECT id FROM isolated_jobs) AND id NOT IN (SELECT member_job_id FROM isolated_placement_attempts)"
+
+// guardLegacyID fails closed with ErrIsolatedAmbiguous when a legacy by-id lookup or control
+// names an id the isolated tables also hold, instead of reading or mutating the legacy row.
+func (s *Store) guardLegacyID(ctx context.Context, op, id string) error {
+	amb, err := s.LegacyIDIsAmbiguous(ctx, id)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", op, id, err)
+	}
+	if amb {
+		return fmt.Errorf("%s %s: %w", op, id, domain.ErrIsolatedAmbiguous)
+	}
+	return nil
 }
 
 // DB exposes the connection for adapters that share the database (the notification outbox).
@@ -310,6 +330,9 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 }
 
 func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
+	if err := s.guardLegacyID(ctx, "update job", j.ID); err != nil {
+		return err
+	}
 	run, err := json.Marshal(j.Run)
 	if err != nil {
 		return fmt.Errorf("update job %s: %w", j.ID, err)
@@ -330,6 +353,9 @@ func (s *Store) UpdateJob(ctx context.Context, j *domain.Job) error {
 }
 
 func (s *Store) SetPriority(ctx context.Context, id string, priority int) error {
+	if err := s.guardLegacyID(ctx, "set priority of", id); err != nil {
+		return err
+	}
 	// pending, or paused: the service lets a paused job through only when it waits for
 	// its turn to resume
 	res, err := s.db.ExecContext(ctx, "UPDATE jobs SET priority = ?, position = 0 WHERE id = ? AND state IN (?, ?)", priority, id, int(domain.JobPending), int(domain.JobPaused))
@@ -346,7 +372,7 @@ func (s *Store) SetPriority(ctx context.Context, id string, priority int) error 
 }
 
 func (s *Store) NextPending(ctx context.Context, lane, installedKey string) (*domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder,
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ?"+notIsolated+" ORDER BY "+queueOrder,
 		int(domain.JobPending), lane, installedKey)
 	if err != nil {
 		return nil, fmt.Errorf("next pending job: %w", err)
@@ -395,6 +421,9 @@ func (s *Store) countJobs(ctx context.Context, query string, args ...any) (map[d
 }
 
 func (s *Store) JobState(ctx context.Context, id string) (domain.JobState, error) {
+	if err := s.guardLegacyID(ctx, "state of job", id); err != nil {
+		return 0, err
+	}
 	var st int
 	err := s.db.QueryRowContext(ctx, "SELECT state FROM jobs WHERE id = ?", id).Scan(&st)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -407,6 +436,9 @@ func (s *Store) JobState(ctx context.Context, id string) (domain.JobState, error
 }
 
 func (s *Store) SetJobState(ctx context.Context, id string, st domain.JobState) error {
+	if err := s.guardLegacyID(ctx, "set state of job", id); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET state = ?, event_due = event_due | ? WHERE id = ?", int(st), domain.JobEventBitsFor(st), id); err != nil {
 		return fmt.Errorf("set state of job %s: %w", id, err)
 	}
@@ -414,6 +446,9 @@ func (s *Store) SetJobState(ctx context.Context, id string, st domain.JobState) 
 }
 
 func (s *Store) RequestCancel(ctx context.Context, id string) error {
+	if err := s.guardLegacyID(ctx, "request cancel of", id); err != nil {
+		return err
+	}
 	if _, err := s.db.ExecContext(ctx, "UPDATE jobs SET cancel_requested = 1 WHERE id = ?", id); err != nil {
 		return fmt.Errorf("request cancel of %s: %w", id, err)
 	}
@@ -477,7 +512,7 @@ func (s *Store) DeleteSetting(ctx context.Context, key string) error {
 }
 
 func (s *Store) ListPlacedBy(ctx context.Context, head string) ([]*domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE json_extract(spec, '$.placed_by.head') = ? ORDER BY submitted_at ASC, id ASC", head)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE json_extract(spec, '$.placed_by.head') = ?"+notIsolated+" ORDER BY submitted_at ASC, id ASC", head)
 	if err != nil {
 		return nil, fmt.Errorf("placed jobs: %w", err)
 	}
@@ -497,7 +532,7 @@ func (s *Store) ListPlacedBy(ctx context.Context, head string) ([]*domain.Job, e
 }
 
 func (s *Store) PendingInOrder(ctx context.Context, lane, installedKey string) ([]*domain.Job, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ? ORDER BY "+queueOrder, int(domain.JobPending), lane, installedKey)
+	rows, err := s.db.QueryContext(ctx, "SELECT "+jobColumns+" FROM jobs WHERE state = ? AND lane = ?"+notIsolated+" ORDER BY "+queueOrder, int(domain.JobPending), lane, installedKey)
 	if err != nil {
 		return nil, fmt.Errorf("pending jobs: %w", err)
 	}
@@ -517,6 +552,11 @@ func (s *Store) PendingInOrder(ctx context.Context, lane, installedKey string) (
 }
 
 func (s *Store) SetPositions(ctx context.Context, positions map[string]int) error {
+	for id := range positions { // checked before the transaction: the store may hold one connection
+		if err := s.guardLegacyID(ctx, "set position of", id); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("set positions: %w", err)
@@ -538,6 +578,9 @@ func (s *Store) SetPositions(ctx context.Context, positions map[string]int) erro
 }
 
 func (s *Store) CountAttempts(ctx context.Context, rootID string) (int, error) {
+	if err := s.guardLegacyID(ctx, "count attempts of", rootID); err != nil {
+		return 0, err
+	}
 	var n int
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE id = ? OR retry_of = ?", rootID, rootID).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count attempts of %s: %w", rootID, err)
