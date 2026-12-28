@@ -1,0 +1,89 @@
+package domain
+
+import (
+	"context"
+	"errors"
+	"regexp"
+)
+
+// The offline isolated executor (ISOLATION_PROFILE_KATA_OFFLINE) drives a claimed (running)
+// isolated job through a durable sequence, each step one BEGIN IMMEDIATE transaction:
+//
+//  1. BeginIsolatedSandbox persists the step's sandbox generation before any OS or containerd
+//     resource is allocated for it.
+//  2. AppendIsolatedEvidence persists the observed, verified isolation evidence (append-only).
+//  3. ReleaseIsolatedWorkload is the CAS release fence: only after it commits may the pinned gate
+//     inside the sandbox be told to run user code. Once committed the attempt "may have run",
+//     even if the release token never reached the gate.
+//  4. CommitIsolatedFinalSuccess records the final success intent (sink key and output digest)
+//     before any output upload, so a committed success beats a late cancel or restart.
+//  5. FinishIsolated records the terminal state; a failed teardown is recorded as
+//     cleanup_status=failed, which quarantines the node until MarkIsolatedCleanupVerified.
+type IsolatedExecutor interface {
+	BeginIsolatedSandbox(ctx context.Context, id, sandboxGeneration string) error
+	AppendIsolatedEvidence(ctx context.Context, id, entry, verifiedHypervisor string) error
+	ReleaseIsolatedWorkload(ctx context.Context, id, sandboxGeneration string, policyAllows func() bool) error
+	CommitIsolatedFinalSuccess(ctx context.Context, id, sinkKey, digest string) error
+	RecordIsolatedSinkReceipt(ctx context.Context, id, receipt string) error
+	MarkIsolatedCleanupVerified(ctx context.Context, id string) error
+	IsolatedQuarantined(ctx context.Context) (bool, error)
+	IsolatedRowsToReconcile(ctx context.Context) ([]IsolatedExecRow, error)
+}
+
+// IsolatedExecRow is the executor state of an isolated job that startup reconciliation must
+// look at: a running job (unknown outcome or committed success) or a terminal job whose
+// teardown failed.
+type IsolatedExecRow struct {
+	ID                string
+	State             string
+	CleanupStatus     string
+	SandboxGeneration string
+	WorkloadReleased  bool
+	FinalSucceeded    bool
+	SinkKey           string
+	OutputDigest      string
+}
+
+// Reconcile classifies what startup reconciliation does with a row.
+func (r IsolatedExecRow) Reconcile() IsolatedReconcileAction {
+	switch {
+	case IsolatedStateTerminal(r.State) && r.CleanupStatus == CleanupFailed:
+		return ReconcileRetryTeardown
+	case r.State == JobRunning.String() && r.FinalSucceeded:
+		return ReconcileFinishCommittedSuccess
+	case r.State == JobRunning.String():
+		return ReconcileFailUnknownOutcome
+	}
+	return ReconcileNone
+}
+
+// IsolatedReconcileAction is a startup reconciliation decision.
+type IsolatedReconcileAction string
+
+const (
+	ReconcileNone IsolatedReconcileAction = ""
+	// ReconcileRetryTeardown: re-run teardown and the independent verifier; only a clean
+	// result lifts the quarantine (MarkIsolatedCleanupVerified).
+	ReconcileRetryTeardown IsolatedReconcileAction = "retry_teardown"
+	// ReconcileFinishCommittedSuccess: reconcile the upload by (sink_key, digest) and finish done.
+	ReconcileFinishCommittedSuccess IsolatedReconcileAction = "finish_committed_success"
+	// ReconcileFailUnknownOutcome: tear down, verify, finish failed/daemon_restarted with
+	// failed_pre_execution=false; never reset to pending.
+	ReconcileFailUnknownOutcome IsolatedReconcileAction = "fail_unknown_outcome"
+)
+
+// CodeDaemonRestarted is the error code of an isolated job whose outcome was lost to a restart.
+const CodeDaemonRestarted = "daemon_restarted"
+
+var sandboxGenerationRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+
+// ValidSandboxGeneration reports whether g is a usable sandbox generation (also a path element).
+func ValidSandboxGeneration(g string) bool { return sandboxGenerationRE.MatchString(g) }
+
+var (
+	// ErrIsolatedFenceRefused: the release fence did not hold (claim, generation or policy
+	// changed); the workload must not be released.
+	ErrIsolatedFenceRefused = errors.New("isolated job: workload release fence refused")
+	// ErrIsolatedEvidenceRewrite: an evidence write would drop or change earlier evidence.
+	ErrIsolatedEvidenceRewrite = errors.New("isolated job: evidence is append-only")
+)

@@ -25,7 +25,7 @@ func (s *Service) IsolatedCapabilities(ctx context.Context, peer string) (string
 		return "", nil, domain.ErrIsolatedHeadMismatch
 	}
 	caps := []domain.IsolatedCapability{}
-	if s.isoAdvertise != nil {
+	if s.isoAdvertise != nil && !s.isolatedQuarantined(ctx) {
 		caps = append(caps, s.isoAdvertise(ctx)...)
 	}
 	return s.cfg.MachineName, caps, nil

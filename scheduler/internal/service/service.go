@@ -319,6 +319,8 @@ type Service struct {
 	isoProbe IsolatedCapabilityProbe
 	// isoAdvertise lists the verified isolated capabilities for discovery (nil: none).
 	isoAdvertise IsolatedCapabilityAdvertiser
+	// isoQuarantine latches the isolated quarantine (orphan cleanup failed).
+	isoQuarantine atomic.Bool
 	// isoHead is the single-authority isolated head coordinator (nil: not a head or no peers).
 	isoHead *IsolatedHeadCoordinator
 	// isoLedger is the isolated placement attempt ledger (nil: the store has none).

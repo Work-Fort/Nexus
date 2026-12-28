@@ -64,9 +64,13 @@ func (s *Service) AdmitIsolatedPlacement(ctx context.Context, peer string, b dom
 	r := s.runner
 	r.admitMu.Lock()
 	defer r.admitMu.Unlock()
+	quarantined := s.isolatedQuarantined(ctx) // read before the ledger's write transaction
 	check := func() (domain.AdmitIsolatedOutcome, string) {
 		if s.isoProbe == nil {
 			return domain.AdmitRefusedCapability, "no isolated runtime is available on this machine"
+		}
+		if quarantined {
+			return domain.AdmitRefusedCapability, "isolated work is quarantined on this machine (an isolated teardown failed)"
 		}
 		if ok, why := s.isoProbe(ctx, b.Isolation); !ok {
 			return domain.AdmitRefusedCapability, why
@@ -126,11 +130,48 @@ func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) er
 	if err != nil {
 		return err
 	}
+	quarantined := s.isolatedQuarantined(ctx) // read before the ledger's write transaction
 	return l.PreExecuteIsolated(ctx, memberJobID, func(req domain.IsolationReq) bool {
-		if s.isoProbe == nil {
+		if s.isoProbe == nil || quarantined {
 			return false
 		}
 		ok, _ := s.isoProbe(ctx, req)
 		return ok
 	})
+}
+
+// IsolatedQuarantineSource reports whether this node's isolated ledger holds a failed cleanup.
+type IsolatedQuarantineSource interface {
+	IsolatedQuarantined(ctx context.Context) (bool, error)
+}
+
+// QuarantineIsolated latches the node's isolated quarantine (for example, when orphan cleanup
+// failed at startup); only a restart whose reconciliation succeeds lifts it.
+func (s *Service) QuarantineIsolated(reason string) {
+	s.isoQuarantine.Store(true)
+	s.log.Error("isolated work quarantined on this machine", "reason", reason)
+}
+
+// isolatedQuarantined fails closed: a latched quarantine, a failed cleanup in the ledger or an
+// unreadable ledger all quarantine isolated admission, start and advertisement.
+func (s *Service) isolatedQuarantined(ctx context.Context) bool {
+	if s.isoQuarantine.Load() {
+		return true
+	}
+	l, err := s.isolatedLedger()
+	if err != nil {
+		return true
+	}
+	q, ok := l.(IsolatedQuarantineSource)
+	if !ok {
+		return false
+	}
+	bad, err := q.IsolatedQuarantined(ctx)
+	if err != nil || bad {
+		if bad {
+			s.log.Warn("isolated work quarantined: an isolated job's teardown failed")
+		}
+		return true
+	}
+	return false
 }

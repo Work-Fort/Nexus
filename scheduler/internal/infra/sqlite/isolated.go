@@ -291,6 +291,16 @@ func (s *Store) CancelIsolated(ctx context.Context, b domain.IsolatedBinding) (*
 		case domain.IsolatedStateTerminal(r.state):
 			res.Outcome = domain.CancelAlreadyTerminal
 		default:
+			// A committed final success beats a late cancel: the job completes.
+			var final int
+			if err := c.QueryRowContext(ctx, `SELECT final_succeeded FROM isolated_jobs WHERE id = ?`,
+				b.MemberJobID).Scan(&final); err != nil {
+				return err
+			}
+			if final != 0 {
+				res.Outcome = domain.CancelAlreadyCompleted
+				return nil
+			}
 			if _, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET cancel_requested = 1, version = version + 1, updated_at = ?
 			  WHERE id = ?`, time.Now().UTC().Format(time.RFC3339Nano), b.MemberJobID); err != nil {
 				return err

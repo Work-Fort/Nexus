@@ -101,3 +101,90 @@ curl -X POST http://127.0.0.1:9600/v1/vms/<id>/exec \
   -d '{"cmd":["uname","-r"]}'
 # Should return Kata's guest kernel (e.g. 6.18.12), not the host kernel
 ```
+
+## Offline isolated executor (`ISOLATION_PROFILE_KATA_OFFLINE`)
+
+Isolated evaluation jobs run in an ephemeral Kata microVM with no network
+(`network: none`, loopback only in the guest), no guest data channel
+(`channel_mode = NONE`) and no shared host surface: host shares, host volumes,
+shared caches, device classes (`gpu`, `npu`, `rdma`, CDI), remote devices and
+persistent workspaces are refused. Only QEMU/KVM is accepted. Any other VMM is
+refused, and nothing ever falls back to `runc`, Podman or host steps.
+
+Isolated capability probing and advertisement stay off by default. They are an
+explicit opt-in.
+
+### Durable sequence
+
+Every step below is one `BEGIN IMMEDIATE` SQLite transaction on the isolated
+job record (`isolated_jobs`). Steps marked *(live)* happen on the host between
+transactions.
+
+1. **Claim (Gate 2):** `pending -> running`, only for an admitted attempt with
+   no cancel requested.
+2. **Sandbox generation:** a unique per-step `sandbox_generation`
+   (`^[a-z0-9][a-z0-9-]{0,62}$`) is persisted before any OS or containerd
+   resource is created for the step. A generation is never reused.
+3. *(live)* **Sandbox:** a child network namespace with
+   `net.vsock.ns_mode = local` and `net.vsock.g2h_fallback = 0` (the host root
+   namespace is never changed). Kata starts in that namespace, and a pinned,
+   host-owned gate binary runs in the sandbox instead of the image entrypoint.
+   The gate reports the guest's kernel, interfaces and routes, then waits for a
+   positive release token on a host-controlled pipe. EOF, a broken pipe, a
+   timeout or a malformed token make the gate abort without running anything.
+4. *(live)* **Verification:** the containerd shim, a QEMU child process with
+   active KVM VM and vCPU descriptors, shim and VMM in the child namespace, no
+   foreign vsock descriptors, `virtiofsd` in a private namespace with a
+   read-only export, a guest with only loopback (IPv4 and IPv6 routes) and a
+   distinct guest kernel, and no guest data vsock listener.
+5. **Evidence:** the observed evidence is appended to the job's evidence. It is
+   append-only. Earlier steps' evidence is never dropped or changed, including
+   when the output receipt is recorded.
+6. **Release fence:** `workload_released = 1` commits only if the job is still
+   `running`, the generation is the live one, no cancel was requested, no final
+   success was committed and the live policy allows it. Only after this commit
+   does the host send the release token. From then on the attempt *may have
+   run* (`failed_pre_execution = false`), even if the token never arrived.
+7. **Final success intent:** before outputs are uploaded, `final_succeeded = 1`
+   is recorded with a stable `sink_key` and the expected output digest. A
+   committed final success beats a late cancel: the cancel is answered
+   `ALREADY_COMPLETED`.
+8. **Receipt and finish:** the verified output receipt (its digest must match
+   the committed digest) is recorded, then the job finishes `done`.
+
+When verification or the fence fails, the workload is never released. The
+sandbox is torn down and verified, and the job finishes `failed` or
+`cancelled`.
+
+### Teardown verification and quarantine
+
+Teardown is verified independently, not trusted from "delete returned nil".
+All six checks must pass:
+
+1. the containerd task, container and snapshot return not-found;
+2. the shim, VMM and `virtiofsd` processes are gone (matched by start time);
+3. the child namespace's bind mount is unmounted and its path is absent;
+4. listeners are closed and grants revoked;
+5. the scratch directory is removed;
+6. the host root vsock sysctls are unchanged.
+
+If any check fails, the job records `cleanup_status = failed`. A committed,
+receipted success still finishes `done`, so the head never reruns it. While any
+isolated job has a failed cleanup, or orphan cleanup failed at startup, the node
+is quarantined: isolated admission (Gate 1) and start (Gate 2) are refused and
+no isolated capability is advertised. Only a later independent verification
+lifts the quarantine. It moves `cleanup_status` from `failed` to `verified` and
+never touches the terminal state, evidence or receipt.
+
+### Restart reconciliation
+
+Before any worker starts or any isolated capability is advertised:
+
+- a finished job with a failed cleanup gets teardown and verification again;
+- a `running` job with a committed final success has its upload reconciled by
+  `(sink_key, digest)` and finishes `done`;
+- any other `running` job has an unknown outcome. It is torn down, verified and
+  finished `failed` with `daemon_restarted` (`failed_pre_execution = false`).
+  It is never reset to `pending`;
+- orphaned isolated containers, child namespace mounts and scratch directories
+  are removed. Any failure quarantines the node.
