@@ -69,6 +69,52 @@ func AwaitRelease(r io.Reader, token string, timeout time.Duration) error {
 	return nil
 }
 
+// Report framing on the gate's stdout: across a Kata microVM only stdin, stdout and stderr
+// cross the VM boundary, so the report is framed by explicit markers and bounded in size.
+const (
+	ReportBegin    = "--- NEXUS-ISOLATED-GATE-REPORT BEGIN ---\n"
+	ReportEnd      = "--- NEXUS-ISOLATED-GATE-REPORT END ---\n"
+	MaxReportBytes = 64 << 10
+)
+
+// ErrReport: the guest report is missing, unframed or oversized.
+var ErrReport = errors.New("isolated gate: bad guest report frame")
+
+// FrameReport wraps a report in the begin/end markers, refusing an oversized report.
+func FrameReport(report string) (string, error) {
+	if len(report) > MaxReportBytes || strings.Contains(report, ReportEnd) || strings.Contains(report, ReportBegin) {
+		return "", ErrReport
+	}
+	if report != "" && !strings.HasSuffix(report, "\n") {
+		report += "\n"
+	}
+	return ReportBegin + report + ReportEnd, nil
+}
+
+// ReadFramedReport reads one framed report from r (the sandbox's stdout). The begin marker must
+// be the first line; it reads no further than the end marker and never more than the bound.
+func ReadFramedReport(r io.Reader) (string, error) {
+	br := bufio.NewReader(io.LimitReader(r, int64(len(ReportBegin)+MaxReportBytes+len(ReportEnd)+1)))
+	first, err := br.ReadString('\n')
+	if err != nil || first != ReportBegin {
+		return "", fmt.Errorf("%w: no begin marker", ErrReport)
+	}
+	var b strings.Builder
+	for {
+		line, err := br.ReadString('\n')
+		if line == ReportEnd {
+			return b.String(), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: no end marker: %v", ErrReport, err)
+		}
+		b.WriteString(line)
+		if b.Len() > MaxReportBytes {
+			return "", fmt.Errorf("%w: report exceeds %d bytes", ErrReport, MaxReportBytes)
+		}
+	}
+}
+
 // Report collects the guest's kernel, interfaces and routes for the host's verification. Missing
 // files are reported as such, never guessed.
 func Report(root string) string {

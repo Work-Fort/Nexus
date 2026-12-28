@@ -44,7 +44,8 @@ func (e execState) requireRunning(id string) error {
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
 // BeginIsolatedSandbox persists a step's sandbox generation on the claimed job before any OS or
-// containerd resource is allocated for the step. A generation is never reused within a job.
+// containerd resource is allocated for the step. A generation is never reused, in this job or
+// any other: every begun generation is recorded in isolated_sandbox_generations.
 func (s *Store) BeginIsolatedSandbox(ctx context.Context, id, gen string) error {
 	if !domain.ValidSandboxGeneration(gen) {
 		return fmt.Errorf("isolated job %s: sandbox generation %q: %w", id, gen, domain.ErrIsolatedInvalidTransition)
@@ -65,6 +66,18 @@ func (s *Store) BeginIsolatedSandbox(ctx context.Context, id, gen string) error 
 		}
 		if e.gen == gen || e.releasedGen == gen {
 			return fmt.Errorf("isolated job %s: sandbox generation %q reused: %w", id, gen, domain.ErrIsolatedInvalidTransition)
+		}
+		var used int
+		if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM isolated_sandbox_generations WHERE sandbox_generation = ?`,
+			gen).Scan(&used); err != nil {
+			return err
+		}
+		if used > 0 {
+			return fmt.Errorf("isolated job %s: sandbox generation %q already used: %w", id, gen, domain.ErrIsolatedInvalidTransition)
+		}
+		if _, err := c.ExecContext(ctx, `INSERT INTO isolated_sandbox_generations (sandbox_generation, member_job_id, created_at)
+		  VALUES (?, ?, ?)`, gen, id, nowStamp()); err != nil {
+			return err
 		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET sandbox_generation = ?, version = version + 1, updated_at = ?
 		  WHERE id = ? AND state = 'running' AND cancel_requested = 0 AND final_succeeded = 0`, gen, nowStamp(), id)
@@ -159,6 +172,14 @@ func (s *Store) ReleaseIsolatedWorkload(ctx context.Context, id, gen string, pol
 		case policyAllows == nil || !policyAllows():
 			return fmt.Errorf("isolated job %s: live policy: %w", id, domain.ErrIsolatedFenceRefused)
 		}
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if !domain.EvidencePassedForGeneration(a.IsolationEvidence, gen) {
+			return fmt.Errorf("isolated job %s: no persisted PASSED evidence for generation %q: %w", id, gen,
+				domain.ErrIsolatedFenceRefused)
+		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET workload_released = 1, released_generation = ?,
 		  version = version + 1, updated_at = ? WHERE id = ? AND state = 'running' AND cancel_requested = 0
 		  AND sandbox_generation = ? AND final_succeeded = 0`, gen, nowStamp(), id, gen)
@@ -173,8 +194,9 @@ func (s *Store) ReleaseIsolatedWorkload(ctx context.Context, id, gen string, pol
 // expected output digest) before outputs are uploaded. It needs a released workload and no
 // earlier cancel; once committed, a late cancel or a restart no longer fails the job.
 func (s *Store) CommitIsolatedFinalSuccess(ctx context.Context, id, sinkKey, digest string) error {
-	if sinkKey == "" || digest == "" {
-		return fmt.Errorf("isolated job %s: final success needs a sink key and digest: %w", id, domain.ErrIsolatedInvalidTransition)
+	if sinkKey == "" || !domain.ValidSHA256Hex(digest) {
+		return fmt.Errorf("isolated job %s: final success needs a sink key and a lowercase hex SHA-256 digest: %w",
+			id, domain.ErrIsolatedInvalidTransition)
 	}
 	return s.immediate(ctx, func(c *sql.Conn) error {
 		e, err := readExec(ctx, c, id)

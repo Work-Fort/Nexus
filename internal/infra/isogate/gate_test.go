@@ -61,3 +61,32 @@ func TestReport(t *testing.T) {
 		}
 	}
 }
+
+func TestFramedReport(t *testing.T) {
+	framed, err := FrameReport("== /proc/version\nLinux 6.1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadFramedReport(strings.NewReader(framed + "workload output never read\n"))
+	if err != nil || got != "== /proc/version\nLinux 6.1\n" {
+		t.Fatalf("round trip = %q, %v", got, err)
+	}
+	bad := map[string]string{
+		"empty":      "",
+		"no begin":   "== /proc/version\n" + ReportEnd,
+		"no end":     ReportBegin + "== /proc/version\n",
+		"late begin": "noise\n" + framed,
+		"oversized":  ReportBegin + strings.Repeat("x\n", MaxReportBytes) + ReportEnd,
+	}
+	for name, in := range bad {
+		if _, err := ReadFramedReport(strings.NewReader(in)); !errors.Is(err, ErrReport) {
+			t.Errorf("%s: err = %v, want ErrReport", name, err)
+		}
+	}
+	if _, err := FrameReport(strings.Repeat("x", MaxReportBytes+1)); !errors.Is(err, ErrReport) {
+		t.Errorf("oversized frame accepted")
+	}
+	if _, err := FrameReport("a\n" + ReportEnd); !errors.Is(err, ErrReport) {
+		t.Errorf("embedded end marker accepted")
+	}
+}

@@ -34,9 +34,10 @@ func execBinding(n int) (domain.IsolatedBinding, []byte) {
 	return b, raw
 }
 
-func evidenceEntry(t *testing.T, id string) string {
+// evidenceEntry is one PASSED evidence object for id, observed in sandbox generation gen.
+func evidenceEntry(t *testing.T, id, gen string) string {
 	t.Helper()
-	e := sqlite.EvidenceJSON(t, id, sqlite.Passed)
+	e := strings.Replace(sqlite.EvidenceJSON(t, id, sqlite.Passed), `"sbx-1"`, `"`+gen+`"`, 1)
 	return strings.TrimSuffix(strings.TrimPrefix(e, "["), "]")
 }
 
@@ -56,7 +57,7 @@ func TestIsolatedExecHappyPath(t *testing.T) {
 	id := b.MemberJobID
 	for i, gen := range []string{"sbx-1", "sbx-2"} {
 		mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, gen))
-		mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id), sqlite.Hypervisor))
+		mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, gen), sqlite.Hypervisor))
 		mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, gen, allow))
 		if n := isoCount(t, s, `SELECT json_array_length(isolation_evidence_json) FROM isolated_jobs WHERE id = ?`, id); n != i+1 {
 			t.Fatalf("evidence entries after step %d: %d", i+1, n)
@@ -94,7 +95,8 @@ func TestIsolatedExecGenerationRules(t *testing.T) {
 	}
 }
 
-// The fence refuses a stale generation, a double release, a refusing policy and a cancel.
+// The fence refuses a stale generation, a double release, a refusing policy, a cancel, missing
+// PASSED evidence for the generation, and evidence observed in another generation.
 func TestIsolatedExecReleaseFence(t *testing.T) {
 	ctx := context.Background()
 	s := openIsolated(t, "")
@@ -110,9 +112,17 @@ func TestIsolatedExecReleaseFence(t *testing.T) {
 	if err := s.ReleaseIsolatedWorkload(ctx, id, "g1", nil); !errors.Is(err, domain.ErrIsolatedFenceRefused) {
 		t.Fatalf("nil policy: %v", err)
 	}
+	if err := s.ReleaseIsolatedWorkload(ctx, id, "g1", allow); !errors.Is(err, domain.ErrIsolatedFenceRefused) {
+		t.Fatalf("no evidence: %v", err)
+	}
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g0"), sqlite.Hypervisor))
+	if err := s.ReleaseIsolatedWorkload(ctx, id, "g1", allow); !errors.Is(err, domain.ErrIsolatedFenceRefused) {
+		t.Fatalf("evidence for another generation: %v", err)
+	}
 	if n := isoCount(t, s, `SELECT workload_released FROM isolated_jobs WHERE id = ?`, id); n != 0 {
 		t.Fatal("a refused fence released the workload")
 	}
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
 	if err := s.ReleaseIsolatedWorkload(ctx, id, "g1", allow); !errors.Is(err, domain.ErrIsolatedFenceRefused) {
 		t.Fatalf("double release: %v", err)
@@ -147,7 +157,7 @@ func TestIsolatedExecCommittedSuccessBeatsCancel(t *testing.T) {
 		t.Fatalf("final success before any release: %v", err)
 	}
 	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, "g1"))
-	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id), sqlite.Hypervisor))
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
 	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
 	cr, err := s.CancelIsolated(ctx, b)
@@ -168,8 +178,8 @@ func TestIsolatedExecEvidenceAppendOnly(t *testing.T) {
 	s := openIsolated(t, "")
 	b := claimed(t, s, 1)
 	id := b.MemberJobID
-	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id), sqlite.Hypervisor))
-	if err := s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id), "firecracker"); !errors.Is(err, domain.ErrIsolatedEvidenceRewrite) {
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "sbx-1"), sqlite.Hypervisor))
+	if err := s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "sbx-1"), "firecracker"); !errors.Is(err, domain.ErrIsolatedEvidenceRewrite) {
 		t.Fatalf("changed hypervisor: %v", err)
 	}
 	if err := s.AppendIsolatedEvidence(ctx, id, "", sqlite.Hypervisor); !errors.Is(err, domain.ErrIsolatedEvidenceRewrite) {
@@ -188,7 +198,7 @@ func TestIsolatedExecFailedCleanupQuarantine(t *testing.T) {
 	b := claimed(t, s, 1)
 	id := b.MemberJobID
 	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, "g1"))
-	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id), sqlite.Hypervisor))
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
 	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
 	mustOK(t, "receipt", s.RecordIsolatedSinkReceipt(ctx, id, sqlite.ReceiptJSON(t)))
@@ -224,10 +234,11 @@ func TestIsolatedExecRestartReconcile(t *testing.T) {
 	s := openIsolated(t, path)
 	before, after, committed := claimed(t, s, 1), claimed(t, s, 2), claimed(t, s, 3)
 	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, before.MemberJobID, "g1"))
-	for _, b := range []domain.IsolatedBinding{after, committed} {
-		mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, b.MemberJobID, "g1"))
-		mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, b.MemberJobID, evidenceEntry(t, b.MemberJobID), sqlite.Hypervisor))
-		mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, b.MemberJobID, "g1", allow))
+	for i, b := range []domain.IsolatedBinding{after, committed} {
+		gen := []string{"g2", "g3"}[i]
+		mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, b.MemberJobID, gen))
+		mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, b.MemberJobID, evidenceEntry(t, b.MemberJobID, gen), sqlite.Hypervisor))
+		mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, b.MemberJobID, gen, allow))
 	}
 	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, committed.MemberJobID, "sink/c", outDigest))
 	_ = s.Close()
@@ -267,4 +278,26 @@ func TestIsolatedExecRestartReconcile(t *testing.T) {
 	if rows, _ := s.IsolatedRowsToReconcile(ctx); len(rows) != 0 {
 		t.Fatalf("left to reconcile: %+v", rows)
 	}
+}
+
+// A generation is never reused, even after the job moved on to a later generation
+// (gen1 -> gen2 -> gen1), and the final success digest must be a lowercase hex SHA-256.
+func TestIsolatedExecGenerationGlobalAndDigest(t *testing.T) {
+	ctx := context.Background()
+	s := openIsolated(t, "")
+	b := claimed(t, s, 1)
+	id := b.MemberJobID
+	mustOK(t, "begin g1", s.BeginIsolatedSandbox(ctx, id, "g1"))
+	mustOK(t, "begin g2", s.BeginIsolatedSandbox(ctx, id, "g2"))
+	if err := s.BeginIsolatedSandbox(ctx, id, "g1"); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
+		t.Fatalf("gen1 -> gen2 -> gen1 reuse: %v", err)
+	}
+	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g2"), sqlite.Hypervisor))
+	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g2", allow))
+	for _, bad := range []string{"", "abc", strings.ToUpper(outDigest), outDigest + "0", outDigest[:63] + "g"} {
+		if err := s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, bad); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
+			t.Fatalf("digest %q accepted: %v", bad, err)
+		}
+	}
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
 }

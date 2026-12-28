@@ -56,14 +56,15 @@ func reconClaim(t *testing.T, be *buildEnv, ex domain.IsolatedExecutor, headJob 
 	if err := be.svc.PreExecuteIsolated(ctx, b.MemberJobID); err != nil {
 		t.Fatal(err)
 	}
-	if err := ex.BeginIsolatedSandbox(ctx, b.MemberJobID, "g1"); err != nil {
+	gen := "g-" + headJob
+	if err := ex.BeginIsolatedSandbox(ctx, b.MemberJobID, gen); err != nil {
 		t.Fatal(err)
 	}
 	if release {
-		if err := ex.AppendIsolatedEvidence(ctx, b.MemberJobID, passedEvidence(b), hypervisor); err != nil {
+		if err := ex.AppendIsolatedEvidence(ctx, b.MemberJobID, passedEvidenceGen(b, gen), hypervisor); err != nil {
 			t.Fatal(err)
 		}
-		if err := ex.ReleaseIsolatedWorkload(ctx, b.MemberJobID, "g1", func() bool { return true }); err != nil {
+		if err := ex.ReleaseIsolatedWorkload(ctx, b.MemberJobID, gen, func() bool { return true }); err != nil {
 			t.Fatal(err)
 		}
 	}

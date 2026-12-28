@@ -87,3 +87,26 @@ var (
 	// ErrIsolatedEvidenceRewrite: an evidence write would drop or change earlier evidence.
 	ErrIsolatedEvidenceRewrite = errors.New("isolated job: evidence is append-only")
 )
+
+var sha256HexRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ValidSHA256Hex reports whether d is a 64-character lowercase hex SHA-256 digest.
+func ValidSHA256Hex(d string) bool { return sha256HexRE.MatchString(d) }
+
+// EvidencePassedForGeneration reports whether the stored evidence holds a valid PASSED entry for
+// sandbox generation gen. The release fence requires it before releasing a workload.
+func EvidencePassedForGeneration(raw, gen string) bool {
+	if gen == "" {
+		return false
+	}
+	evs, err := parseIsolationEvidence(raw)
+	if err != nil {
+		return false
+	}
+	for _, e := range evs {
+		if e.SandboxGeneration == gen && e.Result == isoResultNames["ISOLATION_VERIFICATION_RESULT_PASSED"] {
+			return true
+		}
+	}
+	return false
+}
