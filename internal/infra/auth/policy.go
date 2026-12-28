@@ -598,7 +598,7 @@ func (e *PolicyEngine) expandIdentities(p Principal) map[string]bool {
 		// A person is "oidc:<subject>" and never matches a bare agent or peer
 		// name, except by the deprecated bare form for a provider-assigned subject.
 		add(p.Identity())
-		if p.legacyBareSubject() {
+		if p.LegacyBareSubject() {
 			bare := strings.TrimSpace(p.Subject)
 			add(bare)
 			e.warnBareSubject(bare)

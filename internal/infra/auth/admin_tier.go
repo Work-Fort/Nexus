@@ -90,7 +90,7 @@ func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
 	}
 	// The bare subject: agents by name, and an OIDC person only for a
 	// provider-assigned subject (deprecated form).
-	if !p.IsOIDC() || p.legacyBareSubject() {
+	if !p.IsOIDC() || p.LegacyBareSubject() {
 		if s := strings.TrimSpace(p.Subject); s != "" {
 			ids[s] = true
 		}

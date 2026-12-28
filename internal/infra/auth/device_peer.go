@@ -18,13 +18,15 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"time"
 )
 
 // AuthMethodDevicePeer is the auth method of a node authenticated by its
 // dedicated remote-device peer certificate. It names a node (DevicePeerID) and
 // grants nothing but the /v1/peer/remote-devices/ routes.
-const AuthMethodDevicePeer = "device_peer_mtls"
+const AuthMethodDevicePeer = domain.AuthMethodDevicePeer
 
 // DevicePeerRoutePrefix is the only path prefix a device-peer principal may use.
 const DevicePeerRoutePrefix = "/v1/peer/remote-devices/"
