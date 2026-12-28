@@ -45,6 +45,12 @@ func NewIsolatedHeadCoordinator(store IsolatedHeadStore, peers domain.IsolatedCl
 	return &IsolatedHeadCoordinator{store: store, peers: peers, head: head, role: role}
 }
 
+// SetIsolatedHead attaches the head's isolated placement coordinator (nil: none).
+func (s *Service) SetIsolatedHead(c *IsolatedHeadCoordinator) { s.isoHead = c }
+
+// IsolatedHead returns the attached isolated head coordinator, or nil.
+func (s *Service) IsolatedHead() *IsolatedHeadCoordinator { return s.isoHead }
+
 // NewIsolatedHead builds a coordinator for this service's machine and cluster role.
 func (s *Service) NewIsolatedHead(store IsolatedHeadStore, peers domain.IsolatedClusterPeers) *IsolatedHeadCoordinator {
 	return NewIsolatedHeadCoordinator(store, peers, s.cfg.MachineName, func() string {

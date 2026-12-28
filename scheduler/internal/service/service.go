@@ -317,6 +317,8 @@ type Service struct {
 	attemptPrep rootdomain.RemoteDeviceAttemptPreparer
 	// isoProbe is the live isolated capability check (nil: isolated admissions are refused).
 	isoProbe IsolatedCapabilityProbe
+	// isoHead is the single-authority isolated head coordinator (nil: not a head or no peers).
+	isoHead *IsolatedHeadCoordinator
 	// isoLedger is the isolated placement attempt ledger (nil: the store has none).
 	isoLedger domain.IsolatedLedger
 

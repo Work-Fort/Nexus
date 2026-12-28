@@ -808,6 +808,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		brokered := cloudSteps.UpdatePools(pools, cloudFactory.Backend, cloudFactory.ClusterID)
 		log.Info("cloud pools updated", "pools", len(pools), "brokered", brokered)
 	})
+	if sharedPeerClient != nil && cfg.ClusterSettings().CanLeadHead() {
+		// Single-authority isolated head coordinator (v2 routes); it refuses under cluster.role auto.
+		svc.SetIsolatedHead(svc.NewIsolatedHead(store, sharedPeerClient))
+	}
 	if raftNode != nil && raftNode.ClusterFSM() != nil {
 		fsm := raftNode.ClusterFSM()
 		// every node's pool registry learns a replicated cloud_pools change as it applies
