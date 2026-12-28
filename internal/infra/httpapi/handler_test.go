@@ -499,6 +499,15 @@ func (m *mockStore) UpdateDrivePinHot(_ context.Context, id string, pinHot bool)
 	return nil
 }
 
+func (m *mockStore) UpdateDriveCredentialCustody(_ context.Context, id string, protected bool, vmID string) error {
+	d, ok := m.drives[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	d.CredentialProtected, d.CredentialVMID = protected, vmID
+	return nil
+}
+
 func (m *mockStore) UpdateDriveOwner(_ context.Context, id, owner string, tags []string) error {
 	d, ok := m.drives[id]
 	if !ok {

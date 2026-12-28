@@ -91,6 +91,14 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	if err := s.authorizeDrive(ctx, src, driveChangeCaps...); err != nil {
 		return nil, err
 	}
+	unlockCustody := s.lockCustody(src.ID)
+	defer unlockCustody()
+	if src, err = s.driveStore.GetDrive(ctx, src.ID); err != nil {
+		return nil, err
+	}
+	if err := refuseProtected(src, "clone"); err != nil {
+		return nil, err
+	}
 	if err := s.noteKeyed(ctx, domain.KeyedKindDrive, src.ID, true); err != nil {
 		return nil, err
 	}

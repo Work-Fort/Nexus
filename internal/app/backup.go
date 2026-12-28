@@ -188,6 +188,10 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	if vm.State == domain.VMStateRunning {
 		return fmt.Errorf("stop VM before export: %w", domain.ErrInvalidState)
 	}
+	// A credential never leaves this node in an archive.
+	if err := s.refuseProtectedVMDrives(ctx, vm.ID, "export"); err != nil {
+		return err
+	}
 
 	// Build manifest.
 	manifest := ExportManifest{

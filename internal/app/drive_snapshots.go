@@ -73,6 +73,14 @@ func (s *VMService) CreateDriveSnapshot(ctx context.Context, p CreateDriveSnapsh
 	if err := s.checkLocalNode("drive "+d.Name, d.NodeID); err != nil {
 		return nil, err
 	}
+	unlockCustody := s.lockCustody(d.ID)
+	defer unlockCustody()
+	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return nil, err
+	}
+	if err := refuseProtected(d, "snapshot"); err != nil {
+		return nil, err
+	}
 	now := s.snapshotNow()
 	name := strings.TrimSpace(p.Name)
 	if name == "" {
@@ -112,6 +120,12 @@ func (s *VMService) CreateDriveSnapshot(ctx context.Context, p CreateDriveSnapsh
 // if set. The caller keeps the drive hot (its tier lock, when tiering is
 // configured).
 func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name string, kind domain.DriveSnapshotKind, scheduleID string, expires *time.Time) (*domain.DriveSnapshot, error) {
+	// Fail closed on the stored state, whatever the caller read.
+	if cur, err := s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return nil, err
+	} else if err := refuseProtected(cur, "snapshot"); err != nil {
+		return nil, err
+	}
 	existing, err := s.driveSnapshots.ListDriveSnapshots(ctx, domain.DriveSnapshotFilter{DriveID: d.ID})
 	if err != nil {
 		return nil, fmt.Errorf("list drive snapshots: %w", err)
@@ -469,7 +483,8 @@ func (s *VMService) PurgeDriveSnapshotTombstones(ctx context.Context) (int, erro
 // drive is staged back for it. The caller holds the drive's tier lock when
 // tiering is configured. A failure must stop the deletion.
 func (s *VMService) preDeleteSnapshotLocked(ctx context.Context, d *domain.Drive) error {
-	if s.driveSnapshots == nil {
+	// A protected drive is never copied, not even on its way out.
+	if s.driveSnapshots == nil || d.CredentialProtected {
 		return nil
 	}
 	n, err := s.driveSnapshots.CountDriveSnapshots(ctx, d.ID)

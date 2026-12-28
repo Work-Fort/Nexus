@@ -192,6 +192,14 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 	if err != nil {
 		return nil, err
 	}
+	// Nothing may attach, snapshot, clone, export, offload, move or delete
+	// the drive while it is checked, marked and keyed.
+	hold, err := s.holdCustody(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	defer hold.unlock()
+	d = hold.drive
 	if err := requireHot(d); err != nil {
 		return nil, err
 	}
@@ -235,6 +243,11 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 		}
 	}
 
+	// Protected durably before any key exists; it stays protected until the
+	// drive is deleted.
+	if err := s.protectDriveLocked(ctx, d); err != nil {
+		return nil, err
+	}
 	csrPEM, fp, err := makeKeyAndCSR(dir, &x509.CertificateRequest{
 		Subject: pkix.Name{CommonName: p.SubjectCommonName}, DNSNames: p.DNSSANs, URIs: uris,
 	})

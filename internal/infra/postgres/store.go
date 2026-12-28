@@ -566,6 +566,13 @@ func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) e
 	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = $1 WHERE id = $2`, pinHot, id)
 }
 
+// UpdateDriveCredentialCustody sets the drive's credential protection and
+// bound VM.
+func (s *Store) UpdateDriveCredentialCustody(ctx context.Context, id string, protected bool, vmID string) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET credential_protected = $1, credential_vm_id = $2 WHERE id = $3`,
+		protected, vmID, id)
+}
+
 // UpdateDriveOwner replaces the drive's owner and tags.
 func (s *Store) UpdateDriveOwner(ctx context.Context, id, owner string, tags []string) error {
 	return s.updateDrive(ctx, id, `UPDATE drives SET owner = $1, tags = $2 WHERE id = $3`, owner, marshalDriveTags(tags), id)
@@ -763,9 +770,9 @@ const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels,
 	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason, v.project_id, v.endpoints`
 
-const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup`
+const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup, credential_protected, credential_vm_id`
 
-const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags, d.snapshot_space_bytes, d.snapshot_qgroup`
+const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags, d.snapshot_space_bytes, d.snapshot_qgroup, d.credential_protected, d.credential_vm_id`
 const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
@@ -925,7 +932,7 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 	var tagsJSON string
 
 	if err := s.Scan(&d.ID, &d.NodeID, &d.Owner, &d.Name, &sizeBytes, &d.MountPath, &createdAt,
-		&d.Tier, &d.PinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup); err != nil {
+		&d.Tier, &d.PinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup, &d.CredentialProtected, &d.CredentialVMID); err != nil {
 		return nil, err
 	}
 	d.SnapshotSpaceBytes = uint64(snapSpace)

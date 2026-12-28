@@ -140,6 +140,7 @@ type VMService struct {
 	keyed          domain.KeyedStore
 	creds          *driveCredentials
 	keyedLocks     keyedLockMap
+	custodyLocks   keyedLockMap // credential custody, per drive
 	scheduler      driveSchedulerState
 	// snapSpace is the last measurement of each local drive's snapshot group.
 	snapSpace     driveSnapshotSpaceState
@@ -1229,6 +1230,9 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 		return err
 	}
 	defer unlock()
+	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
+		return err
+	}
 	return s.startVMLocked(ctx, vm.ID, &opts)
 }
 
@@ -2623,6 +2627,24 @@ func (s *VMService) DeleteDrive(ctx context.Context, ref string) error {
 	if d.Attached() {
 		return fmt.Errorf("drive %q attached to %s: %w", d.Name, describeAttachments(d), domain.ErrDriveAttached)
 	}
+	unlockCustody := s.lockCustody(d.ID)
+	defer unlockCustody()
+	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return err
+	}
+	if d.Attached() {
+		return fmt.Errorf("drive %q attached to %s: %w", d.Name, describeAttachments(d), domain.ErrDriveAttached)
+	}
+	// A protected drive goes only once its credentials are retired.
+	if d.CredentialProtected {
+		active, err := s.driveHasActiveCredential(ctx, d.ID)
+		if err != nil {
+			return fmt.Errorf("%w: %w", err, domain.ErrUnavailable)
+		}
+		if active {
+			return fmt.Errorf("drive %q holds a credential that isn't retired; retire it first: %w", d.Name, domain.ErrInvalidState)
+		}
+	}
 	if s.tiering != nil {
 		// No tier transition may run while the drive goes.
 		unlock, err := s.tiering.lockDrive(ctx, d.ID)
@@ -2693,6 +2715,15 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	if err != nil {
 		return err
 	}
+	// Enrollment may not mark or key the drive while it is attached.
+	unlockCustody := s.lockCustody(d.ID)
+	defer unlockCustody()
+	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return err
+	}
+	if err := checkCustodyAttach(d, vm.ID, opts.ReadOnly); err != nil {
+		return err
+	}
 	// The drive's own owner and tags decide, read-only included, whether or
 	// not it is attached anywhere.
 	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
@@ -2725,6 +2756,13 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 
 	if err := s.driveStore.AttachDrive(ctx, d.ID, vm.ID, opts.ReadOnly); err != nil {
 		return fmt.Errorf("store attach: %w", err)
+	}
+	// A protected drive is bound to the first VM it is attached to.
+	if d.CredentialProtected && d.CredentialVMID == "" {
+		if err := s.driveStore.UpdateDriveCredentialCustody(ctx, d.ID, true, vm.ID); err != nil {
+			s.driveStore.DetachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
+			return fmt.Errorf("bind drive %q to VM %s: %w", d.Name, vm.Name, err)
+		}
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {

@@ -58,6 +58,10 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	if err := s.authorizeVMDrives(ctx, vm.ID, driveVMCaps...); err != nil {
 		return nil, err
 	}
+	// A credential never leaves this node: refuse before anything stops.
+	if err := s.refuseProtectedVMDrives(ctx, vm.ID, "migrate"); err != nil {
+		return nil, err
+	}
 	ctx = authorized(ctx) // stopping, exporting and deleting are part of migrating
 	if vm.Draining() {
 		return nil, fmt.Errorf("VM %s is draining and can be migrated once it has stopped: %w", vm.Name, domain.ErrInvalidState)
