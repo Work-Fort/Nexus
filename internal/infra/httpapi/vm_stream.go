@@ -25,6 +25,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/eventwire"
 	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
@@ -582,7 +583,7 @@ func VMEventProto(ev app.VMEvent) *nexusv1.VmEvent {
 
 		Metadata:  exitDetailMetadata(ev.ExitDetail),
 		ProjectId: ev.ProjectID,
-		Endpoints: app.VMEndpointsProto(ev.Endpoints),
+		Endpoints: eventwire.VMEndpoints(ev.Endpoints),
 	}
 	if ev.ExitCode != nil {
 		m.ExitCode = proto.Int32(int32(*ev.ExitCode)) //nolint:gosec // a process exit code

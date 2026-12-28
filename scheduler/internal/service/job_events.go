@@ -10,11 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -80,16 +75,8 @@ const eventRetryEvery = 30 * time.Second
 
 func (e *jobEvents) on() bool { return e != nil && e.sink != nil }
 
-// common holds the fields every job event carries.
-type common struct {
-	meta   *commonv1.EventMeta
-	labels map[string]string
-	at     *timestamppb.Timestamp
-	links  *nexusv1.JobLinks
-}
-
-// payload builds an event's data message from the common fields.
-type payload func(job *domain.Job, c common) proto.Message
+// payload builds an event's data from the job and the common fields.
+type payload func(job *domain.Job, h domain.JobEventHeader) any
 
 // emit sends an event of typ for job with the common fields and the type's own. A failure is
 // logged and returned.
@@ -106,13 +93,16 @@ func (e *jobEvents) emit(ctx context.Context, typ string, job *domain.Job, build
 		labels = map[string]string{}
 	}
 	links := domain.JobLinks(e.publicURL, job.ID)
-	c := common{
-		meta:   &commonv1.EventMeta{Source: "nexus", Subject: job.ID},
-		labels: labels,
-		at:     timestamppb.New(at),
-		links:  &nexusv1.JobLinks{Api: links["api"], Web: links["web"]},
+	h := domain.JobEventHeader{
+		JobID:   job.ID,
+		Owner:   job.Owner,
+		Labels:  labels,
+		State:   job.State.String(),
+		At:      at,
+		LinkAPI: links["api"],
+		LinkWeb: links["web"],
 	}
-	ev := domain.JobEvent{Type: typ, At: at, Labels: labels, JobID: job.ID, Payload: build(job, c)}
+	ev := domain.JobEvent{Type: typ, At: at, Labels: labels, JobID: job.ID, Payload: build(job, h)}
 	if err := e.sink.Emit(context.WithoutCancel(ctx), ev); err != nil {
 		e.log.Warn("job event not queued for webhooks", "job", job.ID, "type", typ, "error", err)
 		return err
@@ -251,10 +241,10 @@ func (e *jobEvents) retry(ctx context.Context, every time.Duration) {
 }
 
 func (e *jobEvents) submitted(ctx context.Context, job *domain.Job) {
-	_ = e.emit(ctx, domain.EventJobSubmitted, job, func(job *domain.Job, c common) proto.Message {
-		return &nexusv1.JobSubmitted{
-			Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-			Priority: int32(job.Priority), Lane: job.Spec.LaneName(), Attempt: int32(job.Attempt), RetryOf: job.RetryOf,
+	_ = e.emit(ctx, domain.EventJobSubmitted, job, func(job *domain.Job, h domain.JobEventHeader) any {
+		return &domain.JobSubmittedData{
+			JobEventHeader: h,
+			Priority:       job.Priority, Lane: job.Spec.LaneName(), Attempt: job.Attempt, RetryOf: job.RetryOf,
 		}
 	})
 }
@@ -293,17 +283,17 @@ func (e *jobEvents) finished(ctx context.Context, job *domain.Job) {
 	_ = e.lifecycle(ctx, domain.JobEventBitFinished, domain.EventJobFinished, job, finishedPayload)
 }
 
-func startedPayload(job *domain.Job, c common) proto.Message {
-	return &nexusv1.JobStarted{
-		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-		Attempt: int32(job.Attempt), Lane: job.Spec.LaneName(), Runtime: runtimeOf(job), CloudPool: cloudPoolOf(job),
+func startedPayload(job *domain.Job, h domain.JobEventHeader) any {
+	return &domain.JobStartedData{
+		JobEventHeader: h,
+		Attempt:        job.Attempt, Lane: job.Spec.LaneName(), Runtime: runtimeOf(job), CloudPool: cloudPoolOf(job),
 	}
 }
 
-func finishedPayload(job *domain.Job, c common) proto.Message {
-	return &nexusv1.JobFinished{
-		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-		Error: job.Error, ErrorDetail: job.Run.ErrorDetail, SinkReceipt: sinkReceipt(job),
+func finishedPayload(job *domain.Job, h domain.JobEventHeader) any {
+	return &domain.JobFinishedData{
+		JobEventHeader: h,
+		Error:          job.Error, ErrorDetail: job.Run.ErrorDetail, SinkReceipt: sinkReceipt(job),
 		Runtime: runtimeOf(job), CloudPool: cloudPoolOf(job),
 	}
 }
@@ -324,12 +314,13 @@ func cloudPoolOf(job *domain.Job) string {
 
 // sinkReceipt is the output sink's receipt kept on the job; nil when the job uploaded no
 // outputs (or did not end done).
-func sinkReceipt(job *domain.Job) *nexusv1.OutputSinkReceipt {
+func sinkReceipt(job *domain.Job) *domain.OutputSinkReceipt {
 	r := job.Run.SinkReceipt
 	if r == nil || job.State != domain.JobDone {
 		return nil
 	}
-	return &nexusv1.OutputSinkReceipt{Type: r.Type, Ref: r.Ref, Digest: r.Digest}
+	c := *r
+	return &c
 }
 
 func (e *jobEvents) stepFinished(ctx context.Context, job *domain.Job, i int) {
@@ -337,14 +328,15 @@ func (e *jobEvents) stepFinished(ctx context.Context, job *domain.Job, i int) {
 		return
 	}
 	rec := job.Run.Steps[i]
-	_ = e.emit(ctx, domain.EventJobStepFinished, job, func(job *domain.Job, c common) proto.Message {
-		var exit *int32
+	_ = e.emit(ctx, domain.EventJobStepFinished, job, func(_ *domain.Job, h domain.JobEventHeader) any {
+		var exit *int
 		if rec.Exit != nil {
-			exit = proto.Int32(int32(*rec.Exit))
+			code := *rec.Exit
+			exit = &code
 		}
-		return &nexusv1.JobStepFinished{
-			Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-			StepIndex: int32(i), Step: rec.Name, Tool: rec.Tool, Outcome: rec.Outcome, ExitCode: exit, Error: rec.Error,
+		return &domain.JobStepFinishedData{
+			JobEventHeader: h,
+			StepIndex:      i, Step: rec.Name, Tool: rec.Tool, Outcome: rec.Outcome, ExitCode: exit, Error: rec.Error,
 			SkipWhen: rec.SkipResult, PassWhen: rec.PassResult,
 		}
 	})
@@ -357,15 +349,14 @@ func (e *jobEvents) artifactsReady(ctx context.Context, job *domain.Job) {
 	_ = e.lifecycle(ctx, domain.JobEventBitArtifacts, domain.EventJobArtifactsReady, job, e.artifactsPayload)
 }
 
-func (e *jobEvents) artifactsPayload(job *domain.Job, c common) proto.Message {
-	arts := make([]*nexusv1.ArtifactRef, 0, len(job.Run.Build.Artifacts))
-	base := c.links.GetApi()
+func (e *jobEvents) artifactsPayload(job *domain.Job, h domain.JobEventHeader) any {
+	arts := make([]domain.JobArtifactLink, 0, len(job.Run.Build.Artifacts))
 	for _, a := range job.Run.Build.Artifacts {
-		arts = append(arts, &nexusv1.ArtifactRef{Name: a.Name, Bytes: a.Bytes, Sha256: a.SHA256,
-			Url: base + "/artifacts/content?name=" + url.QueryEscape(a.Name)})
+		arts = append(arts, domain.JobArtifactLink{Name: a.Name, Bytes: a.Bytes, SHA256: a.SHA256,
+			URL: h.LinkAPI + "/artifacts/content?name=" + url.QueryEscape(a.Name)})
 	}
-	return &nexusv1.JobArtifactsReady{
-		Meta: c.meta, JobId: job.ID, Owner: job.Owner, Labels: c.labels, State: job.State.String(), At: c.at, Links: c.links,
-		Commit: job.Run.Build.Commit, Artifacts: arts, ArtifactBytes: job.Run.Build.ArtifactBytes,
+	return &domain.JobArtifactsReadyData{
+		JobEventHeader: h,
+		Commit:         job.Run.Build.Commit, Artifacts: arts, ArtifactBytes: job.Run.Build.ArtifactBytes,
 	}
 }

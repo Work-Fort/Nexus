@@ -2,9 +2,8 @@ package domain
 
 import (
 	"context"
+	"errors"
 	"fmt"
-
-	"github.com/qmuntal/stateless"
 )
 
 // JobState is a job's place in its life cycle.
@@ -82,47 +81,78 @@ const (
 	TriggerUnpause                     // paused -> installing (on request)
 )
 
-// ConfigureJobMachine builds the job state machine over externally stored state.
+// jobTransitions is the job state machine's transition table: for each state, the
+// triggers it permits and the state each one leads to.
 //
 //	pending -> installing -> running -> collecting -> [restoring ->] done | failed | cancelled
 //	running -> paused -> installing (pause and resume of a job, on request)
-func ConfigureJobMachine(
-	accessor func(ctx context.Context) (stateless.State, error),
-	mutator func(ctx context.Context, state stateless.State) error,
-) *stateless.StateMachine {
-	sm := stateless.NewStateMachineWithExternalStorage(accessor, mutator, stateless.FiringQueued)
-
-	sm.Configure(JobPending).
-		Permit(TriggerStart, JobInstalling).
-		Permit(TriggerCancel, JobCancelled).
-		Permit(TriggerFail, JobFailed)
-
-	// Every active state can end the job: a crash recovery may have to finish it from
-	// wherever the last runner left it.
-	end := func(s JobState) *stateless.StateConfiguration {
-		return sm.Configure(s).
-			Permit(TriggerFinish, JobDone).
-			Permit(TriggerFail, JobFailed).
-			Permit(TriggerCancel, JobCancelled)
+//
+// Every active state can end the job: a crash recovery may have to finish it from
+// wherever the last runner left it. TriggerResume in installing re-enters installing.
+var jobTransitions = func() map[JobState]map[JobTrigger]JobState {
+	end := func(extra map[JobTrigger]JobState) map[JobTrigger]JobState {
+		m := map[JobTrigger]JobState{TriggerFinish: JobDone, TriggerFail: JobFailed, TriggerCancel: JobCancelled}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return m
 	}
-	end(JobInstalling).
-		Permit(TriggerInstalled, JobRunning).
-		Permit(TriggerRestore, JobRestoring).
-		Permit(TriggerRequeue, JobPending).
-		PermitReentry(TriggerResume)
-	end(JobPaused).
-		Permit(TriggerUnpause, JobInstalling)
-	end(JobRunning).
-		Permit(TriggerPause, JobPaused).
-		Permit(TriggerCollect, JobCollecting).
-		Permit(TriggerRestore, JobRestoring).
-		Permit(TriggerResume, JobInstalling)
-	end(JobCollecting).
-		Permit(TriggerRestore, JobRestoring).
-		Permit(TriggerResume, JobInstalling)
-	end(JobRestoring)
+	return map[JobState]map[JobTrigger]JobState{
+		JobPending: {TriggerStart: JobInstalling, TriggerCancel: JobCancelled, TriggerFail: JobFailed},
+		JobInstalling: end(map[JobTrigger]JobState{
+			TriggerInstalled: JobRunning, TriggerRestore: JobRestoring, TriggerRequeue: JobPending, TriggerResume: JobInstalling,
+		}),
+		JobPaused: end(map[JobTrigger]JobState{TriggerUnpause: JobInstalling}),
+		JobRunning: end(map[JobTrigger]JobState{
+			TriggerPause: JobPaused, TriggerCollect: JobCollecting, TriggerRestore: JobRestoring, TriggerResume: JobInstalling,
+		}),
+		JobCollecting: end(map[JobTrigger]JobState{TriggerRestore: JobRestoring, TriggerResume: JobInstalling}),
+		JobRestoring:  end(nil),
+	}
+}()
 
-	return sm
+// ErrTransitionNotPermitted is returned when a trigger is not permitted in the job's
+// current state.
+var ErrTransitionNotPermitted = errors.New("job state transition not permitted")
+
+// NextJobState returns the state the trigger leads to from the given state, or
+// ErrTransitionNotPermitted.
+func NextJobState(from JobState, trigger JobTrigger) (JobState, error) {
+	to, ok := jobTransitions[from][trigger]
+	if !ok {
+		return from, fmt.Errorf("%w: no transition from state %s for trigger %d", ErrTransitionNotPermitted, from, int(trigger))
+	}
+	return to, nil
+}
+
+// JobMachine is the job state machine over externally stored state.
+type JobMachine struct {
+	accessor func(ctx context.Context) (JobState, error)
+	mutator  func(ctx context.Context, state JobState) error
+}
+
+// ConfigureJobMachine builds the job state machine over externally stored state: the
+// accessor reads the current state and the mutator stores the new one.
+func ConfigureJobMachine(
+	accessor func(ctx context.Context) (JobState, error),
+	mutator func(ctx context.Context, state JobState) error,
+) *JobMachine {
+	return &JobMachine{accessor: accessor, mutator: mutator}
+}
+
+// FireCtx reads the current state, checks the trigger is permitted and stores the
+// destination state (also for a re-entry into the same state). A refused trigger
+// leaves the state untouched.
+func (m *JobMachine) FireCtx(ctx context.Context, trigger JobTrigger) error {
+	from, err := m.accessor(ctx)
+	if err != nil {
+		return err
+	}
+	to, err := NextJobState(from, trigger)
+	if err != nil {
+		return err
+	}
+	return m.mutator(ctx, to)
 }
 
 // TriggerFor returns the trigger that ends a job in the given terminal state.

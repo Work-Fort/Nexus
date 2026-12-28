@@ -14,6 +14,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/cloudfake"
 	"github.com/Work-Fort/Nexus/internal/protosample"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudwire"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
 
@@ -82,7 +83,7 @@ func TestCloudBuildEventsNameRuntimeAndPool(t *testing.T) {
 	if doc.Run.Build.Runtime != "cloud:test" {
 		t.Errorf("run.build.runtime = %q", doc.Run.Build.Runtime)
 	}
-	want, _ := wire.Marshal(rem.Proto())
+	want, _ := wire.Marshal(cloudwire.JobRemote(rem))
 	if string(doc.Run.Build.Remote) != string(want) {
 		t.Errorf("run.build.remote = %s, want %s", doc.Run.Build.Remote, want)
 	}
