@@ -44,6 +44,7 @@ type fakeOwnCluster struct {
 	recs        map[string]domain.VMOwnership
 	moves       []domain.VMMove
 	drives      map[string]string // drive ID -> node
+	nets        map[string]string // network ID -> node
 	down        bool              // proposals fail as unreachable
 	refuse      bool              // proposals are refused with not_owner
 	downDeletes bool              // only deletes fail as unreachable
@@ -51,11 +52,11 @@ type fakeOwnCluster struct {
 	lostReply   bool             // reservations apply, but the reply is lost
 	onReserve   func()           // runs after a reservation is applied
 	now         func() time.Time // stamps reservations
-	syncs       []string         // "vm:<id>", "delvm:<id>", "drive:<id>", "deldrive:<id>"
+	syncs       []string         // "vm:<id>", "delvm:<id>", "drive:<id>", "deldrive:<id>", "net:<id>", "delnet:<id>"
 }
 
 func newFakeOwnCluster() *fakeOwnCluster {
-	return &fakeOwnCluster{names: map[string]string{}, recs: map[string]domain.VMOwnership{}, drives: map[string]string{}, connected: true}
+	return &fakeOwnCluster{names: map[string]string{}, recs: map[string]domain.VMOwnership{}, drives: map[string]string{}, nets: map[string]string{}, connected: true}
 }
 
 func (f *fakeOwnCluster) propose(what string) error {
@@ -135,8 +136,25 @@ func (f *fakeOwnCluster) DeleteDrive(_ context.Context, id string) error {
 	return nil
 }
 
-func (f *fakeOwnCluster) SyncNetwork(context.Context, *domain.VirtualNetwork) error { return nil }
-func (f *fakeOwnCluster) DeleteNetwork(context.Context, string) error               { return nil }
+func (f *fakeOwnCluster) SyncNetwork(_ context.Context, n *domain.VirtualNetwork) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.propose("net:" + n.ID); err != nil {
+		return err
+	}
+	f.nets[n.ID] = n.NodeID
+	return nil
+}
+
+func (f *fakeOwnCluster) DeleteNetwork(_ context.Context, id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.propose("delnet:" + id); err != nil {
+		return err
+	}
+	delete(f.nets, id)
+	return nil
+}
 
 func (f *fakeOwnCluster) ReserveVMName(_ context.Context, vmID, name, node string) error {
 	err := f.reserve(vmID, name, node)
@@ -214,6 +232,18 @@ func (f *fakeOwnCluster) DriveIDs(node string) ([]string, error) {
 	defer f.mu.Unlock()
 	var out []string
 	for id, n := range f.drives {
+		if n == node {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeOwnCluster) NetworkIDs(node string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for id, n := range f.nets {
 		if n == node {
 			out = append(out, id)
 		}

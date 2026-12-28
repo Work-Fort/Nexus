@@ -24,6 +24,9 @@ func (s *VMService) syncNetwork(ctx context.Context, n *domain.VirtualNetwork) {
 	if cs == nil || n == nil {
 		return
 	}
+	if s.enqueueOutbox(ctx, outboxNetKey+n.ID) {
+		return
+	}
 	cp := *n
 	if cp.NodeID == "" {
 		cp.NodeID = nid
@@ -38,6 +41,9 @@ func (s *VMService) syncNetworkDeleted(ctx context.Context, id string) {
 	cs := s.clusterSync
 	s.syncMu.RUnlock()
 	if cs == nil {
+		return
+	}
+	if s.enqueueOutbox(ctx, outboxNetKey+id) {
 		return
 	}
 	if err := cs.DeleteNetwork(ctx, id); err != nil {

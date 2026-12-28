@@ -134,6 +134,7 @@ func SyncableOp(op CoordinationOp) bool {
 		OpUpsertVM, OpDeleteVM,
 		OpReserveVM, OpBeginMove, OpCommitMove, OpAbortMove, OpForceOwner,
 		OpUpsertDrive, OpDeleteDrive,
+		OpUpsertNetwork, OpDeleteNetwork,
 		OpSetConfig, OpSetKV, OpDeleteKV,
 		OpRecordNodeCapability:
 		return true
@@ -170,6 +171,13 @@ func ValidateSyncCommand(cmd CoordinationCommand) error {
 		target = &OwnershipPayload{}
 	case OpUpsertDrive:
 		target = &ClusterDriveRecord{}
+	case OpUpsertNetwork:
+		target = &ClusterNetworkRecord{}
+	case OpDeleteNetwork:
+		if cmd.Key == "" {
+			return invalidCommand("%s needs a key", cmd.Op)
+		}
+		return nil
 	case OpRecordNodeCapability:
 		target = &NodeCapabilityPayload{}
 	default:

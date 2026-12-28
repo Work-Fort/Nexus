@@ -262,6 +262,15 @@ func (s *raftClusterSyncer) DriveIDs(node string) ([]string, error) {
 	return ids, nil
 }
 
+// NetworkIDs returns the IDs of the network records the cluster has for node.
+func (s *raftClusterSyncer) NetworkIDs(node string) ([]string, error) {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return nil, nil
+	}
+	return fsm.NetworkIDs(node)
+}
+
 // Connected reports whether a Raft leader is known.
 func (s *raftClusterSyncer) Connected() bool {
 	leaderID, _, isLeader := s.rn.LeaderAddr()

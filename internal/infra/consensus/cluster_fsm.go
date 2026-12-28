@@ -1345,6 +1345,26 @@ func (f *ClusterFSM) networksLocked() ([]ClusterNetworkRecord, error) {
 	return out, rows.Err()
 }
 
+// NetworkIDs returns the IDs of the replicated virtual networks owned by nodeID, sorted.
+func (f *ClusterFSM) NetworkIDs(nodeID string) ([]string, error) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	rows, err := f.x().Query(`SELECT id FROM cluster_networks WHERE node_id = ? ORDER BY id ASC`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // GetNetwork returns one replicated virtual network record by id.
 func (f *ClusterFSM) GetNetwork(id string) (ClusterNetworkRecord, bool, error) {
 	f.mu.RLock()
