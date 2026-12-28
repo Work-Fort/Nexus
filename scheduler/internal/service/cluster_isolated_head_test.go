@@ -153,7 +153,9 @@ func TestIsolatedHeadBudgetSurvivesFenceOnOtherMember(t *testing.T) {
 func TestIsolatedHeadOperatorCancelThenFenceNoDispatch(t *testing.T) {
 	ctx := context.Background()
 	_, f, c, raw := headFixture(t, 3, "head")
-	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) { return nil, errors.New("timeout") }
+	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
+		return nil, errors.New("timeout")
+	}
 	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
 		return &domain.IsolatedResolveResult{Outcome: domain.ResolveFencedNeverAdmitted,
 			Attempt: &domain.StoredIsolatedAttempt{Binding: b, Status: domain.IsolatedFencedNeverAdmitted}}, nil
@@ -197,7 +199,9 @@ func TestIsolatedHeadMemberCancelledNoRetry(t *testing.T) {
 func TestIsolatedHeadAmbiguousKeepsUncertain(t *testing.T) {
 	ctx := context.Background()
 	s, f, c, raw := headFixture(t, 3, "head")
-	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) { return nil, errors.New("503") }
+	f.admit = func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
+		return nil, errors.New("503")
+	}
 	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
 		// typed answer with an unknown other attempt: rejected, stays uncertain
 		other := b
