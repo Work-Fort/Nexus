@@ -48,6 +48,8 @@ const (
 // Cleanup status values (workfort.nexus.v1.IsolationCleanupStatus names, lower-case).
 const (
 	CleanupUnknown  = "unknown"
+	CleanupPending  = "pending"
+	CleanupFailed   = "failed"
 	CleanupVerified = "verified"
 )
 
@@ -60,6 +62,9 @@ type StoredIsolatedAttempt struct {
 	FailedPreExecution bool                  `json:"failed_pre_execution,omitempty"`
 	CleanupStatus      string                `json:"cleanup_status,omitempty"`
 	ReplaySafe         bool                  `json:"replay_safe,omitempty"`
+	IsolationEvidence  string                `json:"isolation_evidence,omitempty"` // opaque JSON evidence
+	SinkReceipt        string                `json:"sink_receipt,omitempty"`       // opaque JSON receipt
+	VerifiedHypervisor string                `json:"verified_hypervisor,omitempty"`
 }
 
 // Equal reports whether two bindings match on all 7 fields and the isolation requirement.
