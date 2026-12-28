@@ -87,6 +87,8 @@ vm-enabled: false
 scheduler:
   enabled: true
   local_workloads: false
+  results_root: /var/lib/nexus/results   # cloud step outputs are collected here
+  ntfy: {topic: <topic>}
   cloud:
     accounts:
       main: {provider: aws, region: <region>, credentials_file: <path>}
