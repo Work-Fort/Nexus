@@ -160,12 +160,7 @@ func isoBindingToWire(b domain.IsolatedBinding) *nexusv1.IsolatedPlacementBindin
 }
 
 func isoBindingFromWire(b *nexusv1.IsolatedPlacementBinding) domain.IsolatedBinding {
-	out := domain.IsolatedBinding{Head: b.GetHead(), HeadJob: b.GetHeadJob(), HeadGeneration: b.GetHeadGeneration(),
-		Member: b.GetMember(), MemberJobID: b.GetMemberJobId(), Attempt: b.GetAttempt(), JobDigest: b.GetJobDigest()}
-	if iso := b.GetIsolation(); iso != nil {
-		out.Isolation = domain.IsolationReq{Profile: int32(iso.GetProfile()), RequiredVMM: iso.GetRequiredVmm(), InferenceEndpoint: iso.GetInferenceEndpoint()}
-	}
-	return out
+	return isowire.BindingFromWire(b)
 }
 
 func isoAttempts(a *nexusv1.StoredIsolatedAttempt, others []*nexusv1.StoredIsolatedAttempt) (*domain.StoredIsolatedAttempt, []domain.StoredIsolatedAttempt, error) {

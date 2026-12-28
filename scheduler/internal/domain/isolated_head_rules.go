@@ -12,6 +12,9 @@ import (
 // Every other value is kept byte for byte; keys are re-encoded in sorted order, so the result
 // (and its digest) is deterministic for a given input and member id.
 func IsolatedMemberRaw(raw []byte, memberJobID string) ([]byte, error) {
+	if err := CheckUniqueJSONKeys(raw); err != nil {
+		return nil, &ValidationError{Problems: []string{"raw_job: " + err.Error()}}
+	}
 	var m map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&m); err != nil || m == nil || dec.More() {

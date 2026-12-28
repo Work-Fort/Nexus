@@ -44,7 +44,7 @@ func TestIsolatedEvidenceRoundTrip(t *testing.T) {
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
 	ctx := context.Background()
 	ev, rc := sqlite.EvidenceJSON(t, b.MemberJobID, sqlite.Passed), sqlite.ReceiptJSON(t)
-	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, ev, rc, "kata-qemu"); err != nil {
+	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, ev, rc, sqlite.Hypervisor); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishIsolated(ctx, b.MemberJobID, "done", "", false, domain.CleanupVerified); err != nil {
@@ -52,7 +52,7 @@ func TestIsolatedEvidenceRoundTrip(t *testing.T) {
 	}
 	rr := isoResolve(t, s, b, domain.ResolveAdmittedCompleted)
 	a := rr.Attempt
-	if a.CleanupStatus != domain.CleanupVerified || a.IsolationEvidence != ev || a.SinkReceipt != rc || a.VerifiedHypervisor != "kata-qemu" {
+	if a.CleanupStatus != domain.CleanupVerified || a.IsolationEvidence != ev || a.SinkReceipt != rc || a.VerifiedHypervisor != sqlite.Hypervisor {
 		t.Fatalf("evidence lost: %+v", a)
 	}
 }

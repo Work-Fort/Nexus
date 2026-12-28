@@ -13,13 +13,17 @@ func TestIsolatedCallsRefuseInvalidEvidence(t *testing.T) {
 	const evidence = `"isolation_evidence":[`
 	start := strings.Index(attemptJSON, evidence)
 	without := attemptJSON[:start-1] + "}"
-	withReceipt := func(rc string) string { return strings.TrimSuffix(attemptJSON, "}") + `,"sink_receipt":` + rc + "}" }
-	preExec := strings.Replace(strings.Replace(without, `"job_state":"done"`, `"job_state":"failed","failed_pre_execution":true`, 1),
-		`,"verified_hypervisor":"qemu"`, "", 1)
+	const receipt = `"sink_receipt":{"type":"blob-store","ref":"u1","digest":"abababababababababababababababababababababababababababababababab"},`
+	withReceipt := func(rc string) string {
+		return strings.Replace(attemptJSON, receipt, `"sink_receipt":`+rc+",", 1)
+	}
+	rep := func(old, new string) string { return strings.Replace(attemptJSON, old, new, 1) }
+	preExec := strings.Replace(strings.Replace(strings.Replace(without, `"job_state":"done"`, `"job_state":"failed","failed_pre_execution":true`, 1),
+		`,"verified_hypervisor":"qemu"`, "", 1), ","+strings.TrimSuffix(receipt, ","), "", 1)
 	preExecWith := func(field string) string {
 		return strings.TrimSuffix(preExec, "}") + "," + evidence + `{"job_id":"x","requested_profile":1,` + field + `}]}`
 	}
-	good := `{"type":"blob-store","ref":"u1","digest":"` + strings.Repeat("ab", 32) + `"}`
+	good := `{"type":"blob-store","ref":"u2","digest":"` + strings.Repeat("cd", 32) + `"}`
 	withVMM := strings.Replace(strings.Replace(attemptJSON, `"isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE"}`,
 		`"isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE","required_vmm":"qemu"}`, 1),
 		`"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE",`, `"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE","requested_vmm":"qemu",`, 1)
@@ -34,7 +38,7 @@ func TestIsolatedCallsRefuseInvalidEvidence(t *testing.T) {
 		"valid receipt":        {withReceipt(good), true},
 		"arbitrary receipt":    {withReceipt(`{"r":1}`), false},
 		"empty receipt":        {withReceipt(`{}`), false},
-		"arbitrary evidence":   {strings.Replace(attemptJSON, `"attempt":1,"requested_profile"`, `"r":1,"requested_profile"`, 1), false},
+		"arbitrary evidence":   {strings.Replace(attemptJSON, `"attempt":1,"step"`, `"r":1,"step"`, 1), false},
 		"wrong job id":         {strings.Replace(attemptJSON, `[{"job_id":"x"`, `[{"job_id":"y"`, 1), false},
 		"wrong profile":        {strings.Replace(attemptJSON, `"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE"`, `"requested_profile":2`, 1), false},
 		"missing evidence":     {without, false},
@@ -51,9 +55,26 @@ func TestIsolatedCallsRefuseInvalidEvidence(t *testing.T) {
 		"pre-exec no state":    {strings.Replace(preExec, `"job_state":"failed",`, ``, 1), false},
 		"required vmm":         {withVMM, true},
 		"hypervisor not vmm":   {strings.Replace(withVMM, `"verified_hypervisor":"qemu"`, `"verified_hypervisor":"clh"`, 1), false},
-		"actual vmm not vmm":   {strings.Replace(withVMM, `"requested_vmm":"qemu",`, `"requested_vmm":"qemu","actual_vmm":"clh",`, 1), false},
-		"actual vmm matches":   {strings.Replace(withVMM, `"requested_vmm":"qemu",`, `"requested_vmm":"qemu","actual_vmm":"qemu",`, 1), true},
-		"fenced with evidence": {strings.Replace(attemptJSON, `ATTEMPT_STATUS_ADMITTED`, `ATTEMPT_STATUS_FENCED_NEVER_ADMITTED`, 1), false},
+		"actual vmm not vmm":   {strings.Replace(withVMM, `"actual_vmm":"qemu"`, `"actual_vmm":"clh"`, 1), false},
+		"done no receipt":      {strings.Replace(attemptJSON, receipt, "", 1), false},
+		"bare passed": {attemptJSON[:start] +
+			`"isolation_evidence":[{"job_id":"x","attempt":1,"requested_profile":1,"verification_result":1}]}`, false},
+		"wrong attempt":         {rep(`"attempt":1,"step"`, `"attempt":2,"step"`), false},
+		"no step":               {rep(`"step":"build",`, ``), false},
+		"no sandbox generation": {rep(`"sandbox_generation":"sbx-1",`, ``), false},
+		"no actual runtime":     {rep(`"actual_runtime":"kata",`, ``), false},
+		"no actual vmm":         {rep(`"actual_vmm":"qemu",`, ``), false},
+		"kvm vm inactive":       {rep(`"kvm_vm_active":true`, `"kvm_vm_active":false`), false},
+		"kvm vcpu inactive":     {rep(`"kvm_vcpu_active":true`, `"kvm_vcpu_active":false`), false},
+		"eth0 interface":        {rep(`["lo"]`, `["lo","eth0"]`), false},
+		"default route":         {rep(`["127.0.0.0/8 dev lo"]`, `["default via 10.0.0.1 dev eth0"]`), false},
+		"no guest routes":       {rep(`"guest_routes":{"values":["127.0.0.0/8 dev lo"]},`, ``), false},
+		"wrong channel":         {rep(`CHANNEL_MODE_NONE`, `CHANNEL_MODE_SINGLE_ENDPOINT`), false},
+		"offline with endpoint": {rep(`"channel_mode"`, `"enforced_inference_endpoint":"http://x","channel_mode"`), false},
+		"hypervisor not actual": {rep(`"verified_hypervisor":"qemu"`, `"verified_hypervisor":"clh"`), false},
+		"pre-exec runtime":      {preExecWith(`"actual_runtime":"kata"`), false},
+		"pre-exec sandbox":      {preExecWith(`"sandbox_generation":"g"`), false},
+		"fenced with evidence":  {strings.Replace(attemptJSON, `ATTEMPT_STATUS_ADMITTED`, `ATTEMPT_STATUS_FENCED_NEVER_ADMITTED`, 1), false},
 	} {
 		c := isoServer(t, map[string]func(http.ResponseWriter, string){
 			"POST /v1/cluster/placements/v2/isolated/resolve-or-fence": reply(200, `{"outcome":1,"attempt":`+tc.attempt+`}`)})

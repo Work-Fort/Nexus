@@ -75,15 +75,27 @@ var isoEvidenceAliases = func() map[string]string {
 	return m
 }()
 
-// isolationEvidence is the part of one IsolationEvidence object the validator needs.
-type isolationEvidence struct {
-	JobID         string
-	Profile       int64
-	RequestedVMM  string
-	ActualVMM     string
-	KVMVMActive   bool
-	KVMVCPUActive bool
-	Result        int64
+// IsolationEvidenceFacts is the part of one IsolationEvidence object the validators need (the
+// wire check fills it from the typed message, the stored check from strict JSON).
+type IsolationEvidenceFacts struct {
+	JobID             string
+	Attempt           int64
+	Step              string
+	SandboxGeneration string
+	Profile           int64
+	RequestedVMM      string
+	ConfiguredRuntime string
+	ConfiguredVMM     string
+	ActualRuntime     string
+	ActualVMM         string
+	KVMVMActive       bool
+	KVMVCPUActive     bool
+	Result            int64
+	Channel           int64
+	EnforcedEndpoint  string
+	// GuestInterfaces/GuestRoutes are nil when the field is absent (or null).
+	GuestInterfaces *[]string
+	GuestRoutes     *[]string
 }
 
 func isoObject(raw []byte) (map[string]json.RawMessage, error) {
@@ -129,19 +141,22 @@ func isoEnum(v json.RawMessage, names map[string]int64) (int64, error) {
 
 // parseIsolationEvidence strictly parses the stored evidence: a JSON array of IsolationEvidence
 // objects with no unknown, duplicated or mistyped field and no unknown enum value.
-func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
+func parseIsolationEvidence(raw string) ([]IsolationEvidenceFacts, error) {
+	if err := CheckUniqueJSONKeys([]byte(raw)); err != nil {
+		return nil, fmt.Errorf("isolation evidence: %v", err)
+	}
 	var arr []json.RawMessage
 	dec := json.NewDecoder(strings.NewReader(raw))
 	if err := dec.Decode(&arr); err != nil || arr == nil || dec.More() {
 		return nil, errors.New("isolation evidence is not a JSON array")
 	}
-	out := make([]isolationEvidence, 0, len(arr))
+	out := make([]IsolationEvidenceFacts, 0, len(arr))
 	for i, item := range arr {
 		m, err := isoObject(item)
 		if err != nil {
 			return nil, fmt.Errorf("isolation evidence %d: %v", i, err)
 		}
-		var ev isolationEvidence
+		var ev IsolationEvidenceFacts
 		seen := map[string]bool{}
 		for key, v := range m {
 			name, ok := isoEvidenceAliases[key]
@@ -162,10 +177,22 @@ func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
 				switch name {
 				case "job_id":
 					ev.JobID = s
+				case "step":
+					ev.Step = s
+				case "sandbox_generation":
+					ev.SandboxGeneration = s
 				case "requested_vmm":
 					ev.RequestedVMM = s
+				case "configured_runtime":
+					ev.ConfiguredRuntime = s
+				case "configured_vmm":
+					ev.ConfiguredVMM = s
+				case "actual_runtime":
+					ev.ActualRuntime = s
 				case "actual_vmm":
 					ev.ActualVMM = s
+				case "enforced_inference_endpoint":
+					ev.EnforcedEndpoint = s
 				}
 			case isoBool:
 				var b bool
@@ -187,10 +214,13 @@ func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
 					if json.Unmarshal(v, &s) != nil {
 						return nil, bad("not an int32")
 					}
-					if _, err := strconv.ParseInt(s, 10, 32); err != nil {
+					p, err := strconv.ParseInt(s, 10, 32)
+					if err != nil {
 						return nil, bad("not an int32")
 					}
+					n = int32(p)
 				}
+				ev.Attempt = int64(n)
 			case isoList:
 				if isoIsNull(v) {
 					break
@@ -199,14 +229,20 @@ func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
 				if err != nil {
 					return nil, bad("not an object")
 				}
+				vals := []string{}
 				for lk, lv := range lm {
 					if lk != "values" {
 						return nil, bad(fmt.Sprintf("unknown field %q", lk))
 					}
-					var vals []string
 					if !isoIsNull(lv) && json.Unmarshal(lv, &vals) != nil {
 						return nil, bad("values is not a list of strings")
 					}
+				}
+				switch name {
+				case "guest_interfaces":
+					ev.GuestInterfaces = &vals
+				case "guest_routes":
+					ev.GuestRoutes = &vals
 				}
 			default:
 				names := map[isoFieldKind]map[string]int64{isoEnumProfile: isoProfileNames,
@@ -221,6 +257,8 @@ func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
 					ev.Profile = n
 				case "verification_result":
 					ev.Result = n
+				case "channel_mode":
+					ev.Channel = n
 				}
 			}
 		}
@@ -232,6 +270,9 @@ func parseIsolationEvidence(raw string) ([]isolationEvidence, error) {
 // validateSinkReceipt strictly parses an OutputSinkReceipt: a JSON object with exactly a
 // non-empty type, a non-empty ref and a lowercase hex SHA-256 digest.
 func validateSinkReceipt(raw string) error {
+	if err := CheckUniqueJSONKeys([]byte(raw)); err != nil {
+		return fmt.Errorf("sink receipt: %v", err)
+	}
 	m, err := isoObject([]byte(raw))
 	if err != nil {
 		return fmt.Errorf("sink receipt: %v", err)
@@ -295,39 +336,148 @@ func ValidateStoredIsolatedAttempt(a StoredIsolatedAttempt) error {
 	if done && a.ErrorCode != "" {
 		return invalid("completed with error code %q", a.ErrorCode)
 	}
-	vmm := a.Binding.Isolation.RequiredVMM
-	if done && vmm != "" && a.VerifiedHypervisor != "" && a.VerifiedHypervisor != vmm {
-		return invalid("completed on hypervisor %q, required %q", a.VerifiedHypervisor, vmm)
-	}
-	var evs []isolationEvidence
+	var evs []IsolationEvidenceFacts
 	if a.IsolationEvidence != "" {
 		var err error
 		if evs, err = parseIsolationEvidence(a.IsolationEvidence); err != nil {
 			return invalid("%v", err)
 		}
 	}
-	if done && len(evs) == 0 {
-		return invalid("completed without isolation evidence")
+	if done && a.SinkReceipt == "" {
+		return invalid("completed without a sink receipt")
 	}
-	for _, e := range evs {
-		passed := e.Result == isoResultPassed
-		switch {
-		case e.JobID != a.Binding.MemberJobID:
-			return invalid("isolation evidence is bound to job %q", e.JobID)
-		case e.Profile != int64(a.Binding.Isolation.Profile) || e.RequestedVMM != vmm:
-			return invalid("isolation evidence does not match the binding's isolation requirement")
-		case a.FailedPreExecution && (e.KVMVMActive || e.KVMVCPUActive || e.ActualVMM != "" || passed):
-			return invalid("failed before execution yet the evidence shows a sandbox ran")
-		case done && !passed:
-			return invalid("completed with isolation evidence that did not pass verification")
-		case done && vmm != "" && e.ActualVMM != "" && e.ActualVMM != vmm:
-			return invalid("completed on VMM %q, required %q", e.ActualVMM, vmm)
-		}
+	if err := CheckIsolationEvidenceFacts(a.Binding, done, a.FailedPreExecution, a.VerifiedHypervisor, evs); err != nil {
+		return invalid("%v", err)
 	}
 	if a.SinkReceipt != "" {
 		if err := validateSinkReceipt(a.SinkReceipt); err != nil {
 			return invalid("%v", err)
 		}
+	}
+	return nil
+}
+
+// IsolatedLoopbackInterface reports whether a guest interface is loopback.
+func IsolatedLoopbackInterface(name string) bool { return strings.TrimSpace(name) == "lo" }
+
+// IsolatedLoopbackRoute reports whether a guest route only reaches loopback: it goes through
+// device lo, or its destination is in 127.0.0.0/8 or ::1.
+func IsolatedLoopbackRoute(route string) bool {
+	f := strings.Fields(route)
+	if len(f) == 0 {
+		return false
+	}
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "dev" {
+			return f[i+1] == "lo"
+		}
+	}
+	dst := f[0]
+	if (dst == "local" || dst == "broadcast") && len(f) > 1 {
+		dst = f[1]
+	}
+	return strings.HasPrefix(dst, "127.") || dst == "::1" || dst == "::1/128"
+}
+
+// isolation profiles and channel modes (workfort.nexus.v1 numbers).
+const (
+	isoProfileOffline   = 1
+	isoProfileInference = 2
+	isoChannelNone      = 1
+	isoChannelSingle    = 2
+)
+
+// CheckIsolationEvidenceFacts checks every evidence entry of an attempt against its binding.
+// Each entry is bound to the job and the isolation requirement. A pre-execution failure shows
+// no sandbox ran. Passed evidence (and all evidence of a completion, which needs at least one
+// entry) must carry the observed execution: the attempt, step and sandbox generation; the
+// actual runtime and VMM (matching the configured ones, the required VMM and the verified
+// hypervisor); active KVM VM and vCPU; loopback-only guest interfaces and routes (both
+// reported); and the channel the profile allows. Request fields alone are not observations.
+func CheckIsolationEvidenceFacts(b IsolatedBinding, done, failedPre bool, verifiedHypervisor string, evs []IsolationEvidenceFacts) error {
+	vmm := b.Isolation.RequiredVMM
+	if done && len(evs) == 0 {
+		return errors.New("completed without isolation evidence")
+	}
+	if done && verifiedHypervisor == "" {
+		return errors.New("completed without a verified hypervisor")
+	}
+	if done && vmm != "" && verifiedHypervisor != vmm {
+		return fmt.Errorf("completed on hypervisor %q, required %q", verifiedHypervisor, vmm)
+	}
+	for _, e := range evs {
+		passed := e.Result == isoResultPassed
+		switch {
+		case e.JobID != b.MemberJobID:
+			return fmt.Errorf("isolation evidence is bound to job %q", e.JobID)
+		case e.Profile != int64(b.Isolation.Profile) || e.RequestedVMM != vmm:
+			return errors.New("isolation evidence does not match the binding's isolation requirement")
+		case failedPre && (e.KVMVMActive || e.KVMVCPUActive || e.ActualVMM != "" || e.ActualRuntime != "" ||
+			e.SandboxGeneration != "" || passed):
+			return errors.New("failed before execution yet the evidence shows a sandbox ran")
+		case done && !passed:
+			return errors.New("completed with isolation evidence that did not pass verification")
+		}
+		if !passed {
+			continue
+		}
+		if err := checkObserved(b, verifiedHypervisor, e); err != nil {
+			return fmt.Errorf("passed isolation evidence: %v", err)
+		}
+	}
+	return nil
+}
+
+func checkObserved(b IsolatedBinding, verifiedHypervisor string, e IsolationEvidenceFacts) error {
+	vmm := b.Isolation.RequiredVMM
+	switch {
+	case b.Attempt < 1 || e.Attempt != int64(b.Attempt):
+		return fmt.Errorf("bound to attempt %d, not %d", e.Attempt, b.Attempt)
+	case e.Step == "":
+		return errors.New("no step")
+	case e.SandboxGeneration == "":
+		return errors.New("no sandbox generation")
+	case e.ActualRuntime == "":
+		return errors.New("no observed runtime")
+	case e.ConfiguredRuntime != "" && e.ActualRuntime != e.ConfiguredRuntime:
+		return fmt.Errorf("ran on runtime %q, configured %q", e.ActualRuntime, e.ConfiguredRuntime)
+	case e.ActualVMM == "":
+		return errors.New("no observed VMM")
+	case vmm != "" && e.ActualVMM != vmm:
+		return fmt.Errorf("ran on VMM %q, required %q", e.ActualVMM, vmm)
+	case e.ConfiguredVMM != "" && e.ActualVMM != e.ConfiguredVMM:
+		return fmt.Errorf("ran on VMM %q, configured %q", e.ActualVMM, e.ConfiguredVMM)
+	case verifiedHypervisor == "" || verifiedHypervisor != e.ActualVMM:
+		return fmt.Errorf("verified hypervisor %q is not the observed VMM %q", verifiedHypervisor, e.ActualVMM)
+	case !e.KVMVMActive || !e.KVMVCPUActive:
+		return errors.New("no active KVM VM and vCPU observed")
+	case e.GuestInterfaces == nil:
+		return errors.New("no guest interfaces reported")
+	case e.GuestRoutes == nil:
+		return errors.New("no guest routes reported")
+	}
+	for _, i := range *e.GuestInterfaces {
+		if !IsolatedLoopbackInterface(i) {
+			return fmt.Errorf("guest has non-loopback interface %q", i)
+		}
+	}
+	for _, r := range *e.GuestRoutes {
+		if !IsolatedLoopbackRoute(r) {
+			return fmt.Errorf("guest has non-loopback route %q", r)
+		}
+	}
+	switch b.Isolation.Profile {
+	case isoProfileOffline:
+		if e.Channel != isoChannelNone || e.EnforcedEndpoint != "" {
+			return errors.New("an offline sandbox must have no channel and no inference endpoint")
+		}
+	case isoProfileInference:
+		if e.Channel != isoChannelSingle || b.Isolation.InferenceEndpoint == "" ||
+			e.EnforcedEndpoint != b.Isolation.InferenceEndpoint {
+			return errors.New("an inference sandbox must have exactly the bound inference endpoint")
+		}
+	default:
+		return fmt.Errorf("unknown isolation profile %d", b.Isolation.Profile)
 	}
 	return nil
 }

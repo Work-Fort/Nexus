@@ -114,27 +114,15 @@ func CheckAttempt(a *nexusv1.StoredIsolatedAttempt) error {
 	if done && a.GetErrorCode() != "" {
 		return invalid("completed with error code %q", a.GetErrorCode())
 	}
-	if done && len(a.GetIsolationEvidence()) == 0 {
-		return invalid("completed without isolation evidence")
+	if done && a.SinkReceipt == nil {
+		return invalid("completed without a sink receipt")
 	}
-	vmm := b.GetIsolation().GetRequiredVmm()
-	if done && vmm != "" && a.GetVerifiedHypervisor() != "" && a.GetVerifiedHypervisor() != vmm {
-		return invalid("completed on hypervisor %q, required %q", a.GetVerifiedHypervisor(), vmm)
-	}
+	facts := make([]domain.IsolationEvidenceFacts, 0, len(a.GetIsolationEvidence()))
 	for _, e := range a.GetIsolationEvidence() {
-		passed := e.GetVerificationResult() == nexusv1.IsolationVerificationResult_ISOLATION_VERIFICATION_RESULT_PASSED
-		switch {
-		case e.GetJobId() != b.GetMemberJobId():
-			return invalid("isolation evidence is bound to job %q", e.GetJobId())
-		case e.GetRequestedProfile() != b.GetIsolation().GetProfile() || e.GetRequestedVmm() != b.GetIsolation().GetRequiredVmm():
-			return invalid("isolation evidence does not match the binding's isolation requirement")
-		case a.GetFailedPreExecution() && (e.GetKvmVmActive() || e.GetKvmVcpuActive() || e.GetActualVmm() != "" || passed):
-			return invalid("failed before execution yet the evidence shows a sandbox ran")
-		case done && !passed:
-			return invalid("completed with isolation evidence that did not pass verification")
-		case done && vmm != "" && e.GetActualVmm() != "" && e.GetActualVmm() != vmm:
-			return invalid("completed on VMM %q, required %q", e.GetActualVmm(), vmm)
-		}
+		facts = append(facts, EvidenceFacts(e))
+	}
+	if err := domain.CheckIsolationEvidenceFacts(BindingFromWire(b), done, a.GetFailedPreExecution(), a.GetVerifiedHypervisor(), facts); err != nil {
+		return invalid("%v", err)
 	}
 	if rc := a.SinkReceipt; rc != nil && (rc.GetType() == "" || rc.GetRef() == "" || !hexSHA256(rc.GetDigest())) {
 		return invalid("sink receipt needs a type, a ref and a lowercase hex sha256 digest")
@@ -144,4 +132,39 @@ func CheckAttempt(a *nexusv1.StoredIsolatedAttempt) error {
 
 func hexSHA256(d string) bool {
 	return len(d) == 64 && strings.Trim(d, "0123456789abcdef") == ""
+}
+
+// EvidenceFacts is the domain view of one typed IsolationEvidence.
+func EvidenceFacts(e *nexusv1.IsolationEvidence) domain.IsolationEvidenceFacts {
+	f := domain.IsolationEvidenceFacts{
+		JobID: e.GetJobId(), Attempt: int64(e.GetAttempt()), Step: e.GetStep(),
+		SandboxGeneration: e.GetSandboxGeneration(), Profile: int64(e.GetRequestedProfile()),
+		RequestedVMM: e.GetRequestedVmm(), ConfiguredRuntime: e.GetConfiguredRuntime(),
+		ConfiguredVMM: e.GetConfiguredVmm(), ActualRuntime: e.GetActualRuntime(), ActualVMM: e.GetActualVmm(),
+		KVMVMActive: e.GetKvmVmActive(), KVMVCPUActive: e.GetKvmVcpuActive(),
+		Result: int64(e.GetVerificationResult()), Channel: int64(e.GetChannelMode()),
+		EnforcedEndpoint: e.GetEnforcedInferenceEndpoint(),
+	}
+	if e.GuestInterfaces != nil {
+		v := append([]string{}, e.GuestInterfaces.GetValues()...)
+		f.GuestInterfaces = &v
+	}
+	if e.GuestRoutes != nil {
+		v := append([]string{}, e.GuestRoutes.GetValues()...)
+		f.GuestRoutes = &v
+	}
+	return f
+}
+
+// BindingFromWire is the domain view of a typed binding.
+func BindingFromWire(b *nexusv1.IsolatedPlacementBinding) domain.IsolatedBinding {
+	if b == nil {
+		return domain.IsolatedBinding{}
+	}
+	out := domain.IsolatedBinding{Head: b.GetHead(), HeadJob: b.GetHeadJob(), HeadGeneration: b.GetHeadGeneration(),
+		Member: b.GetMember(), MemberJobID: b.GetMemberJobId(), Attempt: b.GetAttempt(), JobDigest: b.GetJobDigest()}
+	if iso := b.GetIsolation(); iso != nil {
+		out.Isolation = domain.IsolationReq{Profile: int32(iso.GetProfile()), RequiredVMM: iso.GetRequiredVmm(), InferenceEndpoint: iso.GetInferenceEndpoint()}
+	}
+	return out
 }

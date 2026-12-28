@@ -15,6 +15,9 @@ import (
 // CreateIsolatedHeadJob stores a head's isolated job (raw job and its first intent) in isolated
 // storage only, with the id unique across legacy and isolated tables in the same transaction.
 func (s *Store) CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent) error {
+	if err := domain.ValidateIsolatedRawHeadJob(raw, iso); err != nil {
+		return fmt.Errorf("create isolated job %s: %w", id, err)
+	}
 	return s.immediate(ctx, func(c *sql.Conn) error {
 		if dup, err := legacyHas(ctx, c, id); err != nil {
 			return err

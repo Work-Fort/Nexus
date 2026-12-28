@@ -361,20 +361,44 @@ func (s *Store) RecordIsolatedEvidence(ctx context.Context, id, evidence, sinkRe
 	})
 }
 
-// PreExecuteIsolated is Gate 2 (see domain.IsolatedLedger).
+// PreExecuteIsolated is Gate 2 (see domain.IsolatedLedger): one BEGIN IMMEDIATE transaction
+// reads the job joined to its admitted attempt, and every outcome is a conditional transition
+// out of pending, so a cancelled job is never launched and only one caller ever claims it.
 func (s *Store) PreExecuteIsolated(ctx context.Context, id string, available func(domain.IsolationReq) bool) error {
-	refused := false
+	var outcome error
 	err := s.immediate(ctx, func(c *sql.Conn) error {
 		var state, iso string
-		err := c.QueryRowContext(ctx, "SELECT state, isolation_json FROM isolated_jobs WHERE id = ?", id).Scan(&state, &iso)
+		var cancel int
+		err := c.QueryRowContext(ctx, `SELECT j.state, j.isolation_json, j.cancel_requested FROM isolated_jobs j
+		  JOIN isolated_placement_attempts a ON a.member_job_id = j.id WHERE j.id = ? AND a.status = ?`,
+			id, string(domain.IsolatedAdmitted)).Scan(&state, &iso, &cancel)
 		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+			return fmt.Errorf("isolated job %s (admitted): %w", id, domain.ErrNotFound)
 		}
 		if err != nil {
 			return err
 		}
 		if state != domain.JobPending.String() {
 			return fmt.Errorf("isolated job %s is %s, not pending: %w", id, state, domain.ErrAlreadyFinished)
+		}
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if cancel != 0 {
+			a.JobState, a.ErrorCode, a.FailedPreExecution, a.CleanupStatus = domain.JobCancelled.String(), "", false, domain.CleanupVerified
+			if _, err := isowire.AttemptToWire(&a); err != nil {
+				return err
+			}
+			r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, failed_pre_execution = 0, cleanup_status = ?,
+			  version = version + 1, updated_at = ? WHERE id = ? AND state = 'pending' AND cancel_requested = 1`,
+				a.JobState, a.CleanupStatus, now, id)
+			if err != nil {
+				return err
+			}
+			outcome = domain.ErrIsolatedCancelled
+			return requireOneUpdate(r, id)
 		}
 		var req domain.IsolationReq
 		if err := json.Unmarshal([]byte(iso), &req); err != nil {
@@ -383,29 +407,30 @@ func (s *Store) PreExecuteIsolated(ctx context.Context, id string, available fun
 		if err := domain.ValidateIsolationReq(req); err != nil {
 			return fmt.Errorf("isolated job %s: %w", id, err)
 		}
-		if available(req) {
-			return nil
+		if !available(req) {
+			a.JobState, a.ErrorCode = domain.JobFailed.String(), domain.CodeIsolationUnavailable
+			a.FailedPreExecution, a.CleanupStatus = true, domain.CleanupVerified
+			if _, err := isowire.AttemptToWire(&a); err != nil {
+				return err
+			}
+			r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = 1, cleanup_status = ?,
+			  version = version + 1, updated_at = ? WHERE id = ? AND state = 'pending' AND cancel_requested = 0`,
+				a.JobState, a.ErrorCode, a.CleanupStatus, now, id)
+			if err != nil {
+				return err
+			}
+			outcome = domain.ErrIsolationUnavailable
+			return requireOneUpdate(r, id)
 		}
-		a, err := jobRecord(ctx, c, id)
+		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, version = version + 1, updated_at = ?
+		  WHERE id = ? AND state = 'pending' AND cancel_requested = 0`, domain.JobRunning.String(), now, id)
 		if err != nil {
 			return err
 		}
-		a.JobState, a.ErrorCode = domain.JobFailed.String(), domain.CodeIsolationUnavailable
-		a.FailedPreExecution, a.CleanupStatus = true, domain.CleanupVerified
-		if _, err := isowire.AttemptToWire(&a); err != nil {
-			return err
-		}
-		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = 1, cleanup_status = ?,
-		  version = version + 1, updated_at = ? WHERE id = ? AND state = 'pending'`, a.JobState, a.ErrorCode, a.CleanupStatus,
-			time.Now().UTC().Format(time.RFC3339Nano), id)
-		if err != nil {
-			return err
-		}
-		refused = true
-		return requireOneUpdate(r, id)
+		return requireOneUpdate(r, id) // the claim: exactly one row, or no launch permission
 	})
-	if err == nil && refused {
-		return domain.ErrIsolationUnavailable
+	if err == nil && outcome != nil {
+		return outcome
 	}
 	return err
 }

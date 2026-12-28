@@ -241,23 +241,50 @@ func ValidateIsolatedBinding(b IsolatedBinding, raw []byte, machine string) erro
 	if JobDigest(raw) != b.JobDigest {
 		probs = append(probs, "binding.job_digest does not match sha256(raw_job)")
 	}
+	keys, rawProbs := isolatedRawProblems(raw, b.Isolation)
+	probs = append(probs, rawProbs...)
+	if keys != nil {
+		var id string
+		if v, ok := keys["id"]; !ok || json.Unmarshal(v, &id) != nil || id != b.MemberJobID {
+			probs = append(probs, "raw_job.id must equal binding.member_job_id")
+		}
+	}
+	if len(probs) > 0 {
+		return &ValidationError{Problems: probs}
+	}
+	return nil
+}
+
+// ValidateIsolatedRawHeadJob checks a head's raw isolated job before it is stored: one JSON
+// object with no duplicate or aliased key, only keys allowed for an isolated job, network
+// absent or the string "" or "none", and an isolation requirement equal to iso.
+func ValidateIsolatedRawHeadJob(raw []byte, iso IsolationReq) error {
+	if _, probs := isolatedRawProblems(raw, iso); len(probs) > 0 {
+		return &ValidationError{Problems: probs}
+	}
+	return nil
+}
+
+// isolatedRawProblems holds the raw-job rules shared by the head (before storing) and the
+// member (Gate 1). Duplicate keys are checked before any map decoding, which would lose them.
+func isolatedRawProblems(raw []byte, want IsolationReq) (map[string]json.RawMessage, []string) {
+	if err := CheckUniqueJSONKeys(raw); err != nil {
+		return nil, []string{"raw_job: " + err.Error()}
+	}
+	var probs []string
 	var keys map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&keys); err != nil || keys == nil || dec.More() {
-		probs = append(probs, "raw_job: not a single JSON object")
-		return &ValidationError{Problems: probs}
+		return nil, []string{"raw_job: not a single JSON object"}
 	}
 	for k := range keys {
 		if !isolatedAllowedKeys[k] {
 			probs = append(probs, fmt.Sprintf("raw_job.%s: not allowed for an isolated job", k))
 		}
 	}
-	var id, network string
-	if v, ok := keys["id"]; !ok || json.Unmarshal(v, &id) != nil || id != b.MemberJobID {
-		probs = append(probs, "raw_job.id must equal binding.member_job_id")
-	}
 	if v, ok := keys["network"]; ok {
 		// a JSON string only: null decodes to "" without error and is refused
+		var network string
 		if !strings.HasPrefix(strings.TrimSpace(string(v)), `"`) ||
 			json.Unmarshal(v, &network) != nil || (network != "" && network != "none") {
 			probs = append(probs, "raw_job.network: an isolated job has network none")
@@ -267,13 +294,10 @@ func ValidateIsolatedBinding(b IsolatedBinding, raw []byte, machine string) erro
 		probs = append(probs, "raw_job.isolation: required")
 	} else if iso, err := ParseIsolationReq(v); err != nil {
 		probs = append(probs, "raw_job."+err.Error())
-	} else if iso != b.Isolation {
-		probs = append(probs, "raw_job.isolation does not equal binding.isolation")
+	} else if iso != want {
+		probs = append(probs, "raw_job.isolation does not equal the bound isolation")
 	}
-	if len(probs) > 0 {
-		return &ValidationError{Problems: probs}
-	}
-	return nil
+	return keys, probs
 }
 
 // AdmitIsolatedOutcome etc. mirror the v2 wire enums (names without prefixes).
@@ -338,7 +362,12 @@ type IsolatedLedger interface {
 	AdmitIsolated(ctx context.Context, b IsolatedBinding, raw []byte, replaySafe bool, check IsolatedAdmitCheck) (*IsolatedAdmitResult, error)
 	ResolveOrFenceIsolated(ctx context.Context, b IsolatedBinding) (*IsolatedResolveResult, error)
 	CancelIsolated(ctx context.Context, b IsolatedBinding) (*IsolatedCancelResult, error)
-	// PreExecuteIsolated is Gate 2 in one transaction: the job must be pending, and available is
+	// PreExecuteIsolated is Gate 2 in one transaction, bound to the admitted attempt record: the
+	// job must be pending (a claimed or finished job is never launched again:
+	// ErrAlreadyFinished); a pending job whose cancel was requested becomes cancelled
+	// (ErrIsolatedCancelled); a job whose isolation is gone fails (ErrIsolationUnavailable);
+	// otherwise the job is claimed (pending -> running) before nil is returned, so exactly one
+	// caller ever gets launch permission. available is
 	// asked about the job's own stored isolation requirement. When it says no, the job (still
 	// pending) fails before execution and ErrIsolationUnavailable is returned.
 	PreExecuteIsolated(ctx context.Context, memberJobID string, available func(IsolationReq) bool) error
@@ -403,6 +432,10 @@ func IsolatedStateTerminal(name string) bool {
 // CodeIsolationUnavailable is the error code of an isolated job refused at Gate 2: its
 // isolation was not available before execution; it never falls back to another runtime.
 const CodeIsolationUnavailable = "isolation_unavailable"
+
+// ErrIsolatedCancelled: Gate 2 found a cancel requested on the pending job; it was cancelled
+// and is never launched.
+var ErrIsolatedCancelled = errors.New("isolated job: cancel requested before execution; cancelled, not launched")
 
 // ErrIsolationUnavailable: Gate 2 found the isolated capability gone; the job failed closed.
 var ErrIsolationUnavailable = errors.New("isolated job: isolation unavailable before execution; failed closed")

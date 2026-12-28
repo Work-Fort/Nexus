@@ -99,7 +99,7 @@ func TestIsolatedHeadCompletedReceiptAdoption(t *testing.T) {
 	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
 		return &domain.IsolatedResolveResult{Outcome: domain.ResolveAdmittedCompleted, Attempt: &domain.StoredIsolatedAttempt{
 			Binding: b, Status: domain.IsolatedAdmitted, JobState: "done", CleanupStatus: domain.CleanupVerified,
-			IsolationEvidence: passedEvidence(b), SinkReceipt: receipt}}, nil
+			IsolationEvidence: passedEvidence(b), VerifiedHypervisor: hypervisor, SinkReceipt: receipt}}, nil
 	}
 	if _, err := c.Resolve(ctx, "hj"); !errors.Is(err, service.ErrIsolatedAnswerRejected) {
 		t.Fatalf("completion without receipt: %v", err)
@@ -156,7 +156,7 @@ func TestIsolatedHeadCancelTransitions(t *testing.T) {
 		f.cancel = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
 			return &domain.IsolatedCancelResult{Outcome: domain.CancelAlreadyCompleted,
 				Attempt: &domain.StoredIsolatedAttempt{Binding: b, Status: domain.IsolatedAdmitted, JobState: "done",
-					IsolationEvidence: passedEvidence(b), SinkReceipt: validReceipt}}, nil
+					IsolationEvidence: passedEvidence(b), VerifiedHypervisor: hypervisor, SinkReceipt: validReceipt}}, nil
 		}
 		in, err := c.Cancel(ctx, "hj")
 		if err != nil || !in.Completed {
