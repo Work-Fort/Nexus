@@ -30,6 +30,21 @@ type IsolatedSandboxOps interface {
 	CleanOrphans(ctx context.Context) error
 }
 
+// isolatedStartedTeardown is implemented by sandbox ops that can be told the ledger row
+// progressed past namespace creation, so a vanished namespace is never taken as never created.
+type isolatedStartedTeardown interface {
+	TeardownStarted(ctx context.Context, memberJobID, sandboxGeneration string) (verified bool, err error)
+}
+
+// reconcileTeardown tears r's sandbox down, telling the ops when the row shows its namespace
+// must have existed.
+func reconcileTeardown(ctx context.Context, ops IsolatedSandboxOps, r domain.IsolatedExecRow) (bool, error) {
+	if st, ok := ops.(isolatedStartedTeardown); ok && (r.WorkloadReleased || r.FinalSucceeded || r.HasEvidence) {
+		return st.TeardownStarted(ctx, r.ID, r.SandboxGeneration)
+	}
+	return ops.Teardown(ctx, r.ID, r.SandboxGeneration)
+}
+
 // ReconcileIsolated runs before workers start and before any isolated capability is advertised.
 // Any failure quarantines isolated work on this node; it is never silently skipped.
 func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps) error {
@@ -83,7 +98,7 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedExecutor, ops IsolatedSandboxOps, r domain.IsolatedExecRow) error {
 	switch r.Reconcile() {
 	case domain.ReconcileRetryTeardown:
-		ok, err := ops.Teardown(ctx, r.ID, r.SandboxGeneration)
+		ok, err := reconcileTeardown(ctx, ops, r)
 		if err != nil || !ok {
 			return errors.Join(errors.New("teardown still not verified"), err)
 		}
@@ -95,7 +110,7 @@ func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedEx
 			if err != nil {
 				// Stays running; the staged archive is kept and the upload is retried next start.
 				// Runtime resources are torn down now regardless.
-				if ok, terr := ops.Teardown(ctx, r.ID, r.SandboxGeneration); terr != nil || !ok {
+				if ok, terr := reconcileTeardown(ctx, ops, r); terr != nil || !ok {
 					err = errors.Join(err, errors.New("teardown not verified"), terr)
 				}
 				return fmt.Errorf("reconcile upload: %w", err)
@@ -127,7 +142,7 @@ func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedEx
 // rather than leaving the job running. A failure is never "failed before execution".
 func (s *Service) finishAfterTeardown(ctx context.Context, ex domain.IsolatedExecutor, ops IsolatedSandboxOps,
 	r domain.IsolatedExecRow, state, code string) error {
-	ok, terr := ops.Teardown(ctx, r.ID, r.SandboxGeneration)
+	ok, terr := reconcileTeardown(ctx, ops, r)
 	cleanup := domain.CleanupVerified
 	if terr != nil || !ok {
 		cleanup = domain.CleanupFailed

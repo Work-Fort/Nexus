@@ -187,6 +187,20 @@ All six checks must pass:
 5. the scratch directory is removed;
 6. the host root vsock sysctls are unchanged.
 
+Listener closure (check 4) is never inferred from closed stdio or a missing
+namespace path. After the task is deleted, and before the child namespace's
+handle is closed and its bind mount removed, teardown dumps the vsock sockets
+of the namespace: through the retained handle, or after a restart through the
+bind mount while it still exists. Only a dump that observed no sockets passes.
+Each generation also has a small durable state record outside the scratch root
+(`<state>/isolated-netns-state/<generation>.json`, written atomically and
+synced): `allocated` is written before the namespace is created, and
+`verified_closed` after a dump observed no sockets, before the namespace is
+removed. When a later teardown finds the namespace already gone, it passes only
+on a `verified_closed` record, or when no record, container, task or process of
+the generation exists (the namespace was never created). An `allocated` record
+with a missing path, or a sandbox without any record, fails closed.
+
 If any check fails, the job records `cleanup_status = failed`. A committed,
 receipted success still finishes `done`, so the head never reruns it. While any
 isolated job has a failed cleanup, or orphan cleanup failed at startup, the node
@@ -219,7 +233,16 @@ covers:
   finished `failed` with `daemon_restarted` (`failed_pre_execution = false`).
   It is never reset to `pending`;
 - orphaned isolated containers, child namespace mounts and scratch directories
-  are removed. Any failure quarantines the node.
+  are removed. Any failure quarantines the node;
+- staged output archives are kept only for `running` jobs with a committed final
+  success. Interrupted temporary files and every other archive (abandoned before
+  commit, or left after `done`) are removed. A staging cleanup error quarantines
+  the node and is retried on the next start.
+
+A persisted receipt is reused only when its digest equals the committed output
+digest; otherwise the job stays `running`, its staged archive is kept and the
+node is quarantined. A job begun by the executor never adopts evidence or a
+receipt already written by another writer.
 
 ### Host backend
 

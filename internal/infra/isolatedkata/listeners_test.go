@@ -134,3 +134,14 @@ func TestListenersNeverCreatedAndVerifiedClosed(t *testing.T) {
 		t.Fatal("verified_closed not honoured after restart", ok, err)
 	}
 }
+
+// A row that progressed past namespace creation never counts a vanished netns
+// without a verified_closed record as never created.
+func TestTeardownStartedFailsClosedWithoutRecord(t *testing.T) {
+	e := listenerEnv(t, false)
+	nsPath, _ := e.ns.Path("g-1")
+	_ = os.Remove(nsPath)
+	if ok, err := e.ops.TeardownStarted(context.Background(), "job-1", "g-1"); ok || err == nil {
+		t.Fatal("released row with vanished netns and no record reported clean")
+	}
+}

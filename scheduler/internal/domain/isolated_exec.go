@@ -51,6 +51,8 @@ type IsolatedExecRow struct {
 	OutputDigest      string
 	// SinkReceipt is the verified receipt already recorded (crash after the receipt, before done).
 	SinkReceipt string
+	// HasEvidence: isolation evidence was persisted, so a sandbox was launched.
+	HasEvidence bool
 }
 
 // Reconcile classifies what startup reconciliation does with a row.

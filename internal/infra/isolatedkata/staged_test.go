@@ -169,3 +169,46 @@ func TestCleanOrphansUnprovableOwnership(t *testing.T) {
 		})
 	}
 }
+
+// CleanStaged removes temp files and archives outside the keep set, keeps the rest.
+func TestCleanStaged(t *testing.T) {
+	ctx := context.Background()
+	l, _, kept := stageOne(t)
+	root := l.cfg.StagedRoot
+	mk := func(p string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	abandoned := filepath.Join(root, "job-2", "g-2.tar")
+	tmpFile := filepath.Join(root, "job-1", ".tmp-123")
+	tmpDir := filepath.Join(root, "job-1", ".tmp-456", "archive.tar")
+	mk(abandoned)
+	mk(tmpFile)
+	mk(tmpDir)
+	keep := func(id, gen string) bool { return id == "job-1" && gen == "g-1" }
+	if err := (Ops{L: l}).CleanStaged(ctx, keep); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatal("kept archive removed", err)
+	}
+	for _, p := range []string{abandoned, filepath.Dir(abandoned), tmpFile, filepath.Dir(tmpDir)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s not removed", p)
+		}
+	}
+	// done with its receipt: no longer kept, so removed with its job dir
+	if err := (Ops{L: l}).CleanStaged(ctx, func(string, string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Dir(kept)); !os.IsNotExist(err) {
+		t.Fatal("verified-complete archive kept")
+	}
+	if err := (Ops{L: l}).CleanStaged(ctx, nil); err == nil {
+		t.Fatal("nil keep set accepted")
+	}
+}

@@ -195,6 +195,17 @@ type Ops struct {
 // scratch dir, then runs the independent six-point verifier. verified is true only
 // when every check passed.
 func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error) {
+	return o.teardown(ctx, gen, false)
+}
+
+// TeardownStarted is Teardown for a generation the ledger shows progressed past
+// namespace creation (released, committed, or with evidence): its child netns must
+// have existed, so a missing path without a verified_closed record fails closed.
+func (o Ops) TeardownStarted(ctx context.Context, memberJobID, gen string) (bool, error) {
+	return o.teardown(ctx, gen, true)
+}
+
+func (o Ops) teardown(ctx context.Context, gen string, nsExisted bool) (bool, error) {
 	if gen == "" {
 		return true, nil // nothing was created
 	}
@@ -228,7 +239,7 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	found, err := l.discoverProcs(ContainerID(gen))
 	errs = append(errs, err)
 	procs = mergeProcs(procs, found)
-	containerSeen := sb != nil && sb.task != nil || len(procs) > 0
+	containerSeen := nsExisted || sb != nil && sb.task != nil || len(procs) > 0
 	if ctrs, err := l.cfg.Runtime.ListIsolated(ctx); err != nil {
 		containerSeen = true // cannot prove no sandbox existed
 		errs = append(errs, fmt.Errorf("isolated kata: list isolated containers: %w", err))
@@ -322,7 +333,7 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 		}
 	}
 	for g := range gens {
-		ok, err := o.Teardown(ctx, "", g)
+		ok, err := o.teardown(ctx, g, false)
 		if err != nil || !ok {
 			errs = append(errs, fmt.Errorf("orphan %s: %w", g, errors.Join(err, errors.New("not verified"))))
 		}

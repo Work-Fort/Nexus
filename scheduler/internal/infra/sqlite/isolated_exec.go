@@ -364,7 +364,9 @@ func (s *Store) IsolatedQuarantined(ctx context.Context) (bool, error) {
 // running job and every job whose cleanup failed.
 func (s *Store) IsolatedRowsToReconcile(ctx context.Context) ([]domain.IsolatedExecRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, state, cleanup_status, sandbox_generation, workload_released,
-	  final_succeeded, sink_key, output_digest, sink_receipt_json FROM isolated_jobs WHERE state = 'running' OR cleanup_status = 'failed' ORDER BY id`)
+	  final_succeeded, sink_key, output_digest, sink_receipt_json,
+	  COALESCE(isolation_evidence_json, '') NOT IN ('', '[]')
+	  FROM isolated_jobs WHERE state = 'running' OR cleanup_status = 'failed' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +375,7 @@ func (s *Store) IsolatedRowsToReconcile(ctx context.Context) ([]domain.IsolatedE
 	for rows.Next() {
 		var r domain.IsolatedExecRow
 		if err := rows.Scan(&r.ID, &r.State, &r.CleanupStatus, &r.SandboxGeneration, &r.WorkloadReleased,
-			&r.FinalSucceeded, &r.SinkKey, &r.OutputDigest, &r.SinkReceipt); err != nil {
+			&r.FinalSucceeded, &r.SinkKey, &r.OutputDigest, &r.SinkReceipt, &r.HasEvidence); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
