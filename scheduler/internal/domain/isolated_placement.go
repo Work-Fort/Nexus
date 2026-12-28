@@ -336,7 +336,12 @@ type IsolatedLedger interface {
 	AdmitIsolated(ctx context.Context, b IsolatedBinding, raw []byte, replaySafe bool, check IsolatedAdmitCheck) (*IsolatedAdmitResult, error)
 	ResolveOrFenceIsolated(ctx context.Context, b IsolatedBinding) (*IsolatedResolveResult, error)
 	CancelIsolated(ctx context.Context, b IsolatedBinding) (*IsolatedCancelResult, error)
-	// FinishIsolated records an isolated job's terminal state and evidence.
+	// PreExecuteIsolated is Gate 2 in one transaction: the job must be pending, and available is
+	// asked about the job's own stored isolation requirement. When it says no, the job (still
+	// pending) fails before execution and ErrIsolationUnavailable is returned.
+	PreExecuteIsolated(ctx context.Context, memberJobID string, available func(IsolationReq) bool) error
+	// FinishIsolated records an isolated job's terminal state and evidence. A job already
+	// terminal is never overwritten (ErrAlreadyFinished).
 	FinishIsolated(ctx context.Context, memberJobID, state, errorCode string, failedPreExecution bool, cleanupStatus string) error
 	// IsolatedJobState looks an isolated job up by id; ErrIsolatedAmbiguous when legacy jobs
 	// hold the same id, ErrNotFound when neither does.

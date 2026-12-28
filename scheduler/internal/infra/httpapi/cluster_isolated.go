@@ -11,8 +11,8 @@ package httpapi
 // name (or common name). A request without one is refused 403 (fail closed).
 
 import (
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/isowire"
 )
 
 func registerClusterIsolated(mux *http.ServeMux, c *clusterAPI, g func(http.HandlerFunc) http.HandlerFunc) {
@@ -51,7 +52,14 @@ type isoBinding interface {
 }
 
 func decodeIso(rw http.ResponseWriter, r *http.Request, m isoBinding) bool {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxIsoBody+1))
+	if len(body) > maxIsoBody {
+		problem(rw, http.StatusRequestEntityTooLarge, "the body is too large", fmt.Sprintf("an isolated placement request is at most %d bytes", maxIsoBody))
+		return false
+	}
+	if err == nil {
+		err = checkUniqueKeys(body)
+	}
 	if err == nil {
 		err = isoUnmarshal.Unmarshal(body, m)
 	}
@@ -93,65 +101,33 @@ func bindingFromWire(b *nexusv1.IsolatedPlacementBinding) domain.IsolatedBinding
 }
 
 func bindingToWire(b domain.IsolatedBinding) *nexusv1.IsolatedPlacementBinding {
-	return &nexusv1.IsolatedPlacementBinding{Head: b.Head, HeadJob: b.HeadJob, HeadGeneration: b.HeadGeneration,
-		Member: b.Member, MemberJobId: b.MemberJobID, Attempt: b.Attempt, JobDigest: b.JobDigest,
-		Isolation: &nexusv1.IsolationRequirement{Profile: nexusv1.IsolationProfile(b.Isolation.Profile),
-			RequiredVmm: b.Isolation.RequiredVMM, InferenceEndpoint: b.Isolation.InferenceEndpoint}}
+	return isowire.BindingToWire(b)
 }
 
-func attemptToWire(a *domain.StoredIsolatedAttempt) *nexusv1.StoredIsolatedAttempt {
+// attemptToWire fails closed on a corrupt or invalid stored record; nothing is dropped.
+func attemptToWire(a *domain.StoredIsolatedAttempt) (*nexusv1.StoredIsolatedAttempt, error) {
 	if a == nil {
-		return nil
+		return nil, nil
 	}
-	out := &nexusv1.StoredIsolatedAttempt{Binding: bindingToWire(a.Binding), JobState: a.JobState,
-		ErrorCode: a.ErrorCode, FailedPreExecution: a.FailedPreExecution}
-	switch a.Status {
-	case domain.IsolatedAdmitted:
-		out.Status = nexusv1.IsolatedAttemptStatus_ISOLATED_ATTEMPT_STATUS_ADMITTED
-	case domain.IsolatedFencedNeverAdmitted:
-		out.Status = nexusv1.IsolatedAttemptStatus_ISOLATED_ATTEMPT_STATUS_FENCED_NEVER_ADMITTED
-	}
-	out.CleanupStatus = cleanupToWire(a.CleanupStatus)
-	out.VerifiedHypervisor = a.VerifiedHypervisor
-	if a.IsolationEvidence != "" {
-		// stored as a JSON array of workfort.nexus.v1.IsolationEvidence objects
-		var raw []json.RawMessage
-		if json.Unmarshal([]byte(a.IsolationEvidence), &raw) == nil {
-			for _, e := range raw {
-				var ev nexusv1.IsolationEvidence
-				if protojson.Unmarshal(e, &ev) == nil {
-					out.IsolationEvidence = append(out.IsolationEvidence, &ev)
-				}
-			}
-		}
-	}
-	if a.SinkReceipt != "" {
-		var rc nexusv1.OutputSinkReceipt
-		if protojson.Unmarshal([]byte(a.SinkReceipt), &rc) == nil {
-			out.SinkReceipt = &rc
-		}
-	}
-	return out
+	return isowire.AttemptToWire(a)
 }
 
-func cleanupToWire(s string) nexusv1.IsolationCleanupStatus {
-	switch s {
-	case domain.CleanupPending:
-		return nexusv1.IsolationCleanupStatus_ISOLATION_CLEANUP_STATUS_PENDING
-	case domain.CleanupVerified:
-		return nexusv1.IsolationCleanupStatus_ISOLATION_CLEANUP_STATUS_VERIFIED
-	case domain.CleanupFailed:
-		return nexusv1.IsolationCleanupStatus_ISOLATION_CLEANUP_STATUS_FAILED
+// attemptsToWire converts an answer's attempt and other attempts; on a corrupt stored record it
+// answers 500 and reports false.
+func attemptsToWire(rw http.ResponseWriter, a *domain.StoredIsolatedAttempt, others []domain.StoredIsolatedAttempt) (*nexusv1.StoredIsolatedAttempt, []*nexusv1.StoredIsolatedAttempt, bool) {
+	out, err := attemptToWire(a)
+	list := make([]*nexusv1.StoredIsolatedAttempt, 0, len(others))
+	for i := 0; err == nil && i < len(others); i++ {
+		var o *nexusv1.StoredIsolatedAttempt
+		if o, err = attemptToWire(&others[i]); err == nil {
+			list = append(list, o)
+		}
 	}
-	return nexusv1.IsolationCleanupStatus_ISOLATION_CLEANUP_STATUS_UNSPECIFIED
-}
-
-func othersToWire(in []domain.StoredIsolatedAttempt) []*nexusv1.StoredIsolatedAttempt {
-	out := make([]*nexusv1.StoredIsolatedAttempt, 0, len(in))
-	for i := range in {
-		out = append(out, attemptToWire(&in[i]))
+	if err != nil {
+		problem(rw, http.StatusInternalServerError, "corrupt isolated attempt record", err.Error())
+		return nil, nil, false
 	}
-	return out
+	return out, list, true
 }
 
 func writeIso(rw http.ResponseWriter, m proto.Message) {
@@ -183,6 +159,10 @@ func (c *clusterAPI) isoAdmit(rw http.ResponseWriter, r *http.Request) {
 	if !decodeIso(rw, r, &req) {
 		return
 	}
+	if err := checkIsolatedRawJob(req.GetRawJob()); err != nil {
+		problem(rw, http.StatusBadRequest, "raw_job is not an isolated job", "raw_job: "+err.Error())
+		return
+	}
 	res, err := c.svc.AdmitIsolatedPlacement(r.Context(), authenticatedPeer(r), bindingFromWire(req.GetBinding()),
 		req.GetRawJob(), req.GetAged(), false) // replay_safe is head intent only (not on the wire)
 	if err != nil {
@@ -190,8 +170,12 @@ func (c *clusterAPI) isoAdmit(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := nexusv1.AdmitIsolatedOutcome_value["ADMIT_ISOLATED_OUTCOME_"+string(res.Outcome)]
+	a, others, ok := attemptsToWire(rw, res.Attempt, res.OtherAttempts)
+	if !ok {
+		return
+	}
 	writeIso(rw, &nexusv1.AdmitIsolatedPlacementResponse{Outcome: nexusv1.AdmitIsolatedOutcome(v),
-		Attempt: attemptToWire(res.Attempt), OtherAttempts: othersToWire(res.OtherAttempts), Reason: res.Reason})
+		Attempt: a, OtherAttempts: others, Reason: res.Reason})
 }
 
 func (c *clusterAPI) isoResolve(rw http.ResponseWriter, r *http.Request) {
@@ -205,8 +189,12 @@ func (c *clusterAPI) isoResolve(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := nexusv1.ResolveIsolatedOutcome_value["RESOLVE_ISOLATED_OUTCOME_"+string(res.Outcome)]
+	a, others, ok := attemptsToWire(rw, res.Attempt, res.OtherAttempts)
+	if !ok {
+		return
+	}
 	writeIso(rw, &nexusv1.ResolveOrFenceIsolatedAttemptResponse{Outcome: nexusv1.ResolveIsolatedOutcome(v),
-		Attempt: attemptToWire(res.Attempt), OtherAttempts: othersToWire(res.OtherAttempts), Reason: res.Reason})
+		Attempt: a, OtherAttempts: others, Reason: res.Reason})
 }
 
 func (c *clusterAPI) isoCancel(rw http.ResponseWriter, r *http.Request) {
@@ -220,8 +208,12 @@ func (c *clusterAPI) isoCancel(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := nexusv1.CancelIsolatedOutcome_value["CANCEL_ISOLATED_OUTCOME_"+string(res.Outcome)]
+	a, others, ok := attemptsToWire(rw, res.Attempt, res.OtherAttempts)
+	if !ok {
+		return
+	}
 	writeIso(rw, &nexusv1.CancelIsolatedPlacementResponse{Outcome: nexusv1.CancelIsolatedOutcome(v),
-		Attempt: attemptToWire(res.Attempt), OtherAttempts: othersToWire(res.OtherAttempts), Reason: res.Reason})
+		Attempt: a, OtherAttempts: others, Reason: res.Reason})
 }
 
 func (c *clusterAPI) isoCapabilities(rw http.ResponseWriter, r *http.Request) {

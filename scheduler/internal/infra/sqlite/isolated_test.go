@@ -97,6 +97,7 @@ func TestIsolatedPriorAttemptOverridesFence(t *testing.T) {
 			prior, priorRaw := isoBinding(1)
 			isoAdmit(t, s, prior, priorRaw, domain.AdmitAdmitted)
 			if state == "done" {
+				sqlite.RecordPassed(t, s, prior.MemberJobID)
 				if err := s.FinishIsolated(context.Background(), prior.MemberJobID, "done", "", false, "verified"); err != nil {
 					t.Fatal(err)
 				}
@@ -164,6 +165,7 @@ func TestIsolatedCancel(t *testing.T) {
 	if n := isoCount(t, s, "SELECT cancel_requested FROM isolated_jobs WHERE id = ?", b.MemberJobID); n != 1 {
 		t.Errorf("cancel_requested = %d, want 1", n)
 	}
+	sqlite.RecordPassed(t, s, b.MemberJobID)
 	if err := s.FinishIsolated(ctx, b.MemberJobID, "done", "", false, "verified"); err != nil {
 		t.Fatal(err)
 	}

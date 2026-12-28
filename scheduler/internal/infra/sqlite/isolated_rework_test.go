@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 )
 
 // A colliding member_job_id held by another head is answered MISMATCH without echoing that
@@ -42,15 +43,16 @@ func TestIsolatedEvidenceRoundTrip(t *testing.T) {
 	b, raw := isoBinding(1)
 	isoAdmit(t, s, b, raw, domain.AdmitAdmitted)
 	ctx := context.Background()
-	if err := s.FinishIsolated(ctx, b.MemberJobID, "done", "", false, domain.CleanupVerified); err != nil {
+	ev, rc := sqlite.EvidenceJSON(t, b.MemberJobID, sqlite.Passed), sqlite.ReceiptJSON(t)
+	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, ev, rc, "kata-qemu"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordIsolatedEvidence(ctx, b.MemberJobID, `[{"k":"v"}]`, `{"r":1}`, "kata-qemu"); err != nil {
+	if err := s.FinishIsolated(ctx, b.MemberJobID, "done", "", false, domain.CleanupVerified); err != nil {
 		t.Fatal(err)
 	}
 	rr := isoResolve(t, s, b, domain.ResolveAdmittedCompleted)
 	a := rr.Attempt
-	if a.CleanupStatus != domain.CleanupVerified || a.IsolationEvidence != `[{"k":"v"}]` || a.SinkReceipt != `{"r":1}` || a.VerifiedHypervisor != "kata-qemu" {
+	if a.CleanupStatus != domain.CleanupVerified || a.IsolationEvidence != ev || a.SinkReceipt != rc || a.VerifiedHypervisor != "kata-qemu" {
 		t.Fatalf("evidence lost: %+v", a)
 	}
 }

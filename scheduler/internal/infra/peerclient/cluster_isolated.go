@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/isowire"
 )
 
 // The head's calls to a member's typed v2 isolated routes. Every answer is decoded strictly
@@ -27,6 +28,9 @@ var ErrIsolatedAnswer = errors.New("isolated placement: the member's answer is n
 
 var isoStrict = protojson.UnmarshalOptions{DiscardUnknown: false}
 
+// maxIsoAnswer bounds a member's v2 answer.
+const maxIsoAnswer = 1 << 20
+
 // isoCall sends a typed request (nil body for GET) and decodes the typed answer strictly.
 func (c *Client) isoCall(ctx context.Context, member, method, path string, req, out proto.Message) error {
 	var body []byte
@@ -37,9 +41,13 @@ func (c *Client) isoCall(ctx context.Context, member, method, path string, req, 
 		}
 		body = b
 	}
-	b, code, err := c.do(ctx, member, method, path, body)
+	// one byte past the bound, so a larger answer is seen and refused instead of truncated
+	b, code, err := c.doWith(c.http, ctx, member, method, path, body, maxIsoAnswer+1)
 	if err != nil {
 		return err
+	}
+	if len(b) > maxIsoAnswer {
+		return fmt.Errorf("%w: %s %s: the answer is larger than %d bytes", ErrIsolatedAnswer, method, path, maxIsoAnswer)
 	}
 	if code != http.StatusOK {
 		if v := verdict(b, code); v != nil {
@@ -182,6 +190,9 @@ func isoAttempts(a *nexusv1.StoredIsolatedAttempt, others []*nexusv1.StoredIsola
 func isoAttemptFromWire(a *nexusv1.StoredIsolatedAttempt) (domain.StoredIsolatedAttempt, error) {
 	if a.GetBinding() == nil {
 		return domain.StoredIsolatedAttempt{}, fmt.Errorf("%w: an attempt without a binding", ErrIsolatedAnswer)
+	}
+	if err := isowire.CheckAttempt(a); err != nil {
+		return domain.StoredIsolatedAttempt{}, fmt.Errorf("%w: %w", ErrIsolatedAnswer, err)
 	}
 	out := domain.StoredIsolatedAttempt{Binding: isoBindingFromWire(a.GetBinding()), JobState: a.GetJobState(),
 		ErrorCode: a.GetErrorCode(), FailedPreExecution: a.GetFailedPreExecution(), VerifiedHypervisor: a.GetVerifiedHypervisor()}

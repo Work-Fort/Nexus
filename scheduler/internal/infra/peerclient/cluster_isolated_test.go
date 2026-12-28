@@ -75,7 +75,7 @@ func isoBinding() domain.IsolatedBinding {
 		Isolation: domain.IsolationReq{Profile: 1}}
 }
 
-const attemptJSON = `{"binding":{"head":"h","head_job":"j","head_generation":"1","member":"m1","member_job_id":"x","attempt":1,"job_digest":"sha256:00","isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE"}},"status":"ISOLATED_ATTEMPT_STATUS_ADMITTED","job_state":"done","cleanup_status":"ISOLATION_CLEANUP_STATUS_VERIFIED","verified_hypervisor":"qemu","isolation_evidence":[{"job_id":"x","attempt":1}]}`
+const attemptJSON = `{"binding":{"head":"h","head_job":"j","head_generation":"1","member":"m1","member_job_id":"x","attempt":1,"job_digest":"sha256:00","isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE"}},"status":"ISOLATED_ATTEMPT_STATUS_ADMITTED","job_state":"done","cleanup_status":"ISOLATION_CLEANUP_STATUS_VERIFIED","verified_hypervisor":"qemu","isolation_evidence":[{"job_id":"x","attempt":1,"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE","verification_result":"ISOLATION_VERIFICATION_RESULT_PASSED"}]}`
 
 func TestIsolatedCallsDecodeStrictly(t *testing.T) {
 	ctx := context.Background()
@@ -134,5 +134,15 @@ func TestIsolatedCallsRefuseAmbiguousAnswers(t *testing.T) {
 	// unknown peer: refused before any request
 	if _, err := New(nil, nil).ResolveOrFenceIsolated(ctx, "nope", isoBinding()); err == nil {
 		t.Error("unknown peer: no error")
+	}
+}
+
+// An answer over the bound is refused, never parsed as a truncated (or padded) prefix.
+func TestIsolatedCallsRefuseOversizeAnswers(t *testing.T) {
+	c := isoServer(t, map[string]func(http.ResponseWriter, string){
+		capsPath: reply(200, `{"machine":"m1"}`+strings.Repeat(" ", 1<<20)),
+	})
+	if _, err := c.Capabilities(context.Background(), "m1"); !errors.Is(err, ErrIsolatedAnswer) || !strings.Contains(err.Error(), "larger than") {
+		t.Fatalf("oversize answer: %v", err)
 	}
 }

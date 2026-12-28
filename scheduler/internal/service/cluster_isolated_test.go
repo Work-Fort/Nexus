@@ -70,7 +70,7 @@ func TestIsolatedPlacementGates(t *testing.T) {
 	}
 	// Gate 2: the capability is gone before launch, so the job fails closed before execution.
 	be.svc.SetIsolatedCapabilityProbe(nil)
-	if err := be.svc.PreExecuteIsolated(ctx, b2.MemberJobID, b2.Isolation); !errors.Is(err, domain.ErrIsolationUnavailable) {
+	if err := be.svc.PreExecuteIsolated(ctx, b2.MemberJobID); !errors.Is(err, domain.ErrIsolationUnavailable) {
 		t.Fatalf("gate 2: %v", err)
 	}
 	r, err := be.svc.ResolveOrFenceIsolated(ctx, "head", b2)

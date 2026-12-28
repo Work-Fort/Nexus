@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/isowire"
 )
 
 var _ domain.IsolatedLedger = (*Store)(nil)
@@ -301,39 +302,136 @@ func (s *Store) CancelIsolated(ctx context.Context, b domain.IsolatedBinding) (*
 	return res, err
 }
 
+// jobRecord reads the stored attempt of an isolated job.
+func jobRecord(ctx context.Context, c *sql.Conn, id string) (domain.StoredIsolatedAttempt, error) {
+	rows, err := c.QueryContext(ctx, attemptSelect+`WHERE a.member_job_id = ?`, id)
+	if err != nil {
+		return domain.StoredIsolatedAttempt{}, err
+	}
+	all, err := scanAttempts(rows)
+	if err != nil {
+		return domain.StoredIsolatedAttempt{}, err
+	}
+	if len(all) != 1 || !all[0].hasJob {
+		return domain.StoredIsolatedAttempt{}, fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+	}
+	return all[0].stored(), nil
+}
+
+// notTerminal guards every write of an isolated job's outcome.
+const notTerminal = ` AND state NOT IN ('done','failed','cancelled')`
+
+func requireOneUpdate(r sql.Result, id string) error {
+	n, err := r.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("isolated job %s: %w", id, domain.ErrAlreadyFinished)
+	}
+	return nil
+}
+
 // RecordIsolatedEvidence stores an isolated job's isolation evidence, sink receipt and verified
-// hypervisor (opaque JSON / name), reported back in attempt records.
+// hypervisor, reported back in attempt records. They are validated against the job's binding
+// first, and a finished job's are never overwritten.
 func (s *Store) RecordIsolatedEvidence(ctx context.Context, id, evidence, sinkReceipt, verifiedHypervisor string) error {
 	if evidence == "" {
 		evidence = "[]"
 	}
 	return s.immediate(ctx, func(c *sql.Conn) error {
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if domain.IsolatedStateTerminal(a.JobState) {
+			return fmt.Errorf("isolated job %s: %w", id, domain.ErrAlreadyFinished)
+		}
+		a.IsolationEvidence, a.SinkReceipt, a.VerifiedHypervisor = evidence, sinkReceipt, verifiedHypervisor
+		if _, err := isowire.AttemptToWire(&a); err != nil {
+			return err
+		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET isolation_evidence_json = ?, sink_receipt_json = ?,
-		  verified_hypervisor = ?, version = version + 1, updated_at = ? WHERE id = ?`, evidence, sinkReceipt,
+		  verified_hypervisor = ?, version = version + 1, updated_at = ? WHERE id = ?`+notTerminal, evidence, sinkReceipt,
 			verifiedHypervisor, time.Now().UTC().Format(time.RFC3339Nano), id)
 		if err != nil {
 			return err
 		}
-		if n, _ := r.RowsAffected(); n == 0 {
-			return fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
-		}
-		return nil
+		return requireOneUpdate(r, id)
 	})
 }
 
-// FinishIsolated records an isolated job's terminal state.
-func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string, failedPre bool, cleanup string) error {
-	return s.immediate(ctx, func(c *sql.Conn) error {
-		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = ?, cleanup_status = ?,
-		  version = version + 1, updated_at = ? WHERE id = ?`, state, errorCode, failedPre, cleanup,
+// PreExecuteIsolated is Gate 2 (see domain.IsolatedLedger).
+func (s *Store) PreExecuteIsolated(ctx context.Context, id string, available func(domain.IsolationReq) bool) error {
+	refused := false
+	err := s.immediate(ctx, func(c *sql.Conn) error {
+		var state, iso string
+		err := c.QueryRowContext(ctx, "SELECT state, isolation_json FROM isolated_jobs WHERE id = ?", id).Scan(&state, &iso)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+		}
+		if err != nil {
+			return err
+		}
+		if state != domain.JobPending.String() {
+			return fmt.Errorf("isolated job %s is %s, not pending: %w", id, state, domain.ErrAlreadyFinished)
+		}
+		var req domain.IsolationReq
+		if err := json.Unmarshal([]byte(iso), &req); err != nil {
+			return fmt.Errorf("isolated job %s: isolation: %w", id, err)
+		}
+		if err := domain.ValidateIsolationReq(req); err != nil {
+			return fmt.Errorf("isolated job %s: %w", id, err)
+		}
+		if available(req) {
+			return nil
+		}
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		a.JobState, a.ErrorCode = domain.JobFailed.String(), domain.CodeIsolationUnavailable
+		a.FailedPreExecution, a.CleanupStatus = true, domain.CleanupVerified
+		if _, err := isowire.AttemptToWire(&a); err != nil {
+			return err
+		}
+		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = 1, cleanup_status = ?,
+		  version = version + 1, updated_at = ? WHERE id = ? AND state = 'pending'`, a.JobState, a.ErrorCode, a.CleanupStatus,
 			time.Now().UTC().Format(time.RFC3339Nano), id)
 		if err != nil {
 			return err
 		}
-		if n, _ := r.RowsAffected(); n == 0 {
-			return fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+		refused = true
+		return requireOneUpdate(r, id)
+	})
+	if err == nil && refused {
+		return domain.ErrIsolationUnavailable
+	}
+	return err
+}
+
+// FinishIsolated records an isolated job's terminal state. The resulting record must be valid (a
+// completion needs passed, bound evidence) and a finished job is never overwritten.
+func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string, failedPre bool, cleanup string) error {
+	return s.immediate(ctx, func(c *sql.Conn) error {
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
 		}
-		return nil
+		if domain.IsolatedStateTerminal(a.JobState) {
+			return fmt.Errorf("isolated job %s: %w", id, domain.ErrAlreadyFinished)
+		}
+		a.JobState, a.ErrorCode, a.FailedPreExecution, a.CleanupStatus = state, errorCode, failedPre, cleanup
+		if _, err := isowire.AttemptToWire(&a); err != nil {
+			return err
+		}
+		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = ?, failed_pre_execution = ?, cleanup_status = ?,
+		  version = version + 1, updated_at = ? WHERE id = ?`+notTerminal, state, errorCode, failedPre, cleanup,
+			time.Now().UTC().Format(time.RFC3339Nano), id)
+		if err != nil {
+			return err
+		}
+		return requireOneUpdate(r, id)
 	})
 }
 

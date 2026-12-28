@@ -118,20 +118,19 @@ func (s *Service) CancelIsolated(ctx context.Context, peer string, b domain.Isol
 }
 
 // PreExecuteIsolated is Gate 2: before an admitted, pending isolated job is launched, the live
-// capability is checked again; when it is gone the job fails closed (failed_pre_execution,
-// isolation_unavailable) and is never run under another runtime.
-func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string, req domain.IsolationReq) error {
+// capability is checked again against the job's stored requirement; when it is gone the job
+// fails closed (failed_pre_execution, isolation_unavailable) and is never run under another
+// runtime. A job that is no longer pending is refused.
+func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) error {
 	l, err := s.isolatedLedger()
 	if err != nil {
 		return err
 	}
-	if s.isoProbe != nil {
-		if ok, _ := s.isoProbe(ctx, req); ok {
-			return nil
+	return l.PreExecuteIsolated(ctx, memberJobID, func(req domain.IsolationReq) bool {
+		if s.isoProbe == nil {
+			return false
 		}
-	}
-	if err := l.FinishIsolated(ctx, memberJobID, domain.JobFailed.String(), domain.CodeIsolationUnavailable, true, domain.CleanupVerified); err != nil {
-		return err
-	}
-	return domain.ErrIsolationUnavailable
+		ok, _ := s.isoProbe(ctx, req)
+		return ok
+	})
 }

@@ -103,7 +103,7 @@ func TestIsolatedHeadCompletedReceiptAdoption(t *testing.T) {
 	if _, err := c.Resolve(ctx, "hj"); !errors.Is(err, service.ErrIsolatedAnswerRejected) {
 		t.Fatalf("completion without receipt: %v", err)
 	}
-	receipt = `{"r":1}`
+	receipt = `{"type":"blob-store","ref":"upload-1","digest":"abababababababababababababababababababababababababababababababab"}`
 	in, err := c.Resolve(ctx, "hj")
 	if err != nil || !in.Completed || in.CompletedAttempt != 1 || in.SinkReceipt != receipt || in.Uncertain {
 		t.Fatalf("adopt: %+v %v", in, err)
