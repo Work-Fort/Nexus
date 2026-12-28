@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,6 +210,8 @@ func TestVerifyVirtiofsExports(t *testing.T) {
 		"bad netns link":         func(f *virtiofsFake) { f.netns = "junk" },
 		"vsock fd":               func(f *virtiofsFake) { f.fds = []string{"socket:[777]", "socket:[888]"} },
 		"vhost-vsock fd":         func(f *virtiofsFake) { f.fds = []string{VhostVsockDev} },
+		"netlink fd":             func(f *virtiofsFake) { f.fds = []string{"socket:[555]"} },
+		"anon socket fd":         func(f *virtiofsFake) { f.fds = []string{"socket:[0]"} },
 	} {
 		if _, err := verify(edit); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: got %v", name, err)
@@ -238,7 +241,7 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 	overlayAt := func(point, fstype, opts string) string {
 		return "32 30 0:61 / " + point + " rw,relatime shared:2 - " + fstype + " overlay " + opts + "\n"
 	}
-	allow := ExpectedNestedMount{Point: point, FSType: "overlay", SnapshotDir: snaps}
+	allow := ExpectedNestedMount{Point: point, FSType: "overlay", SnapshotDir: snaps, Upper: "3", Lowers: []string{"2", "1"}}
 	verify := func(mounts string, nested ...ExpectedNestedMount) error {
 		f := virtiofsFake{
 			args:          []string{"virtiofsd", "--shared-dir", dir},
@@ -253,7 +256,7 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 	kata := overlayAt(point, "overlay", good)
 	for name, mounts := range map[string]string{
 		"kata":      kata,
-		"lowerdir+": overlayAt(point, "overlay", "rw,lowerdir+="+snaps+"/1/fs,upperdir="+upper+",workdir="+work),
+		"lowerdir+": overlayAt(point, "overlay", "rw,lowerdir+="+snaps+"/2/fs,lowerdir+="+snaps+"/1/fs,upperdir="+upper+",workdir="+work),
 	} {
 		if err := verify(mounts, allow); err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -285,6 +288,15 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 		"beneath the point":   kata + overlayAt(point+"/x", "overlay", good),
 		"listed but absent":   "",
 		"unlisted write bind": kata + "33 30 8:1 /etc /etc rw - ext4 src rw\n",
+		"sibling upper":       overlayAt(point, "overlay", layers(lower, snaps+"/9/fs", snaps+"/9/work")),
+		"sibling work":        overlayAt(point, "overlay", layers(lower, upper, snaps+"/9/work")),
+		"sibling lower":       overlayAt(point, "overlay", layers(snaps+"/2/fs:"+snaps+"/9/fs", upper, work)),
+		"extra sibling lower": overlayAt(point, "overlay", layers(lower+":"+snaps+"/9/fs", upper, work)),
+		"missing lower":       overlayAt(point, "overlay", layers(snaps+"/2/fs", upper, work)),
+		"reordered lowers":    overlayAt(point, "overlay", layers(snaps+"/1/fs:"+snaps+"/2/fs", upper, work)),
+		"lower is upper":      overlayAt(point, "overlay", layers(lower+":"+upper, upper, work)),
+		"deeper layer path":   overlayAt(point, "overlay", layers(lower, snaps+"/3/fs/x", work)),
+		"datadir+":            overlayAt(point, "overlay", good+",datadir+="+snaps+"/2/fs"),
 	} {
 		if err := verify(mounts, allow); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: got %v", name, err)
@@ -295,7 +307,11 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 
 	for name, nested := range map[string][]ExpectedNestedMount{
 		"listed twice": {allow, allow},
-		"unvalidated":  {{Point: point, FSType: "overlay", SnapshotDir: "/"}},
+		"unvalidated":  {{Point: point, FSType: "overlay", SnapshotDir: "/", Upper: "3", Lowers: []string{"2"}}},
+		"no snapshots": {{Point: point, FSType: "overlay", SnapshotDir: snaps}},
+		"no lowers":    {{Point: point, FSType: "overlay", SnapshotDir: snaps, Upper: "3"}},
+		"dup ids":      {{Point: point, FSType: "overlay", SnapshotDir: snaps, Upper: "3", Lowers: []string{"2", "3"}}},
+		"dot-dot id":   {{Point: point, FSType: "overlay", SnapshotDir: snaps, Upper: "..", Lowers: []string{"2"}}},
 	} {
 		if err := verify(kata, nested...); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: got %v", name, err)
@@ -304,9 +320,9 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 }
 
 func TestParseExpectedNestedMount(t *testing.T) {
-	got, err := ParseExpectedNestedMount("/passthrough/abc/rootfs=overlay:/var/lib/snapshots")
-	want := ExpectedNestedMount{Point: "/passthrough/abc/rootfs", FSType: "overlay", SnapshotDir: "/var/lib/snapshots"}
-	if err != nil || got != want {
+	got, err := ParseExpectedNestedMount("/passthrough/abc/rootfs=overlay:/var/lib/snapshots:31:30,7")
+	want := ExpectedNestedMount{Point: "/passthrough/abc/rootfs", FSType: "overlay", SnapshotDir: "/var/lib/snapshots", Upper: "31", Lowers: []string{"30", "7"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	for _, s := range []string{
@@ -315,6 +331,9 @@ func TestParseExpectedNestedMount(t *testing.T) {
 		"/=overlay:/s", "/p=overlay:/",
 		"/p/=overlay:/s", "/p/../q=overlay:/s", "/p=overlay:/s/", "/p=overlay://s",
 		"/p=:/s", "/p=tmpfs:/s",
+		"/p=overlay:/s", "/p=overlay:/s:3", "/p=overlay:/s:3:", "/p=overlay:/s::2",
+		"/p=overlay:/s:3:2,", "/p=overlay:/s:3:../2", "/p=overlay:/s:3:2/1", "/p=overlay:/s:3:3",
+		"/p=overlay:/s:3:2:1",
 	} {
 		if _, err := ParseExpectedNestedMount(s); !errors.Is(err, ErrRefused) {
 			t.Errorf("%q: got %v", s, err)

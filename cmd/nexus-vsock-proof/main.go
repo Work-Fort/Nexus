@@ -14,15 +14,17 @@
 //	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
 //	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] PID...
 //	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
-//	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
+//	nexus-vsock-proof verify-host --qemu-pid N [--ns PATH] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
 //	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
 //	nexus-vsock-proof kata-proof [flags]                              (privileged, live host)
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
 //
 // Live Kata proof: create C with `child`, then run the proof shim under
-// `exec-in-child --ns C -- strace -f -o LOG -e trace=openat,open,socket,setns,unshare,clone,clone3 <kata runtime-rs proof command>`,
-// then `verify-trace LOG` (QEMU opened /dev/vhost-vsock with no netns
-// change, i.e. inside C) and `verify-proc` on the shim and QEMU pids.
+// `shim-wrap --strace-log LOG` (strace -D -f -y --decode-pids=pidns, see
+// shimTraceSet), then `verify-trace --ns C --log LOG` (every
+// /dev/vhost-vsock open and AF_VSOCK socket made inside C, the only setns
+// C -> C by inode or by C's verified, untouched bind-mount path) and
+// `verify-proc` on the shim and QEMU pids.
 package main
 
 import (
@@ -36,6 +38,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -393,7 +396,7 @@ func verifyProc(args []string) error {
 		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
 	}
 	if *virtiofsd != 0 {
-		v, err := vsockproof.VerifyVirtiofsExports("/proc", *virtiofsd, exports, nested)
+		v, err := verifyVirtiofsd(ns, *virtiofsd, exports, nested)
 		if err != nil {
 			return fmt.Errorf("virtiofsd pid %d: %w", *virtiofsd, err)
 		}
@@ -430,9 +433,23 @@ func verifyTrace(args []string) error {
 	if err := unix.Fstat(int(ns.Fd()), &nsStat); err != nil {
 		return err
 	}
-	rootNetNS, rootPID, err := readRootNetNS(*rootFile)
+	rootNetNS, rootPID, recPath, err := readRootNetNS(*rootFile)
 	if err != nil {
 		return err
+	}
+	// strace -y names a setns fd opened from C's bind mount by its path.
+	// Accept that path only if --ns is that same path, verified as an nsfs
+	// file with C's inode in a root-only directory.
+	childPath := ""
+	if recPath != "" {
+		canon, err := vsockproof.VerifyNetNSPath(*nsPath, nsStat.Ino)
+		if err != nil {
+			return err
+		}
+		if canon != recPath {
+			return fmt.Errorf("verify-trace: --ns %s is not the netns path %s recorded by shim-wrap", canon, recPath)
+		}
+		childPath = canon
 	}
 	f, err := os.Open(*log)
 	if err != nil {
@@ -444,10 +461,11 @@ func verifyTrace(args []string) error {
 		return err
 	}
 	v := vsockproof.AnalyzeTrace(vsockproof.TraceInput{
-		Events:     ev,
-		RootPID:    rootPID,
-		RootNetNS:  rootNetNS,
-		ChildNetNS: fmt.Sprintf("net:[%d]", nsStat.Ino),
+		Events:         ev,
+		RootPID:        rootPID,
+		RootNetNS:      rootNetNS,
+		ChildNetNS:     fmt.Sprintf("net:[%d]", nsStat.Ino),
+		ChildNetNSPath: childPath,
 	})
 	out := map[string]any{"trace": v}
 	verr := v.Err()
@@ -460,19 +478,29 @@ func verifyTrace(args []string) error {
 	return verr
 }
 
-// readRootNetNS parses "PID net:[N]" written by shim-wrap. PID 0 means the
-// first traced process (strace's child, which inherits strace's netns).
-func readRootNetNS(path string) (string, int, error) {
+// readRootNetNS parses "PID net:[N] [NSPATH]" written by shim-wrap. PID 0
+// means the first traced process (strace's child, which inherits strace's
+// netns); NSPATH is C's verified bind-mount path ("" in older records).
+func readRootNetNS(path string) (netns string, pid int, nsPath string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", 0, fmt.Errorf("traced root netns record: %w", err)
+		return "", 0, "", fmt.Errorf("traced root netns record: %w", err)
 	}
-	var pid int
-	var netns string
-	if _, err := fmt.Sscanf(string(b), "%d %s", &pid, &netns); err != nil || pid < 0 {
-		return "", 0, fmt.Errorf("bad traced root netns record %q", strings.TrimSpace(string(b)))
+	f := strings.Fields(string(b))
+	bad := fmt.Errorf("bad traced root netns record %q", strings.TrimSpace(string(b)))
+	if len(f) < 2 || len(f) > 3 || !strings.HasPrefix(f[1], "net:[") {
+		return "", 0, "", bad
 	}
-	return netns, pid, nil
+	if pid, err = strconv.Atoi(f[0]); err != nil || pid < 0 {
+		return "", 0, "", bad
+	}
+	if len(f) == 3 {
+		nsPath = f[2]
+		if !filepath.IsAbs(nsPath) || filepath.Clean(nsPath) != nsPath {
+			return "", 0, "", bad
+		}
+	}
+	return f[1], pid, nsPath, nil
 }
 
 func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
@@ -531,7 +559,23 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-const nestedMountUsage = "expected nested virtiofsd mount, POINT=overlay:SNAPSHOTDIR (repeatable)"
+const nestedMountUsage = "expected nested virtiofsd mount bound to this task's snapshots, POINT=overlay:SNAPSHOTDIR:UPPERID:LOWERID[,LOWERID...] (repeatable)"
+
+// verifyVirtiofsd runs VerifyVirtiofsExportsWith with C's unix socket table
+// (read inside ns when given) and the direct pidfd SO_DOMAIN check, so every
+// socket fd virtiofsd holds must be a known unix socket that also reports
+// AF_UNIX.
+func verifyVirtiofsd(ns *os.File, pid int, exports []string, nested []vsockproof.ExpectedNestedMount) (vsockproof.VirtiofsExports, error) {
+	opts := vsockproof.VirtiofsOptions{Nested: nested, SocketDomain: vsockproof.PidfdSocketDomain}
+	if ns != nil {
+		t, err := vsockproof.ReadNetNSUnixTable(ns)
+		if err != nil {
+			return vsockproof.VirtiofsExports{}, fmt.Errorf("read child unix socket table: %w", err)
+		}
+		opts.ChildUnixTable = t
+	}
+	return vsockproof.VerifyVirtiofsExportsWith("/proc", pid, exports, opts)
+}
 
 type nestedMountList []vsockproof.ExpectedNestedMount
 
@@ -553,6 +597,7 @@ func (l *nestedMountList) Set(v string) error {
 func verifyHost(args []string) error {
 	fs := flag.NewFlagSet("verify-host", flag.ContinueOnError)
 	qemu := fs.Int("qemu-pid", 0, "QEMU pid")
+	nsPath := fs.String("ns", "", "bind-mounted child netns C (its unix socket table identifies virtiofsd's inherited sockets)")
 	vfs := fs.Int("virtiofsd-pid", 0, "virtiofsd pid (optional)")
 	var exports stringList
 	fs.Var(&exports, "export", "expected virtiofs export (repeatable)")
@@ -578,9 +623,18 @@ func verifyHost(args []string) error {
 	}
 	out["guest_kernel"] = kid
 	if *vfs > 0 {
-		ex, err := vsockproof.VerifyVirtiofsExports("/proc", *vfs, exports, nested)
+		var ns *os.File
+		if *nsPath != "" {
+			f, err := os.Open(*nsPath)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			ns = f
+		}
+		ex, err := verifyVirtiofsd(ns, *vfs, exports, nested)
 		if err != nil {
-			return err
+			return fmt.Errorf("virtiofsd pid %d: %w", *vfs, err)
 		}
 		// Host paths stay out of the public verdict.
 		out["virtiofs_exports_ok"] = len(ex.Exports)
