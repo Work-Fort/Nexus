@@ -30,6 +30,8 @@ type ClusterOwnership interface {
 	OwnedVMs(node string) ([]domain.VMOwnership, error)
 	// DriveIDs returns the IDs of the drive records the cluster has for node.
 	DriveIDs(node string) ([]string, error)
+	// NetworkIDs returns the IDs of the virtual network records the cluster has for node.
+	NetworkIDs(node string) ([]string, error)
 	// Connected reports whether a Raft leader is known, so proposals can go through.
 	Connected() bool
 }
@@ -201,6 +203,7 @@ const creatingGrace = 10 * time.Minute
 const (
 	outboxVMKey    = "vm:"
 	outboxDriveKey = "drive:"
+	outboxNetKey   = "net:"
 )
 
 // outboxBackoff is the delay after the given number of failed attempts: 1 s doubling to 60 s.
@@ -240,7 +243,7 @@ func (s *VMService) writeOutbox(ctx context.Context, key string, put func(contex
 }
 
 // FlushClusterOutbox reports every outbox entry due at now to the cluster. Each entry reports the
-// record as it is now: a VM or drive that no longer exists here is reported deleted. An entry the
+// record as it is now: a VM, drive or network that no longer exists here is reported deleted. An entry the
 // cluster refuses (a *ConflictError, such as not_owner after a move) is done; any other failure
 // is retried with backoff.
 func (s *VMService) FlushClusterOutbox(ctx context.Context, now time.Time) (sent, failed int) {
@@ -327,6 +330,23 @@ func (s *VMService) reportOutboxEntry(ctx context.Context, cs ClusterStateSyncer
 			cp.NodeID = nid
 		}
 		return cs.SyncDrive(ctx, &cp)
+	case strings.HasPrefix(key, outboxNetKey):
+		id := strings.TrimPrefix(key, outboxNetKey)
+		if s.netStore == nil {
+			return cs.DeleteNetwork(ctx, id)
+		}
+		n, err := s.netStore.GetNetwork(ctx, id)
+		if errors.Is(err, domain.ErrNotFound) {
+			return cs.DeleteNetwork(ctx, id)
+		}
+		if err != nil {
+			return err
+		}
+		cp := *n
+		if nid != "" {
+			cp.NodeID = nid
+		}
+		return cs.SyncNetwork(ctx, &cp)
 	}
 	return nil // unknown keys are dropped
 }
@@ -344,8 +364,9 @@ func (s *VMService) heldHere(ctx context.Context, id string) (bool, error) {
 	return ok && h.State == domain.OwnershipHeld, nil
 }
 
-// ResyncCluster queues a report of every VM held here and of every local drive, and of every drive record the
-// cluster has for this node, so lost or stale records are repaired.
+// ResyncCluster queues a report of every VM held here, of every local drive and network, and of
+// every drive and network record the cluster has for this node, so lost or stale records are
+// repaired.
 func (s *VMService) ResyncCluster(ctx context.Context) error {
 	if s.outbox == nil {
 		return nil
@@ -374,6 +395,23 @@ func (s *VMService) ResyncCluster(ctx context.Context) error {
 		if err == nil {
 			for _, id := range ids {
 				s.ensureOutbox(ctx, outboxDriveKey+id)
+			}
+		}
+	}
+	if s.netStore != nil {
+		nets, err := s.netStore.ListNetworks(ctx)
+		if err != nil {
+			return err
+		}
+		for _, n := range nets {
+			s.ensureOutbox(ctx, outboxNetKey+n.ID)
+		}
+	}
+	if own := s.ownership(); own != nil {
+		ids, err := own.NetworkIDs(s.nodeID())
+		if err == nil {
+			for _, id := range ids {
+				s.ensureOutbox(ctx, outboxNetKey+id)
 			}
 		}
 	}
