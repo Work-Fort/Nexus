@@ -33,14 +33,19 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 	if !ok {
 		return nil // no isolated executor state in this store
 	}
-	if ops == nil {
-		s.QuarantineIsolated("no isolated sandbox operations wired for reconciliation")
-		return errors.New("isolated reconciliation: no sandbox operations")
-	}
 	rows, err := ex.IsolatedRowsToReconcile(ctx)
 	if err != nil {
 		s.QuarantineIsolated("reading isolated rows: " + err.Error())
 		return err
+	}
+	if ops == nil {
+		// Without a sandbox backend this node never ran isolated work; any row left to
+		// reconcile (or a stale quarantine) cannot be cleaned, so it stays quarantined.
+		if len(rows) == 0 {
+			return nil
+		}
+		s.QuarantineIsolated("no isolated sandbox operations wired for reconciliation")
+		return errors.New("isolated reconciliation: no sandbox operations")
 	}
 	var errs []error
 	for _, r := range rows {

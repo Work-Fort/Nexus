@@ -90,6 +90,10 @@ type Options struct {
 	// ImagePull classifies possibly private images: a VM request forwarded to
 	// a peer may name one only within the caller's image_scope.
 	ImagePull rootdomain.ImagePullAuthorizer
+	// IsolatedSandboxOps is the host backend startup reconciliation of offline isolated jobs
+	// uses (teardown + independent verification, upload reconciliation, orphan cleanup). Nil:
+	// no isolated backend; any isolated row left to reconcile quarantines isolated work.
+	IsolatedSandboxOps service.IsolatedSandboxOps
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
 	CSRIssuer            func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady      func(pool *transport.EndpointPool)
@@ -1035,6 +1039,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		// probe RDMA ports, publish them through gossip and exchange gossip with the peers, so
 		// placement sees links of undocked machines go down and come back
 		go svc.RunLinkHealthGossip(runnerCtx)
+	}
+	// Offline isolated jobs are reconciled before any worker starts or isolated capability is
+	// advertised (advertisement and probe stay off unless explicitly wired). A failure
+	// quarantines isolated work on this machine; the rest of the daemon keeps running.
+	if err := svc.ReconcileIsolated(runnerCtx, opts.IsolatedSandboxOps); err != nil {
+		log.Error("isolated reconciliation failed; isolated work quarantined", "err", err)
 	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()

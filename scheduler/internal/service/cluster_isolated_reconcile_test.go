@@ -158,3 +158,24 @@ func TestReconcileIsolatedOrphanFailureQuarantines(t *testing.T) {
 		t.Fatal("advertised after orphan cleanup failed")
 	}
 }
+
+// Without a sandbox backend, a node with nothing to reconcile starts clean; one with an
+// isolated row left to reconcile is quarantined.
+func TestReconcileIsolatedNoBackend(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	be, _ := reconEnv(t)
+	if err := be.svc.ReconcileIsolated(ctx, nil); err != nil {
+		t.Fatalf("empty ledger without backend: %v", err)
+	}
+	if caps(t, be) == 0 {
+		t.Fatal("empty ledger without backend quarantined the node")
+	}
+	execClaim(t, be, "n1")
+	if err := be.svc.ReconcileIsolated(ctx, nil); err == nil {
+		t.Fatal("row without backend reported success")
+	}
+	if caps(t, be) != 0 {
+		t.Fatal("advertised with an unreconciled row and no backend")
+	}
+}

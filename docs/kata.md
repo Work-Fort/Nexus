@@ -124,14 +124,20 @@ transactions.
    no cancel requested.
 2. **Sandbox generation:** a unique per-step `sandbox_generation`
    (`^[a-z0-9][a-z0-9-]{0,62}$`) is persisted before any OS or containerd
-   resource is created for the step. A generation is never reused.
+   resource is created for the step. A generation is never reused, in the
+   same job or any other.
 3. *(live)* **Sandbox:** a child network namespace with
    `net.vsock.ns_mode = local` and `net.vsock.g2h_fallback = 0` (the host root
    namespace is never changed). Kata starts in that namespace, and a pinned,
    host-owned gate binary runs in the sandbox instead of the image entrypoint.
-   The gate reports the guest's kernel, interfaces and routes, then waits for a
-   positive release token on a host-controlled pipe. EOF, a broken pipe, a
-   timeout or a malformed token make the gate abort without running anything.
+   Only stdin, stdout and stderr cross the microVM boundary, so the gate
+   writes the guest's kernel, interfaces and routes to stdout as one framed,
+   size-bounded report, then waits for `RELEASE <token>` on stdin. EOF, a
+   broken pipe, a timeout or a malformed or wrong token make the gate exit
+   125 without running anything. Before running the workload the gate points
+   stdin at `/dev/null` and removes the token from the environment, so the
+   workload never sees either. The gate (`nexus-isolated-gate`) is a static
+   binary built alongside the daemon.
 4. *(live)* **Verification:** the containerd shim, a QEMU child process with
    active KVM VM and vCPU descriptors, shim and VMM in the child namespace, no
    foreign vsock descriptors, `virtiofsd` in a private namespace with a
@@ -141,12 +147,14 @@ transactions.
    append-only. Earlier steps' evidence is never dropped or changed, including
    when the output receipt is recorded.
 6. **Release fence:** `workload_released = 1` commits only if the job is still
-   `running`, the generation is the live one, no cancel was requested, no final
+   `running`, `PASSED` evidence for this generation is already persisted, the
+   generation is the live one, no cancel was requested, no final
    success was committed and the live policy allows it. Only after this commit
    does the host send the release token. From then on the attempt *may have
    run* (`failed_pre_execution = false`), even if the token never arrived.
 7. **Final success intent:** before outputs are uploaded, `final_succeeded = 1`
-   is recorded with a stable `sink_key` and the expected output digest. A
+   is recorded with a stable `sink_key` and the expected output digest (a
+   lowercase hex SHA-256). A
    committed final success beats a late cancel: the cancel is answered
    `ALREADY_COMPLETED`.
 8. **Receipt and finish:** the verified output receipt (its digest must match
@@ -176,9 +184,19 @@ no isolated capability is advertised. Only a later independent verification
 lifts the quarantine. It moves `cleanup_status` from `failed` to `verified` and
 never touches the terminal state, evidence or receipt.
 
+A failed step-to-step teardown also quarantines the node and fails the job. A
+cancel while the workload runs kills it (listeners and streams are revoked
+first) and finishes the job `cancelled`. A lost upload reply leaves the job
+`running` with its final success intent committed, and the next start finishes
+it.
+
 ### Restart reconciliation
 
-Before any worker starts or any isolated capability is advertised:
+The daemon reconciles offline isolated jobs before any worker starts or any
+isolated capability is advertised. A daemon without an isolated sandbox
+backend starts normally when there is nothing to reconcile. If any isolated
+job is left to reconcile, the daemon quarantines isolated work. Reconciliation
+covers:
 
 - a finished job with a failed cleanup gets teardown and verification again;
 - a `running` job with a committed final success has its upload reconciled by
