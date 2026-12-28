@@ -12,9 +12,9 @@
 //	nexus-vsock-proof selftest [--mode offline|inference] [--control-fd] -- HELPER...
 //	nexus-vsock-proof child --generation G [--root DIR] [--listen] [--control SOCK]   (privileged)
 //	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
-//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] PID...
-//	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
-//	nexus-vsock-proof verify-host --qemu-pid N [--ns PATH] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
+//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--shim-pid-file F [--shim-exe E] [--export-ns-pid N] [--qemu-pid N]] [--virtiofsd-pid N --export DIR[=BACKING][:ro]... --nested-mount SPEC...] PID...
+//	nexus-vsock-proof verify-trace --ns PATH --log LOG [--shim-pid-file F|--shim-pid N [--shim-exe E] --qemu-pid N --virtiofsd-pid N] [PID...]
+//	nexus-vsock-proof verify-host --qemu-pid N [--ns PATH] [--shim-pid-file F [--shim-exe E] [--export-ns-pid N]] [--virtiofsd-pid N --export DIR[=BACKING][:ro]... --nested-mount SPEC...] [--guest-links F --guest-routes F]
 //	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
 //	nexus-vsock-proof kata-proof [flags]                              (privileged, live host)
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
@@ -345,11 +345,22 @@ func verifyProc(args []string) error {
 	mode := fs.String("mode", string(vsockproof.ModeOffline), "offline or inference")
 	nexusInode := fs.Uint64("nexus-inode", 0, "inode of the Nexus listener (inference)")
 	virtiofsd := fs.Int("virtiofsd-pid", 0, "virtiofsd pid: checked in its own private netns (sandbox intact), not C")
+	qemu := fs.Int("qemu-pid", 0, "QEMU pid: must descend from the verified shim and is checked in C")
 	var exports stringList
-	fs.Var(&exports, "export", "expected virtiofsd export dir, optional :ro suffix (repeatable)")
+	fs.Var(&exports, "export", exportUsage)
 	var nested nestedMountList
 	fs.Var(&nested, "nested-mount", nestedMountUsage)
+	var shim shimFlags
+	shim.register(fs, true)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	shimPID, err := shim.resolve(*qemu, *virtiofsd)
+	if err != nil {
+		return err
+	}
+	pids, err := dedupPIDs(fs.Args(), shimPID, *qemu)
+	if err != nil {
 		return err
 	}
 	ns, err := os.Open(*nsPath)
@@ -374,11 +385,11 @@ func verifyProc(args []string) error {
 	}
 	want := fmt.Sprintf("net:[%d]", nsStat.Ino)
 	out := map[string]any{"child_netns": want}
-	for _, a := range fs.Args() {
-		pid, err := strconv.Atoi(a)
-		if err != nil {
-			return err
-		}
+	if shimPID > 0 {
+		out["shim_pid"] = shimPID
+	}
+	for _, pid := range pids {
+		a := strconv.Itoa(pid)
 		got, err := vsockproof.NetNSInode("/proc", pid)
 		if err != nil {
 			return err
@@ -396,7 +407,7 @@ func verifyProc(args []string) error {
 		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
 	}
 	if *virtiofsd != 0 {
-		v, err := verifyVirtiofsd(ns, *virtiofsd, exports, nested)
+		v, err := verifyVirtiofsd(ns, *virtiofsd, exports, nested, shimPID)
 		if err != nil {
 			return fmt.Errorf("virtiofsd pid %d: %w", *virtiofsd, err)
 		}
@@ -415,11 +426,28 @@ func verifyTrace(args []string) error {
 	nsPath := fs.String("ns", "", "bind-mounted child netns C")
 	log := fs.String("log", "", "strace -f log written by shim-wrap")
 	rootFile := fs.String("root-netns-file", "", "file holding the traced root's netns (default LOG.netns)")
+	shimPIDFlag := fs.Int("shim-pid", 0, "live shim pid (cross-checked with --shim-pid-file if both are set)")
+	qemu := fs.Int("qemu-pid", 0, "live QEMU pid: must descend from the shim (live and traced, non-private)")
+	vfs := fs.Int("virtiofsd-pid", 0, "live virtiofsd pid: must descend from the shim (live and traced)")
+	var shim shimFlags
+	shim.register(fs, false)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *log == "" || *nsPath == "" {
 		return errors.New("verify-trace needs --ns and --log")
+	}
+	shim.pid = *shimPIDFlag
+	if shim.pidFile == "" && shim.pid == 0 && (*qemu != 0 || *vfs != 0) {
+		return errors.New("verify-trace: --qemu-pid and --virtiofsd-pid need --shim-pid-file or --shim-pid")
+	}
+	shimPID, err := shim.resolve(*qemu, *vfs)
+	if err != nil {
+		return err
+	}
+	pids, err := dedupPIDs(fs.Args())
+	if err != nil {
+		return err
 	}
 	if *rootFile == "" {
 		*rootFile = *log + ".netns"
@@ -469,8 +497,15 @@ func verifyTrace(args []string) error {
 	})
 	out := map[string]any{"trace": v}
 	verr := v.Err()
-	if verr == nil && len(fs.Args()) > 0 {
-		verr = verifyNoForeign(ns, fs.Args(), out)
+	if verr == nil {
+		verr = verifyTraceLineage(v, pids, shimPID, *qemu, *vfs)
+	}
+	if verr == nil && shimPID > 0 {
+		out["shim_pid"] = shimPID
+		pids, _ = dedupPIDs(nil, append(pids, shimPID, *qemu)...)
+	}
+	if verr == nil && len(pids) > 0 {
+		verr = verifyNoForeign(ns, pids, out)
 	}
 	if err := emit(out); err != nil {
 		return err
@@ -503,7 +538,91 @@ func readRootNetNS(path string) (netns string, pid int, nsPath string, err error
 	return f[1], pid, nsPath, nil
 }
 
-func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
+// verifyTraceLineage requires every positional pid to be a non-private task
+// of the traced tree and, with a verified shim, the shim to be a non-private
+// traced task with QEMU (non-private) and virtiofsd (private or not) traced
+// descendants of it. A pid absent from the trace (such as strace itself or
+// an unrelated live process) is refused.
+func verifyTraceLineage(v vsockproof.TraceVerdict, pids []int, shimPID, qemu, vfs int) error {
+	for _, pid := range pids {
+		if !v.InTracedTree(pid) || v.IsPrivate(pid) {
+			return fmt.Errorf("%w: pid %d is not a non-private task of the traced tree", vsockproof.ErrRefused, pid)
+		}
+	}
+	if shimPID <= 0 {
+		return nil
+	}
+	if !v.InTracedTree(shimPID) || v.IsPrivate(shimPID) {
+		return fmt.Errorf("%w: shim pid %d is not a non-private task of the traced tree", vsockproof.ErrRefused, shimPID)
+	}
+	if qemu > 0 && (v.IsPrivate(qemu) || !v.DescendsFrom(qemu, shimPID)) {
+		return fmt.Errorf("%w: QEMU pid %d is not a non-private traced descendant of shim pid %d", vsockproof.ErrRefused, qemu, shimPID)
+	}
+	if vfs > 0 && !v.DescendsFrom(vfs, shimPID) {
+		return fmt.Errorf("%w: virtiofsd pid %d is not a traced descendant of shim pid %d", vsockproof.ErrRefused, vfs, shimPID)
+	}
+	return nil
+}
+
+// dedupPIDs parses args and appends extra (skipping zeros), keeping first
+// occurrences in order.
+func dedupPIDs(args []string, extra ...int) ([]int, error) {
+	var out []int
+	seen := map[int]bool{}
+	add := func(p int) {
+		if p != 0 && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, a := range args {
+		p, err := strconv.Atoi(a)
+		if err != nil || p <= 0 {
+			return nil, fmt.Errorf("bad pid %q", a)
+		}
+		add(p)
+	}
+	for _, p := range extra {
+		add(p)
+	}
+	return out, nil
+}
+
+const defaultShimExe = "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
+
+// shimFlags are the shim identity flags shared by verify-trace,
+// verify-proc and verify-host.
+type shimFlags struct {
+	pidFile, exe string
+	pid          int // --export-ns-pid (verify-proc/host) or --shim-pid (verify-trace)
+}
+
+func (s *shimFlags) register(fs *flag.FlagSet, exportNS bool) {
+	fs.StringVar(&s.pidFile, "shim-pid-file", "", "containerd shim.pid of the task (never pgrep)")
+	fs.StringVar(&s.exe, "shim-exe", defaultShimExe, "exact executable of the shim process")
+	if exportNS {
+		fs.IntVar(&s.pid, "export-ns-pid", 0, "shim pid whose mount namespace holds the export dirs (cross-checked with --shim-pid-file)")
+	}
+}
+
+// resolve runs VerifyShimProcess when a shim pid or pid file is given and
+// returns the verified pid (0 if neither is given).
+func (s *shimFlags) resolve(children ...int) (int, error) {
+	if s.pidFile == "" && s.pid == 0 {
+		return 0, nil
+	}
+	var kids []int
+	for _, c := range children {
+		if c != 0 {
+			kids = append(kids, c)
+		}
+	}
+	return vsockproof.VerifyShimProcess("/proc", vsockproof.ShimProcessOptions{
+		ShimPID: s.pid, ShimPIDFile: s.pidFile, ExpectedExe: s.exe, ChildPIDs: kids,
+	})
+}
+
+func verifyNoForeign(ns *os.File, pids []int, out map[string]any) error {
 	childSocks, err := vsockproof.DumpVsock(ns)
 	if err != nil {
 		return err
@@ -512,11 +631,7 @@ func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
 	if err != nil {
 		return err
 	}
-	for _, a := range pids {
-		pid, err := strconv.Atoi(a)
-		if err != nil {
-			return err
-		}
+	for _, pid := range pids {
 		fds, err := vsockproof.ScanFDs("/proc", pid)
 		if err != nil {
 			return err
@@ -524,7 +639,7 @@ func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
 		if err := vsockproof.VerifyNoForeignVsockFDs(fds, vsockproof.InodeSet(globalSocks), vsockproof.InodeSet(childSocks)); err != nil {
 			return fmt.Errorf("pid %d: %w", pid, err)
 		}
-		out["no_foreign_vsock_fds_"+a] = true
+		out["no_foreign_vsock_fds_"+strconv.Itoa(pid)] = true
 	}
 	return nil
 }
@@ -559,14 +674,16 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
+const exportUsage = "expected virtiofsd export DIR[=BACKING][:ro]; BACKING (default DIR) is resolved on /proc/1/mountinfo, and a split export needs --shim-pid-file/--export-ns-pid (repeatable)"
+
 const nestedMountUsage = "expected nested virtiofsd mount bound to this task's snapshots, POINT=overlay:SNAPSHOTDIR:UPPERID:LOWERID[,LOWERID...] (repeatable)"
 
 // verifyVirtiofsd runs VerifyVirtiofsExportsWith with C's unix socket table
 // (read inside ns when given) and the direct pidfd SO_DOMAIN check, so every
 // socket fd virtiofsd holds must be a known unix socket that also reports
 // AF_UNIX.
-func verifyVirtiofsd(ns *os.File, pid int, exports []string, nested []vsockproof.ExpectedNestedMount) (vsockproof.VirtiofsExports, error) {
-	opts := vsockproof.VirtiofsOptions{Nested: nested, SocketDomain: vsockproof.PidfdSocketDomain}
+func verifyVirtiofsd(ns *os.File, pid int, exports []string, nested []vsockproof.ExpectedNestedMount, exportNSPID int) (vsockproof.VirtiofsExports, error) {
+	opts := vsockproof.VirtiofsOptions{Nested: nested, SocketDomain: vsockproof.PidfdSocketDomain, ExportNSPID: exportNSPID}
 	if ns != nil {
 		t, err := vsockproof.ReadNetNSUnixTable(ns)
 		if err != nil {
@@ -600,9 +717,11 @@ func verifyHost(args []string) error {
 	nsPath := fs.String("ns", "", "bind-mounted child netns C (its unix socket table identifies virtiofsd's inherited sockets)")
 	vfs := fs.Int("virtiofsd-pid", 0, "virtiofsd pid (optional)")
 	var exports stringList
-	fs.Var(&exports, "export", "expected virtiofs export (repeatable)")
+	fs.Var(&exports, "export", exportUsage)
 	var nested nestedMountList
 	fs.Var(&nested, "nested-mount", nestedMountUsage)
+	var shim shimFlags
+	shim.register(fs, true)
 	linksFile := fs.String("guest-links", "", "file with the guest's `ip -o link` output")
 	routesFile := fs.String("guest-routes", "", "file with the guest's `ip -o route` output")
 	if err := fs.Parse(args); err != nil {
@@ -611,7 +730,14 @@ func verifyHost(args []string) error {
 	if *qemu <= 0 {
 		return errors.New("verify-host needs --qemu-pid")
 	}
+	shimPID, err := shim.resolve(*qemu, *vfs)
+	if err != nil {
+		return err
+	}
 	out := map[string]any{}
+	if shimPID > 0 {
+		out["shim_pid"] = shimPID
+	}
 	kvm, err := vsockproof.VerifyActiveKVM("/proc", *qemu)
 	if err != nil {
 		return err
@@ -632,7 +758,7 @@ func verifyHost(args []string) error {
 			defer f.Close()
 			ns = f
 		}
-		ex, err := verifyVirtiofsd(ns, *vfs, exports, nested)
+		ex, err := verifyVirtiofsd(ns, *vfs, exports, nested, shimPID)
 		if err != nil {
 			return fmt.Errorf("virtiofsd pid %d: %w", *vfs, err)
 		}
