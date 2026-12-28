@@ -920,6 +920,8 @@ func mapDomainError(err error) error {
 		return newCodedError(http.StatusForbidden, codeShareNotPermitted, err.Error())
 	case errors.Is(err, domain.ErrForbidden):
 		return huma.NewError(http.StatusForbidden, err.Error())
+	case errors.Is(err, domain.ErrNodeUnschedulable):
+		return huma.NewError(http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, domain.ErrInsufficientCapacity):
 		return newCodedError(http.StatusServiceUnavailable, codeInsufficientCapacity, err.Error())
 	case errors.Is(err, domain.ErrUnavailable):

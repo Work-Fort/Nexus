@@ -37,7 +37,7 @@ var TaintEphemeral = Taint{
 // needs the host network (host-network jobs, RDMA gang ranks) is never placed on such a
 // node, whatever it tolerates, since it could reach the instance metadata service.
 var TaintCloudBroker = Taint{
-	Key:    "cloud-broker",
+	Key:    rootdomain.NodeTaintCloudBroker,
 	Value:  "true",
 	Effect: EffectNoSchedule,
 }
@@ -78,7 +78,7 @@ func CloudBrokerAdmits(node NodeScheduleState, hostNetwork bool) (bool, string) 
 // no local work is ever placed on such a node, whatever it tolerates; only cloud work
 // (cloud:<pool> steps, brokered from the node) is admitted.
 var TaintNoLocalWorkloads = Taint{
-	Key:    "no-local-workloads",
+	Key:    rootdomain.NodeTaintNoLocalWorkloads,
 	Value:  "true",
 	Effect: EffectNoSchedule,
 }

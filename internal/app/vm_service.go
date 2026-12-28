@@ -166,23 +166,25 @@ type VMService struct {
 	peerHTTP       *http.Client
 	policyMu       sync.RWMutex
 	policyProvider func() domain.AppPolicy
-	cdi            domain.CDIResolver // nil: no CDI device is present
-	activityMu     sync.Mutex
-	lastActivity   map[string]time.Time
-	logMu          sync.Mutex
-	logMarks       map[string]logMark // last seen size/mtime of each VM log
-	events         eventBroker
-	webhookMu      sync.Mutex
-	webhookEmit    WebhookEmitter
-	stoppingMu     sync.Mutex
-	stopping       map[string]int // VMs being stopped or deleted through the API
-	stopsMu        sync.Mutex     // guards stops, stopsClosed and the vmStops' fields
-	stops          map[string]*vmStop
-	stopsClosed    bool               // the daemon is shutting down
-	stopsCtx       context.Context    // ends when shutdown abandons the stops in progress
-	stopsCancel    context.CancelFunc // cancels stopsCtx
-	exitsMu        sync.Mutex
-	exits          map[string][]vmExit // unhandled exits; an entry means a goroutine is on it
+	// nodeSchedule: see SetNodeScheduleProvider (nil: admit every VM).
+	nodeSchedule func() domain.EvictionPeer
+	cdi          domain.CDIResolver // nil: no CDI device is present
+	activityMu   sync.Mutex
+	lastActivity map[string]time.Time
+	logMu        sync.Mutex
+	logMarks     map[string]logMark // last seen size/mtime of each VM log
+	events       eventBroker
+	webhookMu    sync.Mutex
+	webhookEmit  WebhookEmitter
+	stoppingMu   sync.Mutex
+	stopping     map[string]int // VMs being stopped or deleted through the API
+	stopsMu      sync.Mutex     // guards stops, stopsClosed and the vmStops' fields
+	stops        map[string]*vmStop
+	stopsClosed  bool               // the daemon is shutting down
+	stopsCtx     context.Context    // ends when shutdown abandons the stops in progress
+	stopsCancel  context.CancelFunc // cancels stopsCtx
+	exitsMu      sync.Mutex
+	exits        map[string][]vmExit // unhandled exits; an entry means a goroutine is on it
 	// restartsMu guards the restart fields below.
 	restartsMu      sync.Mutex
 	restartsPending map[string]*pendingRestart
@@ -281,6 +283,28 @@ func (s *VMService) SetPolicyProvider(fn func() domain.AppPolicy) {
 	s.policyMu.Lock()
 	s.policyProvider = fn
 	s.policyMu.Unlock()
+}
+
+// SetNodeScheduleProvider registers a live view of this node's schedule
+// state (cordon, drain, ephemeral, taints). Creating a VM and explicitly
+// starting one are refused with domain.ErrNodeUnschedulable when the node
+// does not admit the VM (see domain.CheckNodeAdmitsVM). Without a provider
+// (standalone) every VM is admitted.
+func (s *VMService) SetNodeScheduleProvider(fn func() domain.EvictionPeer) {
+	s.policyMu.Lock()
+	s.nodeSchedule = fn
+	s.policyMu.Unlock()
+}
+
+// checkNodeAdmits refuses a VM with tags this node does not admit now.
+func (s *VMService) checkNodeAdmits(tags []string) error {
+	s.policyMu.RLock()
+	fn := s.nodeSchedule
+	s.policyMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return domain.CheckNodeAdmitsVM(fn(), tags)
 }
 
 func (s *VMService) currentPolicy() domain.AppPolicy {
@@ -877,6 +901,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := s.authorizePrivileged(ctx, owner, params.Tags, params.Runtime, params.Init, params.NestedContainers); err != nil {
 		return nil, err
 	}
+	// A cordoned, draining or tainted node refuses the VM before any drive,
+	// network or runtime resource is allocated or the VM is stored.
+	if err := s.checkNodeAdmits(params.Tags); err != nil {
+		return nil, err
+	}
 	if params.Init {
 		if err := s.checkTemplate(ctx, params.TemplateName); err != nil {
 			return nil, err
@@ -1182,6 +1211,13 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 	}
 	vm, err := s.resolveToChange(ctx, ref, capVMLaunch)
 	if err != nil {
+		return err
+	}
+	// An explicit start obeys this node's cordon and taints. Starts the
+	// daemon makes itself (boot recovery, restart policy) go through
+	// startVMLocked and are not refused: they resume VMs the node already
+	// runs, and NoExecute eviction moves those off the node.
+	if err := s.checkNodeAdmits(vm.Tags); err != nil {
 		return err
 	}
 	// The first start marks a keyed VM as used for good.

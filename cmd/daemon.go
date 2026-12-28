@@ -190,6 +190,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				vmRT.svc.SetPeerTransport(pool, hc)
 				vmForwarder.SetPool(pool)
 			},
+			OnNodeScheduleReady: vmRT.svc.SetNodeScheduleProvider,
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				policyFn = fn
 				vmRT.svc.SetPolicyProvider(auth.AppPolicyProvider(fn))
