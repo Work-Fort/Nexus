@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -132,9 +133,9 @@ type Config struct {
 	// VirtiofsExports returns the expected virtiofsd exports (DIR[=BACKING][:ro]) of a
 	// container; nil or empty fails verification closed.
 	VirtiofsExports func(containerID string) []string
-	ProcRoot               string
-	ReportTimeout          time.Duration
-	GateTimeout            time.Duration
+	ProcRoot        string
+	ReportTimeout   time.Duration
+	GateTimeout     time.Duration
 
 	// Overridable for tests.
 	VerifyShim func(procRoot string, o vsockproof.ShimProcessOptions) (int, error)
@@ -320,7 +321,7 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 		ev.GuestKernel = res.GuestKernel
 		g, _ := isolatedverify.ParseGuestReport(s.report)
 		ev.GuestInterfaces = &strValue{Values: nonNil(g.Interfaces)}
-		ev.GuestRoutes = &strValue{Values: append(nonNil(g.IPv4Routes), g.IPv6Routes...)}
+		ev.GuestRoutes = &strValue{Values: routes(g)}
 		ev.VerificationResult = resultPassed
 	}
 	b, merr := json.Marshal(ev)
@@ -331,6 +332,22 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 		return string(b), "", verr
 	}
 	return string(b), res.VMM, nil
+}
+
+// routes renders the guest's raw /proc/net route lines as "<dst>/<len> dev <iface>".
+func routes(g isolatedverify.GuestReport) []string {
+	out := []string{}
+	for _, l := range g.IPv4Routes {
+		if f := strings.Fields(l); len(f) >= 8 {
+			out = append(out, f[1]+"/"+f[7]+" dev "+f[0])
+		}
+	}
+	for _, l := range g.IPv6Routes {
+		if f := strings.Fields(l); len(f) >= 10 {
+			out = append(out, f[0]+"/"+f[1]+" dev "+f[len(f)-1])
+		}
+	}
+	return out
 }
 
 func nonNil(v []string) []string {
