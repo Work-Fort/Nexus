@@ -23,9 +23,8 @@ import (
 	"testing"
 	"time"
 
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
-
 	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // writeCert writes a self-signed client-auth cert and key with the given
@@ -129,8 +128,8 @@ func TestCallMapsAnswers(t *testing.T) {
 	ctx := context.Background()
 
 	status, body = 200, `{"enrollmentId":"enr-1","status":"AGENT_ENROLLMENT_STATUS_ENROLLED","certificate":{"certSerial":"0a1b"},"extra":1}`
-	resp, err := c.Sign(ctx, &hivev1.SignAgentEnrollmentCSRRequest{EnrollmentId: "enr-1", EnrollmentToken: "example-single-use"})
-	if err != nil || resp.GetCertificate().GetCertSerial() != "0a1b" {
+	resp, err := c.Sign(ctx, domain.CredentialSignRequest{EnrollmentID: "enr-1", EnrollmentToken: "example-single-use"})
+	if err != nil || resp.Outcome != domain.CredentialOutcomeApproved || resp.Certificate == nil || resp.Certificate.CertSerial != "0a1b" {
 		t.Fatalf("sign = %v, %v", resp, err)
 	}
 	if !strings.Contains(sawToken, "example-single-use") {
@@ -146,18 +145,18 @@ func TestCallMapsAnswers(t *testing.T) {
 	if _, ok := sent["enrollmentToken"]; ok {
 		t.Fatalf("request has camelCase fields: %s", sawToken)
 	}
-	if _, err := c.Renew(ctx, &hivev1.RenewAgentCertificateRequest{CurrentCertSerial: "0a1b", CsrFingerprint: "ab"}); err != nil {
+	if _, err := c.Renew(ctx, domain.CredentialRenewRequest{CurrentCertSerial: "0a1b", CSRFingerprint: "ab"}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(sawToken, `"current_cert_serial"`) || !strings.Contains(sawToken, `"csr_fingerprint"`) {
 		t.Fatalf("renew request not snake_case: %s", sawToken)
 	}
 	status, body = 403, `{"code":"PROVISIONING_ERROR_CODE_DELEGATION_DENIED"}`
-	if _, err := c.Renew(ctx, &hivev1.RenewAgentCertificateRequest{}); !errors.Is(err, app.ErrIssuerDenied) {
+	if _, err := c.Renew(ctx, domain.CredentialRenewRequest{}); !errors.Is(err, domain.ErrIssuerDenied) {
 		t.Fatalf("403 = %v", err)
 	}
 	status, body = 503, `{"code":"PROVISIONING_ERROR_CODE_UNAVAILABLE"}`
-	if _, err := c.Sign(ctx, &hivev1.SignAgentEnrollmentCSRRequest{}); err == nil || errors.Is(err, app.ErrIssuerDenied) {
+	if _, err := c.Sign(ctx, domain.CredentialSignRequest{}); err == nil || errors.Is(err, domain.ErrIssuerDenied) {
 		t.Fatalf("503 = %v", err)
 	}
 }
@@ -203,7 +202,7 @@ func TestExpiryByClock(t *testing.T) {
 	if got := c.Capability(); got.UnavailableReason != "no_enrollment_certificate" {
 		t.Fatalf("after expiry: %+v", got)
 	}
-	if _, err := c.Sign(context.Background(), &hivev1.SignAgentEnrollmentCSRRequest{}); err == nil {
+	if _, err := c.Sign(context.Background(), domain.CredentialSignRequest{}); err == nil {
 		t.Fatal("sign with expired cert should not dispatch")
 	}
 }

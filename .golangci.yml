@@ -96,9 +96,9 @@ linters:
             - github.com/Work-Fort/Nexus/internal/domain
             - github.com/Work-Fort/Nexus/scheduler/internal/labels
 
-        # internal/app and scheduler/internal/service reach adapters through ports.
-        # Zero exceptions; internal/archtest (TestNothingGoesAroundThePorts) enforces
-        # the same rule.
+        # internal/app and scheduler/internal/service reach adapters through ports
+        # and import no wire types (Work-Fort/Proto, protobuf). Zero exceptions;
+        # internal/archtest (TestNothingGoesAroundThePorts) enforces the same rules.
         app-service-no-adapters:
           files:
             - "**/internal/app/**"
@@ -114,6 +114,14 @@ linters:
               desc: >
                 internal/app and scheduler/internal/service must depend on a port
                 in the domain, not on an adapter package.
+            - pkg: github.com/Work-Fort/Proto
+              desc: >
+                internal/app and scheduler/internal/service use domain types; peer
+                Proto types are translated inside the adapter (internal/infra).
+            - pkg: google.golang.org/protobuf
+              desc: >
+                internal/app and scheduler/internal/service use domain types; protobuf
+                belongs in the adapters (internal/infra).
 
     forbidigo:
       # Forbid the qualified concrete types sqlite.Store and postgres.Store

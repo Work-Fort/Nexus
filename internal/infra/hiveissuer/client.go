@@ -26,7 +26,7 @@ import (
 
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
 
-	"github.com/Work-Fort/Nexus/internal/app"
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Routes of Hive's node enrollment API.
@@ -56,7 +56,7 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Client is an app.CredentialIssuer for Hive.
+// Client is a domain.CredentialIssuer for Hive.
 type Client struct {
 	cfg Config
 	// http is nil when there is no usable issuer (reason in issuerReason).
@@ -81,7 +81,7 @@ type loadedCert struct {
 	reason string // a static reason the certificate is unusable
 }
 
-var _ app.CredentialIssuer = (*Client)(nil)
+var _ domain.CredentialIssuer = (*Client)(nil)
 
 // New prepares the client. A missing or unusable certificate is not an error:
 // the capability reports why enrolling is unavailable. The enrollment
@@ -234,22 +234,22 @@ func sharedMatches(file string, der []byte) bool {
 // Capability reports whether this node can enroll: an issuer, its own
 // currently valid client-auth enrollment certificate (not a shared one)
 // naming this node.
-func (c *Client) Capability() app.CSRIssuerCapability {
+func (c *Client) Capability() domain.CSRIssuerCapability {
 	if c.issuerReason != "" {
-		return app.CSRIssuerCapability{UnavailableReason: c.issuerReason}
+		return domain.CSRIssuerCapability{UnavailableReason: c.issuerReason}
 	}
 	lc := c.current()
 	if r := c.usable(lc); r != "" {
-		return app.CSRIssuerCapability{UnavailableReason: r}
+		return domain.CSRIssuerCapability{UnavailableReason: r}
 	}
 	node := ""
 	if c.cfg.NodeID != nil {
 		node = c.cfg.NodeID()
 	}
 	if node == "" || !CertNamesNode(lc.leaf, node) {
-		return app.CSRIssuerCapability{UnavailableReason: "node_mismatch"}
+		return domain.CSRIssuerCapability{UnavailableReason: "node_mismatch"}
 	}
-	return app.CSRIssuerCapability{Available: true, NodeID: node}
+	return domain.CSRIssuerCapability{Available: true, NodeID: node}
 }
 
 // isServiceIdentity: a service certificate ("service-<name>") is shared by
@@ -296,19 +296,25 @@ func CertNamesNode(leaf *x509.Certificate, node string) bool {
 }
 
 // Sign calls POST /v1/node-enrollment/sign.
-func (c *Client) Sign(ctx context.Context, req *hivev1.SignAgentEnrollmentCSRRequest) (*hivev1.SignAgentEnrollmentCSRResponse, error) {
+func (c *Client) Sign(ctx context.Context, req domain.CredentialSignRequest) (domain.CredentialIssueResult, error) {
 	out := &hivev1.SignAgentEnrollmentCSRResponse{}
-	return out, c.call(ctx, SignPath, req, out)
+	if err := c.call(ctx, SignPath, toHiveSign(req), out); err != nil {
+		return domain.CredentialIssueResult{}, err
+	}
+	return resultFromHive(out.GetStatus(), out.GetCertificate()), nil
 }
 
 // Renew calls POST /v1/node-enrollment/renew.
-func (c *Client) Renew(ctx context.Context, req *hivev1.RenewAgentCertificateRequest) (*hivev1.RenewAgentCertificateResponse, error) {
+func (c *Client) Renew(ctx context.Context, req domain.CredentialRenewRequest) (domain.CredentialIssueResult, error) {
 	out := &hivev1.RenewAgentCertificateResponse{}
-	return out, c.call(ctx, RenewPath, req, out)
+	if err := c.call(ctx, RenewPath, toHiveRenew(req), out); err != nil {
+		return domain.CredentialIssueResult{}, err
+	}
+	return resultFromHive(out.GetStatus(), out.GetCertificate()), nil
 }
 
 // call posts req. A definite refusal (a 4xx other than 408 and 429) wraps
-// app.ErrIssuerDenied; any other failure leaves the outcome unknown. The
+// domain.ErrIssuerDenied; any other failure leaves the outcome unknown. The
 // request (which may hold the enrollment token) is never logged.
 func (c *Client) call(ctx context.Context, route string, req, out proto.Message) error {
 	if c.http == nil {
@@ -348,7 +354,7 @@ func (c *Client) call(ctx context.Context, route string, req, out proto.Message)
 	_ = json.Unmarshal(b, &perr)
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 &&
 		resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooManyRequests {
-		return fmt.Errorf("%s (HTTP %d): %w", perr.Code, resp.StatusCode, app.ErrIssuerDenied)
+		return fmt.Errorf("%s (HTTP %d): %w", perr.Code, resp.StatusCode, domain.ErrIssuerDenied)
 	}
 	return fmt.Errorf("issuer answered HTTP %d %s", resp.StatusCode, perr.Code)
 }

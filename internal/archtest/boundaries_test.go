@@ -29,6 +29,10 @@ const repoRoot = "../.."
 // doc_4c1f6b0a5dfc420e). Keep it empty; the test also fails on stale entries.
 var infraAllowlist = map[string]bool{}
 
+// wirePackages are generated wire-type modules the app and service layers must not
+// import.
+var wirePackages = []string{"github.com/Work-Fort/Proto", "google.golang.org/protobuf"}
+
 type goFile struct {
 	path    string // slash-separated, relative to the module root
 	imports []string
@@ -121,6 +125,26 @@ func TestNothingGoesAroundThePorts(t *testing.T) {
 					}
 				}
 				t.Errorf("%s imports %s: scheduler/internal/domain may only import the standard library, internal/domain and scheduler/internal/labels", f.path, im)
+			}
+		}
+	})
+
+	t.Run("app and service layers import no wire types", func(t *testing.T) {
+		// Peer Proto types are translated in the adapters (for example
+		// internal/infra/hiveissuer); the app and service layers speak domain
+		// types only. Zero exceptions.
+		for _, dir := range []string{"internal/app", "scheduler/internal/service"} {
+			for _, f := range walkGo(t, dir, false) {
+				if f.test {
+					continue
+				}
+				for _, im := range f.imports {
+					for _, p := range wirePackages {
+						if im == p || strings.HasPrefix(im, p+"/") {
+							t.Errorf("%s imports %s: translate wire types in an adapter and use domain types here", f.path, im)
+						}
+					}
+				}
 			}
 		}
 	})
