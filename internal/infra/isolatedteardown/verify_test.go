@@ -161,3 +161,26 @@ func TestParseStartTime(t *testing.T) {
 		}
 	}
 }
+
+func TestHostSysctlsAdapter(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "sys", "net", "vsock")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]string{"ns_mode": "global\n", "child_ns_mode": "global\n", "g2h_fallback": "1\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child, ns, g2h, err := HostSysctls{ProcRoot: root}.Read()
+	if err != nil || child != "global" || ns != "global" || g2h != 1 {
+		t.Fatalf("read %q %q %d %v", child, ns, g2h, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "g2h_fallback"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := (HostSysctls{ProcRoot: root}).Read(); err == nil {
+		t.Fatal("malformed g2h_fallback accepted")
+	}
+}
