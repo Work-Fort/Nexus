@@ -247,6 +247,15 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 			return nil, fmt.Errorf("%s is required: %w", name, domain.ErrValidation)
 		}
 	}
+	// The issuer checks the subject before any custody, key or record.
+	if v, ok := issuer.(domain.CredentialRequestValidator); ok {
+		if err := v.ValidateCredentialRequest(p.SubjectCommonName, p.DNSSANs, p.URISANs); err != nil {
+			if !errors.Is(err, domain.ErrValidation) {
+				err = fmt.Errorf("%w: %w", err, domain.ErrValidation)
+			}
+			return nil, err
+		}
+	}
 	uris := make([]*url.URL, 0, len(p.URISANs))
 	for _, u := range p.URISANs {
 		pu, err := url.Parse(u)

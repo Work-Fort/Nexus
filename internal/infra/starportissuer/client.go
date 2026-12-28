@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -86,7 +88,8 @@ func New(cfg Config) *Client {
 		c.reason = "no_issuer"
 		return c
 	}
-	if u, err := url.Parse(cfg.URL); err != nil || u.Scheme != "https" || u.Host == "" {
+	if u, err := url.Parse(cfg.URL); err != nil || u.Scheme != "https" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
 		c.reason = "no_issuer"
 		return c
 	}
@@ -136,11 +139,40 @@ func (c *Client) loadClientCert() (*tls.Certificate, string) {
 	if err != nil {
 		return nil, "no_client_certificate"
 	}
+	if !hasClientAuth(leaf) {
+		return nil, "no_client_certificate"
+	}
 	now := c.cfg.Now()
 	if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
 		return nil, "no_client_certificate"
 	}
 	return &pair, ""
+}
+
+// hasClientAuth: the certificate carries the clientAuth extended key usage.
+func hasClientAuth(c *x509.Certificate) bool {
+	for _, u := range c.ExtKeyUsage {
+		if u == x509.ExtKeyUsageClientAuth {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateCredentialRequest checks an enrollment's subject before any key,
+// mark or record exists: exactly one full lowercase DNS SAN, no URI SAN, and
+// a common name equal to it.
+func (c *Client) ValidateCredentialRequest(commonName string, dnsSANs, uriSANs []string) error {
+	if len(dnsSANs) != 1 || len(uriSANs) != 0 {
+		return fmt.Errorf("a serverAuth credential needs exactly one DNS SAN and no URI SAN: %w", domain.ErrValidation)
+	}
+	if err := checkServerName(dnsSANs[0]); err != nil {
+		return fmt.Errorf("%v: %w", err, domain.ErrValidation)
+	}
+	if commonName != dnsSANs[0] {
+		return fmt.Errorf("subject_common_name must equal the DNS SAN %q: %w", dnsSANs[0], domain.ErrValidation)
+	}
+	return nil
 }
 
 func (c *Client) clientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -190,7 +222,7 @@ func (c *Client) Sign(ctx context.Context, req domain.CredentialSignRequest) (do
 	if out.GetEnrollmentId() != "" && out.GetEnrollmentId() != req.EnrollmentID {
 		return domain.CredentialIssueResult{}, fmt.Errorf("starport answered for enrollment %q", out.GetEnrollmentId())
 	}
-	return c.result(out.GetStatus(), out.GetCertificate(), req.CSRPEM, name)
+	return c.result(out.GetStatus(), out.GetCertificate(), req.CSRPEM, name, false)
 }
 
 // Renew calls Starport's renew route. After a lost answer the same
@@ -211,7 +243,7 @@ func (c *Client) Renew(ctx context.Context, req domain.CredentialRenewRequest) (
 	if out.GetEnrollmentId() != "" && out.GetEnrollmentId() != req.EnrollmentID {
 		return domain.CredentialIssueResult{}, fmt.Errorf("starport answered for enrollment %q", out.GetEnrollmentId())
 	}
-	return c.result(out.GetStatus(), out.GetCertificate(), req.CSRPEM, name)
+	return c.result(out.GetStatus(), out.GetCertificate(), req.CSRPEM, name, true)
 }
 
 // ErrUnverified is a returned certificate failing the checks before install.
@@ -222,7 +254,7 @@ var ErrUnverified = errors.New("issued certificate failed verification")
 // UNKNOWN_OUTCOME (and any status not known) is an error so the credential
 // stays pending and is reconciled with the very same request.
 func (c *Client) result(st starportv1.UpstreamTLSEnrollmentStatus, cert *starportv1.IssuedUpstreamCertificate,
-	csrPEM, name string) (domain.CredentialIssueResult, error) {
+	csrPEM, name string, renewal bool) (domain.CredentialIssueResult, error) {
 	switch st {
 	case starportv1.UpstreamTLSEnrollmentStatus_UPSTREAM_TLS_ENROLLMENT_STATUS_ISSUED:
 		ic, err := c.verify(cert, csrPEM, name)
@@ -231,6 +263,11 @@ func (c *Client) result(st starportv1.UpstreamTLSEnrollmentStatus, cert *starpor
 		}
 		return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomeApproved, Certificate: ic}, nil
 	case starportv1.UpstreamTLSEnrollmentStatus_UPSTREAM_TLS_ENROLLMENT_STATUS_PENDING:
+		if renewal {
+			// A renewal never waits as PENDING (that would end the enrolled
+			// credential): retry the identical request later.
+			return domain.CredentialIssueResult{}, errors.New("starport renewal pending; will retry")
+		}
 		return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomePending}, nil
 	case starportv1.UpstreamTLSEnrollmentStatus_UPSTREAM_TLS_ENROLLMENT_STATUS_RETIRED:
 		return domain.CredentialIssueResult{}, fmt.Errorf("enrollment retired: %w", domain.ErrIssuerDenied)
@@ -259,17 +296,53 @@ func csrServerName(csrPEM string) (string, error) {
 	if err := checkServerName(name); err != nil {
 		return "", err
 	}
+	if csr.Subject.CommonName != name {
+		return "", fmt.Errorf("common name %q is not the DNS SAN %q", csr.Subject.CommonName, name)
+	}
 	return name, nil
 }
 
+// checkServerName accepts only a full lowercase RFC 1123 host name: at least
+// two labels, each 1..63 of [a-z0-9-] not starting or ending with '-', at
+// most 253 bytes, no leading, trailing or doubled dot, not an IP literal and
+// no wildcard.
 func checkServerName(name string) error {
-	switch {
-	case name != strings.ToLower(name):
-		return fmt.Errorf("dns name %q is not lowercase", name)
-	case strings.Contains(name, "*"):
-		return fmt.Errorf("dns name %q is a wildcard", name)
-	case !strings.Contains(strings.Trim(name, "."), "."):
-		return fmt.Errorf("dns name %q is not a full DNS name", name)
+	bad := func(why string) error { return fmt.Errorf("dns name %q %s", name, why) }
+	if name == "" || len(name) > 253 {
+		return bad("has a bad length")
+	}
+	if net.ParseIP(name) != nil {
+		return bad("is an IP address")
+	}
+	labels := strings.Split(name, ".")
+	if len(labels) < 2 {
+		return bad("is not a full DNS name")
+	}
+	for _, l := range labels {
+		if len(l) == 0 || len(l) > 63 {
+			return bad("has an empty or overlong label")
+		}
+		if l[0] == '-' || l[len(l)-1] == '-' {
+			return bad("has a label starting or ending with '-'")
+		}
+		for i := 0; i < len(l); i++ {
+			ch := l[i]
+			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' {
+				return bad("is not a lowercase host name")
+			}
+		}
+	}
+	// A dotted-decimal-like name (all numeric labels) reads as an address.
+	allNum := true
+	for _, l := range labels {
+		for i := 0; i < len(l); i++ {
+			if l[i] < '0' || l[i] > '9' {
+				allNum = false
+			}
+		}
+	}
+	if allNum {
+		return bad("is an IP address")
 	}
 	return nil
 }
@@ -291,12 +364,27 @@ func (c *Client) verify(ic *starportv1.IssuedUpstreamCertificate, csrPEM, name s
 		return fail("certificate_pem: %v", err)
 	}
 	leaf := certs[0]
+	if leaf.IsCA {
+		return fail("the leaf is a CA certificate")
+	}
+	if leaf.SerialNumber == nil || leaf.SerialNumber.Sign() <= 0 {
+		return fail("the leaf has no positive serial number")
+	}
 	inter := x509.NewCertPool()
 	for _, ca := range certs[1:] {
+		if !ca.IsCA || !ca.BasicConstraintsValid {
+			return fail("certificate_pem holds a non-CA intermediate")
+		}
 		if bytes.Equal(ca.RawSubject, ca.RawIssuer) && ca.CheckSignatureFrom(ca) == nil {
 			return fail("certificate_pem holds a root certificate")
 		}
 		inter.AddCert(ca)
+	}
+	// Leaf first, then intermediates in order: each signed by the next.
+	for i := 0; i+1 < len(certs); i++ {
+		if err := certs[i].CheckSignatureFrom(certs[i+1]); err != nil {
+			return fail("certificate_pem is not an ordered chain at %d: %v", i, err)
+		}
 	}
 	if bytes.Equal(leaf.RawSubject, leaf.RawIssuer) && leaf.CheckSignatureFrom(leaf) == nil {
 		return fail("the leaf is self-signed")
@@ -306,7 +394,7 @@ func (c *Client) verify(ic *starportv1.IssuedUpstreamCertificate, csrPEM, name s
 		return fail("the leaf is not valid now")
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{
-		Roots: c.trust, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSName: name, Roots: c.trust, Intermediates: inter, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}); err != nil {
 		return fail("chain: %v", err)
 	}
@@ -329,8 +417,14 @@ func (c *Client) verify(ic *starportv1.IssuedUpstreamCertificate, csrPEM, name s
 		return fail("the leaf's public key is not the drive key's")
 	}
 	serial := leaf.SerialNumber.Text(16)
-	if s := ic.GetCertSerial(); s != "" && !strings.EqualFold(strings.TrimLeft(s, "0"), strings.TrimLeft(serial, "0")) {
-		return fail("cert_serial %q is not the leaf's", s)
+	if s := ic.GetCertSerial(); s != "" {
+		v, ok := new(big.Int).SetString(strings.ReplaceAll(s, ":", ""), 16)
+		if !ok || v.Cmp(leaf.SerialNumber) != 0 {
+			return fail("cert_serial %q is not the leaf's", s)
+		}
+	}
+	if err := c.verifyCAPEM(ic.GetCaPem()); err != nil {
+		return fail("ca_pem: %v", err)
 	}
 	sum := sha256.Sum256(leaf.Raw)
 	digest := hex.EncodeToString(sum[:])
@@ -349,13 +443,45 @@ func (c *Client) verify(ic *starportv1.IssuedUpstreamCertificate, csrPEM, name s
 	}, nil
 }
 
+// verifyCAPEM checks the answer's ca_pem before it may be written as ca.crt:
+// clean PEM of CA certificates only, each one chaining to the independently
+// configured trust bundle.
+func (c *Client) verifyCAPEM(s string) error {
+	cas, err := parseChain(s)
+	if err != nil {
+		return err
+	}
+	inter := x509.NewCertPool()
+	for _, ca := range cas {
+		if !ca.IsCA || !ca.BasicConstraintsValid {
+			return errors.New("holds a non-CA certificate")
+		}
+		inter.AddCert(ca)
+	}
+	for _, ca := range cas {
+		if _, err := ca.Verify(x509.VerifyOptions{Roots: c.trust, Intermediates: inter, CurrentTime: c.cfg.Now(),
+			KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}}); err != nil {
+			return fmt.Errorf("not trusted: %v", err)
+		}
+	}
+	return nil
+}
+
+// parseChain parses PEM certificates and nothing else: no other block type
+// and no trailing bytes other than whitespace.
 func parseChain(s string) ([]*x509.Certificate, error) {
 	var out []*x509.Certificate
 	rest := []byte(s)
 	for {
+		if t := bytes.TrimSpace(rest); len(t) != 0 && !bytes.HasPrefix(t, []byte("-----BEGIN ")) {
+			return nil, errors.New("non-PEM data between or after the certificates")
+		}
 		var blk *pem.Block
 		blk, rest = pem.Decode(rest)
 		if blk == nil {
+			if len(bytes.TrimSpace(rest)) != 0 {
+				return nil, errors.New("trailing data after the PEM certificates")
+			}
 			break
 		}
 		if blk.Type != "CERTIFICATE" {

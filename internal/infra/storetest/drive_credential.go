@@ -20,9 +20,14 @@ func RunDriveCredentials(t *testing.T, newStore DriveCredentialFactory) {
 	t.Helper()
 	ctx := context.Background()
 	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	// e1 credentials use the named issuer profile "app"; others the default.
 	cred := func(drive, enrollment string, created time.Time) *domain.DriveCredential {
+		profile := ""
+		if enrollment == "e1" {
+			profile = "app"
+		}
 		return &domain.DriveCredential{DriveID: drive, EnrollmentID: enrollment, NodeID: "n1", PrincipalID: "p1",
-			IdempotencyKey: "k1", RequestHash: "h1", Status: domain.DriveCredentialPending,
+			IssuerProfile: profile, IdempotencyKey: "k1", RequestHash: "h1", Status: domain.DriveCredentialPending,
 			CreatedAt: created, UpdatedAt: created}
 	}
 	create := func(t *testing.T, s domain.DriveCredentialStore, c *domain.DriveCredential) {
@@ -109,6 +114,9 @@ func RunDriveCredentials(t *testing.T, newStore DriveCredentialFactory) {
 			var got []string
 			for _, c := range list {
 				got = append(got, c.DriveID+"/"+c.EnrollmentID)
+				if want := cred(c.DriveID, c.EnrollmentID, base).IssuerProfile; c.IssuerProfile != want {
+					t.Fatalf("%s/%s issuer profile = %q, want %q", c.DriveID, c.EnrollmentID, c.IssuerProfile, want)
+				}
 			}
 			if !slices.Equal(got, want) {
 				t.Fatalf("list %q = %v, want %v", drive, got, want)

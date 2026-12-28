@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -331,5 +332,139 @@ func TestProfileCapabilityListsAvailable(t *testing.T) {
 	c := e.svc.CSRIssuer()
 	if !c.Available || !slices.Equal(c.IssuerProfiles, []string{"app", "zeta"}) {
 		t.Fatalf("capability = %+v", c)
+	}
+}
+
+// A node whose default (Hive) issuer is unavailable or absent still enrolls
+// through an available named profile, and never through the default.
+func TestProfileStarportOnlyNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		def  func(e *profileEnv) app.CredentialIssuer
+	}{
+		{"default down", func(e *profileEnv) app.CredentialIssuer { e.def.down = true; return e.def }},
+		{"no default", func(*profileEnv) app.CredentialIssuer { return nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newProfileEnv(t)
+			app.WithDriveCredentials(e.creds, tc.def(e), func() time.Time { return e.now })(e.svc)
+			app.WithCredentialIssuerProfiles(map[string]app.CredentialIssuer{"app": e.app})(e.svc)
+			c := e.svc.CSRIssuer()
+			if !c.Available || c.NodeID != "node-1" || !slices.Equal(c.IssuerProfiles, []string{"app"}) {
+				t.Fatalf("capability = %+v", c)
+			}
+			if _, err := e.svc.EnrollDriveCredential(context.Background(), e.params("")); !errors.Is(err, domain.ErrIssuerUnavailable) {
+				t.Fatalf("default enroll err = %v, want unavailable", err)
+			}
+			if len(e.creds.m) != 0 {
+				t.Fatal("refused default enrollment stored a record")
+			}
+			got := e.enroll(t, "app")
+			if got.Status != domain.DriveCredentialEnrolled || got.IssuerProfile != "app" || len(e.app.signs) != 1 {
+				t.Fatalf("answer = %s/%q, app signs %d", got.Status, got.IssuerProfile, len(e.app.signs))
+			}
+			e.def.wantUnused(t, "default")
+		})
+	}
+}
+
+// A renewal whose reply was lost (or answered not yet) is retried with the
+// identical (current_cert_serial, csr_fingerprint), keeping the credential
+// ENROLLED and the pending key in place.
+func TestProfileRenewalLostReplyReplaysIdentical(t *testing.T) {
+	e := newProfileEnv(t)
+	enrolled := e.enroll(t, "app")
+	e.now = e.now.Add(20 * time.Hour)
+	e.app.err = errors.New("connection reset")
+	e.svc.RenewDriveCredentials(context.Background())
+	if c := e.stored(t); c.Status != domain.DriveCredentialEnrolled || c.CertSerial != enrolled.CertSerial {
+		t.Fatalf("after lost reply: %s serial %s", c.Status, c.CertSerial)
+	}
+	if _, ok := e.files(t)["client.key.pending"]; !ok {
+		t.Fatal("pending key dropped after a lost renewal reply")
+	}
+	e.app.err = nil
+	e.svc.RenewDriveCredentials(context.Background())
+	if len(e.app.renews) != 2 {
+		t.Fatalf("renews = %d, want 2", len(e.app.renews))
+	}
+	a, b := e.app.renews[0], e.app.renews[1]
+	if a.CurrentCertSerial != enrolled.CertSerial || b.CurrentCertSerial != a.CurrentCertSerial ||
+		b.CSRFingerprint != a.CSRFingerprint || b.CSRPEM != a.CSRPEM {
+		t.Fatalf("retry differs: %+v vs %+v", a, b)
+	}
+	if c := e.stored(t); c.Status != domain.DriveCredentialEnrolled || c.CertSerial == enrolled.CertSerial {
+		t.Fatalf("after retry: %s serial %s", c.Status, c.CertSerial)
+	}
+	e.def.wantUnused(t, "default")
+}
+
+// RETIRED (a definite refusal) ends the credential on sign and on renewal,
+// with no fallback to the default issuer.
+func TestProfileRetiredTerminates(t *testing.T) {
+	retired := fmt.Errorf("enrollment retired: %w", domain.ErrIssuerDenied)
+	t.Run("sign", func(t *testing.T) {
+		e := newProfileEnv(t)
+		e.app.err = retired
+		if _, err := e.svc.EnrollDriveCredential(context.Background(), e.params("app")); !errors.Is(err, domain.ErrIssuerDenied) {
+			t.Fatalf("err = %v, want denial", err)
+		}
+		if c := e.stored(t); c.Status != domain.DriveCredentialFailed {
+			t.Fatalf("status = %s, want FAILED", c.Status)
+		}
+		if _, ok := e.files(t)["client.key.pending"]; ok {
+			t.Fatal("pending key kept after RETIRED")
+		}
+		e.app.err = nil
+		e.svc.RenewDriveCredentials(context.Background())
+		if len(e.app.signs) != 1 {
+			t.Fatalf("signs = %d after RETIRED, want 1", len(e.app.signs))
+		}
+		e.def.wantUnused(t, "default")
+	})
+	t.Run("renew", func(t *testing.T) {
+		e := newProfileEnv(t)
+		enrolled := e.enroll(t, "app")
+		e.now = e.now.Add(20 * time.Hour)
+		e.app.err = retired
+		e.svc.RenewDriveCredentials(context.Background())
+		c := e.stored(t)
+		if c.Status != domain.DriveCredentialFailed || c.CertSerial != enrolled.CertSerial {
+			t.Fatalf("stored = %s serial %s", c.Status, c.CertSerial)
+		}
+		if _, ok := e.files(t)["client.key.pending"]; ok {
+			t.Fatal("pending key kept after RETIRED")
+		}
+		e.app.err = nil
+		e.svc.RenewDriveCredentials(context.Background())
+		if len(e.app.renews) != 1 {
+			t.Fatalf("renews = %d after RETIRED, want 1", len(e.app.renews))
+		}
+		e.def.wantUnused(t, "default")
+	})
+}
+
+// A validating profile refuses a bad subject before the drive is marked or
+// keyed and before any record exists.
+type validatingProfile struct {
+	*profileIssuer
+	err error
+}
+
+func (v validatingProfile) ValidateCredentialRequest(string, []string, []string) error { return v.err }
+
+func TestProfilePreflightValidationNoSideEffects(t *testing.T) {
+	e := newProfileEnv(t)
+	e.configure(map[string]app.CredentialIssuer{"app": validatingProfile{profileIssuer: e.app, err: errors.New("bad san")}})
+	_, err := e.svc.EnrollDriveCredential(context.Background(), e.params("app"))
+	if !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("err = %v, want validation", err)
+	}
+	e.app.wantUnused(t, "app")
+	if len(e.creds.m) != 0 || len(e.files(t)) != 0 {
+		t.Fatal("side effects after a refused subject")
+	}
+	if d, _ := e.driveStore.GetDrive(context.Background(), e.drive.ID); d.CredentialProtected {
+		t.Fatal("drive marked")
 	}
 }
