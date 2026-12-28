@@ -3,12 +3,14 @@
 package isolatedkata
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
@@ -141,4 +143,48 @@ func (l *Launcher) observeListeners(gen, nsPath string, ns ChildNS, containerSee
 	}
 	// No allocation record (written before Create), no path and no sandbox: C was never created.
 	return listenerVerdict{}
+}
+
+// CleanNetNSState scans NetNSStateRoot: it removes every interrupted .tmp-* entry,
+// every entry that is not a <gen>.json record, and every record whose generation
+// keep rejects and no live sandbox of this process owns. Records keep accepts (a
+// running row, or one whose cleanup failed) are kept untouched, so a verified_closed
+// record survives while a committed success awaits sink recovery.
+func (o Ops) CleanNetNSState(_ context.Context, keep func(gen string) bool) error {
+	l := o.L
+	if keep == nil {
+		return errors.New("isolated kata: netns state cleanup needs a keep set")
+	}
+	l.mu.Lock()
+	live := map[string]bool{}
+	for g := range l.sbx {
+		live[g] = true
+	}
+	l.mu.Unlock()
+	l.stateMu.Lock()
+	defer l.stateMu.Unlock()
+	ents, err := os.ReadDir(l.cfg.NetNSStateRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("isolated kata: netns state root: %w", err)
+	}
+	var errs []error
+	changed := false
+	for _, e := range ents {
+		gen, isRec := strings.CutSuffix(e.Name(), ".json")
+		if isRec && e.Type().IsRegular() && genRe.MatchString(gen) && (live[gen] || keep(gen)) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(l.cfg.NetNSStateRoot, e.Name())); err != nil {
+			errs = append(errs, fmt.Errorf("isolated kata: remove netns state %s: %w", e.Name(), err))
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		errs = append(errs, syncDir(l.cfg.NetNSStateRoot))
+	}
+	return errors.Join(errs...)
 }

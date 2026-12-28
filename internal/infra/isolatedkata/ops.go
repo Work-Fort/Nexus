@@ -215,16 +215,18 @@ func (o Ops) teardown(ctx context.Context, gen string, nsExisted bool) (bool, er
 	l := o.L
 	l.mu.Lock()
 	sb := l.sbx[gen]
+	var ns ChildNS
+	if sb != nil {
+		ns = sb.ns
+	}
 	l.mu.Unlock()
 	var errs []error
 	var procs []isolatedteardown.ProcRef
-	var ns ChildNS
 	nsPath := ""
 	if sb != nil {
 		errs = append(errs, sb.revoke()) // revoke the release pipe before the kill
-		if sb.ns != nil {
-			ns = sb.ns
-			nsPath = sb.ns.Path()
+		if ns != nil {
+			nsPath = ns.Path()
 		}
 		procs = sb.Procs()
 	}
@@ -256,6 +258,13 @@ func (o Ops) teardown(ctx context.Context, gen string, nsExisted bool) (bool, er
 	l.setVerdict(gen, l.observeListeners(gen, nsPath, ns, containerSeen))
 	if ns != nil {
 		errs = append(errs, ns.Close())
+		// A retry in this process must not dump the closed handle: it falls back to
+		// the bind mount (if still present) or the durable verified_closed record.
+		l.mu.Lock()
+		if sb.ns == ns {
+			sb.ns = nil
+		}
+		l.mu.Unlock()
 	}
 	errs = append(errs, l.cfg.NetNS.Teardown(gen))
 	errs = append(errs, os.RemoveAll(l.scratch(gen)))

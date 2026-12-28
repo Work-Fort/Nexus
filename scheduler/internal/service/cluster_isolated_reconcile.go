@@ -25,6 +25,9 @@ type IsolatedSandboxOps interface {
 	// CleanStaged removes interrupted temp files and every staged archive whose (member job,
 	// generation) keep rejects, and keeps every archive keep accepts untouched.
 	CleanStaged(ctx context.Context, keep func(memberJobID, sandboxGeneration string) bool) error
+	// CleanNetNSState removes interrupted temp files and the durable child namespace state of
+	// every generation keep rejects, and keeps the state of every generation keep accepts.
+	CleanNetNSState(ctx context.Context, keep func(sandboxGeneration string) bool) error
 	// CleanOrphans removes isolated containers, child namespace mounts and scratch directories no
 	// job owns, and verifies they are gone.
 	CleanOrphans(ctx context.Context) error
@@ -87,6 +90,13 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 		return keep[domain.IsolatedStagedKey{MemberJobID: id, SandboxGeneration: gen}]
 	}); err != nil {
 		errs = append(errs, fmt.Errorf("isolated staged outputs: %w", err))
+	}
+	// Durable child namespace state is kept for running rows (a verified_closed record proves a
+	// committed success's teardown across restarts) and for rows whose cleanup failed.
+	if keep, err := ex.IsolatedNetNSKeepSet(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("isolated netns keep set: %w", err))
+	} else if err := ops.CleanNetNSState(ctx, func(gen string) bool { return keep[gen] }); err != nil {
+		errs = append(errs, fmt.Errorf("isolated netns state: %w", err))
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.QuarantineIsolated(err.Error())

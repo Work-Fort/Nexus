@@ -14,7 +14,7 @@ func setReceipt(t *testing.T, be *buildEnv, id, receipt string) {
 	t.Helper()
 	db, ok := be.store.(interface{ DB() *sql.DB })
 	if !ok {
-		t.Skip("store has no raw database")
+		t.Fatal("store has no raw database")
 	}
 	if _, err := db.DB().ExecContext(context.Background(),
 		`UPDATE isolated_jobs SET sink_receipt_json = ? WHERE id = ?`, receipt, id); err != nil {

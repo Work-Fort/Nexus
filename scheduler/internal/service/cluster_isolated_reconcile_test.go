@@ -24,6 +24,10 @@ type fakeOps struct {
 	cleaned    [][2]string // staged keys CleanStaged was asked to keep, probed by cleanProbe
 	cleanProbe [][2]string
 	cleanRuns  int
+
+	netnsCleanRuns int
+	netnsCleanErr  error
+	netnsKeep      func(gen string) bool
 }
 
 func (f *fakeOps) CleanStaged(_ context.Context, keep func(id, gen string) bool) error {
@@ -36,6 +40,14 @@ func (f *fakeOps) CleanStaged(_ context.Context, keep func(id, gen string) bool)
 		}
 	}
 	return f.cleanErr
+}
+
+func (f *fakeOps) CleanNetNSState(_ context.Context, keep func(gen string) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.netnsCleanRuns++
+	f.netnsKeep = keep
+	return f.netnsCleanErr
 }
 
 func (f *fakeOps) Teardown(_ context.Context, id, _ string) (bool, error) {
@@ -212,5 +224,40 @@ func TestReconcileIsolatedNoBackend(t *testing.T) {
 	}
 	if caps(t, be) != 0 {
 		t.Fatal("advertised with an unreconciled row and no backend")
+	}
+}
+
+// Durable child netns state is kept for running rows and rows whose cleanup failed, and a
+// failed state cleanup quarantines the node.
+func TestReconcileIsolatedNetNSStateKeepSet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	be, ex := reconEnv(t)
+	reconClaim(t, be, ex, "hj-run", false)
+	ops := &fakeOps{teardownOK: true, uploads: map[string]string{}}
+	if err := be.svc.ReconcileIsolated(ctx, ops); err != nil {
+		t.Fatal(err)
+	}
+	// the unreleased row was finished failed/daemon_restarted with verified cleanup: not kept
+	if ops.netnsCleanRuns != 1 || ops.netnsKeep == nil || ops.netnsKeep("g-hj-run") {
+		t.Fatalf("runs %d, finished row kept", ops.netnsCleanRuns)
+	}
+	// a teardown that keeps failing leaves a cleanup-failed row whose state is kept
+	reconClaim(t, be, ex, "hj-fail", true)
+	ops = &fakeOps{teardownOK: false, uploads: map[string]string{}}
+	if err := be.svc.ReconcileIsolated(ctx, ops); err == nil {
+		t.Fatal("failed teardown reported success")
+	}
+	if !ops.netnsKeep("g-hj-fail") || ops.netnsKeep("g-hj-run") {
+		t.Fatal("cleanup-failed generation not kept, or finished one kept")
+	}
+	// a failed state cleanup quarantines even with clean rows
+	be2, _ := reconEnv(t)
+	ops = &fakeOps{teardownOK: true, uploads: map[string]string{}, netnsCleanErr: errors.New("EIO")}
+	if err := be2.svc.ReconcileIsolated(ctx, ops); err == nil {
+		t.Fatal("netns state cleanup failure reported success")
+	}
+	if caps(t, be2) != 0 {
+		t.Fatal("advertised after netns state cleanup failed")
 	}
 }

@@ -264,7 +264,9 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	if err != nil {
 		return sb, fmt.Errorf("isolated kata: child netns: %w", err)
 	}
+	l.mu.Lock()
 	sb.ns = ns
+	l.mu.Unlock()
 	args := append([]string{GateGuestPath, "-timeout", l.cfg.GateTimeout.String(), "--"}, st.Argv...)
 	task, err := l.cfg.Runtime.Start(ctx, TaskSpec{
 		ID: ContainerID(gen), Image: st.Image, RuntimeHandler: RuntimeHandler, NetNSPath: ns.Path(),

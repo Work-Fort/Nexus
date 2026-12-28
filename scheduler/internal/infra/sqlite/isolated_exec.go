@@ -402,3 +402,23 @@ func (s *Store) IsolatedStagedKeepSet(ctx context.Context) (map[domain.IsolatedS
 	}
 	return out, rows.Err()
 }
+
+// IsolatedNetNSKeepSet lists the sandbox generations of running jobs and of jobs whose cleanup
+// failed: only their durable child namespace state is kept.
+func (s *Store) IsolatedNetNSKeepSet(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sandbox_generation FROM isolated_jobs
+	  WHERE (state = 'running' OR cleanup_status = 'failed') AND sandbox_generation != ''`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var g string
+		if err := rows.Scan(&g); err != nil {
+			return nil, err
+		}
+		out[g] = true
+	}
+	return out, rows.Err()
+}

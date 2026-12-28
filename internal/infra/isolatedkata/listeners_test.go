@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -143,5 +145,63 @@ func TestTeardownStartedFailsClosedWithoutRecord(t *testing.T) {
 	_ = os.Remove(nsPath)
 	if ok, err := e.ops.TeardownStarted(context.Background(), "job-1", "g-1"); ok || err == nil {
 		t.Fatal("released row with vanished netns and no record reported clean")
+	}
+}
+
+// A teardown that fails after closing the retained handle is retried in the same
+// process: the retry must not dump the closed handle, and proves closure from the
+// verified_closed record written before the close.
+func TestTeardownRetryAfterHandleClose(t *testing.T) {
+	ctx := context.Background()
+	e := listenerEnv(t, false)
+	l := e.ops.L
+	nsPath, _ := e.ns.Path("g-1")
+	child := &fakeChild{path: nsPath}
+	l.sbx["g-1"] = &Sandbox{l: l, gen: "g-1", ns: child, scratch: l.scratch("g-1")}
+	e.rv.CD = fakeCD{container: true} // transient: the container is still listed
+	if ok, err := e.ops.Teardown(ctx, "job-1", "g-1"); ok || err == nil {
+		t.Fatal("first teardown should fail")
+	}
+	if !child.closed || l.sbx["g-1"] == nil || l.sbx["g-1"].ns != nil {
+		t.Fatalf("closed %v, handle still retained after close", child.closed)
+	}
+	e.rv.CD = fakeCD{}
+	if ok, err := e.ops.Teardown(ctx, "job-1", "g-1"); !ok || err != nil {
+		t.Fatal("retry after handle close:", ok, err)
+	}
+}
+
+func TestCleanNetNSState(t *testing.T) {
+	e := newRestart(t, false)
+	l := e.ops.L
+	root := l.cfg.NetNSStateRoot
+	for _, g := range []string{"g-keep", "g-done", "g-live"} {
+		p, _ := e.ns.Path(g)
+		if err := l.writeNetNSState(netnsRecord{Generation: g, NSPath: p, State: NetNSVerifiedClosed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, junk := range []string{".tmp-123", "junk.txt", "BAD GEN.json"} {
+		if err := os.WriteFile(filepath.Join(root, junk), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, ".tmp-dir"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.sbx["g-live"] = &Sandbox{l: l, gen: "g-live"}
+	if err := e.ops.CleanNetNSState(context.Background(), func(g string) bool { return g == "g-keep" }); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(root)
+	var got []string
+	for _, x := range ents {
+		got = append(got, x.Name())
+	}
+	if strings.Join(got, ",") != "g-keep.json,g-live.json" {
+		t.Fatalf("left %v", got)
+	}
+	if err := e.ops.CleanNetNSState(context.Background(), nil); err == nil {
+		t.Fatal("nil keep set accepted")
 	}
 }

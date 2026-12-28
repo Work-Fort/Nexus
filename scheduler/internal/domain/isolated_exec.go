@@ -32,6 +32,9 @@ type IsolatedExecutor interface {
 	// IsolatedStagedKeepSet lists the (member job, generation) pairs whose staged output archive
 	// must be kept: running jobs with a committed final success.
 	IsolatedStagedKeepSet(ctx context.Context) (map[IsolatedStagedKey]bool, error)
+	// IsolatedNetNSKeepSet lists the sandbox generations whose durable child namespace state
+	// must be kept: those of running jobs and of jobs whose cleanup failed.
+	IsolatedNetNSKeepSet(ctx context.Context) (map[string]bool, error)
 }
 
 // IsolatedStagedKey names one staged output archive.
