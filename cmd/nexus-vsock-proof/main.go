@@ -14,7 +14,7 @@
 //	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
 //	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] PID...
 //	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
-//	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
+//	nexus-vsock-proof verify-host --qemu-pid N [--ns PATH] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
 //	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
 //	nexus-vsock-proof kata-proof [flags]                              (privileged, live host)
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
@@ -393,7 +393,7 @@ func verifyProc(args []string) error {
 		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
 	}
 	if *virtiofsd != 0 {
-		v, err := vsockproof.VerifyVirtiofsExports("/proc", *virtiofsd, exports, nested)
+		v, err := verifyVirtiofsd(ns, *virtiofsd, exports, nested)
 		if err != nil {
 			return fmt.Errorf("virtiofsd pid %d: %w", *virtiofsd, err)
 		}
@@ -531,7 +531,23 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
-const nestedMountUsage = "expected nested virtiofsd mount, POINT=overlay:SNAPSHOTDIR (repeatable)"
+const nestedMountUsage = "expected nested virtiofsd mount bound to this task's snapshots, POINT=overlay:SNAPSHOTDIR:UPPERID:LOWERID[,LOWERID...] (repeatable)"
+
+// verifyVirtiofsd runs VerifyVirtiofsExportsWith with C's unix socket table
+// (read inside ns when given) and the direct pidfd SO_DOMAIN check, so every
+// socket fd virtiofsd holds must be a known unix socket that also reports
+// AF_UNIX.
+func verifyVirtiofsd(ns *os.File, pid int, exports []string, nested []vsockproof.ExpectedNestedMount) (vsockproof.VirtiofsExports, error) {
+	opts := vsockproof.VirtiofsOptions{Nested: nested, SocketDomain: vsockproof.PidfdSocketDomain}
+	if ns != nil {
+		t, err := vsockproof.ReadNetNSUnixTable(ns)
+		if err != nil {
+			return vsockproof.VirtiofsExports{}, fmt.Errorf("read child unix socket table: %w", err)
+		}
+		opts.ChildUnixTable = t
+	}
+	return vsockproof.VerifyVirtiofsExportsWith("/proc", pid, exports, opts)
+}
 
 type nestedMountList []vsockproof.ExpectedNestedMount
 
@@ -553,6 +569,7 @@ func (l *nestedMountList) Set(v string) error {
 func verifyHost(args []string) error {
 	fs := flag.NewFlagSet("verify-host", flag.ContinueOnError)
 	qemu := fs.Int("qemu-pid", 0, "QEMU pid")
+	nsPath := fs.String("ns", "", "bind-mounted child netns C (its unix socket table identifies virtiofsd's inherited sockets)")
 	vfs := fs.Int("virtiofsd-pid", 0, "virtiofsd pid (optional)")
 	var exports stringList
 	fs.Var(&exports, "export", "expected virtiofs export (repeatable)")
@@ -578,9 +595,18 @@ func verifyHost(args []string) error {
 	}
 	out["guest_kernel"] = kid
 	if *vfs > 0 {
-		ex, err := vsockproof.VerifyVirtiofsExports("/proc", *vfs, exports, nested)
+		var ns *os.File
+		if *nsPath != "" {
+			f, err := os.Open(*nsPath)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			ns = f
+		}
+		ex, err := verifyVirtiofsd(ns, *vfs, exports, nested)
 		if err != nil {
-			return err
+			return fmt.Errorf("virtiofsd pid %d: %w", *vfs, err)
 		}
 		// Host paths stay out of the public verdict.
 		out["virtiofs_exports_ok"] = len(ex.Exports)
