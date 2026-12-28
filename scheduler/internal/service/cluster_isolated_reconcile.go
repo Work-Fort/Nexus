@@ -33,6 +33,11 @@ type IsolatedSandboxOps interface {
 	CleanOrphans(ctx context.Context) error
 }
 
+// ErrIsolatedUploadPending: a committed success could not reach the output sink during
+// reconciliation, but its sandbox teardown was verified. The job stays fenced running with its
+// staged output kept and is retried on the next start; it does not quarantine the node.
+var ErrIsolatedUploadPending = errors.New("isolated reconciliation: committed output upload pending")
+
 // isolatedStartedTeardown is implemented by sandbox ops that can be told the ledger row
 // progressed past namespace creation, so a vanished namespace is never taken as never created.
 type isolatedStartedTeardown interface {
@@ -49,7 +54,9 @@ func reconcileTeardown(ctx context.Context, ops IsolatedSandboxOps, r domain.Iso
 }
 
 // ReconcileIsolated runs before workers start and before any isolated capability is advertised.
-// Any failure quarantines isolated work on this node; it is never silently skipped.
+// Any failure quarantines isolated work on this node and is never silently skipped, except a
+// committed output whose upload is still pending after a verified teardown
+// (ErrIsolatedUploadPending): it is returned and retried on the next start.
 func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps) error {
 	l, err := s.isolatedLedger()
 	if err != nil {
@@ -73,10 +80,15 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 		s.QuarantineIsolated("no isolated sandbox operations wired for reconciliation")
 		return errors.New("isolated reconciliation: no sandbox operations")
 	}
-	var errs []error
+	var errs, pending []error
 	for _, r := range rows {
 		if err := s.reconcileIsolatedRow(ctx, ex, ops, r); err != nil {
-			errs = append(errs, fmt.Errorf("isolated job %s: %w", r.ID, err))
+			err = fmt.Errorf("isolated job %s: %w", r.ID, err)
+			if errors.Is(err, ErrIsolatedUploadPending) {
+				pending = append(pending, err)
+				continue
+			}
+			errs = append(errs, err)
 		}
 	}
 	if err := ops.CleanOrphans(ctx); err != nil {
@@ -100,9 +112,9 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 	}
 	if err := errors.Join(errs...); err != nil {
 		s.QuarantineIsolated(err.Error())
-		return err
+		return errors.Join(err, errors.Join(pending...))
 	}
-	return nil
+	return errors.Join(pending...)
 }
 
 func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedExecutor, ops IsolatedSandboxOps, r domain.IsolatedExecRow) error {
@@ -121,9 +133,9 @@ func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedEx
 				// Stays running; the staged archive is kept and the upload is retried next start.
 				// Runtime resources are torn down now regardless.
 				if ok, terr := reconcileTeardown(ctx, ops, r); terr != nil || !ok {
-					err = errors.Join(err, errors.New("teardown not verified"), terr)
+					return fmt.Errorf("reconcile upload: %w", errors.Join(err, errors.New("teardown not verified"), terr))
 				}
-				return fmt.Errorf("reconcile upload: %w", err)
+				return fmt.Errorf("reconcile upload: %w: %w", ErrIsolatedUploadPending, err)
 			}
 			if err := ex.RecordIsolatedSinkReceipt(ctx, r.ID, receipt); err != nil {
 				return err

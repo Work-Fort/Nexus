@@ -372,7 +372,7 @@ type Evidence struct {
 	ConfiguredVMM      string    `json:"configured_vmm,omitempty"`
 	KVMVMActive        bool      `json:"kvm_vm_active"`
 	KVMVCPUActive      bool      `json:"kvm_vcpu_active"`
-	GuestKernel        string    `json:"guest_kernel,omitempty"`
+	KernelIdentity     string    `json:"kernel_identity,omitempty"`
 	GuestInterfaces    *strValue `json:"guest_interfaces,omitempty"`
 	GuestRoutes        *strValue `json:"guest_routes,omitempty"`
 	ChannelMode        string    `json:"channel_mode"`
@@ -400,7 +400,7 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 	if verr == nil {
 		ev.ActualVMM = res.VMM
 		ev.KVMVMActive, ev.KVMVCPUActive = true, true
-		ev.GuestKernel = res.GuestKernel
+		ev.KernelIdentity = res.GuestKernel
 		g, _ := isolatedverify.ParseGuestReport(s.report)
 		ev.GuestInterfaces = &strValue{Values: nonNil(g.Interfaces)}
 		ev.GuestRoutes = &strValue{Values: routes(g)}

@@ -1044,7 +1044,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// advertised (advertisement and probe stay off unless explicitly wired). A failure
 	// quarantines isolated work on this machine; the rest of the daemon keeps running.
 	if err := svc.ReconcileIsolated(runnerCtx, opts.IsolatedSandboxOps); err != nil {
-		log.Error("isolated reconciliation failed; isolated work quarantined", "err", err)
+		// Quarantine (if any) is logged by the service; a pending committed upload alone
+		// is retried on the next start and does not quarantine.
+		log.Error("isolated reconciliation incomplete", "err", err)
 	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); close(runnerDone) }()

@@ -248,7 +248,7 @@ func TestHappyPath(t *testing.T) {
 	if err := json.Unmarshal([]byte(ev), &e); err != nil {
 		t.Fatal(err)
 	}
-	if e["verification_result"] != resultPassed || e["sandbox_generation"] != "g-1" || e["actual_vmm"] != "qemu" || e["kvm_vcpu_active"] != true {
+	if e["kernel_identity"] != "6.12.1-kata" || e["verification_result"] != resultPassed || e["sandbox_generation"] != "g-1" || e["actual_vmm"] != "qemu" || e["kvm_vcpu_active"] != true {
 		t.Fatalf("evidence %s", ev)
 	}
 	if !strings.Contains(ev, `dev lo"`) {
