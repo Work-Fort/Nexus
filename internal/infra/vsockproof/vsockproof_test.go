@@ -234,9 +234,9 @@ func TestTraceAnalysis(t *testing.T) {
 	for name, extra := range map[string]string{
 		"setns":   "1201 setns(7, CLONE_NEWNET) = 0\n",
 		"setns0":  "1201 setns(7, 0) = 0\n",
-		"unshare": "1200 unshare(CLONE_NEWNET) = 0\n",
-		"resumed": "1201 unshare(CLONE_NEWNET <unfinished ...>\n1201 <... unshare resumed>) = 0\n",
-		"clone":   "1200 clone(child_stack=NULL, flags=CLONE_NEWNET|SIGCHLD) = 1300\n",
+		"unshare": "1200 unshare(CLONE_NEWNET) = 0\n1200 socket(AF_VSOCK, SOCK_STREAM, 0) = 19\n",
+		"resumed": "1201 unshare(CLONE_NEWNET <unfinished ...>\n1201 <... unshare resumed>) = 0\n1201 openat(AT_FDCWD, \"/dev/vhost-vsock\", O_RDWR) = 20\n",
+		"clone":   "1200 clone(child_stack=NULL, flags=CLONE_NEWNET|SIGCHLD) = 1300\n1300 socket(AF_VSOCK, SOCK_STREAM, 0) = 3\n",
 	} {
 		if AnalyzeTrace(in(good+extra)).Err() == nil {
 			t.Fatalf("%s: netns change not refused", name)
@@ -262,7 +262,7 @@ func TestTraceAnalysis(t *testing.T) {
 	// Opener outside the traced root's tree does not count.
 	orphan := "1200 socket(AF_UNIX, SOCK_STREAM, 0) = 5\n" +
 		"999 openat(AT_FDCWD, \"/dev/vhost-vsock\", O_RDWR) = 17\n999 socket(AF_VSOCK, SOCK_STREAM, 0) = 18\n"
-	if v := AnalyzeTrace(in(orphan)); v.Err() == nil || len(v.OutsideTree) != 2 {
+	if v := AnalyzeTrace(in(orphan)); v.Err() == nil || len(v.OutsideTree) != 1 {
 		t.Fatalf("opener outside tree accepted: %+v", v)
 	}
 	if AnalyzeTrace(in("1 openat(AT_FDCWD, \"/dev/null\", O_RDONLY) = 3\n")).Err() == nil {

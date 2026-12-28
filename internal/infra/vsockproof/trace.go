@@ -7,73 +7,99 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 // TraceEvent is one namespace- or vsock-relevant syscall from an
-// `strace -f -e trace=open,openat,openat2,socket,setns,unshare,clone,clone3` log.
+// `strace -f -y -e trace=open,openat,openat2,socket,setns,unshare,clone,clone3` log.
 type TraceEvent struct {
 	PID     int    `json:"pid"`
 	Syscall string `json:"syscall"`
 	Args    string `json:"args"`
 	Result  string `json:"result"`
+	// ResultPath is the -y decoration of the returned fd ("/dev/vhost-vsock",
+	// "socket:[N]"), if any.
+	ResultPath string `json:"result_path,omitempty"`
+	// Seq orders events by when the call started (the line of its first
+	// half for calls split into "<unfinished ...>"/"<... resumed>").
+	Seq int `json:"seq"`
 }
 
 // TraceVerdict summarizes who opened /dev/vhost-vsock and created AF_VSOCK
-// sockets, and whether any traced process could have left netns C.
+// sockets, in which netns each did, and whether any traced task could have
+// left netns C.
 type TraceVerdict struct {
 	VhostOpeners  []int        `json:"vhost_openers"`
 	VsockSockets  []int        `json:"vsock_socket_creators"`
-	NetNSChanges  []TraceEvent `json:"netns_changes"`
+	NetNSChanges  []TraceEvent `json:"netns_changes"` // refused netns transitions
+	AllowedSetns  []TraceEvent `json:"allowed_setns,omitempty"`
+	PrivateTasks  []int        `json:"private_netns_tasks,omitempty"`
 	OpenedInChild bool         `json:"opened_in_child"`
 	RootPID       int          `json:"root_pid"`
 	RootNetNS     string       `json:"root_netns"`
 	ChildNetNS    string       `json:"child_netns"`
 	RootInChild   bool         `json:"root_in_child"`
 	OutsideTree   []int        `json:"outside_tree_pids,omitempty"`
+	Violations    []string     `json:"violations,omitempty"`
 }
 
 var (
-	traceLine       = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+(\w+)\((.*)\)\s+=\s+(-?\d+|\?)`)
+	traceLine       = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(?:<([^>]*)>)?`)
 	traceUnfinished = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+(\w+)\((.*?)\s*<unfinished \.\.\.>$`)
-	traceResumed    = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+<\.\.\. (\w+) resumed>(.*)\)\s+=\s+(-?\d+|\?)`)
+	traceResumed    = regexp.MustCompile(`^(?:\[pid\s+)?(\d+)\]?\s+<\.\.\. (\w+) resumed>(.*)\)\s+=\s+(-?\d+|\?)(?:<([^>]*)>)?`)
+	// setnsArgs matches the -y decorated first setns argument:
+	// "19<net:[4026533245]>, CLONE_NEWNET".
+	setnsArgs = regexp.MustCompile(`^\s*(-?\d+)(?:<([^>]*)>)?\s*,\s*(.*?)\s*$`)
 )
 
 // ParseTrace reads an strace -f log (one "PID syscall(args) = ret" per
 // line). Calls split by another thread into "<unfinished ...>" and
-// "<... resumed>" halves are joined, so flags in the first half (e.g.
-// unshare(CLONE_NEWNET <unfinished ...>) are never lost. Signals and exits
-// are ignored; only successful calls are returned.
+// "<... resumed>" halves are joined and keep the position of their first
+// half, so flags in the first half are never lost and a clone is ordered
+// before anything its child does. Signals and exits are ignored; only
+// successful calls are returned, ordered by Seq.
 func ParseTrace(r io.Reader) ([]TraceEvent, error) {
 	var out []TraceEvent
-	pending := map[string]string{} // pid/syscall -> args of the unfinished half
+	type half struct {
+		args string
+		seq  int
+	}
+	pending := map[string]half{} // pid/syscall -> unfinished half
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-	add := func(pidStr, syscall, args, ret string) {
+	add := func(pidStr, syscall, args, ret, path string, seq int) {
 		if strings.HasPrefix(ret, "-") || ret == "?" {
 			return
 		}
 		pid, _ := strconv.Atoi(pidStr)
-		out = append(out, TraceEvent{PID: pid, Syscall: syscall, Args: args, Result: ret})
+		out = append(out, TraceEvent{PID: pid, Syscall: syscall, Args: args, Result: ret, ResultPath: path, Seq: seq})
 	}
+	n := 0
 	for sc.Scan() {
+		n++
 		line := strings.TrimSpace(sc.Text())
 		if m := traceUnfinished.FindStringSubmatch(line); m != nil {
-			pending[m[1]+"/"+m[2]] = m[3]
+			pending[m[1]+"/"+m[2]] = half{m[3], n}
 			continue
 		}
 		if m := traceResumed.FindStringSubmatch(line); m != nil {
 			key := m[1] + "/" + m[2]
-			args := pending[key] + strings.TrimPrefix(m[3], " ")
+			h, ok := pending[key]
+			if !ok {
+				h.seq = n
+			}
 			delete(pending, key)
-			add(m[1], m[2], args, m[4])
+			add(m[1], m[2], h.args+strings.TrimPrefix(m[3], " "), m[4], m[5], h.seq)
 			continue
 		}
 		if m := traceLine.FindStringSubmatch(line); m != nil {
-			add(m[1], m[2], m[3], m[4])
+			add(m[1], m[2], m[3], m[4], m[5], n)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Seq < out[j].Seq })
 	return out, sc.Err()
 }
 
@@ -90,14 +116,47 @@ type TraceInput struct {
 	ChildNetNS string
 }
 
+// netns states a traced task can be in besides a "net:[N]" identity.
+const (
+	nsPrivate = "private" // a fresh netns from unshare/clone(CLONE_NEWNET)
+	nsUnknown = "unknown" // could not be proven
+)
+
+type taskState struct {
+	netns   string
+	private bool // in (or descended from) a private self-sandbox netns
+	inTree  bool
+}
+
+type cloneRecord struct {
+	parent int
+	flags  string
+}
+
+func isClone(sc string) bool {
+	return sc == "clone" || sc == "clone3" || sc == "fork" || sc == "vfork"
+}
+
+func isNetNSUnshare(e TraceEvent) bool {
+	return (e.Syscall == "unshare" || e.Syscall == "clone" || e.Syscall == "clone3") && strings.Contains(e.Args, "CLONE_NEWNET")
+}
+
 // AnalyzeTrace proves /dev/vhost-vsock was opened and AF_VSOCK sockets were
 // created inside C:
 //
 //   - the traced root started in C (RootNetNS == ChildNetNS);
-//   - every opener and socket creator descends from the root (clone,
-//     clone3, fork, vfork results), so nothing outside the tree counts;
-//   - no traced process ever called setns/unshare/clone with CLONE_NEWNET
-//     (setns with nstype 0 is treated as a possible netns change too).
+//   - the parent->child graph (clone, clone3, fork, vfork results, in any
+//     line order) ties every traced task to the root; a task of unknown
+//     ancestry fails closed;
+//   - each task's netns is tracked in call order from the root's, inherited
+//     at clone; every /dev/vhost-vsock open and AF_VSOCK socket is made by a
+//     task proven to be in C;
+//   - the only allowed setns is C -> C, proven by the strace -y target
+//     "net:[C]"; an unresolved target, a foreign netns, or nstype 0 not
+//     targeting C fails closed;
+//   - a task that unshares or is cloned into a new netns (virtiofsd's
+//     self-sandbox) and all its descendants are private: they must never
+//     open /dev/vhost-vsock, create an AF_VSOCK socket or setns a netns.
 //
 // Pair it with VerifyNoForeignVsockFDs on the live shim and QEMU pids: the
 // trace proves where the fds were made, the fd scan proves none were
@@ -107,41 +166,130 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 	if v.RootPID == 0 && len(in.Events) > 0 {
 		v.RootPID = in.Events[0].PID
 	}
-	tree := map[int]bool{v.RootPID: true}
-	for _, e := range in.Events {
-		switch e.Syscall {
-		case "clone", "clone3", "fork", "vfork":
-			if child, err := strconv.Atoi(e.Result); err == nil && child > 0 && tree[e.PID] {
-				tree[child] = true
-			}
-		}
-	}
-	for _, e := range in.Events {
-		if !tree[e.PID] {
-			v.OutsideTree = append(v.OutsideTree, e.PID)
+	v.RootInChild = in.ChildNetNS != "" && in.RootNetNS == in.ChildNetNS
+	events := slices.Clone(in.Events)
+	sort.SliceStable(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
+
+	parents := map[int]cloneRecord{}
+	for _, e := range events {
+		if !isClone(e.Syscall) {
 			continue
 		}
+		child, err := strconv.Atoi(e.Result)
+		if err != nil || child <= 0 {
+			continue
+		}
+		if prev, dup := parents[child]; dup && prev.parent != e.PID {
+			v.Violations = append(v.Violations, fmt.Sprintf("pid %d has two parents (%d and %d)", child, prev.parent, e.PID))
+			continue
+		}
+		parents[child] = cloneRecord{parent: e.PID, flags: e.Args}
+	}
+
+	tasks := map[int]*taskState{v.RootPID: {netns: in.RootNetNS, inTree: true}}
+	if in.RootNetNS == "" {
+		tasks[v.RootPID].netns = nsUnknown
+	}
+	// state resolves a task lazily: a child seen before its parent's clone
+	// line inherits its parent's current state (the parent is inside the
+	// clone call, so it cannot have switched netns since).
+	var state func(pid int, depth int) *taskState
+	state = func(pid int, depth int) *taskState {
+		if t, ok := tasks[pid]; ok {
+			return t
+		}
+		rec, ok := parents[pid]
+		if !ok || depth > len(parents)+1 {
+			t := &taskState{netns: nsUnknown}
+			tasks[pid] = t
+			return t
+		}
+		p := state(rec.parent, depth+1)
+		t := &taskState{netns: p.netns, private: p.private, inTree: p.inTree}
+		if strings.Contains(rec.flags, "CLONE_NEWNET") {
+			t.netns, t.private = nsPrivate, true
+		}
+		tasks[pid] = t
+		return t
+	}
+	refuse := func(e TraceEvent, why string) {
+		v.NetNSChanges = append(v.NetNSChanges, e)
+		v.Violations = append(v.Violations, fmt.Sprintf("pid %d %s: %s(%s)", e.PID, why, e.Syscall, e.Args))
+	}
+	outside := map[int]bool{}
+	for _, e := range events {
+		t := state(e.PID, 0)
+		if !t.inTree {
+			if !outside[e.PID] {
+				outside[e.PID] = true
+				v.OutsideTree = append(v.OutsideTree, e.PID)
+				v.Violations = append(v.Violations, fmt.Sprintf("pid %d does not descend from root pid %d", e.PID, v.RootPID))
+			}
+			continue
+		}
+		inC := !t.private && in.ChildNetNS != "" && t.netns == in.ChildNetNS
 		switch e.Syscall {
 		case "open", "openat", "openat2":
-			if strings.Contains(e.Args, `"`+VhostVsockDev+`"`) {
-				v.VhostOpeners = append(v.VhostOpeners, e.PID)
+			if strings.Contains(e.Args, `"`+VhostVsockDev+`"`) || e.ResultPath == VhostVsockDev {
+				if !inC {
+					v.Violations = append(v.Violations, fmt.Sprintf("pid %d opened %s in %s, not child %s", e.PID, VhostVsockDev, t.netns, in.ChildNetNS))
+				} else {
+					v.VhostOpeners = append(v.VhostOpeners, e.PID)
+				}
 			}
 		case "socket":
 			if strings.HasPrefix(e.Args, "AF_VSOCK") || strings.HasPrefix(e.Args, "40,") {
-				v.VsockSockets = append(v.VsockSockets, e.PID)
+				if !inC {
+					v.Violations = append(v.Violations, fmt.Sprintf("pid %d created an AF_VSOCK socket in %s, not child %s", e.PID, t.netns, in.ChildNetNS))
+				} else {
+					v.VsockSockets = append(v.VsockSockets, e.PID)
+				}
 			}
 		case "setns":
-			if strings.Contains(e.Args, "CLONE_NEWNET") || strings.HasSuffix(strings.TrimSpace(e.Args), ", 0") {
-				v.NetNSChanges = append(v.NetNSChanges, e)
+			m := setnsArgs.FindStringSubmatch(e.Args)
+			if m == nil {
+				refuse(e, "made an unparsable setns")
+				continue
+			}
+			target, nstype := m[2], m[3]
+			netType := strings.Contains(nstype, "CLONE_NEWNET") || nstype == "0"
+			isNetTarget := strings.HasPrefix(target, "net:[")
+			switch {
+			case !netType && !strings.Contains(nstype, "CLONE_NEW"):
+				refuse(e, "made a setns with an unrecognized nstype")
+			case !netType && target != "" && !isNetTarget && !strings.HasPrefix(target, "pidfd") && !strings.Contains(target, "[pidfd]"):
+				// Another namespace type (mnt, user, ...) with a resolved
+				// non-net target: no netns change.
+			case !netType && (strings.HasPrefix(target, "pidfd") || strings.Contains(target, "[pidfd]")):
+				// pidfd setns without CLONE_NEWNET keeps the netns.
+			case !netType:
+				refuse(e, "made a setns whose target is unresolved or a netns")
+			case t.private:
+				refuse(e, "in a private netns subtree called setns")
+			case target == "":
+				refuse(e, "made a setns with an unresolved target (strace -y missing?)")
+			case !isNetTarget:
+				refuse(e, "made a netns setns to a non-netns target "+target)
+			case target != in.ChildNetNS:
+				refuse(e, "switched to foreign netns "+target)
+			case !inC:
+				refuse(e, "switched into child netns from "+t.netns)
+			default:
+				v.AllowedSetns = append(v.AllowedSetns, e)
 			}
 		case "unshare", "clone", "clone3":
-			if strings.Contains(e.Args, "CLONE_NEWNET") {
-				v.NetNSChanges = append(v.NetNSChanges, e)
+			if e.Syscall == "unshare" && strings.Contains(e.Args, "CLONE_NEWNET") {
+				t.netns, t.private = nsPrivate, true
 			}
 		}
 	}
-	v.RootInChild = in.ChildNetNS != "" && in.RootNetNS == in.ChildNetNS
-	v.OpenedInChild = v.RootInChild && len(v.VhostOpeners) > 0 && len(v.VsockSockets) > 0 && len(v.NetNSChanges) == 0
+	for pid, t := range tasks {
+		if t.private && t.inTree {
+			v.PrivateTasks = append(v.PrivateTasks, pid)
+		}
+	}
+	slices.Sort(v.PrivateTasks)
+	v.OpenedInChild = v.RootInChild && len(v.VhostOpeners) > 0 && len(v.VsockSockets) > 0 && len(v.Violations) == 0
 	return v
 }
 
@@ -152,13 +300,12 @@ func (v TraceVerdict) Err() error {
 		return fmt.Errorf("%w: trace root netns or child netns not recorded", ErrRefused)
 	case !v.RootInChild:
 		return fmt.Errorf("%w: traced root pid %d started in %s, not child %s", ErrRefused, v.RootPID, v.RootNetNS, v.ChildNetNS)
+	case len(v.Violations) > 0:
+		return fmt.Errorf("%w: %s", ErrRefused, v.Violations[0])
 	case len(v.VhostOpeners) == 0:
 		return fmt.Errorf("%w: no process in the traced tree opened %s", ErrRefused, VhostVsockDev)
 	case len(v.VsockSockets) == 0:
 		return fmt.Errorf("%w: no process in the traced tree created an AF_VSOCK socket", ErrRefused)
-	case len(v.NetNSChanges) > 0:
-		e := v.NetNSChanges[0]
-		return fmt.Errorf("%w: pid %d changed netns: %s(%s)", ErrRefused, e.PID, e.Syscall, e.Args)
 	}
 	return nil
 }

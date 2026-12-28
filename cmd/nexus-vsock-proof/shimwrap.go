@@ -397,7 +397,7 @@ func shimWrap(args []string) error {
 		if err := writeRootNetNS(f, cfg.Strace+".netns"); err != nil {
 			return err
 		}
-		argv = append([]string{"strace", "-D", "-f", "-A", "-o", cfg.Strace, "-e", shimTraceSet}, argv...)
+		argv = append([]string{"strace", "-D", "-f", "-y", "-A", "-o", cfg.Strace, "-e", shimTraceSet}, argv...)
 		if shimAction(cfg.Args) == "start" {
 			return tracedStart(f, argv, cfg.Strace+".stderr")
 		}
