@@ -205,6 +205,24 @@ func ValidateOfflineIsolatedPlan(steps []IsolatedOfflineStep) error {
 	return nil
 }
 
+// isolatedAdmissionReader reads the isolation a job was admitted with.
+type isolatedAdmissionReader interface {
+	IsolatedAdmittedIsolation(ctx context.Context, id string) (domain.IsolationReq, error)
+}
+
+// checkStepDrift refuses a plan with any step whose profile or inference endpoint differs from
+// the admitted binding.
+func checkStepDrift(iso domain.IsolationReq, steps []IsolatedOfflineStep) error {
+	for i, st := range steps {
+		if st.Profile != iso.Profile || st.InferenceEndpoint != iso.InferenceEndpoint {
+			return fmt.Errorf("%w: step %d (profile %d, endpoint %q) differs from the admitted binding (profile %d, endpoint %q): %w",
+				ErrIsolatedStepPlan, i, st.Profile, st.InferenceEndpoint, iso.Profile, iso.InferenceEndpoint,
+				domain.ErrIsolatedFenceRefused)
+		}
+	}
+	return nil
+}
+
 // RunIsolatedOffline runs a claimed (running) offline isolated job step by step:
 //
 //	BeginIsolatedSandbox -> launch sandbox running the gate -> verify host+guest ->
@@ -224,6 +242,10 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 	ex, ok := l.(domain.IsolatedExecutor)
 	if !ok {
 		return errors.New("isolated executor: store has no executor state")
+	}
+	admission, ok := l.(isolatedAdmissionReader)
+	if !ok {
+		return errors.New("isolated executor: store has no admitted binding")
 	}
 	if run.Launcher == nil || run.Ops == nil || run.Sink == nil {
 		return errors.New("isolated executor: launcher, sandbox ops and output sink are required")
@@ -272,6 +294,14 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 			code = "isolated_surface_refused"
 		}
 		return finish(domain.JobFailed.String(), code, "", err)
+	}
+	// Every step must match the admitted binding before any sandbox is begun or launched.
+	admitted, err := admission.IsolatedAdmittedIsolation(tctxOf(), memberJobID)
+	if err != nil {
+		return finish(domain.JobFailed.String(), "isolated_step_failed", "", err)
+	}
+	if err := checkStepDrift(admitted, steps); err != nil {
+		return finish(domain.JobFailed.String(), "isolated_step_drift", "", err)
 	}
 	// The release gate is the caller's live policy AND this node's quarantine latch; the ledger
 	// checks its own failed-cleanup quarantine inside the fence transaction as well.

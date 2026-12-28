@@ -267,16 +267,33 @@ func TestReconcileIsolatedNetNSStateKeepSet(t *testing.T) {
 func TestReconcileIsolatedRevokesStaleChannelGrants(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	be, ex := reconEnv(t)
-	b := reconClaim(t, be, ex, "r1", true)
+	be := inferenceEnv(t)
+	be.svc.SetInferenceCeilings(inferenceCeilings())
+	ex := be.store.(domain.IsolatedExecutor)
+	b, raw := inferenceReq(be, "r1", "main")
+	if res, err := be.svc.AdmitIsolatedPlacement(ctx, "head", b, raw, false, false); err != nil || res.Outcome != domain.AdmitAdmitted {
+		t.Fatalf("admit: %+v %v", res, err)
+	}
+	if err := be.svc.PreExecuteIsolated(ctx, b.MemberJobID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.BeginIsolatedSandbox(ctx, b.MemberJobID, "g-r1"); err != nil {
+		t.Fatal(err)
+	}
 	gs, ok := be.store.(domain.ChannelGrantStore)
 	if !ok {
 		t.Fatal("store is not a channel grant store")
 	}
 	g := domain.ChannelGrant{SandboxGeneration: "g-r1", MemberJobID: b.MemberJobID, Attempt: int(b.Attempt),
-		Endpoint: "local", Route: "/v1/chat/completions", Models: []string{"m1"}, MaxTokens: 10,
+		Endpoint: "main", Route: "/v1/chat/completions", Models: []string{"m1"}, MaxTokens: 10,
 		RequestBudget: 1, TokenBudget: 10, MaxConcurrency: 1}
 	if err := gs.CreateChannelGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.AppendIsolatedEvidence(ctx, b.MemberJobID, inferenceEvidence(b, "g-r1", "main"), hypervisor); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.ReleaseIsolatedWorkload(ctx, b.MemberJobID, "g-r1", func() bool { return true }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := gs.CheckChannelGrant(ctx, b.MemberJobID, "g-r1", int(b.Attempt), true); err != nil {

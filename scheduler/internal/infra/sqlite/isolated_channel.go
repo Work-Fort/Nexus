@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 var _ domain.ChannelGrantStore = (*Store)(nil)
@@ -39,6 +41,15 @@ func (s *Store) CreateChannelGrant(ctx context.Context, g domain.ChannelGrant) e
 		}
 		if err := refuseIfQuarantined(ctx, c, g.MemberJobID); err != nil {
 			return fmt.Errorf("%w: %w", domain.ErrChannelRefused, err)
+		}
+		a, err := jobRecord(ctx, c, g.MemberJobID)
+		if err != nil {
+			return fmt.Errorf("%w: %w", domain.ErrChannelRefused, err)
+		}
+		if iso := a.Binding.Isolation; iso.Profile != domain.IsolationProfileKataInference ||
+			iso.InferenceEndpoint == "" || g.Endpoint != iso.InferenceEndpoint {
+			return fmt.Errorf("isolated job %s: endpoint %q is not the admitted job's inference endpoint: %w",
+				g.MemberJobID, g.Endpoint, domain.ErrChannelRefused)
 		}
 		now := nowStamp()
 		_, err = c.ExecContext(ctx, `INSERT INTO isolated_channel_grants (sandbox_generation, member_job_id,
@@ -75,8 +86,11 @@ func readGrant(ctx context.Context, c *sql.Conn, id, gen string, attempt int) (d
 	return g, nil
 }
 
-// checkGrant fails closed unless the grant is active, the job is still claimed and uncancelled
-// on that exact generation and, when released is set, the release fence committed for it.
+// checkGrant fails closed unless the grant is active and names the admitted job's inference
+// endpoint (a job of any other profile is always refused), the job is still claimed and
+// uncancelled on that exact generation and, when released is set, the release fence committed
+// for it and the generation's PASSED evidence enforced that same endpoint. Before release the
+// evidence may not exist yet; ReleaseIsolatedWorkload checks it inside the fence.
 func checkGrant(ctx context.Context, c *sql.Conn, id, gen string, attempt int, released bool) (domain.ChannelGrant, error) {
 	g, err := readGrant(ctx, c, id, gen, attempt)
 	if err != nil {
@@ -108,8 +122,22 @@ func checkGrant(ctx context.Context, c *sql.Conn, id, gen string, attempt int, r
 			return g, fmt.Errorf("%w: %w", domain.ErrChannelGrantRevoked, err)
 		}
 	}
-	if released && (!e.released || e.releasedGen != gen) {
-		return g, fmt.Errorf("isolated job %s generation %q: %w", id, gen, domain.ErrChannelNotReleased)
+	a, err := jobRecord(ctx, c, id)
+	if err != nil {
+		return g, err
+	}
+	if iso := a.Binding.Isolation; iso.Profile != domain.IsolationProfileKataInference ||
+		iso.InferenceEndpoint == "" || g.Endpoint != iso.InferenceEndpoint {
+		return g, fmt.Errorf("isolated job %s: grant endpoint %q is not the admitted job's inference endpoint: %w",
+			id, g.Endpoint, domain.ErrChannelRefused)
+	}
+	if released {
+		if !e.released || e.releasedGen != gen {
+			return g, fmt.Errorf("isolated job %s generation %q: %w", id, gen, domain.ErrChannelNotReleased)
+		}
+		if err := checkEvidenceChannel(a.IsolationEvidence, gen, a.Binding.Isolation); err != nil {
+			return g, fmt.Errorf("isolated job %s: %w: %w", id, domain.ErrChannelRefused, err)
+		}
 	}
 	return g, nil
 }
@@ -196,4 +224,76 @@ func (s *Store) RevokeActiveChannelGrants(ctx context.Context, reason string) (i
 		return err
 	})
 	return int(n), err
+}
+
+// checkEvidenceChannel requires PASSED evidence for generation gen, and every PASSED entry of it
+// to have observed exactly the channel the admitted isolation allows: the single bound endpoint
+// for KATA_INFERENCE, none for KATA_OFFLINE.
+func checkEvidenceChannel(raw, gen string, iso domain.IsolationReq) error {
+	entries, err := evidenceEntries(raw)
+	if err != nil {
+		return err
+	}
+	var mode nexusv1.IsolationChannelMode
+	var endpoint string
+	switch iso.Profile {
+	case domain.IsolationProfileKataOffline:
+		mode = nexusv1.IsolationChannelMode_ISOLATION_CHANNEL_MODE_NONE
+	case domain.IsolationProfileKataInference:
+		mode, endpoint = nexusv1.IsolationChannelMode_ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT, iso.InferenceEndpoint
+		if endpoint == "" {
+			return errors.New("inference job has no bound endpoint")
+		}
+	default:
+		return fmt.Errorf("unknown isolation profile %d", iso.Profile)
+	}
+	passed := false
+	for _, entry := range entries {
+		var ev nexusv1.IsolationEvidence
+		if err := protojson.Unmarshal(entry, &ev); err != nil {
+			return fmt.Errorf("evidence entry: %w", err)
+		}
+		if ev.GetSandboxGeneration() != gen ||
+			ev.GetVerificationResult() != nexusv1.IsolationVerificationResult_ISOLATION_VERIFICATION_RESULT_PASSED {
+			continue
+		}
+		if ev.GetChannelMode() != mode || ev.GetEnforcedInferenceEndpoint() != endpoint {
+			return fmt.Errorf("evidence for generation %q observed channel %s endpoint %q, admitted %s %q", gen,
+				ev.GetChannelMode(), ev.GetEnforcedInferenceEndpoint(), mode, endpoint)
+		}
+		passed = true
+	}
+	if !passed {
+		return fmt.Errorf("no PASSED evidence for generation %q", gen)
+	}
+	return nil
+}
+
+// checkReleaseChannel binds the release fence to the admitted isolation: KATA_INFERENCE needs an
+// active grant for this generation, job and attempt on the bound endpoint; KATA_OFFLINE refuses
+// any active grant. Both need matching observed evidence.
+func checkReleaseChannel(ctx context.Context, c *sql.Conn, a domain.StoredIsolatedAttempt, id, gen string) error {
+	iso := a.Binding.Isolation
+	if err := checkEvidenceChannel(a.IsolationEvidence, gen, iso); err != nil {
+		return err
+	}
+	if iso.Profile == domain.IsolationProfileKataInference {
+		g, err := readGrant(ctx, c, id, gen, int(a.Binding.Attempt))
+		if err != nil {
+			return err
+		}
+		if g.State != domain.ChannelGrantActive || g.Endpoint != iso.InferenceEndpoint {
+			return fmt.Errorf("grant is %s for endpoint %q, admitted %q", g.State, g.Endpoint, iso.InferenceEndpoint)
+		}
+		return nil
+	}
+	var n int
+	if err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM isolated_channel_grants
+	  WHERE member_job_id = ? AND state = 'active'`, id).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return errors.New("an offline job holds an active channel grant")
+	}
+	return nil
 }

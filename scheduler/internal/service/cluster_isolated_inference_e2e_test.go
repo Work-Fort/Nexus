@@ -193,7 +193,7 @@ func TestIsolatedInferenceEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = sc.Close() }()
 	_ = sc.SetDeadline(time.Now().Add(10 * time.Second))
-	sbody := `{"model":"small","max_tokens":10,"stream":true}`
+	sbody := `{"model":"small","max_tokens":10,"stream":true,"messages":[]}`
 	_, _ = fmt.Fprintf(sc, "POST /v1/chat/completions HTTP/1.1\r\nHost: vsock.local\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(sbody), sbody)
 	resp, err := http.ReadResponse(bufio.NewReader(sc), nil)
 	if err != nil || resp.StatusCode != http.StatusOK {
