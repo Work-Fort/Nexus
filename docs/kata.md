@@ -362,6 +362,12 @@ active from a prior daemon lifetime.
    `NEXUS_VSOCK_INFERENCE_PORT=<port>`. No URL, credential or product variable
    enters the guest; the trusted job launcher formats its own client URL, for
    example `vsock://${NEXUS_VSOCK_HOST_CID}:${NEXUS_VSOCK_INFERENCE_PORT}/v1`.
+   The launcher handoff contract (`domain.LauncherClientEnv`): check
+   `NEXUS_VSOCK_HOST_CID` is `2` and `NEXUS_VSOCK_INFERENCE_PORT` is `>= 1025`,
+   set `<CLIENT>_OPENAI_BASE_URL=vsock://2:<port>/v1` and a positive
+   `<CLIENT>_MAX_OUTPUT_TOKENS` no larger than the grant's `max_tokens`, then
+   unset both `NEXUS_VSOCK_*` variables before exec, so a guest check that
+   refuses any `NEXUS_*` variable still holds.
 3. The prepared listener is unbound and denies everything. Verification
    observes the live guest CID and VMM and binds the channel to them; any
    other peer CID, or a dead VMM, is refused. The verifier accepts exactly one
@@ -383,6 +389,26 @@ the canonical re-encoding is what goes upstream. The model must be in both the
 grant and the ceiling. The token cap is route specific and required:
 `max_tokens` or `max_completion_tokens` on `/v1/chat/completions`,
 `max_output_tokens` on `/v1/responses`; any other token cap field is refused.
+Chat completions take exactly one of `max_tokens` and `max_completion_tokens`,
+and `n`, if present, must be `1`.
+
+Each route has a strict positive allowlist of top-level and nested keys; any
+other key is refused and only validated content is re-encoded upstream.
+Images are inline `data:image/` URIs only (no remote URLs, `file_id` or
+`input_file`). Tools are inline `function` tools only; provider-executed tools
+(`web_search`, `file_search`, `code_interpreter`, `mcp`, ...) are refused.
+Opaque `extra_content` is refused. On `/v1/responses`, `store` may only be
+`false`, and `background`, `previous_response_id`, `conversation`, `include`,
+`metadata`, `user`, `prompt` and `service_tier` are refused. Replayed
+assistant, reasoning and tool items are checked by the same rules as fresh
+input.
+
+The whole exchange is bounded: simultaneous connections are capped, the
+total deadline starts before the body is read, and idle and total deadlines
+apply to every guest read and write, so a stalled body or a stalled reader
+frees its slot. Revocation closes the listener and every guest connection,
+cancels upstream requests, closes idle upstream connections and waits for
+in-flight handlers to drain.
 Concurrency is limited to the smaller of the grant and the ceiling. The
 upstream request carries only an explicit header allowlist (`Content-Type`,
 `Accept`) plus the host-side `Authorization`; the upstream CA and origin are
