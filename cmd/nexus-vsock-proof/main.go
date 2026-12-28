@@ -1,0 +1,516 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//go:build linux
+
+// nexus-vsock-proof is a PROOF-ONLY driver for per-sandbox AF_VSOCK netns
+// isolation. It is not used by the daemon and does not change the default
+// io.containerd.kata.v2 handler. It never writes host-root sysctls.
+//
+// Usage:
+//
+//	nexus-vsock-proof preflight
+//	nexus-vsock-proof selftest [--mode offline|inference] [--root DIR] -- HELPER...
+//	nexus-vsock-proof child --generation G [--root DIR] [--listen]   (privileged; fd 3 = unix socket)
+//	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
+//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] PID...
+//	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
+//	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR...] [--guest-links F --guest-routes F]
+//	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
+//	nexus-vsock-proof kata-proof [flags]                              (privileged, live host)
+//	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
+//
+// Live Kata proof: create C with `child`, then run the proof shim under
+// `exec-in-child --ns C -- strace -f -o LOG -e trace=openat,open,socket,setns,unshare,clone,clone3 <kata runtime-rs proof command>`,
+// then `verify-trace LOG` (QEMU opened /dev/vhost-vsock with no netns
+// change, i.e. inside C) and `verify-proc` on the shim and QEMU pids.
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+	}
+	var err error
+	switch os.Args[1] {
+	case "preflight":
+		err = preflight()
+	case "selftest":
+		err = selftest(os.Args[2:])
+	case "child":
+		err = child(os.Args[2:])
+	case "exec-in-child":
+		err = execInChild(os.Args[2:])
+	case "verify-proc":
+		err = verifyProc(os.Args[2:])
+	case "verify-trace":
+		err = verifyTrace(os.Args[2:])
+	case "verify-host":
+		err = verifyHost(os.Args[2:])
+	case "shim-wrap":
+		err = shimWrap(os.Args[2:])
+	case "kata-proof":
+		err = kataProof(os.Args[2:])
+	case "reconcile":
+		err = reconcile(os.Args[2:])
+	default:
+		usage()
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-vsock-proof: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: nexus-vsock-proof <preflight|selftest|child|exec-in-child|verify-proc|verify-trace|verify-host|shim-wrap|kata-proof|reconcile> ...")
+	os.Exit(2)
+}
+
+func emit(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func preflight() error {
+	if err := vsockproof.Preflight("/proc"); err != nil {
+		return err
+	}
+	s, err := vsockproof.SnapshotHost("/proc")
+	if err != nil {
+		return err
+	}
+	return emit(map[string]any{"host_root": s, "supported": true})
+}
+
+type childHello struct {
+	Generation string                  `json:"generation"`
+	Port       uint32                  `json:"port"`
+	Inode      uint64                  `json:"inode"`
+	Host       vsockproof.HostSnapshot `json:"host_root_before"`
+}
+
+// child is the privileged half: it builds C, passes C's netns fd and the
+// listener fd to the parent over SCM_RIGHTS on fd 3, then holds until the
+// parent closes stdin and cleans up (listener first, then mount).
+func child(args []string) error {
+	fs := flag.NewFlagSet("child", flag.ContinueOnError)
+	gen := fs.String("generation", "", "sandbox generation")
+	root := fs.String("root", vsockproof.DefaultNetNSRoot, "netns bind-mount root")
+	listen := fs.Bool("listen", false, "create the Nexus vsock listener (inference mode)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sock := os.NewFile(3, "parent")
+	c, err := vsockproof.CreateLocalChild(vsockproof.Roots{NetNS: *root}, *gen, vsockproof.CreateOptions{Listen: *listen})
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	hello, _ := json.Marshal(childHello{Generation: c.Generation, Port: c.Port, Inode: c.Inode, Host: c.Host})
+	fds := []*os.File{c.NS}
+	if c.Listener != nil {
+		fds = append(fds, c.Listener)
+	}
+	if err := vsockproof.SendFDs(sock, hello, fds...); err != nil {
+		return err
+	}
+	// Answer the parent's setns(C) probes until it closes the control
+	// socket or stdin (cancel or completion); then clean up (listener
+	// first, then the mount) through the deferred Close.
+	done := make(chan error, 2)
+	go func() { done <- serveProbes(sock, liveChildOps(c.NS)) }()
+	go func() {
+		buf := make([]byte, 1)
+		_, _ = os.Stdin.Read(buf)
+		done <- nil
+	}()
+	return <-done
+}
+
+// selftest is the unprivileged half: it runs HELPER (e.g. a privilege
+// wrapper around `nexus-vsock-proof child`), receives C's fds and checks the
+// listener accepts only connections from inside C. It needs no capability:
+// the sock_diag dump and the in-C dial run in the helper (probe.go); the
+// parent only dials from its own host root netns and checks the passed fd.
+func selftest(args []string) error {
+	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
+	mode := fs.String("mode", string(vsockproof.ModeInference), "offline or inference")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	helper := fs.Args()
+	if len(helper) == 0 {
+		return errors.New("selftest needs the helper command after --")
+	}
+	gen := make([]byte, 6)
+	_, _ = rand.Read(gen)
+	generation := "proof-" + hex.EncodeToString(gen)
+	hostBefore, err := vsockproof.SnapshotHost("/proc")
+	if err != nil {
+		return err
+	}
+
+	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	mine, theirs := os.NewFile(uintptr(pair[0]), "mine"), os.NewFile(uintptr(pair[1]), "theirs")
+	defer mine.Close()
+	argv := append(append([]string{}, helper...), "--generation", generation)
+	if vsockproof.Mode(*mode) == vsockproof.ModeInference {
+		argv = append(argv, "--listen")
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.ExtraFiles = []*os.File{theirs}
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	theirs.Close()
+	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+
+	msg, files, err := vsockproof.RecvFDs(mine, 2)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, f := range files {
+			f.Close()
+		}
+	}()
+	var hello childHello
+	if err := json.Unmarshal(msg, &hello); err != nil || len(files) == 0 {
+		return fmt.Errorf("bad hello from helper: %v", err)
+	}
+	probe := probeClient{sock: mine}
+	report := map[string]any{"generation": generation, "mode": *mode}
+
+	if _, err := probe.call(probeRequest{Op: opVerify}); err != nil {
+		return fmt.Errorf("child netns verification: %w", err)
+	}
+	dump, err := probe.call(probeRequest{Op: opDumpChild})
+	if err != nil {
+		return fmt.Errorf("sock_diag in C: %w", err)
+	}
+	if err := vsockproof.VerifyListeners(vsockproof.Mode(*mode), dump.Sockets, uint32(hello.Inode)); err != nil {
+		return err
+	}
+	report["child_listeners_ok"] = true
+	if len(files) > 1 {
+		ino, err := vsockproof.SocketInode(files[1])
+		if err != nil || ino != hello.Inode {
+			return fmt.Errorf("passed listener inode %d != %d", ino, hello.Inode)
+		}
+		dial, err := probe.call(probeRequest{Op: opDialChild, CID: vsockproof.VMAddrCIDHost, Port: hello.Port})
+		if err != nil {
+			return fmt.Errorf("dial from C: %w", err)
+		}
+		// The parent dials from its own (host root) netns: no setns.
+		fromHost, _ := vsockproof.ProbeConnect(nil, vsockproof.VMAddrCIDHost, hello.Port, 500*time.Millisecond)
+		report["accepts_from_child"], report["accepts_from_host_root"] = dial.Accepted, fromHost
+		if !dial.Accepted || fromHost {
+			return fmt.Errorf("listener isolation failed: from C=%v from host=%v", dial.Accepted, fromHost)
+		}
+	}
+	hostAfter, err := vsockproof.SnapshotHost("/proc")
+	if err != nil {
+		return err
+	}
+	if err := vsockproof.VerifyHostUnchanged(hostBefore, hostAfter); err != nil {
+		return err
+	}
+	report["host_root_unchanged"] = hostAfter
+	return emit(report)
+}
+
+func execInChild(args []string) error {
+	fs := flag.NewFlagSet("exec-in-child", flag.ContinueOnError)
+	nsPath := fs.String("ns", "", "bind-mounted child netns")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(fs.Args()) == 0 {
+		return errors.New("exec-in-child needs a command")
+	}
+	f, err := os.Open(*nsPath)
+	if err != nil {
+		return err
+	}
+	if err := vsockproof.VerifyChildNS(f); err != nil {
+		return err
+	}
+	return vsockproof.ExecInNetNS(f, fs.Args())
+}
+
+func verifyProc(args []string) error {
+	fs := flag.NewFlagSet("verify-proc", flag.ContinueOnError)
+	nsPath := fs.String("ns", "", "bind-mounted child netns")
+	mode := fs.String("mode", string(vsockproof.ModeOffline), "offline or inference")
+	nexusInode := fs.Uint64("nexus-inode", 0, "inode of the Nexus listener (inference)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ns, err := os.Open(*nsPath)
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+	childSocks, err := vsockproof.DumpVsock(ns)
+	if err != nil {
+		return err
+	}
+	globalSocks, err := vsockproof.DumpVsock(nil)
+	if err != nil {
+		return err
+	}
+	if err := vsockproof.VerifyListeners(vsockproof.Mode(*mode), childSocks, uint32(*nexusInode)); err != nil {
+		return err
+	}
+	var nsStat unix.Stat_t
+	if err := unix.Fstat(int(ns.Fd()), &nsStat); err != nil {
+		return err
+	}
+	want := fmt.Sprintf("net:[%d]", nsStat.Ino)
+	out := map[string]any{"child_netns": want}
+	for _, a := range fs.Args() {
+		pid, err := strconv.Atoi(a)
+		if err != nil {
+			return err
+		}
+		got, err := vsockproof.NetNSInode("/proc", pid)
+		if err != nil {
+			return err
+		}
+		if got != want {
+			return fmt.Errorf("pid %d in %s, not child %s", pid, got, want)
+		}
+		fds, err := vsockproof.ScanFDs("/proc", pid)
+		if err != nil {
+			return err
+		}
+		if err := vsockproof.VerifyNoForeignVsockFDs(fds, vsockproof.InodeSet(globalSocks), vsockproof.InodeSet(childSocks)); err != nil {
+			return fmt.Errorf("pid %d: %w", pid, err)
+		}
+		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
+	}
+	return emit(out)
+}
+
+// verifyTrace analyzes a shim-wrap strace log. The traced root's starting
+// netns comes from LOG.netns (written by shim-wrap after setns(C), before
+// exec) and must equal C. With PIDs, the live shim and QEMU are also checked
+// for inherited global-netns vsock fds (VerifyNoForeignVsockFDs), so the
+// trace (where fds were made) and the fd scan (what they hold) agree.
+func verifyTrace(args []string) error {
+	fs := flag.NewFlagSet("verify-trace", flag.ContinueOnError)
+	nsPath := fs.String("ns", "", "bind-mounted child netns C")
+	log := fs.String("log", "", "strace -f log written by shim-wrap")
+	rootFile := fs.String("root-netns-file", "", "file holding the traced root's netns (default LOG.netns)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *log == "" || *nsPath == "" {
+		return errors.New("verify-trace needs --ns and --log")
+	}
+	if *rootFile == "" {
+		*rootFile = *log + ".netns"
+	}
+	ns, err := os.Open(*nsPath)
+	if err != nil {
+		return err
+	}
+	defer ns.Close()
+	var nsStat unix.Stat_t
+	if err := unix.Fstat(int(ns.Fd()), &nsStat); err != nil {
+		return err
+	}
+	rootNetNS, rootPID, err := readRootNetNS(*rootFile)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(*log)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ev, err := vsockproof.ParseTrace(f)
+	if err != nil {
+		return err
+	}
+	v := vsockproof.AnalyzeTrace(vsockproof.TraceInput{
+		Events:     ev,
+		RootPID:    rootPID,
+		RootNetNS:  rootNetNS,
+		ChildNetNS: fmt.Sprintf("net:[%d]", nsStat.Ino),
+	})
+	out := map[string]any{"trace": v}
+	verr := v.Err()
+	if verr == nil && len(fs.Args()) > 0 {
+		verr = verifyNoForeign(ns, fs.Args(), out)
+	}
+	if err := emit(out); err != nil {
+		return err
+	}
+	return verr
+}
+
+// readRootNetNS parses "PID net:[N]" written by shim-wrap. PID 0 means the
+// first traced process (strace's child, which inherits strace's netns).
+func readRootNetNS(path string) (string, int, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", 0, fmt.Errorf("traced root netns record: %w", err)
+	}
+	var pid int
+	var netns string
+	if _, err := fmt.Sscanf(string(b), "%d %s", &pid, &netns); err != nil || pid < 0 {
+		return "", 0, fmt.Errorf("bad traced root netns record %q", strings.TrimSpace(string(b)))
+	}
+	return netns, pid, nil
+}
+
+func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
+	childSocks, err := vsockproof.DumpVsock(ns)
+	if err != nil {
+		return err
+	}
+	globalSocks, err := vsockproof.DumpVsock(nil)
+	if err != nil {
+		return err
+	}
+	for _, a := range pids {
+		pid, err := strconv.Atoi(a)
+		if err != nil {
+			return err
+		}
+		fds, err := vsockproof.ScanFDs("/proc", pid)
+		if err != nil {
+			return err
+		}
+		if err := vsockproof.VerifyNoForeignVsockFDs(fds, vsockproof.InodeSet(globalSocks), vsockproof.InodeSet(childSocks)); err != nil {
+			return fmt.Errorf("pid %d: %w", pid, err)
+		}
+		out["no_foreign_vsock_fds_"+a] = true
+	}
+	return nil
+}
+
+func reconcile(args []string) error {
+	fs := flag.NewFlagSet("reconcile", flag.ContinueOnError)
+	root := fs.String("root", vsockproof.DefaultNetNSRoot, "netns bind-mount root")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	live := map[string]bool{}
+	for _, g := range fs.Args() {
+		live[g] = true
+	}
+	r := vsockproof.Roots{NetNS: *root}
+	orph, err := r.Orphans(live)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, g := range orph {
+		errs = append(errs, r.Teardown(g))
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	return emit(map[string]any{"removed": orph})
+}
+
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
+
+// verifyHost checks a running Kata sandbox: QEMU holds an active KVM VM and
+// at least one vCPU, the guest kernel identity (release + SHA-256, never the
+// host path), virtiofsd's effective exports, and the guest's interfaces and
+// routes (captured inside the guest; a missing capture is a refusal, not an
+// empty result).
+func verifyHost(args []string) error {
+	fs := flag.NewFlagSet("verify-host", flag.ContinueOnError)
+	qemu := fs.Int("qemu-pid", 0, "QEMU pid")
+	vfs := fs.Int("virtiofsd-pid", 0, "virtiofsd pid (optional)")
+	var exports stringList
+	fs.Var(&exports, "export", "expected virtiofs export (repeatable)")
+	linksFile := fs.String("guest-links", "", "file with the guest's `ip -o link` output")
+	routesFile := fs.String("guest-routes", "", "file with the guest's `ip -o route` output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *qemu <= 0 {
+		return errors.New("verify-host needs --qemu-pid")
+	}
+	out := map[string]any{}
+	kvm, err := vsockproof.VerifyActiveKVM("/proc", *qemu)
+	if err != nil {
+		return err
+	}
+	out["kvm"] = kvm
+	kid, err := vsockproof.GuestKernelIdentity("/proc", *qemu)
+	if err != nil {
+		return err
+	}
+	out["guest_kernel"] = kid
+	if *vfs > 0 {
+		ex, err := vsockproof.VerifyVirtiofsExports("/proc", *vfs, exports)
+		if err != nil {
+			return err
+		}
+		// Host paths stay out of the public verdict.
+		out["virtiofs_exports_ok"] = len(ex.Exports)
+	}
+	if *linksFile != "" || *routesFile != "" {
+		links, err := readOptional(*linksFile)
+		if err != nil {
+			return err
+		}
+		routes, err := readOptional(*routesFile)
+		if err != nil {
+			return err
+		}
+		if err := vsockproof.VerifyGuestNetwork(links, routes); err != nil {
+			return err
+		}
+		out["guest_network"] = "lo only, no routes"
+	}
+	return emit(out)
+}
+
+// readOptional returns nil for an unset path (not captured).
+func readOptional(path string) (*string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := string(b)
+	return &s, nil
+}
