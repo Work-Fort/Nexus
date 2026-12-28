@@ -162,6 +162,7 @@ var ClientOnly = map[string]string{
 	"DELETE /v1/peer/remote-devices/{first}/{second}":      dispatch,
 	"GET /v1/peer/remote-devices/leases/{lease_id}/stream": notJSON,
 	"DELETE /v1/admin/keys/{id}":                           uiCLI,
+	"POST /v1/drives/{drive_id}/credential/protect":        uiCLI,
 	"DELETE /v1/admin/webhooks/{id}":                       uiCLI,
 	"DELETE /v1/bundles/{name}":                            uiCLI,
 	"DELETE /v1/config/builds/profiles/{name}":             uiCLI,

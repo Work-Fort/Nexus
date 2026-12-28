@@ -10,6 +10,8 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 )
 
 func (e multiAttachEnv) protect(t *testing.T) {
@@ -217,5 +219,105 @@ func TestEnrollRefusesSharedAndRW(t *testing.T) {
 	}
 	if d, _ := e.drives.GetDrive(ctx, e.drive.ID); d.CredentialProtected {
 		t.Fatal("refused enrollment marked the drive")
+	}
+}
+
+// Enrollment races attach, clone and export on a real store: whatever the
+// order, a protected drive never ends up attached to a second VM. Run with
+// -race.
+func TestEnrollRacesDriveOperations(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 10; i++ {
+		store, err := sqlite.Open(":memory:")
+		if err != nil {
+			t.Fatalf("sqlite.Open: %v", err)
+		}
+		svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
+			app.WithStorage(store, newMockStorage()),
+			app.WithDriveCredentials(&custodyCredStore{m: map[string]domain.DriveCredential{}}, custodyIssuer{}, nil))
+		d, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "secret", Size: "1G", MountPath: "/secret"})
+		if err != nil {
+			t.Fatalf("CreateDrive: %v", err)
+		}
+		a, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "a", Image: "alpine:latest"})
+		if err != nil {
+			t.Fatalf("CreateVM: %v", err)
+		}
+		b, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "b", Image: "alpine:latest"})
+		if err != nil {
+			t.Fatalf("CreateVM: %v", err)
+		}
+		if err := svc.AttachDriveWithOptions(ctx, d.ID, a.ID, app.AttachDriveOptions{ReadOnly: true}); err != nil {
+			t.Fatalf("attach: %v", err)
+		}
+		var wg sync.WaitGroup
+		var attachErr, cloneErr, exportErr error
+		wg.Add(4)
+		go func() { defer wg.Done(); _, _ = svc.EnrollDriveCredential(ctx, enrollParams(d.ID)) }()
+		go func() {
+			defer wg.Done()
+			attachErr = svc.AttachDriveWithOptions(ctx, d.ID, b.ID, app.AttachDriveOptions{ReadOnly: true})
+		}()
+		go func() {
+			defer wg.Done()
+			_, cloneErr = svc.CloneDrive(ctx, app.CloneDriveParams{SourceVolumeRef: d.ID, Name: "copy"})
+		}()
+		go func() { defer wg.Done(); exportErr = svc.ExportVM(ctx, a.ID, false, &bytes.Buffer{}) }()
+		wg.Wait()
+		cur, err := store.GetDrive(ctx, d.ID)
+		if err != nil {
+			t.Fatalf("GetDrive: %v", err)
+		}
+		// A clone or export that ran before protection copied a drive with
+		// no key yet; once protected, nothing else may mount it.
+		_, _ = cloneErr, exportErr
+		if cur.CredentialProtected && len(cur.Attachments) != 1 {
+			t.Fatalf("protected drive attached to %d VMs (attach err %v)", len(cur.Attachments), attachErr)
+		}
+		_ = store.Close()
+	}
+}
+
+func TestCustodyRefusesSnapshotsAndSchedules(t *testing.T) {
+	e := newDriveSnapEnv(t)
+	d := e.drive(t, "secret", "me")
+	if err := e.store.UpdateDriveCredentialCustody(context.Background(), d.ID, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.svc.CreateDriveSnapshot(asCaller("root"), app.CreateDriveSnapshotParams{DriveRef: "secret"})
+	wantProtected(t, "CreateDriveSnapshot", err)
+	p := hourly("sec-hourly")
+	p.Drive = ptr("secret")
+	_, err = e.svc.CreateDriveSnapshotSchedule(asCaller("root"), p)
+	wantProtected(t, "CreateDriveSnapshotSchedule", err)
+}
+
+func TestCustodyEnrollRefusesSnapshotted(t *testing.T) {
+	e := newDriveSnapEnv(t)
+	app.WithDriveCredentials(&custodyCredStore{m: map[string]domain.DriveCredential{}}, custodyIssuer{}, nil)(e.svc)
+	e.drive(t, "secret", "me")
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("root"), app.CreateDriveSnapshotParams{DriveRef: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.EnrollDriveCredential(asCaller("root"), enrollParams("secret")); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("enrollment of a snapshotted drive = %v, want ErrInvalidState", err)
+	}
+	if _, err := e.svc.ProtectDriveCredential(asCaller("root"), "secret"); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("backfill of a snapshotted drive = %v, want ErrInvalidState", err)
+	}
+}
+
+func TestCustodySkipsColdTiering(t *testing.T) {
+	e := newTierEnv(t, false)
+	ctx := context.Background()
+	d := e.drive(t, "secret")
+	if _, err := e.svc.ProtectDriveCredential(ctx, d.ID); err != nil {
+		t.Fatalf("ProtectDriveCredential: %v", err)
+	}
+	if n := e.svc.TierIdleDrives(ctx, later()); n != 0 {
+		t.Fatalf("offloaded %d protected drives", n)
+	}
+	if got := e.tier(t, d.ID); got != domain.DriveTierHot {
+		t.Fatalf("tier = %s, want hot", got)
 	}
 }
