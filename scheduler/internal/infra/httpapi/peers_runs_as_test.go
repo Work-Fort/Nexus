@@ -74,7 +74,7 @@ func TestPeerProxyRefusesTheIdentityInTheVM(t *testing.T) {
 	}
 	for _, policy := range []func() *auth.PolicyEngine{func() *auth.PolicyEngine { return pe }, nil} {
 		mux := http.NewServeMux()
-		RegisterPeersWithHealthTransport(mux, []Peer{{Name: "p", URL: peer.URL}}, true, nil, nil, "head", policy)
+		RegisterPeersWithHealthTransport(mux, []Peer{{Name: "p", URL: peer.URL}}, true, nil, nil, "head", policy, nil)
 		var as auth.Principal
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), as)))

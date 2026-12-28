@@ -50,6 +50,8 @@ type Route struct {
 	// a VM or detaches it; ref then names the drive or device.
 	attachment string
 	attach     bool
+	// imageBody marks a request whose body names the image a VM is to run.
+	imageBody bool
 }
 
 // ParseRoute classifies a request by its decoded path.
@@ -170,6 +172,7 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps, r.creates = routeRemote, []string{"vm:launch"}, createsFromVM
 	case is("image"), is("migrate"):
 		r.kind, r.caps, r.creates = routeAction, []string{"vm:launch"}, createsFromVM
+		r.imageBody = is("image")
 	default:
 		r.kind, r.caps, r.opaque = routeAction, []string{"vm:launch"}, is("export")
 	}

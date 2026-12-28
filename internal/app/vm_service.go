@@ -251,6 +251,10 @@ type VMService struct {
 // when that image is already in the node's image cache.
 func (s *VMService) SetImagePullAuthorizer(a domain.ImagePullAuthorizer) { s.imagePull = a }
 
+// ImagePullAuthorizer returns what SetImagePullAuthorizer set, nil for none.
+// Requests forwarded to a peer are checked with it before they leave.
+func (s *VMService) ImagePullAuthorizer() domain.ImagePullAuthorizer { return s.imagePull }
+
 // mayRunImage refuses a policy-bound remote caller whose image_scope does
 // not cover a possibly private image (a caller with no image_scope is
 // refused unless it holds "*" or node:admin): an earlier authenticated pull by

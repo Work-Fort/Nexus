@@ -87,6 +87,9 @@ type Options struct {
 	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor  rootdomain.WorkloadEvictor
+	// ImagePull classifies possibly private images: a VM request forwarded to
+	// a peer may name one only within the caller's image_scope.
+	ImagePull rootdomain.ImagePullAuthorizer
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
 	CSRIssuer            func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady      func(pool *transport.EndpointPool)
@@ -883,7 +886,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	for i, p := range cfg.Peers.List {
 		peers[i] = httpapi.Peer{Name: p.Name, URL: p.URL, Labels: p.Labels}
 	}
-	httpapi.RegisterPeersWithHealthTransport(mux, peers, cfg.Peers.AllowWrite, basePeerRT, peerRT, cfg.Machine.Name, policyFn)
+	httpapi.RegisterPeersWithHealthTransport(mux, peers, cfg.Peers.AllowWrite, basePeerRT, peerRT, cfg.Machine.Name, policyFn, opts.ImagePull)
 	accept, err := domain.NewAllowlist(cfg.Peers.AcceptWorkersFrom, stdResolver{}, nil, func(name string, err error) {
 		log.Warn("a name in peers.accept_workers_from did not resolve: a request from its address is refused", "name", name, "error", err)
 	})

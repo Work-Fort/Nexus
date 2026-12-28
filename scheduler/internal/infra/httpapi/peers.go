@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
@@ -41,14 +42,16 @@ const viaHeader = "X-Nexus-Via"
 // authentication of their own: the proxy forwards to the addresses in the configuration,
 // never to one taken from a request. own is this daemon's machine name.
 func RegisterPeers(mux *http.ServeMux, peers []Peer, allowWrite bool, transport http.RoundTripper, own string) {
-	RegisterPeersWithHealthTransport(mux, peers, allowWrite, transport, transport, own, nil)
+	RegisterPeersWithHealthTransport(mux, peers, allowWrite, transport, transport, own, nil, nil)
 }
 
 // RegisterPeersWithHealthTransport mounts the peer proxy using forwardTransport for client-forwarded
 // requests (/v1/peers/NAME/v1/...) and healthTransport for daemon-to-peer /v1/queue health probes.
 // policy, when set, returns the policy whose vm_scope limits apply to forwarded VM requests and
 // whose job_scope keeps a caller's job and bundle changes from being forwarded.
-func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string, policy func() *auth.PolicyEngine) {
+// imagePull, when set, classifies possibly private images, which a forwarded VM request may name
+// only within the caller's image_scope.
+func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWrite bool, forwardTransport, healthTransport http.RoundTripper, own string, policy func() *auth.PolicyEngine, imagePull domain.ImagePullAuthorizer) {
 	p := &peerProxy{
 		byName:          map[string]*httputil.ReverseProxy{},
 		order:           peers,
@@ -57,6 +60,7 @@ func RegisterPeersWithHealthTransport(mux *http.ServeMux, peers []Peer, allowWri
 		transport:       forwardTransport,
 		healthTransport: healthTransport,
 		policy:          policy,
+		imagePull:       imagePull,
 	}
 	for _, peer := range peers {
 		target, err := url.Parse(peer.URL)
@@ -95,6 +99,7 @@ type peerProxy struct {
 	transport       http.RoundTripper
 	healthTransport http.RoundTripper
 	policy          func() *auth.PolicyEngine
+	imagePull       domain.ImagePullAuthorizer
 
 	mu     sync.Mutex
 	cached []api.HealthRow
@@ -218,6 +223,6 @@ func (p *peerProxy) authorizeVM(r *http.Request, rest string) (*vmguard.Pass, *v
 		}
 	}
 	return vmguard.Authorize(r,
-		vmguard.Caller{Principal: principal, Policy: policy, PathUnchecked: true},
+		vmguard.Caller{Principal: principal, Policy: policy, PathUnchecked: true, ImagePull: p.imagePull},
 		vmguard.Peer{URL: peerURL, Transport: p.healthTransport, Self: p.own}, "/"+rest)
 }

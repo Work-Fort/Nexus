@@ -28,7 +28,7 @@ func TestPeerProxyRefusesScopedJobWrites(t *testing.T) {
 	defer peer.Close()
 	mux := http.NewServeMux()
 	RegisterPeersWithHealthTransport(mux, []Peer{{Name: "p", URL: peer.URL}}, true, nil, nil, "head",
-		func() *auth.PolicyEngine { return pe })
+		func() *auth.PolicyEngine { return pe }, nil)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := auth.Principal{Subject: r.Header.Get("As"), AuthMethod: "apikey"}
 		mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))

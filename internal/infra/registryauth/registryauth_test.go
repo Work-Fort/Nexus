@@ -426,3 +426,25 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+// Trusting a registry without credentials (an auth file removed while
+// credentials are rotated or rolled back) still classifies its images as
+// private: copies of them may stay in the node's image cache.
+func TestPrivateImageWithoutAuthFile(t *testing.T) {
+	for _, origin := range []string{"factory.example.com", "https://factory.example.com"} {
+		rc := Config{TrustedOrigins: []string{origin}}
+		if !rc.Enabled() {
+			t.Fatalf("%s: trusted origins alone do not enable registry auth", origin)
+		}
+		a, err := New(rc)
+		if err != nil {
+			t.Fatalf("%s: %v", origin, err)
+		}
+		if !a.PrivateImage("factory.example.com/proj-a/app:1") {
+			t.Errorf("%s: trusted registry image not private", origin)
+		}
+		if a.PrivateImage("docker.io/library/alpine:3") || a.PrivateImage("alpine:3") {
+			t.Errorf("%s: public image classified private", origin)
+		}
+	}
+}
