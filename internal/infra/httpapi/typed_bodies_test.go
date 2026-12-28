@@ -217,6 +217,7 @@ var schedulerRequests = map[string]bool{
 	"POST /v1/cluster/placements/v2/isolated":                  true,
 	"POST /v1/cluster/placements/v2/isolated/resolve-or-fence": true,
 	"POST /v1/cluster/placements/v2/isolated/cancel":           true,
+	"GET /v1/cluster/placements/v2/isolated/capabilities":      true,
 	"POST /v1/jobs": true,
 	// shared policy API (scheduler/internal/infra/httpapi/shared_policy.go)
 	"PUT /v1/policy/shared":           true,
