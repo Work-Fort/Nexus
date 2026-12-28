@@ -12,6 +12,8 @@ import (
 	"sync"
 
 	"github.com/tailscale/hujson"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // ACLRule defines a single ordered access control rule in a HuJSON policy document.
@@ -22,34 +24,8 @@ type ACLRule struct {
 	Paths   []string `json:"paths"`
 }
 
-// NexusPolicyLimits defines resource caps enforced per principal when launching VMs/containers.
-// A zero limit means unlimited (except GPU, which is an explicit boolean gate).
-type NexusPolicyLimits struct {
-	MaxVMs             int `json:"max_vms"`
-	MaxCores           int `json:"max_cores"`
-	MaxMemoryGiB       int `json:"max_memory_gib"`
-	MaxStorageGiB      int `json:"max_storage_gib"`
-	MaxIdleMinutes     int `json:"max_idle_minutes,omitempty"`
-	MaxDurationMinutes int `json:"max_duration_minutes,omitempty"`
-	// StoppedTTLSec caps how long a stopped VM is kept before it is deleted
-	// (0 = the daemon's default stopped TTL).
-	StoppedTTLSec int  `json:"stopped_ttl_sec,omitempty"`
-	GPU           bool `json:"gpu"`
-
-	// AllowDoNotReap lets the principal tag VMs "do-not-reap" so the idle /
-	// max-duration reaper skips them. Persistent VMs are bounded by the
-	// MaxPersistent* sub-ceiling (aggregate over the principal's tagged VMs;
-	// 0 = no extra sub-cap beyond the ordinary limits above). Without
-	// AllowDoNotReap, the tag is refused.
-	AllowDoNotReap         bool `json:"allow_do_not_reap,omitempty"`
-	MaxPersistentVMs       int  `json:"max_persistent_vms,omitempty"`
-	MaxPersistentCores     int  `json:"max_persistent_cores,omitempty"`
-	MaxPersistentMemoryGiB int  `json:"max_persistent_memory_gib,omitempty"`
-
-	// AllowRoot lets the principal create VMs with allow_root: true, whose
-	// container may run as uid 0. OR'd across matching rules.
-	AllowRoot bool `json:"allow_root,omitempty"`
-}
+// NexusPolicyLimits defines resource caps enforced per principal; see domain.NexusPolicyLimits.
+type NexusPolicyLimits = domain.NexusPolicyLimits
 
 // NexusPolicyRule defines capability and resource-quota rules in the "nexus" section of a
 // shared permissions.hujson document.
@@ -707,7 +683,7 @@ func matchPath(pattern, reqPath string) bool {
 // CapVMMetrics allows Prometheus service discovery (GET /v1/sd/prometheus) and
 // scraping VMs' metrics endpoints through Nexus
 // (GET /v1/vms/{id}/endpoints/{name}/metrics), and nothing else.
-const CapVMMetrics = "vm:metrics"
+const CapVMMetrics = domain.CapVMMetrics
 
 // CapVMRead is the read-only right for listing and reading VMs
 // (GET /v1/vms, GET /v1/vms/{id}), endpoints included. It gives no write,

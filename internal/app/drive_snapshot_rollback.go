@@ -132,7 +132,7 @@ func (s *VMService) authorizeRollback(ctx context.Context, d *domain.Drive) erro
 		return err
 	}
 	p, pe := s.CallerPolicy(ctx)
-	if pe == nil {
+	if !pe.Bound() {
 		return nil
 	}
 	for _, id := range attachedVMIDs(d) {

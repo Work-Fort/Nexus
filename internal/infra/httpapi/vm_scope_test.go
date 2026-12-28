@@ -138,7 +138,7 @@ func newScopeNodeOn(t *testing.T, store infra.Store, policy string, fwd httpapi.
 		if err != nil {
 			t.Fatal(err)
 		}
-		n.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+		n.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 		h = withTestCert(auth.Middleware(auth.MiddlewareConfig{APIKeys: keyIsSubject{}, Policy: pe, AllowLoopback: true,
 			MTLS: auth.MTLSConfig{Enabled: true, SANSuffix: "agents.example.net"}}, mux))
 	}

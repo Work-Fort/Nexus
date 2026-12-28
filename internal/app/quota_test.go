@@ -151,7 +151,7 @@ func newPolicyEnv(t *testing.T, policy string) quotaEnv {
 	svc := app.NewVMService(store, slowRuntime{rt, g}, &cni.NoopNetwork{},
 		app.WithStorage(store, slowStorage{gate: g, log: volumes}),
 		app.WithSnapshotStore(store), app.WithDeviceStore(store))
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	as := func(subject, method string) context.Context {
 		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: subject, AuthMethod: method})
 	}

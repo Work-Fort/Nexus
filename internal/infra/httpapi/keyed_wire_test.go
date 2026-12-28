@@ -167,7 +167,7 @@ func TestKeyedReplayOwnerAndReauthorization(t *testing.T) {
 		policy.Store(pe)
 	}
 	setPolicy(`{"nexus": [{"principals": ["alice"], "capabilities": ["drive:create", "vm:launch"]}]}`)
-	svc.SetPolicyProvider(policy.Load)
+	svc.SetPolicyProvider(auth.AppPolicyProvider(policy.Load))
 	health := app.NewHealthService()
 	health.Start(context.Background())
 	t.Cleanup(health.Stop)

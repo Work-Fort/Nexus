@@ -15,7 +15,7 @@ import (
 // CapHostShareAttach allows attaching a restricted host share to a VM. It is
 // needed in addition to vm:launch on the VM, and only for shares the operator
 // marked restricted. Anyone with vm:exec on a VM can use its shares.
-const CapHostShareAttach = "host-share:attach"
+const CapHostShareAttach = domain.CapHostShareAttach
 
 // ShareScope limits the host-share:attach capability of a nexus rule to some
 // host shares. Each entry is "<share>", which covers the share's root and every

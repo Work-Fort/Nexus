@@ -22,6 +22,7 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 const defaultMaxBundleBytes = 256 << 20 // 256 MiB
@@ -29,14 +30,7 @@ const defaultMaxBundleBytes = 256 << 20 // 256 MiB
 var bundleNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 
 // BundleInfo describes a staged bundle directory on the host.
-type BundleInfo struct {
-	Name      string    `json:"name"`
-	Path      string    `json:"path"`
-	Files     []string  `json:"files"`
-	SizeBytes int64     `json:"size_bytes"`
-	SHA256    string    `json:"sha256"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type BundleInfo = domain.BundleInfo
 
 // Store manages validated bundle directories under rootDir.
 type Store struct {

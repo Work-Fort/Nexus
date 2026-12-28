@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -114,13 +113,13 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	}
 
 	owner := src.Owner
-	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+	principal, hasPrincipal := domain.PrincipalFromContext(ctx)
 	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
 	if isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
 	var admit func() error
-	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+	if pe := s.currentPolicy(); pe.Bound() && isNonLoopback {
 		admit = func() error { return s.enforceDrivePolicyQuotas(ctx, pe, principal, src.SizeBytes) }
 	}
 	if err := s.authorizeNewDrive(ctx, owner, tags); err != nil {

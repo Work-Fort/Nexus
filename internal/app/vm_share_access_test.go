@@ -43,7 +43,7 @@ func newRestrictedShareEnv(t *testing.T) shareEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	return e
 }
 

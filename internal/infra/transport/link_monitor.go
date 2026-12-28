@@ -4,6 +4,7 @@ package transport
 import (
 	"context"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,16 +15,7 @@ import (
 const defaultLinkPollInterval = 500 * time.Millisecond
 
 // LinkStatus describes the live carrier and active routing mode of the primary cluster link.
-type LinkStatus struct {
-	Enabled          bool       `json:"enabled"`
-	Mode             string     `json:"mode"`
-	OverrideMode     string     `json:"override_mode,omitempty"`
-	PrimaryInterface string     `json:"primary_interface,omitempty"`
-	PrimaryUp        bool       `json:"primary_up"`
-	ForcedFallback   bool       `json:"forced_fallback"`
-	LastTransitionAt *time.Time `json:"last_transition_at,omitempty"`
-	LastError        string     `json:"last_error,omitempty"`
-}
+type LinkStatus = rootdomain.LinkStatus
 
 // LinkMonitorConfig configures carrier monitoring for an EndpointPool primary network interface.
 type LinkMonitorConfig struct {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,11 +25,7 @@ import (
 const defaultArtifactType = "application/vnd.nexus.artifact.v1"
 
 // ArtifactFile represents a named build output stored in or pulled from an OCI artifact manifest.
-type ArtifactFile struct {
-	Name      string
-	MediaType string
-	Data      []byte
-}
+type ArtifactFile = rootdomain.ArtifactFile
 
 // OCIArtifactClient pushes and pulls OCI artifacts using oras.land/oras-go/v2.
 type OCIArtifactClient struct {

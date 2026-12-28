@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -36,16 +35,11 @@ func (s *Service) OnBuildProfilesChange(fn func(json.RawMessage)) {
 // callerIsNodeAdmin reports whether the caller holds node:admin. A call without a caller is the
 // daemon's own or comes from a daemon without authentication: it is trusted.
 func (s *Service) callerIsNodeAdmin(ctx context.Context) bool {
-	p, ok := auth.PrincipalFromContext(ctx)
+	p, ok := rootdomain.PrincipalFromContext(ctx)
 	if !ok || s.authPolicy == nil {
 		return true
 	}
-	pe := s.authPolicy()
-	if pe == nil {
-		return true
-	}
-	allowed, _ := pe.CheckCapability(p, auth.CapNodeAdmin)
-	return allowed
+	return s.authPolicy().IsNodeAdmin(p)
 }
 
 // readBuildsLocked reads the stored builds section; without one, the bootstrap block.

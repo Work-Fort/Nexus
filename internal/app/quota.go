@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // capNodeAdmin is the policy capability that lifts owner restrictions.
@@ -88,7 +87,7 @@ func (r *quotaReservation) releaseLocked() {
 	r.svc.reserved[r.owner] = left
 }
 
-func isNodeAdmin(pe *auth.PolicyEngine, p auth.Principal) bool {
+func isNodeAdmin(pe domain.AppPolicy, p domain.Principal) bool {
 	ok, _ := pe.CheckCapability(p, capNodeAdmin)
 	return ok
 }
@@ -96,7 +95,7 @@ func isNodeAdmin(pe *auth.PolicyEngine, p auth.Principal) bool {
 // policyOwner returns the owner to record for a resource created by a
 // policy-bound principal. Only a node admin may name someone else: quotas count
 // by owner, so a free choice would escape them.
-func policyOwner(pe *auth.PolicyEngine, p auth.Principal, requested string) (string, error) {
+func policyOwner(pe domain.AppPolicy, p domain.Principal, requested string) (string, error) {
 	requested = strings.TrimSpace(requested)
 	if isNodeAdmin(pe, p) {
 		if requested != "" {
@@ -122,10 +121,11 @@ func checkSize(what string, n uint64) error {
 }
 
 // policyCaller returns the request's principal, whether it is a remote one (not
-// loopback or internal), and the policy binding it, which is nil when none does.
-func (s *VMService) policyCaller(ctx context.Context) (p auth.Principal, remote bool, pe *auth.PolicyEngine) {
-	p, ok := auth.PrincipalFromContext(ctx)
+// loopback or internal), and the policy binding it, which is domain.OpenPolicy when none does.
+func (s *VMService) policyCaller(ctx context.Context) (p domain.Principal, remote bool, pe domain.AppPolicy) {
+	p, ok := domain.PrincipalFromContext(ctx)
 	remote = ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback")
+	pe = domain.OpenPolicy{}
 	if remote {
 		pe = s.currentPolicy()
 	}
@@ -135,16 +135,16 @@ func (s *VMService) policyCaller(ctx context.Context) (p auth.Principal, remote 
 // reserveVM checks a new VM, plus driveBytes of drives that come with it,
 // against p's limits and reserves them for owner. With a nil pe it only
 // reserves, and the returned limits are zero (nothing to clamp).
-func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, owner string, params domain.CreateVMParams, driveBytes int64) (*quotaReservation, auth.NexusPolicyLimits, error) {
+func (s *VMService) reserveVM(ctx context.Context, pe domain.AppPolicy, p domain.Principal, owner string, params domain.CreateVMParams, driveBytes int64) (*quotaReservation, domain.NexusPolicyLimits, error) {
 	usage := quotaUsage{vms: 1, cores: params.Cores, memMiB: params.MemoryMiB, storage: params.RootSize + driveBytes}
 	persistent := domain.HasTag(params.Tags, domain.TagDoNotReap)
 	if persistent {
 		usage.persistentVMs, usage.persistentCores, usage.persistentMemMiB = 1, params.Cores, params.MemoryMiB
 	}
 	reserve := domain.HasTag(params.Tags, domain.TagReserveMemory)
-	var limits auth.NexusPolicyLimits
+	var limits domain.NexusPolicyLimits
 	var admit func() error
-	if pe != nil {
+	if pe.Bound() {
 		params.RootSize += driveBytes // all storage this request adds
 		admit = func() error {
 			var err error
@@ -172,7 +172,7 @@ func (s *VMService) reserveVM(ctx context.Context, pe *auth.PolicyEngine, p auth
 // growStorage adds extra bytes of storage to a reservation that reserveVM
 // made for params plus driveBytes, after checking the larger total against p's
 // limits. A nil pe only grows the reservation.
-func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams, driveBytes, extra int64) error {
+func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe domain.AppPolicy, p domain.Principal, params domain.CreateVMParams, driveBytes, extra int64) error {
 	s.quotaMu.Lock()
 	defer s.quotaMu.Unlock()
 	if r.done {
@@ -180,7 +180,7 @@ func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe *au
 	}
 	// The check counts the owner's reservations, which this one is part of.
 	s.reserved[r.owner] = s.reserved[r.owner].add(r.usage, -1)
-	if pe != nil {
+	if pe.Bound() {
 		params.RootSize += driveBytes + extra
 		if _, err := s.enforceVMPolicyQuotas(ctx, pe, p, params); err != nil {
 			s.reserved[r.owner] = s.reserved[r.owner].add(r.usage, 1)
@@ -196,17 +196,17 @@ func (s *VMService) growStorage(ctx context.Context, r *quotaReservation, pe *au
 // its owner, counting them instead of its current ones. Only what grows is
 // checked, so an owner over a limit can still lower the other values. The caller
 // holds s.quotaMu.
-func (s *VMService) enforceResourceChange(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, vm *domain.VM, cores, memMiB int) error {
+func (s *VMService) enforceResourceChange(ctx context.Context, pe domain.AppPolicy, p domain.Principal, vm *domain.VM, cores, memMiB int) error {
 	// Lowering positive limits needs no check. A 0 (no limit) does, since
 	// under a cap it is refused.
 	if cores > 0 && memMiB > 0 && cores <= vm.Cores && memMiB <= vm.MemoryMiB {
 		return nil
 	}
 	owner := strings.TrimSpace(vm.Owner)
-	var limits auth.NexusPolicyLimits
+	var limits domain.NexusPolicyLimits
 	matched := false
 	if owner != "" && owner != p.Subject {
-		limits, matched = pe.EffectiveLimits(auth.Principal{Subject: owner})
+		limits, matched = pe.EffectiveLimits(domain.Principal{Subject: owner})
 	}
 	if !matched {
 		// The caller owns the VM, or the policy doesn't know its owner.
@@ -276,7 +276,7 @@ func capMiB(gib int) int {
 
 // clampTimeouts applies the policy's idle and duration caps. A timeout of 0
 // means none, so it takes the cap.
-func clampTimeouts(limits auth.NexusPolicyLimits, idleSec, maxSec int) (int, int) {
+func clampTimeouts(limits domain.NexusPolicyLimits, idleSec, maxSec int) (int, int) {
 	clamp := func(sec, capMinutes int) int {
 		if c := capMinutes * 60; c > 0 && (sec == 0 || sec > c) {
 			return c
@@ -292,7 +292,7 @@ func clampTimeouts(limits auth.NexusPolicyLimits, idleSec, maxSec int) (int, int
 // that is already reaped while running (idle timeout or max duration) gets
 // the default when it asks for none, and other VMs keep what they asked for
 // (0 = kept until deleted).
-func (s *VMService) clampStoppedTTL(policyBound bool, limits auth.NexusPolicyLimits, requested, idleSec, maxSec int) int {
+func (s *VMService) clampStoppedTTL(policyBound bool, limits domain.NexusPolicyLimits, requested, idleSec, maxSec int) int {
 	def := s.config.DefaultStoppedTTLSec
 	if def == 0 {
 		def = DefaultStoppedTTLSec

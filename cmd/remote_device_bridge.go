@@ -50,7 +50,7 @@ func (v *remoteDeviceVMs) MayUse(ctx context.Context, caller auth.Principal, bvm
 	if err != nil {
 		return false
 	}
-	return httpapi.PolicyVMAccess(pe, caller, vm.ID, vm.Owner, vm.Tags)
+	return httpapi.PolicyVMAccess(auth.EngineOf(pe), caller, vm.ID, vm.Owner, vm.Tags)
 }
 
 // wireRemoteDeviceBridges connects the remote device manager to the other

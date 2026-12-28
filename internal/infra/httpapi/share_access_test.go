@@ -76,7 +76,7 @@ func TestRestrictedShareNotPermitted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	health := app.NewHealthService()
 	t.Cleanup(health.Stop)
 	mux := http.NewServeMux()

@@ -31,7 +31,7 @@ func TestRunsAsWithAndWithoutPolicy(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			svc := runsAsNode()
 			if policy != nil {
-				svc.SetPolicyProvider(func() *auth.PolicyEngine { return policy })
+				svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return policy }))
 			}
 			vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "agent", RunsAs: "bot"})
 			if err != nil {

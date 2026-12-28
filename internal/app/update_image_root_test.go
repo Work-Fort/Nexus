@@ -119,7 +119,7 @@ func TestUpdateImageAllowRootNeedsPolicy(t *testing.T) {
 	// The grant is withdrawn: the opt-in no longer lets a root image run, but
 	// a non-root image does, and the stored opt-in is kept.
 	revoked := mustPolicy(t, `{"nexus": [{"principals": ["rooty"], "capabilities": ["vm:launch"]}]}`)
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return revoked })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return revoked }))
 	if _, err := e.svc.UpdateImage(as("rooty"), rooty.ID, "alpine:latest"); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("root image without the grant: err = %v, want ErrForbidden", err)
 	}

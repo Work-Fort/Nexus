@@ -16,7 +16,6 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -536,7 +535,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 			return nil, fmt.Errorf("invalid drive name %q: %v: %w", d.Name, err, domain.ErrValidation)
 		}
 		size, err := bytesize.Parse(d.Size)
-		if pe != nil {
+		if pe.Bound() {
 			if err != nil {
 				return nil, fmt.Errorf("drive %s needs a size: %v: %w", d.Name, err, domain.ErrValidation)
 			}
@@ -570,7 +569,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	// the reservation grows to it, or the import fails if that is over quota.
 	vmParams := domain.CreateVMParams{Tags: manifest.VM.Tags, Cores: manifest.VM.Cores, MemoryMiB: manifest.VM.MemoryMiB, RootSize: rootSize}
 	charge := func(name string, streamSize int64) error {
-		if pe == nil || streamSize <= 0 || uint64(streamSize) <= driveSizes[name] {
+		if !pe.Bound() || streamSize <= 0 || uint64(streamSize) <= driveSizes[name] {
 			return nil
 		}
 		if err := checkSize("drive stream", uint64(streamSize)); err != nil {
@@ -642,7 +641,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		CreatedAt:        time.Now().UTC(),
 	}
 	vm.IdleTimeoutSec, vm.MaxDurationSec = clampTimeouts(limits, 0, 0)
-	vm.StoppedTTLSec = s.clampStoppedTTL(pe != nil, limits, 0, vm.IdleTimeoutSec, vm.MaxDurationSec)
+	vm.StoppedTTLSec = s.clampStoppedTTL(pe.Bound(), limits, 0, vm.IdleTimeoutSec, vm.MaxDurationSec)
 	if manifest.VM.DNS != nil {
 		vm.DNSConfig = &domain.DNSConfig{
 			Servers: manifest.VM.DNS.Servers,
@@ -725,7 +724,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 
 	// Handle devices.
 	result := &ImportResult{VM: vm, Warnings: deviceWarnings,
-		Moved: manifest.VM.Migrated && (!remote || auth.RunsAsExempt(principal))}
+		Moved: manifest.VM.Migrated && (!remote || domain.RunsAsExempt(principal))}
 	if s.deviceStore != nil {
 		for _, d := range devices {
 			device := &domain.Device{
@@ -958,11 +957,11 @@ func (s *VMService) removeImportedVM(ctx context.Context, id string) error {
 // checkImportDevices authorizes and validates the manifest's devices. It returns
 // the ones present on this host, with a warning for each missing one; a missing
 // device is an error when strict.
-func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
+func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
 	if len(devices) == 0 {
 		return nil, nil, nil
 	}
-	if pe != nil {
+	if pe.Bound() {
 		// An import defines the archive's devices on this host.
 		if !isNodeAdmin(pe, p) {
 			return nil, nil, fmt.Errorf("importing devices needs node:admin: %w", domain.ErrForbidden)
@@ -984,7 +983,7 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 		all = append(all, params)
 	}
 
-	if pe != nil {
+	if pe.Bound() {
 		limits, matched := pe.EffectiveLimits(p)
 		for _, d := range all {
 			if !matched || (!limits.GPU && isGPUDevicePath(d.HostPath)) {
@@ -1022,7 +1021,7 @@ func (s *VMService) checkImportDevices(pe *auth.PolicyEngine, p auth.Principal, 
 // migration, and the VM keeps the owner it had on the source node; any other
 // remote caller becomes the owner, and a local import has none, whatever the
 // archive says.
-func importedOwner(p auth.Principal, remote bool, manifestOwner string) string {
+func importedOwner(p domain.Principal, remote bool, manifestOwner string) string {
 	if !remote {
 		return ""
 	}
@@ -1037,7 +1036,7 @@ func importedOwner(p auth.Principal, remote bool, manifestOwner string) string {
 // owner, falling back to the VM's. A normal import gives every drive vmOwner.
 // Drives keep their archived tags; archives from before drives had tags give
 // them the VM's. Each drive is checked like a new one.
-func (s *VMService) importedDriveOwners(ctx context.Context, p auth.Principal, remote bool, vmOwner string, manifest *ExportManifest) (map[string]string, map[string][]string, error) {
+func (s *VMService) importedDriveOwners(ctx context.Context, p domain.Principal, remote bool, vmOwner string, manifest *ExportManifest) (map[string]string, map[string][]string, error) {
 	owners := make(map[string]string, len(manifest.Drives))
 	tags := make(map[string][]string, len(manifest.Drives))
 	keep := !remote || p.IsClusterPeer()
@@ -1064,8 +1063,8 @@ func (s *VMService) importedDriveOwners(ctx context.Context, p auth.Principal, r
 
 // importedRunsAs is the runs_as an import keeps: only one that a migration sent,
 // which comes from a cluster peer (or the local host).
-func importedRunsAs(p auth.Principal, remote bool, runsAs string) string {
-	if remote && !auth.RunsAsExempt(p) {
+func importedRunsAs(p domain.Principal, remote bool, runsAs string) string {
+	if remote && !domain.RunsAsExempt(p) {
 		return ""
 	}
 	return runsAs

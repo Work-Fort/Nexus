@@ -18,7 +18,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/vmlog"
 )
 
 // DefaultVMLogMaxBytes caps a VM's active log file. One rotated backup of
@@ -273,7 +272,7 @@ type VMLogTail struct {
 	// Records are the last records of the log, oldest first, from which Lines
 	// come. Their offsets count across rotation (see logBaseSuffix), so
 	// ReadVMLogFrom can resume from any of them.
-	Records []vmlog.Record
+	Records []domain.VMLogRecord
 	// Offset is the end of the log when it was read; follow from here.
 	Offset int64
 	// NotCaptured is why the output of the VM's last start is not captured, or
@@ -318,7 +317,7 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 	} else if len(recs) > n {
 		recs = recs[len(recs)-n:]
 	}
-	lines := vmlog.Plain(recs)
+	lines := domain.PlainVMLog(recs)
 	if lines == nil {
 		lines = []string{}
 	}
@@ -328,11 +327,11 @@ func (s *VMService) TailVMLog(ctx context.Context, ref string, n int, maxBytes i
 
 // parseAll parses data, read from offset base, including a last line without a
 // line break.
-func parseAll(data []byte, base int64) []vmlog.Record {
-	recs, rest := vmlog.Parse(data, base)
+func parseAll(data []byte, base int64) []domain.VMLogRecord {
+	recs, rest := domain.ParseVMLog(data, base)
 	if rest > 0 {
 		at := len(data) - rest
-		recs = append(recs, vmlog.ParseLine(data[at:], base+int64(at)))
+		recs = append(recs, domain.ParseVMLogLine(data[at:], base+int64(at)))
 	}
 	return recs
 }

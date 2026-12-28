@@ -224,7 +224,7 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 // node's own devices only (single hop, never recurses to other peers),
 // filtered to what the forwarded caller may see. Lease fencing fields are
 // filled only for leases the caller may extend or end.
-func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), selfID func() string) http.HandlerFunc {
+func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), selfID func() string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		transport, ok := peerTransport(r)
 		if !ok {
@@ -258,7 +258,7 @@ func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, policy func(context.Con
 // nexus rules, device:use, device:attach and node:admin see every device and
 // other callers only devices they own or lease. The active lease ID and
 // generation stay set only where the caller may extend or end the lease.
-func visibleRemoteDeviceRecords(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), recs []*nexusv1.LocalRemoteDeviceRecord) []*nexusv1.LocalRemoteDeviceRecord {
+func visibleRemoteDeviceRecords(ctx context.Context, policy func(context.Context) (domain.Principal, domain.AppPolicy), recs []*nexusv1.LocalRemoteDeviceRecord) []*nexusv1.LocalRemoteDeviceRecord {
 	caller, hasCaller := auth.CallerFromContext(ctx)
 	seeAll := !hasCaller || callerHas(ctx, policy, caller, "device:use", "device:attach", "node:admin")
 	extend, end := mayExtendLease(ctx, policy), mayEndLease(ctx, policy)
@@ -413,7 +413,7 @@ func listClusterRemoteDevices(ctx context.Context, mgr *remotedev.Manager, peers
 // advisory liveness passed are hidden, and the caller sees only what visibleRemoteDeviceRecords
 // allows. Before the cutover, or when peers cannot read the ownership, active is false and the
 // caller keeps the legacy fan-out. A failed read (quorum loss) is an error: fail closed.
-func replicatedRemoteDeviceList(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) (*nexusv1.RemoteDeviceList, bool, error) {
+func replicatedRemoteDeviceList(ctx context.Context, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) (*nexusv1.RemoteDeviceList, bool, error) {
 	dir, ok := peers.(RemoteDeviceOwnerDirectory)
 	if !ok {
 		return nil, false, nil
@@ -615,7 +615,7 @@ func readPeerBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool 
 
 // handlePeerRemoteDeviceLease serves POST /v1/peer/remote-devices/{id}/lease
 // (ingress node -> device node).
-func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req nexusv1.PeerLeaseRemoteDeviceRequest
 		if !readPeerBody(w, r, &req) {
@@ -648,7 +648,7 @@ func handlePeerRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Con
 
 // handlePeerRemoteDeviceExtend serves PATCH /v1/peer/remote-devices/{id}/lease,
 // fenced on the expected lease ID and generation.
-func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req nexusv1.PeerExtendRemoteDeviceLeaseRequest
 		if !readPeerBody(w, r, &req) {
@@ -690,7 +690,7 @@ func handlePeerRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Co
 
 // handlePeerRemoteDeviceUnlease serves DELETE /v1/peer/remote-devices/{id}/lease,
 // fenced on the lease ID and generation.
-func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handlePeerRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req nexusv1.PeerUnleaseRemoteDeviceRequest
 		if !readPeerBody(w, r, &req) {

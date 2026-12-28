@@ -51,10 +51,14 @@ func newKeyNodeWith(t *testing.T, rn *consensus.RaftNode, mux *http.ServeMux, au
 	if err != nil {
 		t.Fatal(err)
 	}
+	deps := service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler)}
+	if rn != nil { // a nil pointer in the port would not compare equal to nil
+		deps.Raft = rn
+	}
 	svc, _ := service.New(service.Config{
 		MachineName: "node", Policy: testkit.Policy(1), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
 		ResultsRoot: dir, IdlePoll: time.Second,
-	}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler), Raft: rn})
+	}, deps)
 	if rn != nil {
 		// as the daemon wires it: applied and restored revocations mark local rows revoked
 		rn.ClusterFSM().SetAPIKeyRevokeObserver(func(revs []consensus.ClusterAPIKeyRevocation) {

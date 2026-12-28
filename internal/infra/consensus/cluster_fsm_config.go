@@ -2,24 +2,20 @@
 package consensus
 
 import (
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // ConfigAbsent is the OpSetConfig precondition for a section that does not exist yet.
-const ConfigAbsent = "absent"
+const ConfigAbsent = rootdomain.ConfigAbsent
 
 // ErrConfigConflict reports an OpSetConfig whose precondition no longer held.
-var ErrConfigConflict = errors.New("config section changed since it was read")
+var ErrConfigConflict = rootdomain.ErrConfigConflict
 
 // ConfigBodyHash returns the precondition value for a stored section body.
-func ConfigBodyHash(body json.RawMessage) string {
-	sum := sha256.Sum256(body)
-	return hex.EncodeToString(sum[:])
-}
+func ConfigBodyHash(body json.RawMessage) string { return rootdomain.ConfigBodyHash(body) }
 
 // ConfigObserver is told about a replicated config section after OpSetConfig applies it.
 // It runs after the FSM lock is released, so it may read the FSM.

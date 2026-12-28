@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"io"
 	"net/http"
 	"os"
@@ -14,19 +15,18 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 )
 
 // BundleSyncResult summarizes pushing a bundle archive to one peer daemon.
 type BundleSyncResult struct {
-	Peer   string              `json:"peer"`
-	URL    string              `json:"url,omitempty"`
-	OK     bool                `json:"ok"`
-	Bundle *bundles.BundleInfo `json:"bundle,omitempty"`
-	Error  string              `json:"error,omitempty"`
+	Peer   string             `json:"peer"`
+	URL    string             `json:"url,omitempty"`
+	OK     bool               `json:"ok"`
+	Bundle *domain.BundleInfo `json:"bundle,omitempty"`
+	Error  string             `json:"error,omitempty"`
 }
 
-func (s *Service) requireBundleStore() (*bundles.Store, error) {
+func (s *Service) requireBundleStore() (domain.BundleStore, error) {
 	if s.nodeCtrl == nil || s.nodeCtrl.bundles == nil {
 		return nil, fmt.Errorf("bundle store is not configured: %w", rootdomain.ErrValidation)
 	}
@@ -34,7 +34,7 @@ func (s *Service) requireBundleStore() (*bundles.Store, error) {
 }
 
 // ListBundles lists all locally staged tool/input bundles.
-func (s *Service) ListBundles() ([]bundles.BundleInfo, error) {
+func (s *Service) ListBundles() ([]domain.BundleInfo, error) {
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return nil, err
@@ -43,7 +43,7 @@ func (s *Service) ListBundles() ([]bundles.BundleInfo, error) {
 }
 
 // GetBundle returns metadata for bundle name.
-func (s *Service) GetBundle(name string) (*bundles.BundleInfo, error) {
+func (s *Service) GetBundle(name string) (*domain.BundleInfo, error) {
 	st, err := s.requireBundleStore()
 	if err != nil {
 		return nil, err
@@ -52,7 +52,7 @@ func (s *Service) GetBundle(name string) (*bundles.BundleInfo, error) {
 }
 
 // PutBundleFile writes one file into bundle name.
-func (s *Service) PutBundleFile(ctx context.Context, name, relPath string, mode os.FileMode, r io.Reader) (*bundles.BundleInfo, error) {
+func (s *Service) PutBundleFile(ctx context.Context, name, relPath string, mode os.FileMode, r io.Reader) (*domain.BundleInfo, error) {
 	if err := s.requireAllJobs(ctx, "change bundles"); err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (s *Service) PutBundleFile(ctx context.Context, name, relPath string, mode 
 }
 
 // PutBundleArchive extracts a .tar.gz / .tar archive into bundle name.
-func (s *Service) PutBundleArchive(ctx context.Context, name string, r io.Reader) (*bundles.BundleInfo, error) {
+func (s *Service) PutBundleArchive(ctx context.Context, name string, r io.Reader) (*domain.BundleInfo, error) {
 	if err := s.requireAllJobs(ctx, "change bundles"); err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (s *Service) SyncBundle(ctx context.Context, name string, peers []string) (
 			})
 			continue
 		}
-		var bInfo bundles.BundleInfo
+		var bInfo domain.BundleInfo
 		if err := json.Unmarshal(body, &bInfo); err == nil {
 			results = append(results, BundleSyncResult{Peer: peer, URL: chosen, OK: true, Bundle: &bInfo})
 		} else {

@@ -86,7 +86,7 @@ func writeProto(w http.ResponseWriter, status int, m proto.Message) {
 //   - PATCH: the device's owner, or device:attach or node:admin.
 //   - DELETE: the device's owner (always), the lease's lessee, or
 //     device:attach or node:admin.
-func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) {
+func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) {
 	RegisterClusterRemoteDeviceRoutes(mux, mgr, policy, nil)
 }
 
@@ -94,7 +94,7 @@ func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 // cluster node: with peers set, GET /v1/remote-devices merges the devices of
 // every reachable peer, and the peer-only POST /v1/peer/remote-devices/query
 // serves this node's own devices to the other nodes.
-func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) {
+func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) {
 	registerRemoteDeviceRoutes(mux, mgr, policy, peers, nil, nil)
 }
 
@@ -102,11 +102,11 @@ func RegisterClusterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manage
 // plus the peer-only routes that bind cross-node leases: the device node's
 // confirm, stream and lease-ended routes and, with host and vms set, the VM
 // host's resolve-vm and bridges routes.
-func RegisterClusterRemoteDeviceRoutesWithBridges(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
+func RegisterClusterRemoteDeviceRoutesWithBridges(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
 	registerRemoteDeviceRoutes(mux, mgr, policy, peers, host, vms)
 }
 
-func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
+func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers, host *remotedev.BridgeHost, vms RemoteDeviceVMs) {
 	if mgr == nil {
 		return
 	}
@@ -179,10 +179,11 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 // callerHas reports whether the authenticated caller holds one of caps. Without
 // a policy, or a policy without nexus rules (where the acl rules already
 // decided), every caller holds every capability, as everywhere else in Nexus.
-func callerHas(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), caller auth.Principal, caps ...string) bool {
+func callerHas(ctx context.Context, policy func(context.Context) (domain.Principal, domain.AppPolicy), caller auth.Principal, caps ...string) bool {
 	var pe *auth.PolicyEngine
 	if policy != nil {
-		_, pe = policy(ctx)
+		_, bound := policy(ctx)
+		pe = auth.EngineOf(bound)
 	}
 	if !pe.HasNexusRules() {
 		return true
@@ -198,7 +199,7 @@ func callerHas(ctx context.Context, policy func(context.Context) (auth.Principal
 // mayExtendLease returns the check of who may extend a lease: the device's
 // owner, device:attach or node:admin. Calls without an authenticated caller
 // may extend any lease.
-func mayExtendLease(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) func(owner string) bool {
+func mayExtendLease(ctx context.Context, policy func(context.Context) (domain.Principal, domain.AppPolicy)) func(owner string) bool {
 	caller, ok := auth.CallerFromContext(ctx)
 	if !ok {
 		return nil
@@ -239,7 +240,7 @@ func readProtoBody(w http.ResponseWriter, r *http.Request, m proto.Message) bool
 	return true
 }
 
-func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
+func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body nexusv1.ExtendRemoteDeviceLeaseRequest
 		if !readProtoBody(w, r, &body) {
@@ -283,7 +284,7 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 
 // extendRemoteDeviceLease extends device id's lease for the caller in ctx;
 // generation, when set, fences the lease.
-func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), id string, body *nexusv1.ExtendRemoteDeviceLeaseRequest, generation uint64) (domain.RemoteDeviceLease, error) {
+func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), id string, body *nexusv1.ExtendRemoteDeviceLeaseRequest, generation uint64) (domain.RemoteDeviceLease, error) {
 	if body.TtlSec < 0 {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
 	}
@@ -295,7 +296,7 @@ func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy
 		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(ctx, policy))
 }
 
-func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
+func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if peers != nil {
@@ -332,7 +333,7 @@ func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Conte
 // mayEndLease returns the check of who may end a lease. Calls without an
 // authenticated caller (no authentication, loopback, cluster peers) may end
 // any lease.
-func mayEndLease(ctx context.Context, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) func(owner, lessee string) bool {
+func mayEndLease(ctx context.Context, policy func(context.Context) (domain.Principal, domain.AppPolicy)) func(owner, lessee string) bool {
 	caller, ok := auth.CallerFromContext(ctx)
 	if !ok {
 		return nil
@@ -369,7 +370,7 @@ func handleRemoteDeviceConnect(mgr *remotedev.Manager) http.HandlerFunc {
 	}
 }
 
-func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), peers RemoteDevicePeers) http.HandlerFunc {
+func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body nexusv1.LeaseRemoteDeviceRequest
 		if !readProtoBody(w, r, &body) {
@@ -403,7 +404,7 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context
 
 // leaseRemoteDevice grants a standalone lease on device id to the caller in
 // ctx. authorization is the caller's own Authorization header (OIDC only).
-func leaseRemoteDevice(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine), id string, body *nexusv1.LeaseRemoteDeviceRequest, authorization string) (domain.RemoteDeviceLease, error) {
+func leaseRemoteDevice(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), id string, body *nexusv1.LeaseRemoteDeviceRequest, authorization string) (domain.RemoteDeviceLease, error) {
 	if body.TtlSec < 0 {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
 	}

@@ -19,6 +19,7 @@ import (
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/netprobe"
@@ -178,7 +179,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: e.policy, Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev, AttemptPreparer: e.attemptPrep})
+		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: authz.Provider(e.policy), Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev, AttemptPreparer: e.attemptPrep})
 }
 
 func (e *env) write(name, text string) {

@@ -317,7 +317,7 @@ func TestCreateVMPrincipalNeedsDeviceUse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rd := newFakeRemoteDevices()
 			svc := app.NewVMService(newMockStore(), newMockRuntime(), &gatewayNetwork{}, app.WithRemoteDevices(rd))
-			svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+			svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 			ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: tc.caller, AuthMethod: "apikey"})
 			p := remoteDeviceParams()
 			p.Principal = tc.principal

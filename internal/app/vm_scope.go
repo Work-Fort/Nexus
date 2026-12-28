@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // Policy capabilities that act on VMs.
@@ -16,7 +15,7 @@ const (
 	capVMLaunch     = "vm:launch"
 	capVMExec       = "vm:exec"
 	capVMDelete     = "vm:delete"
-	capVMPrivileged = auth.CapVMPrivileged
+	capVMPrivileged = domain.CapVMPrivileged
 	capDriveCreate  = "drive:create"
 	capDeviceAttach = "device:attach"
 )
@@ -30,22 +29,22 @@ func authorized(ctx context.Context) context.Context {
 }
 
 // CallerPolicy returns the request's principal and the policy that binds it,
-// which is nil when none does.
-func (s *VMService) CallerPolicy(ctx context.Context) (auth.Principal, *auth.PolicyEngine) {
+// which is domain.OpenPolicy when none does.
+func (s *VMService) CallerPolicy(ctx context.Context) (domain.Principal, domain.AppPolicy) {
 	p, _, pe := s.policyCaller(ctx)
 	if ctx.Value(authorizedKey{}) != nil {
-		pe = nil
+		pe = domain.OpenPolicy{}
 	}
 	return p, pe
 }
 
 // SecretAccess returns the VMs whose environment and logs the caller may read.
-func (s *VMService) SecretAccess(ctx context.Context) auth.VMAccess {
+func (s *VMService) SecretAccess(ctx context.Context) domain.VMAccess {
 	p, pe := s.CallerPolicy(ctx)
 	return pe.VMSecretAccess(p)
 }
 
-func (s *VMService) actionAccess(ctx context.Context, caps ...string) auth.VMAccess {
+func (s *VMService) actionAccess(ctx context.Context, caps ...string) domain.VMAccess {
 	p, pe := s.CallerPolicy(ctx)
 	return pe.VMActionAccess(p, caps...)
 }
@@ -96,7 +95,7 @@ func (s *VMService) checkNotRunsAs(ctx context.Context, vm *domain.VM) error {
 	if vm == nil || vm.RunsAs == "" || ctx.Value(authorizedKey{}) != nil {
 		return nil
 	}
-	if p, ok := auth.PrincipalFromContext(ctx); ok && auth.RunsIn(p, vm.RunsAs) {
+	if p, ok := domain.PrincipalFromContext(ctx); ok && domain.RunsIn(p, vm.RunsAs) {
 		return errRunsIn(vm)
 	}
 	return nil
@@ -174,7 +173,7 @@ func (s *VMService) CheckSecrets(ctx context.Context, vm *domain.VM) error {
 func (s *VMService) CheckLogs(ctx context.Context, vm *domain.VM) error {
 	p, pe := s.CallerPolicy(ctx)
 	if !pe.VMLogAccess(p).Allows(vm.Owner, vm.Tags) {
-		return fmt.Errorf("reading a VM's logs needs %s, %s or %s for that VM: %w", auth.CapVMLogs, capVMLaunch, capVMExec, domain.ErrForbidden)
+		return fmt.Errorf("reading a VM's logs needs %s, %s or %s for that VM: %w", domain.CapVMLogs, capVMLaunch, capVMExec, domain.ErrForbidden)
 	}
 	return nil
 }

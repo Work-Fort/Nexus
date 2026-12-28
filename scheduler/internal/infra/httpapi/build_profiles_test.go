@@ -12,6 +12,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -39,7 +40,7 @@ func newProfileAPI(t *testing.T, boot *config.BuildsConfig) *profileAPI {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	svc, _ := service.New(service.Config{Policy: &domain.Policy{Builds: &domain.BuildSettings{Slots: 1, Profiles: map[string]*domain.BuildProfile{}}}},
-		service.Deps{Store: st, AuthPolicy: func() *auth.PolicyEngine { return pe }})
+		service.Deps{Store: st, AuthPolicy: authz.Provider(func() *auth.PolicyEngine { return pe })})
 	svc.SetBuildsBootstrap(boot)
 	mux := http.NewServeMux()
 	httpapi.RegisterClusterControl(mux, svc, nil, nil, nil)

@@ -51,7 +51,7 @@ func (e shareEnv) revokeAlice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 }
 
 func (e shareEnv) noRuntimeStart(t *testing.T) {
@@ -119,7 +119,7 @@ func TestHostShareStartCheckGrantRestored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	if err := e.svc.StartVM(ctx, owned.ID); err != nil {
 		t.Errorf("start after grant restored: %v", err)
 	}

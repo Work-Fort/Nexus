@@ -3242,7 +3242,7 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	}
 
 	svc, _, rt, devStore := newSvcWithDevices()
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
 		Subject:    "agent-build",
@@ -3324,7 +3324,7 @@ func TestVMService_AggregateDriveStorageQuota(t *testing.T) {
 	}
 
 	svc, _, _, _, _, _, _ := newSvcFull()
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
 		Subject:    "agent-disk",
@@ -3375,7 +3375,7 @@ func TestVMService_PolicyTimeoutsAndReaper(t *testing.T) {
 	}
 
 	svc, store, _, ds, _, _, _ := newSvcFull()
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{
 		Subject:    "agent-reap",
@@ -3938,7 +3938,7 @@ func TestVMService_DoNotReapPersistentSubCeiling(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, store, _, _, _, _, _ := newSvcFull()
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	lead := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-lead", AuthMethod: "apikey"})
 	worker := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-worker", AuthMethod: "apikey"})
 	tag := []string{domain.TagDoNotReap}
@@ -4164,7 +4164,7 @@ func TestVMService_AttachPredefinedDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc, _, _, devStore := newSvcWithDevices()
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-attach", AuthMethod: "apikey"})
 	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "attach-vm"})
 	if err != nil {

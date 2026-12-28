@@ -22,8 +22,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
-	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
@@ -81,8 +79,8 @@ func (s *VMService) rootCheck() domain.RootCheckMode {
 // rootPolicyDenied says whether a VM that asks for allow_root lacks it in the
 // caller's policy limits. Only true in warn mode: enforce refuses it in
 // reserveVM.
-func rootPolicyDenied(pe *auth.PolicyEngine, allowRoot bool, limits auth.NexusPolicyLimits) bool {
-	return pe != nil && allowRoot && !limits.AllowRoot
+func rootPolicyDenied(pe domain.AppPolicy, allowRoot bool, limits domain.NexusPolicyLimits) bool {
+	return pe.Bound() && allowRoot && !limits.AllowRoot
 }
 
 // containerUserOpts returns the create options that run vm's container as u,
@@ -164,10 +162,11 @@ type VMService struct {
 	syncMu         sync.RWMutex
 	evictMu        sync.Mutex
 	clusterSync    ClusterStateSyncer
-	peerPool       *transport.EndpointPool
+	peerPool       domain.PeerEndpoints
 	peerHTTP       *http.Client
 	policyMu       sync.RWMutex
-	policyProvider func() *auth.PolicyEngine
+	policyProvider func() domain.AppPolicy
+	cdi            domain.CDIResolver // nil: no CDI device is present
 	activityMu     sync.Mutex
 	lastActivity   map[string]time.Time
 	logMu          sync.Mutex
@@ -245,20 +244,27 @@ type VMService struct {
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
-func (s *VMService) SetPolicyProvider(fn func() *auth.PolicyEngine) {
+func (s *VMService) SetPolicyProvider(fn func() domain.AppPolicy) {
 	s.policyMu.Lock()
 	s.policyProvider = fn
 	s.policyMu.Unlock()
 }
 
-func (s *VMService) currentPolicy() *auth.PolicyEngine {
+func (s *VMService) currentPolicy() domain.AppPolicy {
 	s.policyMu.RLock()
 	fn := s.policyProvider
 	s.policyMu.RUnlock()
-	if fn == nil {
-		return nil
+	if fn != nil {
+		if pe := fn(); pe != nil {
+			return pe
+		}
 	}
-	return fn()
+	return domain.OpenPolicy{}
+}
+
+// WithCDIResolver sets how CDI devices are looked up on this host.
+func WithCDIResolver(r domain.CDIResolver) func(*VMService) {
+	return func(s *VMService) { s.cdi = r }
 }
 
 // RestartCounts are the automatic restarts of a VM since the daemon started.
@@ -352,7 +358,7 @@ func (s *VMService) SetRemoteDeviceRunPreparer(p domain.RemoteDeviceRunPreparer)
 // the run's instance ID, which the create-time attach binds to.
 func (s *VMService) prepareFirstRun(ctx context.Context, vm *domain.VM) string {
 	callerSubject := ""
-	if caller, ok := auth.CallerFromContext(ctx); ok {
+	if caller, ok := domain.CallerFromContext(ctx); ok {
 		callerSubject = caller.Subject
 	}
 	startedAt := newRunStart()
@@ -809,21 +815,21 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	principal, remote, pe := s.policyCaller(ctx)
 	// Naming another identity as the principal (the lessee of the VM's remote
 	// device leases) needs device:delegate or node:admin; personal device:use is not enough.
-	if caller, ok := auth.CallerFromContext(ctx); ok && !auth.MayActFor(s.currentPolicy(), caller, params.Principal) {
+	if caller, ok := domain.CallerFromContext(ctx); ok && !s.currentPolicy().MayActFor(caller, params.Principal) {
 		return nil, fmt.Errorf("%q may not create a VM for principal %q (needs device:delegate or node:admin): %w",
 			caller.Subject, strings.TrimSpace(params.Principal), domain.ErrForbidden)
 	}
 	// Leases for an authenticated caller who named no principal are for the
 	// caller, so an authorizer checks it and not this daemon's own identity.
 	if len(params.RemoteDevices) > 0 && strings.TrimSpace(params.Principal) == "" {
-		if caller, ok := auth.CallerFromContext(ctx); ok {
+		if caller, ok := domain.CallerFromContext(ctx); ok {
 			params.Principal = caller.Subject
 		}
 	}
 	if owner == "" && remote && principal.Subject != "" {
 		owner = principal.Subject
 	}
-	if pe != nil {
+	if pe.Bound() {
 		var err error
 		if owner, err = policyOwner(pe, principal, params.Owner); err != nil {
 			return nil, err
@@ -870,7 +876,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	defer quota.release()
 	idleTimeoutSec, maxDurationSec := clampTimeouts(limits, params.IdleTimeoutSec, params.MaxDurationSec)
-	stoppedTTLSec := s.clampStoppedTTL(pe != nil, limits, params.StoppedTTLSec, idleTimeoutSec, maxDurationSec)
+	stoppedTTLSec := s.clampStoppedTTL(pe.Bound(), limits, params.StoppedTTLSec, idleTimeoutSec, maxDurationSec)
 
 	if params.RestartPolicy == "" {
 		params.RestartPolicy = domain.RestartPolicyNone
@@ -1703,7 +1709,7 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 		return err
 	}
 	principal, _, pe := s.policyCaller(ctx)
-	if pe != nil && !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
+	if pe.Bound() && !isNodeAdmin(pe, principal) && strings.TrimSpace(vm.Owner) != principal.Subject {
 		return fmt.Errorf("%q may not expand a VM it does not own: %w", principal.Subject, domain.ErrForbidden)
 	}
 	if vm.RootSize == 0 {
@@ -1718,7 +1724,7 @@ func (s *VMService) ExpandRootSize(ctx context.Context, ref string, newSize int6
 
 	owner, delta := strings.TrimSpace(vm.Owner), newSize-vm.RootSize
 	var admit func() error
-	if pe != nil {
+	if pe.Bound() {
 		admit = func() error { return s.enforceStorageQuota(ctx, pe, principal, owner, delta) }
 	}
 	quota, err := s.reserveQuota(owner, quotaUsage{storage: delta}, admit)
@@ -1906,7 +1912,7 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 		return nil, err
 	}
 
-	if p, pe := s.CallerPolicy(ctx); pe != nil {
+	if p, pe := s.CallerPolicy(ctx); pe.Bound() {
 		if err := pe.CheckTagChange(p, vm.Tags, tags); err != nil {
 			return nil, fmt.Errorf("%w: %w", err, domain.ErrForbidden)
 		}
@@ -1916,9 +1922,9 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	// sub-ceiling as CreateVM, so an ephemeral worker can't opt out of
 	// reaping later.
 	if domain.HasTag(tags, domain.TagDoNotReap) && !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
-		principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+		principal, hasPrincipal := domain.PrincipalFromContext(ctx)
 		isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
-		if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+		if pe := s.currentPolicy(); pe.Bound() && isNonLoopback {
 			limits, matched := pe.EffectiveLimits(principal)
 			if !matched {
 				return nil, fmt.Errorf("policy denies tag %q for %q: %w", domain.TagDoNotReap, principal.Subject, domain.ErrForbidden)
@@ -1937,9 +1943,9 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 	// Likewise reserve-memory: it holds memory while stopped, so it needs the
 	// same policy permission as do-not-reap.
 	if domain.HasTag(tags, domain.TagReserveMemory) && !domain.HasTag(vm.Tags, domain.TagReserveMemory) {
-		principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+		principal, hasPrincipal := domain.PrincipalFromContext(ctx)
 		isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
-		if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+		if pe := s.currentPolicy(); pe.Bound() && isNonLoopback {
 			limits, matched := pe.EffectiveLimits(principal)
 			if !matched || !limits.AllowDoNotReap {
 				return nil, fmt.Errorf("policy denies tag %q for %q: %w", domain.TagReserveMemory, principal.Subject, domain.ErrForbidden)
@@ -2056,8 +2062,8 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 		return nil, err
 	}
 	principal, _, pe := s.policyCaller(ctx)
-	var limits auth.NexusPolicyLimits
-	if pe != nil {
+	var limits domain.NexusPolicyLimits
+	if pe.Bound() {
 		limits, _ = pe.EffectiveLimits(principal)
 		// Under vm-root-check: warn the container logs this instead (see
 		// rootPolicyDenied), as on create.
@@ -2290,7 +2296,7 @@ func (s *VMService) storeResources(ctx context.Context, id string, cores, memory
 	if err := domain.ValidateMemoryForRuntime(vm.Runtime, newMemMiB); err != nil {
 		return nil, err
 	}
-	if p, pe := s.CallerPolicy(ctx); pe != nil {
+	if p, pe := s.CallerPolicy(ctx); pe.Bound() {
 		if err := s.enforceResourceChange(ctx, pe, p, vm, newCores, newMemMiB); err != nil {
 			return nil, err
 		}
@@ -2449,13 +2455,13 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 	}
 
 	owner := strings.TrimSpace(params.Owner)
-	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+	principal, hasPrincipal := domain.PrincipalFromContext(ctx)
 	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
 	if owner == "" && isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
 	var admit func() error
-	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+	if pe := s.currentPolicy(); pe.Bound() && isNonLoopback {
 		if owner, err = policyOwner(pe, principal, params.Owner); err != nil {
 			return nil, err
 		}
@@ -2893,8 +2899,8 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if err := checkDangerousDevice(d.HostPath, s.config.DangerousDeviceAllow); err != nil {
 		return err
 	}
-	if pe := s.currentPolicy(); pe != nil {
-		if p, ok := auth.PrincipalFromContext(ctx); ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback") {
+	if pe := s.currentPolicy(); pe.Bound() {
+		if p, ok := domain.PrincipalFromContext(ctx); ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback") {
 			if limits, matched := pe.EffectiveLimits(p); matched && !limits.GPU && isGPUDevicePath(d.HostPath) {
 				return fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
 			} else if !matched {
@@ -3556,7 +3562,7 @@ func (s *VMService) execStartMetrics(vmID string) {
 //
 // enforceVMPolicyQuotas checks the principal's Nexus policy limits against existing owned VMs
 // and drives, returning domain.ErrForbidden when any cap is exceeded.
-func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, params domain.CreateVMParams) (auth.NexusPolicyLimits, error) {
+func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe domain.AppPolicy, p domain.Principal, params domain.CreateVMParams) (domain.NexusPolicyLimits, error) {
 	limits, matched := pe.EffectiveLimits(p)
 	if !matched {
 		return limits, fmt.Errorf("policy denies VM creation for %q: %w", p.Subject, domain.ErrForbidden)
@@ -3616,7 +3622,7 @@ func (s *VMService) enforceVMPolicyQuotas(ctx context.Context, pe *auth.PolicyEn
 // enforcePersistentPolicy checks the do-not-reap persistent sub-ceiling for
 // owner: the policy must allow the tag, and owner's existing do-not-reap VMs
 // (excluding excludeID) plus the new cores/memory must fit max_persistent_*.
-func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.NexusPolicyLimits, owner, excludeID string, cores, memMiB int) error {
+func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits domain.NexusPolicyLimits, owner, excludeID string, cores, memMiB int) error {
 	if !limits.AllowDoNotReap {
 		return fmt.Errorf("policy does not allow tag %q for %q: %w", domain.TagDoNotReap, owner, domain.ErrForbidden)
 	}
@@ -3653,13 +3659,13 @@ func (s *VMService) enforcePersistentPolicy(ctx context.Context, limits auth.Nex
 	return nil
 }
 
-func (s *VMService) enforceDrivePolicyQuotas(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, addBytes uint64) error {
+func (s *VMService) enforceDrivePolicyQuotas(ctx context.Context, pe domain.AppPolicy, p domain.Principal, addBytes uint64) error {
 	return s.enforceStorageQuota(ctx, pe, p, p.Subject, int64(addBytes))
 }
 
 // enforceStorageQuota checks that owner can grow by addBytes within p's
 // max_storage_gib.
-func (s *VMService) enforceStorageQuota(ctx context.Context, pe *auth.PolicyEngine, p auth.Principal, owner string, addBytes int64) error {
+func (s *VMService) enforceStorageQuota(ctx context.Context, pe domain.AppPolicy, p domain.Principal, owner string, addBytes int64) error {
 	limits, matched := pe.EffectiveLimits(p)
 	if !matched {
 		return fmt.Errorf("policy denies storage for %q: %w", p.Subject, domain.ErrForbidden)

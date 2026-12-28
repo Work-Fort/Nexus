@@ -216,7 +216,7 @@ func TestUpdateResourcesQuota(t *testing.T) {
 			}
 			store := newMockStore()
 			svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{})
-			svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+			svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 			for i, v := range append([]vmSpec{tc.vm}, tc.others...) {
 				vm := &domain.VM{ID: string(rune('a' + i)), Name: "vm-" + string(rune('a'+i)), Owner: v.owner, State: domain.VMStateStopped, Cores: v.cores, MemoryMiB: v.memGiB << 10}
 				if v.persistent {

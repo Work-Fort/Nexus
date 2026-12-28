@@ -11,13 +11,7 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
-	"github.com/Work-Fort/Nexus/internal/infra/interactive"
-	"github.com/Work-Fort/Nexus/internal/infra/storage"
-	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 )
 
 // PeerStatusReader queries live peer scheduling metadata (taints, cordon, ephemeral).
@@ -41,9 +35,9 @@ type ConsensusStatusSnapshot struct {
 type NodeStatusSnapshot struct {
 	Name            string                        `json:"name"`
 	Schedule        domain.NodeScheduleState      `json:"schedule"`
-	Lend            *interactive.LendStatus       `json:"lend,omitempty"`
+	Lend            *rootdomain.LendStatus        `json:"lend,omitempty"`
 	Consensus       ConsensusStatusSnapshot       `json:"consensus"`
-	Link            *transport.LinkStatus         `json:"link,omitempty"`
+	Link            *rootdomain.LinkStatus        `json:"link,omitempty"`
 	RecentEvictions []rootdomain.MigratedWorkload `json:"recent_evictions,omitempty"`
 	RDMAPorts       []rootdomain.RDMAPortInfo     `json:"rdma_ports,omitempty"`
 	ActiveGangs     []string                      `json:"active_gangs,omitempty"`
@@ -52,7 +46,7 @@ type NodeStatusSnapshot struct {
 	ClusterLinks     []domain.ClusterPair                  `json:"cluster_links,omitempty"`
 	RDMAObservations map[string]domain.NodeRDMAObservation `json:"rdma_observations,omitempty"`
 	BuildGroups      []GroupSummary                        `json:"build_groups,omitempty"`
-	Gossip           consensus.GossipSnapshot              `json:"gossip"`
+	Gossip           rootdomain.GossipSnapshot             `json:"gossip"`
 	// CSRIssuer: whether this node can enroll drive credentials; unset when
 	// the node can't.
 	CSRIssuer *rootdomain.CSRIssuerCapability `json:"csr_issuer,omitempty"`
@@ -98,30 +92,30 @@ type NodeControl struct {
 	// cloudBroker: the initial taints carry the cloud-broker taint (the node
 	// has a cloud account); SetNodeTaints always keeps it.
 	cloudBroker bool
-	lendStatus  *interactive.LendStatus
+	lendStatus  *rootdomain.LendStatus
 	agedAfter   time.Duration
-	raft        *consensus.RaftNode
-	gossip      *consensus.ObservationalStore
-	vip         *consensus.VIPManager
-	lend        *interactive.LendController
+	raft        domain.ClusterCoordinator
+	gossip      domain.ObservationStore
+	vip         domain.VIPStatus
+	lend        domain.LendControl
 	router      *rootdomain.RuntimeRouter
 	rdmaMon     rootdomain.RDMAMonitor
 	rdmaGang    *RDMAGangCoordinator
 	// linkHealthInterval: see Deps.LinkHealthInterval.
 	linkHealthInterval time.Duration
 	checkouts          *SharedCheckoutManager
-	oci                *artifacts.OCIArtifactClient
-	nfsmgr             *storage.NFSManager
+	oci                domain.OCIArtifacts
+	nfsmgr             domain.NFSMounts
 	nfsSpecs           []rootdomain.NFSMountSpec
 	evictor            rootdomain.WorkloadEvictor
 	csrIssuer          func() rootdomain.CSRIssuerCapability
-	peerPool           *transport.EndpointPool
-	linkMon            *transport.LinkMonitor
+	peerPool           domain.PeerEndpoints
+	linkMon            domain.LinkControl
 	peerStatus         PeerStatusReader
 	peerEphemeral      map[string]bool
 	peerNames          []string
 	recentEvictions    []rootdomain.MigratedWorkload
-	bundles            *bundles.Store
+	bundles            domain.BundleStore
 	logReader          LogReader
 	serviceUnit        string
 	diagPaths          []struct{ name, path string }
@@ -132,7 +126,7 @@ type NodeControl struct {
 func newNodeControl(cfg Config, d Deps) *NodeControl {
 	gossip := d.Gossip
 	if gossip == nil {
-		gossip = consensus.NewObservationalStore()
+		gossip = rootdomain.NewObservationalStore()
 	}
 	var aged time.Duration
 	if cfg.Policy != nil && cfg.Policy.Cluster != nil {
@@ -257,7 +251,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	sched := nc.scheduleStateLocked()
-	var lendCopy *interactive.LendStatus
+	var lendCopy *rootdomain.LendStatus
 	if nc.lendStatus != nil {
 		cp := *nc.lendStatus
 		lendCopy = &cp
@@ -281,7 +275,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	csrFn := nc.csrIssuer
 	nc.mu.RUnlock()
 
-	var linkStatus *transport.LinkStatus
+	var linkStatus *rootdomain.LinkStatus
 	if linkMon != nil {
 		st := linkMon.Status()
 		linkStatus = &st
@@ -291,7 +285,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 		if forced {
 			mode = "fallback"
 		}
-		linkStatus = &transport.LinkStatus{
+		linkStatus = &rootdomain.LinkStatus{
 			Enabled:        false,
 			Mode:           mode,
 			ForcedFallback: forced,
@@ -308,7 +302,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 	}
 	if vipMgr != nil {
 		cons.HoldingVIP = vipMgr.Holding()
-		cons.VIPCIDR = vipMgr.CIDR
+		cons.VIPCIDR = vipMgr.VirtualCIDR()
 	}
 
 	var ports []rootdomain.RDMAPortInfo
@@ -360,11 +354,11 @@ func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) erro
 	formatted := formatTaints(taints)
 	if raftNode != nil {
 		if _, isLeader, _, _ := raftNode.Status(); isLeader {
-			if _, err := raftNode.Propose(ctx, consensus.CoordinationCommand{
-				Op:     consensus.OpSetTaints,
+			if _, err := raftNode.Propose(ctx, rootdomain.CoordinationCommand{
+				Op:     rootdomain.OpSetTaints,
 				NodeID: nodeName,
 				Taints: formatted,
-			}); err != nil && !errors.Is(err, consensus.ErrNotLeader) {
+			}); err != nil && !errors.Is(err, rootdomain.ErrNotLeader) {
 				return err
 			}
 		}
@@ -391,11 +385,11 @@ func (s *Service) SetNodeCordon(ctx context.Context, cordoned bool) error {
 
 	if raftNode != nil {
 		if _, isLeader, _, _ := raftNode.Status(); isLeader {
-			if _, err := raftNode.Propose(ctx, consensus.CoordinationCommand{
-				Op:       consensus.OpSetCordon,
+			if _, err := raftNode.Propose(ctx, rootdomain.CoordinationCommand{
+				Op:       rootdomain.OpSetCordon,
 				NodeID:   nodeName,
 				Cordoned: cordoned,
-			}); err != nil && !errors.Is(err, consensus.ErrNotLeader) {
+			}); err != nil && !errors.Is(err, rootdomain.ErrNotLeader) {
 				return err
 			}
 		}
@@ -513,14 +507,14 @@ func (s *Service) ReclaimPreemptibleJobs(ctx context.Context) ([]string, error) 
 
 // LendMemory lends part of the interactive workstation's desktop memory reserve to preemptible
 // jobs. It does not change whether the node takes ordinary jobs (see Cordon).
-func (s *Service) LendMemory(ctx context.Context) (interactive.LendStatus, error) {
+func (s *Service) LendMemory(ctx context.Context) (rootdomain.LendStatus, error) {
 	nc := s.nodeCtrl
 	if nc.lend == nil {
-		return interactive.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
+		return rootdomain.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
 	}
 	st, err := nc.lend.LendMemory(ctx)
 	if err != nil {
-		return interactive.LendStatus{}, err
+		return rootdomain.LendStatus{}, err
 	}
 	now := time.Now().UTC().UnixMilli()
 	nc.mu.Lock()
@@ -533,14 +527,14 @@ func (s *Service) LendMemory(ctx context.Context) (interactive.LendStatus, error
 
 // ReclaimMemory cancels the preemptible jobs using lent memory and restores the workstation's
 // desktop memory reserve.
-func (s *Service) ReclaimMemory(ctx context.Context) (interactive.LendStatus, error) {
+func (s *Service) ReclaimMemory(ctx context.Context) (rootdomain.LendStatus, error) {
 	nc := s.nodeCtrl
 	if nc.lend == nil {
-		return interactive.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
+		return rootdomain.LendStatus{}, fmt.Errorf("memory lending is not enabled (set interactive.enabled): %w", rootdomain.ErrValidation)
 	}
 	st, err := nc.lend.ReclaimMemory(ctx)
 	if err != nil {
-		return interactive.LendStatus{}, err
+		return rootdomain.LendStatus{}, err
 	}
 	now := time.Now().UTC().UnixMilli()
 	nc.mu.Lock()
@@ -564,7 +558,7 @@ func (s *Service) ConsensusStatus() ConsensusStatusSnapshot {
 	}
 	if nc.vip != nil {
 		snap.HoldingVIP = nc.vip.Holding()
-		snap.VIPCIDR = nc.vip.CIDR
+		snap.VIPCIDR = nc.vip.VirtualCIDR()
 	}
 	return snap
 }
@@ -683,7 +677,7 @@ func (s *Service) GetBuildGroup(id string) (GroupSummary, bool) {
 }
 
 // PushOCIArtifact publishes artifact files to the configured OCI registry.
-func (s *Service) PushOCIArtifact(ctx context.Context, repo, tag string, files []artifacts.ArtifactFile) (string, error) {
+func (s *Service) PushOCIArtifact(ctx context.Context, repo, tag string, files []rootdomain.ArtifactFile) (string, error) {
 	if s.nodeCtrl.oci == nil {
 		return "", fmt.Errorf("oci artifact client is not configured: %w", rootdomain.ErrValidation)
 	}
@@ -691,7 +685,7 @@ func (s *Service) PushOCIArtifact(ctx context.Context, repo, tag string, files [
 }
 
 // PullOCIArtifact fetches artifact files from the configured OCI registry.
-func (s *Service) PullOCIArtifact(ctx context.Context, repo, ref string) ([]artifacts.ArtifactFile, error) {
+func (s *Service) PullOCIArtifact(ctx context.Context, repo, ref string) ([]rootdomain.ArtifactFile, error) {
 	if s.nodeCtrl.oci == nil {
 		return nil, fmt.Errorf("oci artifact client is not configured: %w", rootdomain.ErrValidation)
 	}
@@ -771,19 +765,19 @@ func (s *Service) UnmountNFS(ctx context.Context, name string, lazy bool) error 
 }
 
 // ClusterState returns the replicated ClusterFSM SQLite snapshot when Raft consensus is enabled.
-func (s *Service) ClusterState() (consensus.ClusterStateSnapshot, error) {
+func (s *Service) ClusterState() (rootdomain.ClusterStateSnapshot, error) {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	raftNode := nc.raft
 	nc.mu.RUnlock()
-	if raftNode == nil || raftNode.ClusterFSM() == nil {
-		return consensus.ClusterStateSnapshot{}, nil
+	if raftNode == nil || raftNode.StateReader() == nil {
+		return rootdomain.ClusterStateSnapshot{}, nil
 	}
-	return raftNode.ClusterFSM().SnapshotState()
+	return raftNode.StateReader().SnapshotState()
 }
 
 // AddClusterMember dynamically adds or promotes a Raft member on the current cluster leader.
-func (s *Service) AddClusterMember(ctx context.Context, peer consensus.PeerConfig) ([]consensus.PeerConfig, error) {
+func (s *Service) AddClusterMember(ctx context.Context, peer rootdomain.PeerConfig) ([]rootdomain.PeerConfig, error) {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	raftNode := nc.raft
@@ -797,15 +791,15 @@ func (s *Service) AddClusterMember(ctx context.Context, peer consensus.PeerConfi
 		return nil, fmt.Errorf("id and addr are required: %w", rootdomain.ErrValidation)
 	}
 	if peer.Role == "" {
-		peer.Role = consensus.RoleVoter
+		peer.Role = rootdomain.RoleVoter
 	}
 	switch peer.Role {
-	case consensus.RoleVoter, consensus.RoleWitness, consensus.RoleNonVoter:
+	case rootdomain.RoleVoter, rootdomain.RoleWitness, rootdomain.RoleNonVoter:
 	default:
 		return nil, fmt.Errorf("invalid role %q: %w", peer.Role, rootdomain.ErrValidation)
 	}
 	var err error
-	if peer.Role == consensus.RoleNonVoter {
+	if peer.Role == rootdomain.RoleNonVoter {
 		err = raftNode.AddLearner(ctx, peer)
 	} else {
 		err = raftNode.AddVoter(ctx, peer)
@@ -817,7 +811,7 @@ func (s *Service) AddClusterMember(ctx context.Context, peer consensus.PeerConfi
 }
 
 // RemoveClusterMember dynamically removes a Raft member on the current cluster leader.
-func (s *Service) RemoveClusterMember(ctx context.Context, id string) ([]consensus.PeerConfig, error) {
+func (s *Service) RemoveClusterMember(ctx context.Context, id string) ([]rootdomain.PeerConfig, error) {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	raftNode := nc.raft
@@ -837,7 +831,7 @@ func (s *Service) RemoveClusterMember(ctx context.Context, id string) ([]consens
 
 // ProposeClusterSync proposes a cluster-state replication mutation (nodes/VMs/drives/config/KV)
 // through the Raft leader into ClusterFSM.
-func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.CoordinationCommand) (uint64, error) {
+func (s *Service) ProposeClusterSync(ctx context.Context, cmd rootdomain.CoordinationCommand) (uint64, error) {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	raftNode := nc.raft
@@ -845,15 +839,15 @@ func (s *Service) ProposeClusterSync(ctx context.Context, cmd consensus.Coordina
 	if raftNode == nil {
 		return 0, fmt.Errorf("consensus is not enabled: %w", rootdomain.ErrValidation)
 	}
-	if !consensus.SyncableOp(cmd.Op) {
+	if !raftNode.SyncableOp(cmd.Op) {
 		return 0, fmt.Errorf("unsupported cluster sync op %q: %w", cmd.Op, rootdomain.ErrValidation)
 	}
-	if err := consensus.ValidateSyncCommand(cmd); err != nil {
+	if err := raftNode.ValidateSyncCommand(cmd); err != nil {
 		return 0, fmt.Errorf("%v: %w", err, rootdomain.ErrValidation)
 	}
 	if cmd.RequestID != "" {
 		// The proposer wants the command's own outcome (a refused condition is a
-		// *consensus.ConflictError).
+		// conflict error).
 		return 0, raftNode.ProposeChecked(ctx, cmd)
 	}
 	return raftNode.Propose(ctx, cmd)
@@ -896,7 +890,7 @@ func (s *Service) collectEvictionPeers(ctx context.Context) []rootdomain.Evictio
 	// Nodes added through the directory are candidates too; witnesses run no workloads.
 	if raftNode != nil {
 		for _, rec := range raftNode.Directory() {
-			if rec.Role != consensus.RoleWitness && !slices.Contains(names, rec.ID) {
+			if rec.Role != rootdomain.RoleWitness && !slices.Contains(names, rec.ID) {
 				names = append(names, rec.ID)
 			}
 		}
@@ -1056,7 +1050,7 @@ func (s *Service) EvacuateNode(ctx context.Context, req EvacuateRequest) (Evacua
 
 // SetLinkMode switches peer routing between automatic carrier tracking ("auto") or pinned
 // "primary" / "fallback" modes.
-func (s *Service) SetLinkMode(mode string) (transport.LinkStatus, error) {
+func (s *Service) SetLinkMode(mode string) (rootdomain.LinkStatus, error) {
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	linkMon := nc.linkMon
@@ -1067,7 +1061,7 @@ func (s *Service) SetLinkMode(mode string) (transport.LinkStatus, error) {
 		return linkMon.SetManualMode(mode)
 	}
 	if peerPool == nil {
-		return transport.LinkStatus{}, fmt.Errorf("link failover is not configured: %w", rootdomain.ErrValidation)
+		return rootdomain.LinkStatus{}, fmt.Errorf("link failover is not configured: %w", rootdomain.ErrValidation)
 	}
 	norm := strings.ToLower(strings.TrimSpace(mode))
 	switch norm {
@@ -1076,14 +1070,14 @@ func (s *Service) SetLinkMode(mode string) (transport.LinkStatus, error) {
 	case "fallback":
 		peerPool.ForceFallback(true)
 	default:
-		return transport.LinkStatus{}, fmt.Errorf("invalid link mode %q: expected auto, primary, or fallback: %w", mode, rootdomain.ErrValidation)
+		return rootdomain.LinkStatus{}, fmt.Errorf("invalid link mode %q: expected auto, primary, or fallback: %w", mode, rootdomain.ErrValidation)
 	}
 	forced := peerPool.ForcedFallback()
 	resMode := "primary"
 	if forced {
 		resMode = "fallback"
 	}
-	return transport.LinkStatus{
+	return rootdomain.LinkStatus{
 		Enabled:        false,
 		Mode:           resMode,
 		OverrideMode:   norm,

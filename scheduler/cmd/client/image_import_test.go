@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/spf13/cobra"
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
@@ -82,7 +83,7 @@ func TestImageImportRoundTrip(t *testing.T) {
 	}
 	store := &importStore{name: "ghcr.io/example/adjutant:1"}
 	svc, _ := service.New(service.Config{Policy: &domain.Policy{}}, service.Deps{
-		Store: st, Images: store, AuthPolicy: func() *auth.PolicyEngine { return pe },
+		Store: st, Images: store, AuthPolicy: authz.Provider(func() *auth.PolicyEngine { return pe }),
 	})
 	mux := http.NewServeMux()
 	httpapi.RegisterImages(mux, svc)

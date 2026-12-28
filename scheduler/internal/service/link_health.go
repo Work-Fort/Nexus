@@ -13,8 +13,6 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
-	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -70,7 +68,7 @@ func (s *Service) RDMAObservations() map[string]domain.NodeRDMAObservation {
 	return rdmaObservations(s.nodeCtrl.gossip)
 }
 
-func rdmaObservations(g *consensus.ObservationalStore) map[string]domain.NodeRDMAObservation {
+func rdmaObservations(g domain.ObservationStore) map[string]domain.NodeRDMAObservation {
 	out := map[string]domain.NodeRDMAObservation{}
 	if g == nil {
 		return out
@@ -154,7 +152,7 @@ func (s *Service) ExchangeGossip(ctx context.Context) (reached int) {
 	return reached
 }
 
-func (s *Service) exchangeGossipWith(ctx context.Context, pool *transport.EndpointPool, name string) error {
+func (s *Service) exchangeGossipWith(ctx context.Context, pool domain.PeerEndpoints, name string) error {
 	body, err := json.Marshal(s.nodeCtrl.gossip.Snapshot())
 	if err != nil {
 		return err
@@ -184,7 +182,7 @@ func (s *Service) exchangeGossipWith(ctx context.Context, pool *transport.Endpoi
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("gossip merge: %s", resp.Status)
 	}
-	var snap consensus.GossipSnapshot
+	var snap rootdomain.GossipSnapshot
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&snap); err != nil {
 		return err
 	}

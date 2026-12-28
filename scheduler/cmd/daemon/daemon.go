@@ -42,6 +42,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
@@ -731,6 +732,45 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil {
 		return fmt.Errorf("output sink: %w", err)
 	}
+	deps := service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
+		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
+		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
+		Gossip: gossip, Router: router,
+		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts,
+		NFSSpecs:      nfsSpecs,
+		InitialTaints: initialTaints, Ephemeral: ephemeral,
+		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, AttemptPreparer: opts.AttemptPreparer, PeerStatusReader: sharedPeerClient,
+		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
+		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
+		AuthPolicy:  authz.Provider(policyFn),
+		PolicyStore: store, PolicyHolder: dbPolicy, PolicyRules: authz.Rules{}, BootstrapAdmins: bootstrapAdmins(cfg),
+		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
+		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
+			return config.ValidateSnapshot(&bootstrapCfg, snap)
+		}}
+	// Optional adapters are set only when configured: a nil pointer stored in an
+	// interface port would not compare equal to nil.
+	if raftNode != nil {
+		deps.Raft = raftNode
+	}
+	if vipMgr != nil {
+		deps.VIP = vipMgr
+	}
+	if lendCtrl != nil {
+		deps.Lend = lendCtrl
+	}
+	if ociClient != nil {
+		deps.OCI = ociClient
+	}
+	if nfsMgr != nil {
+		deps.NFSMgr = nfsMgr
+	}
+	if peerPool != nil {
+		deps.PeerPool = peerPool
+	}
+	if linkMon != nil {
+		deps.LinkMonitor = linkMon
+	}
 	svc, runner := service.New(service.Config{
 		UIBuild: uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
@@ -749,22 +789,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		PublicURL:        strings.TrimRight(cfg.PublicURL, "/"),
 		CloudBroker:      opts.CloudBroker || cfg.IsCloudBroker(),
 		NoLocalWorkloads: !cfg.AllowsLocalWorkloads(),
-	}, service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
-		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
-		Raft: raftNode, Gossip: gossip, VIP: vipMgr, Lend: lendCtrl, Router: router,
-		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts, OCI: ociClient,
-		NFSMgr: nfsMgr, NFSSpecs: nfsSpecs,
-		InitialTaints: initialTaints, Ephemeral: ephemeral,
-		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, AttemptPreparer: opts.AttemptPreparer, PeerPool: peerPool, LinkMonitor: linkMon, PeerStatusReader: sharedPeerClient,
-		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
-		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
-		AuthPolicy:  policyFn,
-		PolicyStore: store, PolicyHolder: dbPolicy, BootstrapAdmins: bootstrapAdmins(cfg),
-		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
-		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
-			return config.ValidateSnapshot(&bootstrapCfg, snap)
-		}})
+	}, deps)
 	linkSvc.Store(svc)
 	// build profile writes by build:profile holders are bounded by the bootstrap builds block
 	svc.SetBuildsBootstrap(cfg.Builds)

@@ -42,7 +42,7 @@ func newNestedEnv(t *testing.T, defaultRuntime string) quotaEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	return e
 }
 

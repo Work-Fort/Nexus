@@ -11,7 +11,6 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/cdi"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -72,12 +71,7 @@ func statDevice(hostPath string) (present bool, err error) {
 
 // cdiPresent reports whether a CDI device is defined on this host.
 func (s *VMService) cdiPresent(name string) bool {
-	dirs := s.config.CDIDirs
-	if dirs == nil {
-		dirs = cdi.DefaultDirs
-	}
-	_, _, err := cdi.Resolve(dirs, name)
-	return err == nil
+	return s.cdi != nil && s.cdi.Present(s.config.CDIDirs, name)
 }
 
 // evalSymlinks is replaced in tests.
@@ -192,7 +186,7 @@ func checkDangerousDevice(hostPath string, allow []string) error {
 // policy-bound callers need node:admin, because they choose the host path.
 func (s *VMService) checkDefineDevice(ctx context.Context) error {
 	p, pe := s.CallerPolicy(ctx)
-	if pe != nil && !isNodeAdmin(pe, p) {
+	if pe.Bound() && !isNodeAdmin(pe, p) {
 		return fmt.Errorf("defining a host device needs node:admin: %w", domain.ErrForbidden)
 	}
 	return nil

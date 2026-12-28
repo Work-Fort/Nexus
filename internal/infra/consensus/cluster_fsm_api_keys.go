@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"strings"
 	"time"
 )
@@ -12,10 +13,7 @@ import (
 // ClusterAPIKeyRevocation is a replicated revocation tombstone for an API key ID. It is kept
 // whether or not the key is in cluster_api_keys, so keys that only exist in a node's local
 // store are refused cluster-wide too.
-type ClusterAPIKeyRevocation struct {
-	ID        string `json:"id"`
-	RevokedAt string `json:"revoked_at"`
-}
+type ClusterAPIKeyRevocation = rootdomain.ClusterAPIKeyRevocation
 
 // APIKeyRevokeObserver is told about revocations whenever OpRevokeAPIKey applies or a snapshot
 // restores (with every restored tombstone). It runs after the FSM lock is released.

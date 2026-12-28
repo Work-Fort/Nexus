@@ -23,55 +23,11 @@ const module = "github.com/Work-Fort/Nexus"
 // repoRoot is the module root relative to this package's directory (go test runs in it).
 const repoRoot = "../.."
 
-// infraAllowlist lists the existing production imports of adapter packages from
-// internal/app and scheduler/internal/service, keyed "<file>|<import path>". They are the
-// adapters still to be moved behind ports (Slice 2 of the hexagonal audit,
-// doc_4c1f6b0a5dfc420e). This list may only shrink: a new file or a new adapter import
-// in these layers fails the test. Remove an entry when its import goes away (the test
-// also fails on stale entries so the list stays exact).
-var infraAllowlist = map[string]bool{
-	"internal/app/backup.go|github.com/Work-Fort/Nexus/internal/infra/auth":                                  true,
-	"internal/app/device_check.go|github.com/Work-Fort/Nexus/internal/infra/cdi":                             true,
-	"internal/app/drive_clone.go|github.com/Work-Fort/Nexus/internal/infra/auth":                             true,
-	"internal/app/drive_scope.go|github.com/Work-Fort/Nexus/internal/infra/auth":                             true,
-	"internal/app/drive_snapshot_schedules.go|github.com/Work-Fort/Nexus/internal/infra/auth":                true,
-	"internal/app/drive_snapshot_space.go|github.com/Work-Fort/Nexus/internal/infra/auth":                    true,
-	"internal/app/drive_snapshots.go|github.com/Work-Fort/Nexus/internal/infra/auth":                         true,
-	"internal/app/keyed.go|github.com/Work-Fort/Nexus/internal/infra/auth":                                   true,
-	"internal/app/migrate.go|github.com/Work-Fort/Nexus/internal/infra/transport":                            true,
-	"internal/app/quota.go|github.com/Work-Fort/Nexus/internal/infra/auth":                                   true,
-	"internal/app/share_access.go|github.com/Work-Fort/Nexus/internal/infra/auth":                            true,
-	"internal/app/vm_endpoints.go|github.com/Work-Fort/Nexus/internal/infra/auth":                            true,
-	"internal/app/vm_interrupt.go|github.com/Work-Fort/Nexus/internal/infra/auth":                            true,
-	"internal/app/vm_logs.go|github.com/Work-Fort/Nexus/internal/infra/vmlog":                                true,
-	"internal/app/vm_scope.go|github.com/Work-Fort/Nexus/internal/infra/auth":                                true,
-	"internal/app/vm_service.go|github.com/Work-Fort/Nexus/internal/infra/auth":                              true,
-	"internal/app/vm_service.go|github.com/Work-Fort/Nexus/internal/infra/transport":                         true,
-	"scheduler/internal/service/api_keys.go|github.com/Work-Fort/Nexus/internal/infra/auth":                  true,
-	"scheduler/internal/service/api_keys.go|github.com/Work-Fort/Nexus/internal/infra/consensus":             true,
-	"scheduler/internal/service/build_profiles.go|github.com/Work-Fort/Nexus/internal/infra/auth":            true,
-	"scheduler/internal/service/bundles.go|github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles":      true,
-	"scheduler/internal/service/cloud_pools.go|github.com/Work-Fort/Nexus/internal/infra/consensus":          true,
-	"scheduler/internal/service/image_scope.go|github.com/Work-Fort/Nexus/internal/infra/auth":               true,
-	"scheduler/internal/service/job_scope.go|github.com/Work-Fort/Nexus/internal/infra/auth":                 true,
-	"scheduler/internal/service/link_health.go|github.com/Work-Fort/Nexus/internal/infra/consensus":          true,
-	"scheduler/internal/service/link_health.go|github.com/Work-Fort/Nexus/internal/infra/transport":          true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/internal/infra/artifacts":         true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/internal/infra/consensus":         true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/internal/infra/interactive":       true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/internal/infra/storage":           true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/internal/infra/transport":         true,
-	"scheduler/internal/service/node_control.go|github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles": true,
-	"scheduler/internal/service/policy.go|github.com/Work-Fort/Nexus/internal/infra/auth":                    true,
-	"scheduler/internal/service/policy.go|github.com/Work-Fort/Nexus/internal/infra/consensus":               true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/artifacts":              true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/auth":                   true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/consensus":              true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/interactive":            true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/storage":                true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/internal/infra/transport":              true,
-	"scheduler/internal/service/service.go|github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles":      true,
-}
+// infraAllowlist lists production imports of adapter packages from internal/app and
+// scheduler/internal/service that are still tolerated, keyed "<file>|<import path>". It is
+// empty: every adapter is reached through a port in the domain (hexagonal audit,
+// doc_4c1f6b0a5dfc420e). Keep it empty; the test also fails on stale entries.
+var infraAllowlist = map[string]bool{}
 
 type goFile struct {
 	path    string // slash-separated, relative to the module root

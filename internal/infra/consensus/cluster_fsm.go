@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"slices"
 	"sort"
 	"sync"
@@ -18,96 +19,25 @@ import (
 // ClusterNodeRecord holds replicated cluster membership and scheduling state for one node. Its
 // addressing fields (RaftID, Addr, FallbackAddrs, Zone, Role) form the cluster directory, which
 // drives the Raft transport and the peer endpoint pools on every member.
-type ClusterNodeRecord struct {
-	ID            string   `json:"id"`
-	RaftID        uint64   `json:"raft_id,omitempty"`
-	Addr          string   `json:"addr,omitempty"`
-	FallbackAddrs []string `json:"fallback_addrs,omitempty"`
-	// Zone is the site the node sits in. Only recorded for now; zones get their meaning later.
-	Zone      string            `json:"zone,omitempty"`
-	Role      NodeRole          `json:"role"`
-	Ephemeral bool              `json:"ephemeral,omitempty"`
-	Labels    map[string]string `json:"labels,omitempty"`
-	Taints    []string          `json:"taints,omitempty"`
-	Cordoned  bool              `json:"cordoned,omitempty"`
-	Draining  bool              `json:"draining,omitempty"`
-	UpdatedAt int64             `json:"updated_at,omitempty"`
-	// Removed marks a node that left the cluster. The record stays so its RaftID is never
-	// handed out again; it is hidden from node listings.
-	Removed bool `json:"removed,omitempty"`
-}
+type ClusterNodeRecord = rootdomain.ClusterNodeRecord
 
 // ClusterVMRecord holds replicated cluster-wide VM placement and lifecycle metadata.
-type ClusterVMRecord struct {
-	ID        string          `json:"id"`
-	NodeID    string          `json:"node_id"`
-	Name      string          `json:"name"`
-	State     string          `json:"state"`
-	Image     string          `json:"image,omitempty"`
-	Runtime   string          `json:"runtime,omitempty"`
-	IP        string          `json:"ip,omitempty"`
-	NetworkID string          `json:"network_id,omitempty"`
-	Meta      json.RawMessage `json:"meta,omitempty"`
-	UpdatedAt int64           `json:"updated_at,omitempty"`
-	// OwnerNode is the node that holds the VM and alone may start it. It changes only through
-	// commit_move and force_owner, which both raise Epoch. MoveID names the open move, if any.
-	OwnerNode string `json:"owner_node,omitempty"`
-	Epoch     uint64 `json:"epoch,omitempty"`
-	MoveID    string `json:"move_id,omitempty"`
-}
-
-// Owner is the node that owns the VM: OwnerNode, or NodeID for a record that predates ownership.
-func (r ClusterVMRecord) Owner() string {
-	if r.OwnerNode != "" {
-		return r.OwnerNode
-	}
-	return r.NodeID
-}
+type ClusterVMRecord = rootdomain.ClusterVMRecord
 
 // ClusterDriveRecord holds replicated cluster-wide drive ownership and attachment metadata.
-type ClusterDriveRecord struct {
-	ID        string `json:"id"`
-	NodeID    string `json:"node_id"`
-	Name      string `json:"name"`
-	SizeBytes uint64 `json:"size_bytes"`
-	MountPath string `json:"mount_path,omitempty"`
-	VMID      string `json:"vm_id,omitempty"` // the writer, else one read-only VM
-	UpdatedAt int64  `json:"updated_at,omitempty"`
-}
+type ClusterDriveRecord = rootdomain.ClusterDriveRecord
 
 // ClusterConfigRecord holds a replicated cluster configuration section.
-type ClusterConfigRecord struct {
-	Section   string          `json:"section"`
-	Body      json.RawMessage `json:"body"`
-	UpdatedAt int64           `json:"updated_at,omitempty"`
-}
+type ClusterConfigRecord = rootdomain.ClusterConfigRecord
 
 // ClusterJobRecord holds a replicated cluster job coordination record.
-type ClusterJobRecord struct {
-	JobID        string          `json:"job_id"`
-	Status       string          `json:"status"`
-	AssignedNode string          `json:"assigned_node,omitempty"`
-	Payload      json.RawMessage `json:"payload,omitempty"`
-	UpdatedAt    int64           `json:"updated_at,omitempty"`
-}
+type ClusterJobRecord = rootdomain.ClusterJobRecord
 
 // ClusterKVRecord holds an arbitrary replicated key/value entry for cluster state (leases, epoch, etc.).
-type ClusterKVRecord struct {
-	Key       string          `json:"key"`
-	Value     json.RawMessage `json:"value"`
-	UpdatedAt int64           `json:"updated_at,omitempty"`
-}
+type ClusterKVRecord = rootdomain.ClusterKVRecord
 
 // ClusterAPIKeyRecord holds a replicated hashed API key (never raw nxk_ tokens).
-type ClusterAPIKeyRecord struct {
-	ID        string `json:"id"`
-	Identity  string `json:"identity"`
-	Prefix    string `json:"prefix"`
-	TokenHash string `json:"token_hash"`
-	CreatedAt string `json:"created_at"`
-	ExpiresAt string `json:"expires_at"`
-	RevokedAt string `json:"revoked_at,omitempty"`
-}
+type ClusterAPIKeyRecord = rootdomain.ClusterAPIKeyRecord
 
 type raftSnapshotData struct {
 	ClusterStateSnapshot
@@ -127,31 +57,10 @@ type raftSnapshotData struct {
 }
 
 // ClusterNetworkRecord holds replicated cluster-wide virtual network/VPC definitions and policies.
-type ClusterNetworkRecord struct {
-	ID            string          `json:"id"`
-	NodeID        string          `json:"node_id"`
-	Name          string          `json:"name"`
-	CIDR          string          `json:"cidr"`
-	Gateway       string          `json:"gateway"`
-	BridgeName    string          `json:"bridge_name"`
-	Isolation     string          `json:"isolation"`
-	VPNExpose     bool            `json:"vpn_expose,omitempty"`
-	FirewallRules json.RawMessage `json:"firewall_rules,omitempty"`
-	UpdatedAt     int64           `json:"updated_at,omitempty"`
-}
+type ClusterNetworkRecord = rootdomain.ClusterNetworkRecord
 
 // ClusterStateSnapshot is the deterministic serializable snapshot of all ClusterFSM tables.
-type ClusterStateSnapshot struct {
-	Nodes    []ClusterNodeRecord    `json:"nodes,omitempty"`
-	Jobs     []ClusterJobRecord     `json:"jobs,omitempty"`
-	VMs      []ClusterVMRecord      `json:"vms,omitempty"`
-	VMNames  []ClusterVMNameRecord  `json:"vm_names,omitempty"`
-	Moves    []ClusterMoveRecord    `json:"moves,omitempty"`
-	Drives   []ClusterDriveRecord   `json:"drives,omitempty"`
-	Networks []ClusterNetworkRecord `json:"networks,omitempty"`
-	Config   []ClusterConfigRecord  `json:"config,omitempty"`
-	KV       []ClusterKVRecord      `json:"kv,omitempty"`
-}
+type ClusterStateSnapshot = rootdomain.ClusterStateSnapshot
 
 // ClusterFSM applies committed Raft coordination commands deterministically to SQLite tables.
 type ClusterFSM struct {

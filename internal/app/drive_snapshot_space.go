@@ -12,7 +12,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // Snapshot space: each drive with snapshots has a level-1 qgroup holding the
@@ -177,7 +176,7 @@ func (s *VMService) reserveFirstSnapshotSpace(ctx context.Context, d *domain.Dri
 	}
 	space := s.driveSnapshotSpace(ctx, d)
 	var admit func() error
-	if p, remote, pe := s.policyCaller(ctx); remote && pe != nil {
+	if p, remote, pe := s.policyCaller(ctx); remote && pe.Bound() {
 		admit = func() error {
 			if err := s.enforceStorageQuota(ctx, pe, p, d.Owner, int64(space)); err != nil {
 				return fmt.Errorf("the first snapshot of drive %q adds %d bytes of snapshot space: %w", d.Name, space, err)
@@ -245,7 +244,7 @@ func (s *VMService) SetDriveSnapshotSpace(ctx context.Context, ref string, bytes
 	}
 	p, pe := s.CallerPolicy(ctx)
 	if !pe.DriveSnapshotAdminAccess(p).Allows(d.Owner, d.Tags) {
-		return nil, errDriveOutOfScope(d, []string{auth.CapDriveSnapshotAdmin})
+		return nil, errDriveOutOfScope(d, []string{domain.CapDriveSnapshotAdmin})
 	}
 	if err := s.checkLocalNode("drive "+d.Name, d.NodeID); err != nil {
 		return nil, err

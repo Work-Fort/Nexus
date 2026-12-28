@@ -16,21 +16,20 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/transport"
 )
 
 var _ domain.WorkloadEvictor = (*VMService)(nil)
 
 // SetPeerTransport configures the multi-link EndpointPool and HTTP client used for live peer
 // VM migrations and workload evictions.
-func (s *VMService) SetPeerTransport(pool *transport.EndpointPool, client *http.Client) {
+func (s *VMService) SetPeerTransport(pool domain.PeerEndpoints, client *http.Client) {
 	s.syncMu.Lock()
 	s.peerPool = pool
 	s.peerHTTP = client
 	s.syncMu.Unlock()
 }
 
-func (s *VMService) peerTransportState() (*transport.EndpointPool, *http.Client) {
+func (s *VMService) peerTransportState() (domain.PeerEndpoints, *http.Client) {
 	s.syncMu.RLock()
 	pool := s.peerPool
 	hc := s.peerHTTP
@@ -340,7 +339,7 @@ func (s *VMService) EvictWorkloads(ctx context.Context, req domain.EvictionReque
 	return results, nil
 }
 
-func pickEvictionTarget(req domain.EvictionRequest, tags []string, pool *transport.EndpointPool, rrOffset int) string {
+func pickEvictionTarget(req domain.EvictionRequest, tags []string, pool domain.PeerEndpoints, rrOffset int) string {
 	type scored struct {
 		name        string
 		isPreferred bool
