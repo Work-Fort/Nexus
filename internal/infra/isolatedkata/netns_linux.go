@@ -14,6 +14,21 @@ import (
 // untouched, C bind-mounted under Roots.NetNS).
 type VsockNetNS struct{ Roots vsockproof.Roots }
 
+// DefaultNetNSRoot is where isolated child namespaces are bind-mounted when
+// Roots.NetNS is empty.
+const DefaultNetNSRoot = "/run/nexus/netns/isolated"
+
+func (n VsockNetNS) roots() vsockproof.Roots {
+	r := n.Roots
+	if r.NetNS == "" {
+		r.NetNS = DefaultNetNSRoot
+	}
+	return r
+}
+
+// Path returns the bind-mount path of a generation's child netns.
+func (n VsockNetNS) Path(gen string) (string, error) { return n.roots().NSPath(gen) }
+
 type vsockChild struct{ c *vsockproof.Child }
 
 func (v vsockChild) Path() string { return v.c.Path }
@@ -31,20 +46,20 @@ func (v vsockChild) UnixTable() ([]byte, error) { return vsockproof.ReadNetNSUni
 func (v vsockChild) Close() error               { return v.c.NS.Close() }
 
 func (n VsockNetNS) Create(gen string) (ChildNS, error) {
-	c, err := vsockproof.CreateLocalChild(n.Roots, gen, vsockproof.CreateOptions{Listen: false})
+	c, err := vsockproof.CreateLocalChild(n.roots(), gen, vsockproof.CreateOptions{Listen: false})
 	if err != nil {
 		return nil, err
 	}
 	if err := vsockproof.VerifyChildNS(c.NS); err != nil {
 		_ = c.NS.Close()
-		_ = n.Roots.Teardown(gen)
+		_ = n.roots().Teardown(gen)
 		return nil, err
 	}
 	return vsockChild{c}, nil
 }
-func (n VsockNetNS) Teardown(gen string) error { return n.Roots.Teardown(gen) }
+func (n VsockNetNS) Teardown(gen string) error { return n.roots().Teardown(gen) }
 func (n VsockNetNS) Orphans(live map[string]bool) ([]string, error) {
-	return n.Roots.Orphans(live)
+	return n.roots().Orphans(live)
 }
 func (n VsockNetNS) HostInode() (string, error) { return vsockproof.NetNSInode("/proc", os.Getpid()) }
 func (n VsockNetNS) HostVsock() ([]vsockproof.VsockSocket, error) {

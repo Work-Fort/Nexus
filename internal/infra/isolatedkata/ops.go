@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
@@ -82,6 +83,88 @@ func ArchiveOutput(dir, dst string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), f.Sync()
 }
 
+// discoverProcs reads the shim pid of container id and returns the shim and every
+// live descendant with its start time. A missing shim.pid means no task was ever
+// started (or it already exited); the verifier's marker scan covers that case.
+func (l *Launcher) discoverProcs(id string) ([]isolatedteardown.ProcRef, error) {
+	b, err := os.ReadFile(l.cfg.Runtime.ShimPIDFile(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("isolated kata: shim pid: %w", err)
+	}
+	shim, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || shim <= 1 {
+		return nil, fmt.Errorf("isolated kata: shim pid %q is invalid", strings.TrimSpace(string(b)))
+	}
+	root := l.cfg.ProcRoot
+	st, err := l.cfg.StartTime(root, shim)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil // shim gone; the marker scan still checks for leftovers
+	}
+	if err != nil {
+		return nil, fmt.Errorf("isolated kata: shim %d: %w", shim, err)
+	}
+	out := []isolatedteardown.ProcRef{{PID: shim, StartTime: st}}
+	ents, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	parent := map[int]int{}
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		sb, err := os.ReadFile(filepath.Join(root, e.Name(), "stat"))
+		if err != nil {
+			continue // exited during the scan
+		}
+		if pp, err := parsePPID(string(sb)); err == nil {
+			parent[pid] = pp
+		}
+	}
+	for pid := range parent {
+		seen := map[int]bool{}
+		for p := parent[pid]; p > 1 && !seen[p]; p = parent[p] {
+			seen[p] = true
+			if p == shim {
+				if t, err := l.cfg.StartTime(root, pid); err == nil {
+					out = append(out, isolatedteardown.ProcRef{PID: pid, StartTime: t})
+				}
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// parsePPID returns field 4 of a /proc/<pid>/stat line.
+func parsePPID(stat string) (int, error) {
+	i := strings.LastIndexByte(stat, ')')
+	if i < 0 {
+		return 0, errors.New("malformed stat")
+	}
+	f := strings.Fields(stat[i+1:])
+	if len(f) < 2 {
+		return 0, errors.New("malformed stat")
+	}
+	return strconv.Atoi(f[1])
+}
+
+func mergeProcs(a, b []isolatedteardown.ProcRef) []isolatedteardown.ProcRef {
+	seen := map[isolatedteardown.ProcRef]bool{}
+	var out []isolatedteardown.ProcRef
+	for _, p := range append(append([]isolatedteardown.ProcRef(nil), a...), b...) {
+		if !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func procStartTime(procRoot string, pid int) (uint64, error) {
 	b, err := os.ReadFile(filepath.Join(procRoot, fmt.Sprint(pid), "stat"))
 	if err != nil {
@@ -125,31 +208,44 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	l.mu.Unlock()
 	var errs []error
 	var procs []isolatedteardown.ProcRef
+	nsPath := ""
 	if sb != nil {
 		if sb.task != nil {
 			_ = sb.task.Stdin().Close() // revoke the release pipe before the kill
 		}
 		if sb.ns != nil {
+			nsPath = sb.ns.Path()
 			errs = append(errs, sb.ns.Close())
 		}
 		procs = sb.Procs()
 	}
+	if nsPath == "" {
+		// Restart or orphan: no live handle, derive the bind-mount path.
+		p, err := l.cfg.NetNS.Path(gen)
+		errs = append(errs, err)
+		nsPath = p
+	}
+	// Record the shim and its descendants (VMM, virtiofsd) from shim.pid before the
+	// delete kills them, so the verifier checks those exact instances are gone.
+	found, err := l.discoverProcs(ContainerID(gen))
+	errs = append(errs, err)
+	procs = mergeProcs(procs, found)
 	errs = append(errs, l.cfg.Runtime.Delete(ctx, ContainerID(gen)))
 	errs = append(errs, l.cfg.NetNS.Teardown(gen))
 	errs = append(errs, os.RemoveAll(l.scratch(gen)))
-	nsPath := ""
-	if sb != nil && sb.ns != nil {
-		nsPath = sb.ns.Path()
-	}
 	if o.Verifier == nil {
 		return false, errors.Join(append(errs, errors.New("isolated kata: no teardown verifier"))...)
+	}
+	markers := []string{ContainerID(gen)}
+	if nsPath != "" {
+		markers = append(markers, nsPath)
 	}
 	rep := o.Verifier.Verify(ctx, isolatedteardown.Target{
 		Namespace: l.cfg.Runtime.Namespace(), ContainerID: ContainerID(gen),
 		Snapshotter: l.cfg.Runtime.Snapshotter(), SnapshotKey: ContainerID(gen),
-		SandboxGeneration: gen, Procs: procs, NetNSPath: nsPath, ScratchDir: l.scratch(gen),
+		SandboxGeneration: gen, Procs: procs, Markers: markers, NetNSPath: nsPath, ScratchDir: l.scratch(gen),
 	})
-	err := errors.Join(errs...)
+	err = errors.Join(errs...)
 	if !rep.Verified {
 		var bad []string
 		for _, c := range rep.Checks {

@@ -18,6 +18,8 @@ import (
 	specs "github.com/opencontainers/runtime-spec/specs-go"
 )
 
+const defaultPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 // Containerd starts isolated sandboxes through the wrapped Kata handler.
 type Containerd struct {
 	Client  *containerd.Client
@@ -75,14 +77,17 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 			oci.WithImageConfig(img),
 			oci.WithProcessArgs(s.Args...),
 			oci.WithProcessCwd("/"),
-			oci.WithEnv(s.Env),
+			oci.WithNoNewPrivileges,
 			oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: s.NetNSPath}),
 			oci.WithMounts([]specs.Mount{
 				{Destination: GateGuestPath, Type: "bind", Source: s.GateHostPath, Options: []string{"rbind", "ro", "nosuid", "nodev"}},
-				{Destination: OutputGuestPath, Type: "bind", Source: s.OutputHostDir, Options: []string{"rbind", "rw", "nosuid", "nodev"}},
+				{Destination: OutputGuestPath, Type: "bind", Source: s.OutputHostDir, Options: []string{"rbind", "rw", "nosuid", "nodev", "noexec"}},
 			}),
 			func(_ context.Context, _ oci.Client, _ *containers.Container, sp *oci.Spec) error {
 				sp.Hooks = nil // never run image or user hooks
+				// A clean environment: never inherit the image's proxy, preload or
+				// other variables from WithImageConfig.
+				sp.Process.Env = append([]string{defaultPath}, s.Env...)
 				return nil
 			},
 		),
@@ -92,28 +97,39 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
+	fail := func(task containerd.Task, err error) (Task, error) {
+		if task != nil {
+			_, _ = task.Delete(ctx, containerd.WithProcessKill)
+		}
+		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
+		_ = inW.Close()
+		_ = inR.Close()
+		_ = outW.Close()
+		_ = outR.Close()
+		return nil, err
+	}
 	task, err := ctr.NewTask(ctx, cio.NewCreator(cio.WithStreams(inR, outW, io.Discard)))
 	if err != nil {
-		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
-		return nil, err
+		return fail(nil, err)
 	}
-	status, err := task.Wait(ctx)
+	// The exit status must outlive Launch's (possibly bounded) context.
+	status, err := task.Wait(context.WithoutCancel(ctx))
 	if err != nil {
-		_, _ = task.Delete(ctx, containerd.WithProcessKill)
-		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
-		return nil, err
+		return fail(task, err)
 	}
 	if err := task.Start(ctx); err != nil {
-		_, _ = task.Delete(ctx, containerd.WithProcessKill)
-		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
-		return nil, err
+		return fail(task, err)
 	}
+	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR, pidf: c.ShimPIDFile(s.ID)}, nil
+}
+
+// ShimPIDFile is <TaskDir>/<namespace>/<id>/shim.pid.
+func (c Containerd) ShimPIDFile(id string) string {
 	dir := c.TaskDir
 	if dir == "" {
 		dir = "/run/containerd/io.containerd.runtime.v2.task"
 	}
-	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR,
-		pidf: filepath.Join(dir, c.NS, s.ID, "shim.pid")}, nil
+	return filepath.Join(dir, c.NS, id, "shim.pid")
 }
 
 // Delete kills and deletes the task, the container and its snapshot. NotFound is success.

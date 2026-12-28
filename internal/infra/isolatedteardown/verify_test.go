@@ -184,3 +184,24 @@ func TestHostSysctlsAdapter(t *testing.T) {
 		t.Fatal("malformed g2h_fallback accepted")
 	}
 }
+
+func TestMarkerScan(t *testing.T) {
+	proc := t.TempDir()
+	write(t, filepath.Join(proc, "self", "stat"), stat(1))
+	write(t, filepath.Join(proc, "10", "cmdline"), "qemu\x00-name\x00sandbox-nexus-iso-g-10\x00")
+	v := Verifier{ProcRoot: proc}
+	if err := v.checkProcesses(nil, nil); err == nil {
+		t.Fatal("no procs and no markers passed")
+	}
+	if err := v.checkProcesses(nil, []string{"nexus-iso-g-1"}); err != nil {
+		t.Fatalf("g-10 matched g-1: %v", err)
+	}
+	write(t, filepath.Join(proc, "11", "cmdline"), "qemu\x00-name\x00sandbox-nexus-iso-g-1\x00")
+	if err := v.checkProcesses(nil, []string{"nexus-iso-g-1"}); err == nil {
+		t.Fatal("live process naming the marker passed")
+	}
+	write(t, filepath.Join(proc, "12", "cmdline"), "virtiofsd\x00--socket-path=/run/vc/vm/nexus-iso-g-2/vhost-fs.sock\x00")
+	if err := v.checkProcesses(nil, []string{"nexus-iso-g-2"}); err == nil {
+		t.Fatal("marker followed by / not matched")
+	}
+}

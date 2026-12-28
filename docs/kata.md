@@ -220,10 +220,12 @@ The sandbox is started through the wrapped `io.containerd.kata-isolated.v2`
 runtime handler, which joins `C` before the shim starts. Containers carry the
 labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
 `nexus.step` and `nexus.sandbox_generation`. Each container gets no CNI
-network, no OCI hooks and two mounts: the pinned `nexus-isolated-gate` binary,
-read-only, at `/.nexus/nexus-isolated-gate`, and the generation's output
-directory at `/out`. The gate is the process argv. The image entrypoint is
-never used.
+network, no OCI hooks, `no_new_privileges` and two mounts: the pinned
+`nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate`, and
+the generation's output directory at `/out` (`nosuid,nodev,noexec`). The gate is
+the process argv. The image entrypoint is never used. The process environment is
+a minimal `PATH` plus the gate token; nothing is inherited from the image
+configuration.
 
 The gate writes its framed guest report (kernel, interfaces, IPv4 and IPv6
 routes) on stdout. It then waits on stdin for `RELEASE <token>`. EOF, a broken
@@ -239,6 +241,14 @@ After the final step, the output directory is archived as a deterministic tar
 (sorted names, zeroed times and owners). The SHA-256 of that archive is the
 committed digest. Teardown records the shim, VMM and `virtiofsd` start times
 during verification and checks them again afterwards.
+
+Teardown does not need the launching process's memory. After a restart, and for
+orphans, it derives the child namespace path from the generation, reads the
+shim's pid from containerd's `shim.pid` and records the shim and every
+descendant with its start time before deleting the task. It also scans every
+process for a command line still naming the container id or the namespace
+path, so a generation whose processes were never recorded (no task started, or
+the shim already gone) is still verified rather than assumed clean.
 
 The daemon wires this backend into startup reconciliation whenever the
 containerd runtime is available. It needs no Kata configuration for teardown

@@ -68,6 +68,7 @@ func (n *fakeNetNS) Orphans(live map[string]bool) ([]string, error) {
 	}
 	return out, nil
 }
+func (n *fakeNetNS) Path(gen string) (string, error)              { return "/run/nexus/netns/isolated/" + gen, nil }
 func (n *fakeNetNS) HostInode() (string, error)                   { return "net:[1]", nil }
 func (n *fakeNetNS) HostVsock() ([]vsockproof.VsockSocket, error) { return nil, nil }
 
@@ -109,6 +110,12 @@ type fakeRuntime struct {
 	deleted   []string
 	deleteErr error
 	isolated  []IsolatedContainer
+	taskDir   string
+	onDelete  func(id string)
+}
+
+func (r *fakeRuntime) ShimPIDFile(id string) string {
+	return filepath.Join(r.taskDir, "nexus", id, "shim.pid")
 }
 
 func (r *fakeRuntime) Start(_ context.Context, s TaskSpec) (Task, error) {
@@ -127,6 +134,9 @@ func (r *fakeRuntime) Delete(_ context.Context, id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.deleted = append(r.deleted, id)
+	if r.onDelete != nil {
+		r.onDelete(id)
+	}
 	return r.deleteErr
 }
 func (r *fakeRuntime) ListIsolated(context.Context) ([]IsolatedContainer, error) {
@@ -150,7 +160,7 @@ func (v *fakeVerifier) Verify(_ context.Context, t isolatedteardown.Target) isol
 
 func newTest(t *testing.T, vmm string, verify func(isolatedverify.Expect) (isolatedverify.Result, error)) (*Launcher, *fakeRuntime, *fakeNetNS) {
 	t.Helper()
-	rt := &fakeRuntime{report: guestReport}
+	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir()}
 	ns := &fakeNetNS{}
 	l, err := New(Config{
 		NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), GateHostPath: "/usr/lib/nexus/nexus-isolated-gate",

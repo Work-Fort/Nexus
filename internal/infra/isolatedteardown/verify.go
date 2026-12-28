@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Names of the checks in a Report, in the order they run.
@@ -54,8 +55,13 @@ type ProcRef struct {
 type Target struct {
 	Namespace, ContainerID, Snapshotter, SnapshotKey, SandboxGeneration string
 
-	Procs      []ProcRef // shim, VMM, virtiofsd
-	NetNSPath  string    // /run/nexus/netns/isolated/<gen> bind mount
+	Procs []ProcRef // shim, VMM, virtiofsd
+	// Markers are identifiers (container id, netns path) that no live process may
+	// still name in its command line. They let teardown verify a generation whose
+	// processes were never recorded (restart, orphan, pre-start): every process is
+	// scanned instead of trusting that none was created.
+	Markers    []string
+	NetNSPath  string // /run/nexus/netns/isolated/<gen> bind mount
 	ScratchDir string
 }
 
@@ -99,7 +105,7 @@ func (v Verifier) Verify(ctx context.Context, t Target) Report {
 		r.Checks = append(r.Checks, c)
 	}
 	record(CheckContainerd, v.checkContainerd(ctx, t))
-	record(CheckProcesses, v.checkProcesses(t.Procs))
+	record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
 	record(CheckNetNS, v.checkNetNS(t.NetNSPath))
 	record(CheckListeners, v.checkListeners(ctx, t.SandboxGeneration))
 	record(CheckScratch, checkAbsent(t.ScratchDir))
@@ -131,9 +137,15 @@ func (v Verifier) checkContainerd(ctx context.Context, t Target) error {
 	return errors.Join(errs...)
 }
 
-func (v Verifier) checkProcesses(procs []ProcRef) error {
-	if len(procs) == 0 {
-		return errors.New("no processes recorded")
+func (v Verifier) checkProcesses(procs []ProcRef, markers []string) error {
+	var ms []string
+	for _, m := range markers {
+		if len(m) >= 4 { // too short a marker would match unrelated processes
+			ms = append(ms, m)
+		}
+	}
+	if len(procs) == 0 && len(ms) == 0 {
+		return errors.New("no processes recorded and no markers to scan for")
 	}
 	// A wrong or unmounted proc root would make every process look gone.
 	if _, err := os.Stat(filepath.Join(v.ProcRoot, "self")); err != nil {
@@ -145,7 +157,63 @@ func (v Verifier) checkProcesses(procs []ProcRef) error {
 			errs = append(errs, fmt.Errorf("pid %d: %w", p.PID, err))
 		}
 	}
+	if len(ms) > 0 {
+		errs = append(errs, v.scanMarkers(ms))
+	}
 	return errors.Join(errs...)
+}
+
+// scanMarkers fails if any live process names a marker in its command line. A
+// process that exits during the scan is skipped; any other read error fails closed.
+func (v Verifier) scanMarkers(markers []string) error {
+	ents, err := os.ReadDir(v.ProcRoot)
+	if err != nil {
+		return fmt.Errorf("scan processes: %w", err)
+	}
+	var errs []error
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid <= 0 {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(v.ProcRoot, e.Name(), "cmdline"))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("pid %d cmdline: %w", pid, err))
+			continue
+		}
+		for _, m := range markers {
+			if containsToken(string(b), m) {
+				errs = append(errs, fmt.Errorf("pid %d still references %s", pid, m))
+				break
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func idByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+}
+
+// containsToken reports whether m occurs in s not directly followed by an identifier
+// byte, so nexus-iso-g-1 does not match nexus-iso-g-10. Prefixes are allowed (Kata
+// names the VM sandbox-<id>); a prefix collision can only fail closed.
+func containsToken(s, m string) bool {
+	for off := 0; ; {
+		i := strings.Index(s[off:], m)
+		if i < 0 {
+			return false
+		}
+		i += off
+		j := i + len(m)
+		if j == len(s) || !idByte(s[j]) {
+			return true
+		}
+		off = i + 1
+	}
 }
 
 func (v Verifier) processGone(p ProcRef) error {

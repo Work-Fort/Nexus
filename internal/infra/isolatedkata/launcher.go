@@ -79,6 +79,9 @@ type ChildNS interface {
 type NetNS interface {
 	Create(gen string) (ChildNS, error)
 	Teardown(gen string) error
+	// Path is the bind-mount path of gen's child netns, known without a live handle
+	// (restart reconciliation and orphan cleanup).
+	Path(gen string) (string, error)
 	Orphans(live map[string]bool) ([]string, error)
 	HostInode() (string, error)
 	HostVsock() ([]vsockproof.VsockSocket, error)
@@ -114,6 +117,8 @@ type Runtime interface {
 	// Delete kills and deletes task, container and snapshot; NotFound is success.
 	Delete(ctx context.Context, id string) error
 	ListIsolated(ctx context.Context) ([]IsolatedContainer, error)
+	// ShimPIDFile is where the shim of container id records its pid.
+	ShimPIDFile(id string) string
 	// Namespace and Snapshotter are needed by the teardown verifier.
 	Namespace() string
 	Snapshotter() string

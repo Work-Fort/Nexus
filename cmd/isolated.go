@@ -12,6 +12,7 @@ import (
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
+	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
 // noIsolatedListeners: offline isolated sandboxes (channel mode NONE) never get a host
@@ -26,7 +27,7 @@ func (noIsolatedListeners) OpenListeners(context.Context, string) (int, error) {
 func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 	cd := isolatedkata.Containerd{Client: rt.Client(), NS: rt.Namespace(), Snap: rt.Snapshotter()}
 	cfg := isolatedkata.Config{
-		NetNS:       isolatedkata.VsockNetNS{},
+		NetNS:       isolatedkata.VsockNetNS{Roots: vsockproof.Roots{NetNS: isolatedkata.DefaultNetNSRoot}},
 		Runtime:     cd,
 		ScratchRoot: filepath.Join(stateDir, "isolated-scratch"),
 	}
