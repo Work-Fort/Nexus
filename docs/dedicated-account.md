@@ -24,6 +24,7 @@ Group `nexus` exists so its members can run the setcap helpers (`nexus-netns`,
 | Path | Mode | Owner |
 |---|---|---|
 | `/etc/nexus` (non-secret config: `config.yaml`, `env`) | `0750` | `root:nexus` |
+| `/etc/nexus/helper-roots` (extra directories the setcap helpers may act on) | `0640` (or `0644 root:root`) | `root:nexus` |
 | `/etc/nexus/private` (private keys, peer tokens, TLS certs and keys) | `0700` | `nexus:nexus` |
 | `/var/lib/nexus` and its `.config`, `.local/share`, `.local/state` | `0700` | `nexus:nexus` |
 | Files inside `/etc/nexus/private` | `0600` | `nexus:nexus` |
@@ -41,6 +42,43 @@ directories no unprivileged user can write: `nexus-btrfs` runs `btrfs` from
 `nexus-cni-exec` runs a CNI plugin only when the plugin and every directory
 above it are root-owned and not group- or world-writable (this also applies to
 a custom CNI bin directory). Neither honours the caller's `PATH`.
+
+## Trust boundary: `vm-enabled`
+
+What the `nexus` account can reach depends on whether the VM service runs:
+
+- **`vm-enabled: false`** (scheduler only, rootless Podman workloads): Nexus
+  needs no access to `/run/containerd/containerd.sock`, so no ACL is granted on
+  it. The `nexus` UID is an ordinary unprivileged user, and on a shared
+  desktop it is truly isolated from other users' UIDs. This is the mode to
+  use where untrusted job code runs.
+- **`vm-enabled: true`** (Kata microVMs through containerd): the daemon needs
+  a writable `containerd.sock`. Anyone who can talk to containerd can start a
+  privileged container, so the `nexus` UID is **host-root-equivalent**.
+  Untrusted job code must never run as host steps under that UID; run it
+  inside VMs or containers only.
+
+### Setcap helper path confinement
+
+`nexus-btrfs`, `nexus-quota`, `nexus-secrets` and `nexus-netns` act only on
+directories Nexus owns: `/var/lib/nexus`, `/run/nexus` (`/run/nexus/netns`
+for network namespaces), the calling user's own `~/.local/share/nexus`,
+`~/.local/state/nexus` and `$XDG_RUNTIME_DIR/nexus`, and any directory listed
+in `/etc/nexus/helper-roots` (one absolute path per line, or `netns <path>`).
+Every path is opened without following symlinks and checked to be beneath one
+of these before any mount, ioctl or exec; `nexus-netns` unmounts only verified
+`nsfs` mounts, and `nexus-secrets` cleans up a failed mount through the fd of
+the tmpfs it verified, never by path. If `/etc/nexus` or
+`/etc/nexus/helper-roots` is not owned by root, is group- or world-writable,
+or the file is a symlink, the helpers refuse to run. Keep both at the modes in
+the table above; a drives directory outside `/var/lib/nexus` (for example
+`/srv/nexus-drives`) must be listed there:
+
+```sh
+echo /srv/nexus-drives > /etc/nexus/helper-roots
+chown root:nexus /etc/nexus/helper-roots
+chmod 0640 /etc/nexus/helper-roots
+```
 
 ## Configuration lookup
 

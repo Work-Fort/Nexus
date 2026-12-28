@@ -206,6 +206,37 @@ then log that user out and back in so its user manager picks up the group:
 sudo usermod -aG nexus <user>
 ```
 
+**Where the helpers may act.** `nexus-btrfs`, `nexus-quota`, `nexus-secrets`
+and `nexus-netns` only act on directories Nexus owns, opened without
+following symlinks; any other path is refused before a mount, ioctl or exec:
+
+- `/var/lib/nexus` and `/run/nexus` (network namespaces: `/run/nexus/netns`);
+- the calling user's own `$XDG_DATA_HOME/nexus`, `$XDG_STATE_HOME/nexus`
+  (default `~/.local/share/nexus`, `~/.local/state/nexus`) and
+  `$XDG_RUNTIME_DIR/nexus` (network namespaces: `$XDG_RUNTIME_DIR/nexus/netns`
+  or `/tmp/nexus-netns-<uid>`), each owned by that user and writable by no
+  one else;
+- directories listed in `/etc/nexus/helper-roots`, one absolute path per
+  line, or `netns <path>` for network namespaces. The file and `/etc/nexus`
+  must be owned by root and not group- or world-writable, and the file must
+  not be a symlink, or the helpers refuse to run.
+
+A `drives-dir` or `cold-drives-dir` outside these, or `root_size` on a btrfs
+containerd snapshotter (its snapshots live under containerd's own directory,
+for example `/var/lib/containerd/io.containerd.snapshotter.v1.btrfs`), needs
+its directory listed in `/etc/nexus/helper-roots`:
+
+```bash
+sudo install -d -m 0750 -o root -g nexus /etc/nexus
+echo /srv/nexus-drives | sudo tee -a /etc/nexus/helper-roots
+sudo chown root:nexus /etc/nexus/helper-roots
+sudo chmod 0640 /etc/nexus/helper-roots
+```
+
+`/etc/nexus/helper-roots` may also be `0644 root:root`; either way it must not
+be group- or world-writable. The modes match
+[docs/dedicated-account.md](docs/dedicated-account.md).
+
 **Upgrading** from a release that installed the helpers `0755`: the package
 upgrade (or a re-run of `install:local`) switches them to `root:nexus 0750`.
 Until the daemon's user is in the `nexus` group, the daemon cannot execute

@@ -4,6 +4,10 @@
 // It requires CAP_SYS_ADMIN (via setcap) so that the main nexus daemon can
 // remain unprivileged.
 //
+// Every path must be a directory Nexus owns or beneath one (see package
+// helperroots); it is opened without following symlinks and acted on through
+// its file descriptor.
+//
 // Usage:
 //
 //	nexus-quota set-limit <path> <bytes>   — set max referenced bytes
@@ -28,13 +32,35 @@ import (
 	"os"
 	"strconv"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/helperroots"
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
 )
+
+// roots are the directories the helper may act in.
+var roots *helperroots.Roots
+
+// confine opens path (an allowed root or a directory beneath one) without
+// following symlinks and returns /proc/self/fd/<n> naming it. The fd stays
+// open until the helper exits.
+func confine(path string) (string, error) {
+	fd, err := roots.Open(path, unix.O_PATH|unix.O_DIRECTORY, false)
+	if err != nil {
+		return "", err
+	}
+	return helperroots.FdDirPath(fd), nil
+}
 
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|usage> ...\n")
 		os.Exit(1)
+	}
+
+	var err error
+	if roots, err = helperroots.Load(helperroots.Storage); err != nil {
+		exitOn(err)
 	}
 
 	switch os.Args[1] {
@@ -61,7 +87,8 @@ func setLimit() {
 		fmt.Fprintf(os.Stderr, "usage: nexus-quota set-limit <path> <bytes>\n")
 		os.Exit(1)
 	}
-	path := os.Args[2]
+	path, err := confine(os.Args[2])
+	exitOn(err)
 
 	maxBytes, err := strconv.ParseUint(os.Args[3], 10, 64)
 	if err != nil {
@@ -79,7 +106,7 @@ func setLimit() {
 		os.Exit(1)
 	}
 	if !ok {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %s is not a btrfs subvolume\n", path)
+		fmt.Fprintf(os.Stderr, "nexus-quota: %s is not a btrfs subvolume\n", os.Args[2])
 		os.Exit(1)
 	}
 
@@ -103,13 +130,16 @@ func setLimitSubvol() {
 		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
 		os.Exit(1)
 	}
+	name := dir
+	dir, err = confine(dir)
+	exitOn(err)
 
 	ok, err := btrfs.IsBtrfs(dir)
 	if err == nil && !ok {
 		err = btrfs.ErrNotBtrfs
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %s: %v\n", dir, err)
+		fmt.Fprintf(os.Stderr, "nexus-quota: %s: %v\n", name, err)
 		os.Exit(1)
 	}
 	if err := btrfs.EnableQuota(dir); err != nil {
@@ -149,7 +179,8 @@ func clearLimit() {
 		fmt.Fprintf(os.Stderr, "usage: nexus-quota clear-limit <path>\n")
 		os.Exit(1)
 	}
-	path := os.Args[2]
+	path, err := confine(os.Args[2])
+	exitOn(err)
 
 	if err := btrfs.SetQuota(path, 0); err != nil {
 		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
@@ -185,7 +216,11 @@ func parseGroupArgs(args []string) (dir string, group, maxBytes uint64, err erro
 // groupEnsure creates a level-1 qgroup if it is missing and limits its
 // exclusive bytes. Re-running it with another limit changes the limit.
 func groupEnsure(args []string) error {
-	dir, group, maxBytes, err := parseGroupArgs(args)
+	name, group, maxBytes, err := parseGroupArgs(args)
+	if err != nil {
+		return err
+	}
+	dir, err := confine(name)
 	if err != nil {
 		return err
 	}
@@ -194,7 +229,7 @@ func groupEnsure(args []string) error {
 		err = btrfs.ErrNotBtrfs
 	}
 	if err != nil {
-		return fmt.Errorf("%s: %w", dir, err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	if err := btrfs.EnableQuota(dir); err != nil {
 		return fmt.Errorf("enable quota: %w", err)
@@ -221,7 +256,11 @@ func parseAssignArgs(args []string) (path string, group uint64, err error) {
 // inconsistent; the helper then rescans and waits, so the limit holds again
 // when it returns. Already being a member is no error.
 func groupAssign(args []string) error {
-	path, group, err := parseAssignArgs(args)
+	name, group, err := parseAssignArgs(args)
+	if err != nil {
+		return err
+	}
+	path, err := confine(name)
 	if err != nil {
 		return err
 	}
@@ -230,7 +269,7 @@ func groupAssign(args []string) error {
 		return err
 	}
 	if !ok {
-		return fmt.Errorf("%s is not a btrfs subvolume", path)
+		return fmt.Errorf("%s is not a btrfs subvolume", name)
 	}
 	id, err := btrfs.SubvolumeID(path)
 	if err != nil {
@@ -264,20 +303,23 @@ func usage(args []string) error {
 	if len(args) != 1 && len(args) != 2 {
 		return errors.New("usage: nexus-quota usage <path> [<qgroup id>]")
 	}
+	path, err := confine(args[0])
+	if err != nil {
+		return err
+	}
 	var q uint64
-	var err error
 	if len(args) == 2 {
 		if q, err = btrfs.ParseQgroupID(args[1]); err != nil {
 			return err
 		}
 	} else {
-		id, err := btrfs.SubvolumeID(args[0])
+		id, err := btrfs.SubvolumeID(path)
 		if err != nil {
 			return err
 		}
 		q = btrfs.QgroupID(0, id)
 	}
-	u, err := btrfs.GetQgroupUsage(args[0], q)
+	u, err := btrfs.GetQgroupUsage(path, q)
 	if err != nil {
 		return err
 	}
