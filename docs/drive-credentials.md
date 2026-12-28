@@ -38,6 +38,46 @@ proto field names (snake_case JSON).
 
 While unavailable, enrolling answers `503 UNAVAILABLE`.
 
+### Named issuer profiles
+
+Besides the default (Hive) issuer, operators may configure named issuer
+profiles. Callers choose one with `issuer_profile` on
+`EnrollDriveCredentialRequest`; they can never supply an issuer URL.
+
+```yaml
+enrollment:
+  issuer-profiles:
+    app-upstream:
+      type: starport                           # the only supported type
+      url: https://starport.example.test       # https only
+      client-cert: /etc/nexus/starport/node.crt # this node's client certificate (mTLS)
+      client-key: /etc/nexus/starport/node.key
+      ca-cert: /etc/nexus/starport/server-ca.crt # verifies Starport (empty: system roots)
+      trust-bundle: /etc/nexus/starport/upstream-roots.pem # required: roots issued certificates must chain to
+```
+
+- `csr_issuer.issuer_profiles` lists the profiles available on this node.
+  Callers check it before sending an enrollment token, so an older node never
+  silently enrolls through the default issuer instead.
+- `issuer_profile` is part of the request hash (another profile under the
+  same key is `409 IDEMPOTENCY_CONFLICT`) and stored with the credential.
+  `PENDING` recovery and renewal always go to the stored profile. An unknown
+  or removed profile fails closed with `503 UNAVAILABLE` and is never
+  replaced by another issuer.
+- The Starport issuer accepts only a request with exactly one SAN: a full
+  lowercase DNS name (no wildcard, IP, URI or email). Before installing an
+  issued certificate it verifies the chain against `trust-bundle` (never
+  against the answer's `ca_pem`), the leaf key against the drive key, exactly
+  the enrolled DNS SAN, `serverAuth` as the only extended key usage, that the
+  leaf is valid now, that `certificate_pem` holds no root, and that
+  `cert_serial`, `cert_sha256`, `not_before` and `not_after` are the leaf's.
+  A certificate failing any check is not installed; the credential stays
+  pending.
+- Only `400`, `401`, `403`, `404`, `409` and status `RETIRED` are refusals.
+  `429`, `5xx`, transport errors and `UNKNOWN_OUTCOME` keep the credential
+  pending, and the very same request (for renewal the same
+  `current_cert_serial` and CSR) is sent again later.
+
 ## Routes
 
 | Route | Body |

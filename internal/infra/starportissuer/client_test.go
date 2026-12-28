@@ -123,7 +123,6 @@ func newClient(t *testing.T, root *ca, h http.HandlerFunc) *Client {
 	return c
 }
 
-
 func issued(certPEM, caPEM string, leaf *x509.Certificate) *starportv1.SignUpstreamTLSEnrollmentCSRResponse {
 	sum := sha256.Sum256(leaf.Raw)
 	return &starportv1.SignUpstreamTLSEnrollmentCSRResponse{EnrollmentId: "enr-1",
@@ -199,7 +198,9 @@ func TestSignVerificationRejects(t *testing.T) {
 		},
 		"sha256 mismatch": func() (string, string, *x509.Certificate, func(*starportv1.SignUpstreamTLSEnrollmentCSRResponse)) {
 			p, l := root.issue(t, leafOpts{dns: []string{name}, eku: server, pub: &key.PublicKey})
-			return p, root.pem, l, func(r *starportv1.SignUpstreamTLSEnrollmentCSRResponse) { r.Certificate.CertSha256 = strings.Repeat("0", 64) }
+			return p, root.pem, l, func(r *starportv1.SignUpstreamTLSEnrollmentCSRResponse) {
+				r.Certificate.CertSha256 = strings.Repeat("0", 64)
+			}
 		},
 		"root in chain": func() (string, string, *x509.Certificate, func(*starportv1.SignUpstreamTLSEnrollmentCSRResponse)) {
 			p, l := root.issue(t, leafOpts{dns: []string{name}, eku: server, pub: &key.PublicKey})
