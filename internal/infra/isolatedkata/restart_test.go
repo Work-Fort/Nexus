@@ -102,7 +102,7 @@ func newRestart(t *testing.T, shim bool) *restartEnv {
 	if err := os.WriteFile(mi, []byte("22 1 0:21 / /proc rw - proc proc rw\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	l, err := New(Config{NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), ProcRoot: proc})
+	l, err := New(Config{NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), StagedRoot: t.TempDir(), ProcRoot: proc})
 	if err != nil {
 		t.Fatal(err)
 	}

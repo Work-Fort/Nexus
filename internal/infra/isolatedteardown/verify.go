@@ -96,21 +96,35 @@ func (v Verifier) Verify(ctx context.Context, t Target) Report {
 		v.MountInfoPath = filepath.Join(v.ProcRoot, "self", "mountinfo")
 	}
 	r := Report{Verified: true}
-	record := func(name string, err error) {
-		c := Check{Name: name, OK: err == nil, Detail: "ok"}
-		if err != nil {
-			c.Detail = err.Error()
-			r.Verified = false
-		}
-		r.Checks = append(r.Checks, c)
-	}
-	record(CheckContainerd, v.checkContainerd(ctx, t))
-	record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
-	record(CheckNetNS, v.checkNetNS(t.NetNSPath))
-	record(CheckListeners, v.checkListeners(ctx, t.SandboxGeneration))
-	record(CheckScratch, checkAbsent(t.ScratchDir))
-	record(CheckSysctls, v.checkSysctls())
+	r.record(CheckContainerd, v.checkContainerd(ctx, t))
+	r.record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
+	r.record(CheckNetNS, v.checkNetNS(t.NetNSPath))
+	r.record(CheckListeners, v.checkListeners(ctx, t.SandboxGeneration))
+	r.record(CheckScratch, checkAbsent(t.ScratchDir))
+	r.record(CheckSysctls, v.checkSysctls())
 	return r
+}
+
+// VerifyContainerGone runs only the containerd and process checks, for a container
+// whose sandbox generation is unknown (so netns, listeners and scratch cannot be
+// named). It never proves a sandbox teardown.
+func (v Verifier) VerifyContainerGone(ctx context.Context, t Target) Report {
+	if v.ProcRoot == "" {
+		v.ProcRoot = "/proc"
+	}
+	r := Report{Verified: true}
+	r.record(CheckContainerd, v.checkContainerd(ctx, t))
+	r.record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
+	return r
+}
+
+func (r *Report) record(name string, err error) {
+	c := Check{Name: name, OK: err == nil, Detail: "ok"}
+	if err != nil {
+		c.Detail = err.Error()
+		r.Verified = false
+	}
+	r.Checks = append(r.Checks, c)
 }
 
 func (v Verifier) checkContainerd(ctx context.Context, t Target) error {

@@ -63,7 +63,7 @@ func TestIsolatedExecHappyPath(t *testing.T) {
 			t.Fatalf("evidence entries after step %d: %d", i+1, n)
 		}
 	}
-	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sbx-2", "sink/"+id, outDigest))
 	mustOK(t, "receipt", s.RecordIsolatedSinkReceipt(ctx, id, sqlite.ReceiptJSON(t)))
 	if n := isoCount(t, s, `SELECT json_array_length(isolation_evidence_json) FROM isolated_jobs WHERE id = ?`, id); n != 2 {
 		t.Fatalf("evidence dropped by the receipt: %d entries", n)
@@ -153,13 +153,13 @@ func TestIsolatedExecCommittedSuccessBeatsCancel(t *testing.T) {
 	s := openIsolated(t, "")
 	b := claimed(t, s, 1)
 	id := b.MemberJobID
-	if err := s.CommitIsolatedFinalSuccess(ctx, id, "k", outDigest); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
+	if err := s.CommitIsolatedFinalSuccess(ctx, id, "g1", "k", outDigest); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
 		t.Fatalf("final success before any release: %v", err)
 	}
 	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, "g1"))
 	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
-	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "g1", "sink/"+id, outDigest))
 	cr, err := s.CancelIsolated(ctx, b)
 	if err != nil || cr.Outcome != domain.CancelAlreadyCompleted {
 		t.Fatalf("late cancel: %+v %v", cr, err)
@@ -200,7 +200,7 @@ func TestIsolatedExecFailedCleanupQuarantine(t *testing.T) {
 	mustOK(t, "begin", s.BeginIsolatedSandbox(ctx, id, "g1"))
 	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g1"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g1", allow))
-	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "g1", "sink/"+id, outDigest))
 	mustOK(t, "receipt", s.RecordIsolatedSinkReceipt(ctx, id, sqlite.ReceiptJSON(t)))
 	mustOK(t, "finish", s.FinishIsolated(ctx, id, domain.JobDone.String(), "", false, domain.CleanupFailed))
 	if q, _ := s.IsolatedQuarantined(ctx); !q {
@@ -240,7 +240,7 @@ func TestIsolatedExecRestartReconcile(t *testing.T) {
 		mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, b.MemberJobID, evidenceEntry(t, b.MemberJobID, gen), sqlite.Hypervisor))
 		mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, b.MemberJobID, gen, allow))
 	}
-	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, committed.MemberJobID, "sink/c", outDigest))
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, committed.MemberJobID, "g3", "sink/c", outDigest))
 	_ = s.Close()
 
 	s = openIsolated(t, path)
@@ -295,9 +295,9 @@ func TestIsolatedExecGenerationGlobalAndDigest(t *testing.T) {
 	mustOK(t, "evidence", s.AppendIsolatedEvidence(ctx, id, evidenceEntry(t, id, "g2"), sqlite.Hypervisor))
 	mustOK(t, "release", s.ReleaseIsolatedWorkload(ctx, id, "g2", allow))
 	for _, bad := range []string{"", "abc", strings.ToUpper(outDigest), outDigest + "0", outDigest[:63] + "g"} {
-		if err := s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, bad); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
+		if err := s.CommitIsolatedFinalSuccess(ctx, id, "g2", "sink/"+id, bad); !errors.Is(err, domain.ErrIsolatedInvalidTransition) {
 			t.Fatalf("digest %q accepted: %v", bad, err)
 		}
 	}
-	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "sink/"+id, outDigest))
+	mustOK(t, "final", s.CommitIsolatedFinalSuccess(ctx, id, "g2", "sink/"+id, outDigest))
 }

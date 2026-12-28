@@ -180,8 +180,16 @@ func (s *Store) AdmitIsolated(ctx context.Context, b domain.IsolatedBinding, raw
 		} else if dup {
 			return domain.ErrIsolatedAmbiguous
 		}
-		if check != nil {
-			if out, why := check(); out != "" {
+		q, err := quarantinedTx(ctx, c)
+		if err != nil {
+			return err
+		}
+		if q || check != nil {
+			out, why := domain.AdmitRefusedCapability, "isolated work is quarantined on this machine (an isolated teardown failed)"
+			if !q {
+				out, why = check()
+			}
+			if out != "" {
 				if err := insertAttempt(ctx, c, b, domain.IsolatedFencedNeverAdmitted); err != nil {
 					return err
 				}
@@ -361,6 +369,22 @@ func (s *Store) RecordIsolatedEvidence(ctx context.Context, id, evidence, sinkRe
 			return fmt.Errorf("isolated job %s is %s; execution evidence needs a job claimed at Gate 2 (running): %w",
 				id, a.JobState, domain.ErrIsolatedInvalidTransition)
 		}
+		// A row the offline executor owns (a begun sandbox, a released workload or a committed
+		// final success) is append-only: only AppendIsolatedEvidence and RecordIsolatedSinkReceipt
+		// may change it. Existing evidence is never dropped or rewritten here either.
+		e, err := readExec(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if e.gen != "" || e.released || e.final {
+			return fmt.Errorf("isolated job %s: executor-fenced row is append-only: %w", id, domain.ErrIsolatedEvidenceRewrite)
+		}
+		if prev := a.IsolationEvidence; prev != "" && prev != "[]" && prev != evidence {
+			return fmt.Errorf("isolated job %s: existing evidence would be rewritten: %w", id, domain.ErrIsolatedEvidenceRewrite)
+		}
+		if a.SinkReceipt != "" && a.SinkReceipt != sinkReceipt {
+			return fmt.Errorf("isolated job %s: existing receipt would be rewritten: %w", id, domain.ErrIsolatedEvidenceRewrite)
+		}
 		a.IsolationEvidence, a.SinkReceipt, a.VerifiedHypervisor = evidence, sinkReceipt, verifiedHypervisor
 		if _, err := isowire.AttemptToWire(&a); err != nil {
 			return err
@@ -421,7 +445,11 @@ func (s *Store) PreExecuteIsolated(ctx context.Context, id string, available fun
 		if err := domain.ValidateIsolationReq(req); err != nil {
 			return fmt.Errorf("isolated job %s: %w", id, err)
 		}
-		if !available(req) {
+		q, err := quarantinedTx(ctx, c)
+		if err != nil {
+			return err
+		}
+		if q || !available(req) {
 			a.JobState, a.ErrorCode = domain.JobFailed.String(), domain.CodeIsolationUnavailable
 			a.FailedPreExecution, a.CleanupStatus = true, domain.CleanupVerified
 			if _, err := isowire.AttemptToWire(&a); err != nil {
@@ -470,6 +498,21 @@ func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string,
 		}
 		if err := isolatedFinishLegal(a.JobState, state, errorCode, failedPre); err != nil {
 			return fmt.Errorf("isolated job %s: %w", id, err)
+		}
+		e, err := readExec(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if e.final {
+			// A committed final success only ever finishes done, with its verified receipt.
+			if state != domain.JobDone.String() {
+				return fmt.Errorf("isolated job %s: final success committed; only done is allowed, not %q: %w",
+					id, state, domain.ErrIsolatedInvalidTransition)
+			}
+			if e.receipt == "" {
+				return fmt.Errorf("isolated job %s: done needs the verified receipt of the committed output: %w",
+					id, domain.ErrIsolatedInvalidTransition)
+			}
 		}
 		from := a.JobState
 		a.JobState, a.ErrorCode, a.FailedPreExecution, a.CleanupStatus = state, errorCode, failedPre, cleanup

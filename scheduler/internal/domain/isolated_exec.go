@@ -23,7 +23,7 @@ type IsolatedExecutor interface {
 	BeginIsolatedSandbox(ctx context.Context, id, sandboxGeneration string) error
 	AppendIsolatedEvidence(ctx context.Context, id, entry, verifiedHypervisor string) error
 	ReleaseIsolatedWorkload(ctx context.Context, id, sandboxGeneration string, policyAllows func() bool) error
-	CommitIsolatedFinalSuccess(ctx context.Context, id, sinkKey, digest string) error
+	CommitIsolatedFinalSuccess(ctx context.Context, id, sandboxGeneration, sinkKey, digest string) error
 	RecordIsolatedSinkReceipt(ctx context.Context, id, receipt string) error
 	MarkIsolatedCleanupVerified(ctx context.Context, id string) error
 	IsolatedQuarantined(ctx context.Context) (bool, error)
@@ -42,6 +42,8 @@ type IsolatedExecRow struct {
 	FinalSucceeded    bool
 	SinkKey           string
 	OutputDigest      string
+	// SinkReceipt is the verified receipt already recorded (crash after the receipt, before done).
+	SinkReceipt string
 }
 
 // Reconcile classifies what startup reconciliation does with a row.

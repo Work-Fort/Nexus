@@ -14,9 +14,14 @@ import (
 // teardown verifier: it reports verified only when every check passed.
 type IsolatedSandboxOps interface {
 	Teardown(ctx context.Context, memberJobID, sandboxGeneration string) (verified bool, err error)
-	// ReconcileUpload finds or re-uploads the output committed as (sinkKey, digest) and returns its
-	// verified receipt (JSON).
-	ReconcileUpload(ctx context.Context, memberJobID, sinkKey, digest string) (receipt string, err error)
+	// ReconcileUpload finds the output committed as (sinkKey, digest) in the sink or, on an
+	// authoritative absence, re-uploads the durably staged archive of sandboxGeneration after
+	// rehashing it, and returns the verified receipt (JSON). A transient sink error is an error
+	// and leaves the staged archive intact.
+	ReconcileUpload(ctx context.Context, memberJobID, sandboxGeneration, sinkKey, digest string) (receipt string, err error)
+	// DiscardStaged deletes the durably staged output archive of sandboxGeneration; it is called
+	// only once the verified receipt is persisted.
+	DiscardStaged(ctx context.Context, memberJobID, sandboxGeneration string) error
 	// CleanOrphans removes isolated containers, child namespace mounts and scratch directories no
 	// job owns, and verifies they are gone.
 	CleanOrphans(ctx context.Context) error
@@ -72,14 +77,28 @@ func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedEx
 		}
 		return ex.MarkIsolatedCleanupVerified(ctx, r.ID)
 	case domain.ReconcileFinishCommittedSuccess:
-		receipt, err := ops.ReconcileUpload(ctx, r.ID, r.SinkKey, r.OutputDigest)
-		if err != nil {
-			return fmt.Errorf("reconcile upload: %w", err) // stays running; retried next start
-		}
-		if err := ex.RecordIsolatedSinkReceipt(ctx, r.ID, receipt); err != nil {
+		if r.SinkReceipt == "" {
+			// Crash between commit and receipt: find or re-upload the staged output.
+			receipt, err := ops.ReconcileUpload(ctx, r.ID, r.SandboxGeneration, r.SinkKey, r.OutputDigest)
+			if err != nil {
+				// Stays running; the staged archive is kept and the upload is retried next start.
+				// Runtime resources are torn down now regardless.
+				if ok, terr := ops.Teardown(ctx, r.ID, r.SandboxGeneration); terr != nil || !ok {
+					err = errors.Join(err, errors.New("teardown not verified"), terr)
+				}
+				return fmt.Errorf("reconcile upload: %w", err)
+			}
+			if err := ex.RecordIsolatedSinkReceipt(ctx, r.ID, receipt); err != nil {
+				return err
+			}
+		} // else: crash after the receipt, before done: reuse the persisted receipt, no re-upload
+		if err := s.finishAfterTeardown(ctx, ex, ops, r, domain.JobDone.String(), ""); err != nil {
 			return err
 		}
-		return s.finishAfterTeardown(ctx, ex, ops, r, domain.JobDone.String(), "")
+		if err := ops.DiscardStaged(ctx, r.ID, r.SandboxGeneration); err != nil {
+			s.log.Warn("isolated staged output not removed", "job", r.ID, "err", err)
+		}
+		return nil
 	case domain.ReconcileFailUnknownOutcome:
 		return s.finishAfterTeardown(ctx, ex, ops, r, domain.JobFailed.String(), domain.CodeDaemonRestarted)
 	}

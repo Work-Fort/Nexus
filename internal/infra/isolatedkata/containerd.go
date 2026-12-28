@@ -4,9 +4,11 @@ package isolatedkata
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
+	"sync"
 	"syscall"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -37,6 +39,25 @@ type ctrTask struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
 	pidf   string
+
+	pipes     []io.Closer // both ends of stdin and stdout
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Close closes both ends of the stdin and stdout pipes, unblocking the drain and
+// the stream copiers.
+func (t *ctrTask) Close() error {
+	t.closeOnce.Do(func() { t.closeErr = closeAll(t.pipes) })
+	return t.closeErr
+}
+
+func closeAll(cs []io.Closer) error {
+	var errs []error
+	for _, c := range cs {
+		errs = append(errs, c.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (t *ctrTask) Stdin() io.WriteCloser { return t.stdin }
@@ -102,10 +123,7 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 			_, _ = task.Delete(ctx, containerd.WithProcessKill)
 		}
 		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
-		_ = inW.Close()
-		_ = inR.Close()
-		_ = outW.Close()
-		_ = outR.Close()
+		_ = closeAll([]io.Closer{inW, inR, outW, outR})
 		return nil, err
 	}
 	task, err := ctr.NewTask(ctx, cio.NewCreator(cio.WithStreams(inR, outW, io.Discard)))
@@ -120,7 +138,8 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 	if err := task.Start(ctx); err != nil {
 		return fail(task, err)
 	}
-	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR, pidf: c.ShimPIDFile(s.ID)}, nil
+	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR, pidf: c.ShimPIDFile(s.ID),
+		pipes: []io.Closer{inW, inR, outW, outR}}, nil
 }
 
 // ShimPIDFile is <TaskDir>/<namespace>/<id>/shim.pid.

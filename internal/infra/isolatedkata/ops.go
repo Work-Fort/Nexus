@@ -7,14 +7,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -176,6 +174,7 @@ func procStartTime(procRoot string, pid int) (uint64, error) {
 // TeardownVerifier is isolatedteardown.Verifier's Verify.
 type TeardownVerifier interface {
 	Verify(ctx context.Context, t isolatedteardown.Target) isolatedteardown.Report
+	VerifyContainerGone(ctx context.Context, t isolatedteardown.Target) isolatedteardown.Report
 }
 
 // Sink uploads committed outputs idempotently by (sinkKey, digest).
@@ -210,9 +209,7 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	var procs []isolatedteardown.ProcRef
 	nsPath := ""
 	if sb != nil {
-		if sb.task != nil {
-			_ = sb.task.Stdin().Close() // revoke the release pipe before the kill
-		}
+		errs = append(errs, sb.revoke()) // revoke the release pipe before the kill
 		if sb.ns != nil {
 			nsPath = sb.ns.Path()
 			errs = append(errs, sb.ns.Close())
@@ -247,13 +244,7 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	})
 	err = errors.Join(errs...)
 	if !rep.Verified {
-		var bad []string
-		for _, c := range rep.Checks {
-			if !c.OK {
-				bad = append(bad, c.Name+": "+c.Detail)
-			}
-		}
-		return false, errors.Join(err, fmt.Errorf("isolated kata: teardown not verified: %s", strings.Join(bad, "; ")))
+		return false, errors.Join(err, fmt.Errorf("isolated kata: teardown not verified: %s", failures(rep)))
 	}
 	if err != nil {
 		return false, err
@@ -282,15 +273,13 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 	var errs []error
 	for _, c := range ctrs {
 		g := c.Labels[LabelGeneration]
-		if live[g] {
-			continue
-		}
 		if !genRe.MatchString(g) || c.ID != ContainerID(g) {
-			// unknown shape: delete by id, then verify via the generation-less path
-			errs = append(errs, l.cfg.Runtime.Delete(ctx, c.ID))
+			errs = append(errs, o.removeUnowned(ctx, c.ID))
 			continue
 		}
-		gens[g] = true
+		if !live[g] {
+			gens[g] = true
+		}
 	}
 	nss, err := l.cfg.NetNS.Orphans(live)
 	if err != nil {
@@ -306,7 +295,8 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 	for _, e := range ents {
 		if !live[e.Name()] {
 			if !genRe.MatchString(e.Name()) {
-				errs = append(errs, os.RemoveAll(filepath.Join(l.cfg.ScratchRoot, e.Name())))
+				errs = append(errs, os.RemoveAll(filepath.Join(l.cfg.ScratchRoot, e.Name())),
+					fmt.Errorf("isolated kata: unprovable ownership of scratch entry %q", e.Name()))
 				continue
 			}
 			gens[e.Name()] = true
@@ -321,79 +311,34 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
-type receipt struct {
-	Digest string `json:"digest"`
+// removeUnowned handles an isolated container whose labels do not prove which
+// generation owns it: it is deleted best-effort and checked for leftovers, and an
+// error is always returned so the node is not considered clean.
+func (o Ops) removeUnowned(ctx context.Context, id string) error {
+	l := o.L
+	errs := []error{fmt.Errorf("isolated kata: unprovable ownership of container %q", id)}
+	procs, err := l.discoverProcs(id)
+	errs = append(errs, err, l.cfg.Runtime.Delete(ctx, id))
+	if o.Verifier == nil {
+		return errors.Join(append(errs, errors.New("isolated kata: no teardown verifier"))...)
+	}
+	rep := o.Verifier.VerifyContainerGone(ctx, isolatedteardown.Target{
+		Namespace: l.cfg.Runtime.Namespace(), ContainerID: id,
+		Snapshotter: l.cfg.Runtime.Snapshotter(), SnapshotKey: id,
+		Procs: procs, Markers: []string{id},
+	})
+	if !rep.Verified {
+		errs = append(errs, fmt.Errorf("isolated kata: removal of %q not verified: %s", id, failures(rep)))
+	}
+	return errors.Join(errs...)
 }
 
-func checkReceipt(r, digest string) (string, error) {
-	var rc receipt
-	if err := json.Unmarshal([]byte(r), &rc); err != nil {
-		return "", fmt.Errorf("isolated kata: receipt: %w", err)
-	}
-	if rc.Digest != digest {
-		return "", fmt.Errorf("isolated kata: receipt digest %q is not %q", rc.Digest, digest)
-	}
-	return r, nil
-}
-
-// ReconcileUpload returns the verified receipt of (sinkKey, digest), re-uploading the
-// archive if the sink has none and the archive is still present and matches.
-func (o Ops) ReconcileUpload(ctx context.Context, memberJobID, sinkKey, digest string) (string, error) {
-	if o.Sink == nil {
-		return "", errors.New("isolated kata: no output sink")
-	}
-	if !hex64.MatchString(digest) || sinkKey == "" {
-		return "", errors.New("isolated kata: invalid sink key or digest")
-	}
-	r, found, err := o.Sink.Lookup(ctx, memberJobID, sinkKey, digest)
-	if err != nil {
-		return "", err
-	}
-	if found {
-		return checkReceipt(r, digest)
-	}
-	return "", fmt.Errorf("isolated kata: no upload for %s and the output is gone", sinkKey)
-}
-
-// Upload uploads the final archive of the generation that produced digest.
-func (o Ops) Upload(ctx context.Context, memberJobID, sinkKey, digest string) (string, error) {
-	if o.Sink == nil {
-		return "", errors.New("isolated kata: no output sink")
-	}
-	if r, found, err := o.Sink.Lookup(ctx, memberJobID, sinkKey, digest); err != nil {
-		return "", err
-	} else if found {
-		return checkReceipt(r, digest)
-	}
-	path, err := o.archiveFor(memberJobID, digest)
-	if err != nil {
-		return "", err
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	r, err := o.Sink.Upload(ctx, memberJobID, sinkKey, digest, io.TeeReader(f, h))
-	if err != nil {
-		return "", err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != digest {
-		return "", errors.New("isolated kata: archive changed after commit")
-	}
-	return checkReceipt(r, digest)
-}
-
-func (o Ops) archiveFor(memberJobID, digest string) (string, error) {
-	o.L.mu.Lock()
-	defer o.L.mu.Unlock()
-	for _, sb := range o.L.sbx {
-		if sb.memberJobID == memberJobID && sb.step.Final {
-			return filepath.Join(sb.scratch, "output.tar"), nil
+func failures(rep isolatedteardown.Report) string {
+	var bad []string
+	for _, c := range rep.Checks {
+		if !c.OK {
+			bad = append(bad, c.Name+": "+c.Detail)
 		}
 	}
-	return "", fmt.Errorf("isolated kata: no final output for %s", memberJobID)
+	return strings.Join(bad, "; ")
 }

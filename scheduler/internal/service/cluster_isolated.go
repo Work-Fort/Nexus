@@ -117,8 +117,14 @@ func (s *Service) CancelIsolated(ctx context.Context, peer string, b domain.Isol
 		return nil, err
 	}
 	s.runner.admitMu.Lock()
-	defer s.runner.admitMu.Unlock()
-	return l.CancelIsolated(ctx, b)
+	res, err := l.CancelIsolated(ctx, b)
+	s.runner.admitMu.Unlock()
+	if err == nil && res != nil && res.Outcome == domain.CancelRequested {
+		// Interrupt the exact running execution now (blocking launch, report read or wait);
+		// a committed final success answers ALREADY_COMPLETED above and is never interrupted.
+		s.interruptIsolatedRun(b.MemberJobID)
+	}
+	return res, err
 }
 
 // PreExecuteIsolated is Gate 2: before an admitted, pending isolated job is launched, the live

@@ -92,6 +92,7 @@ func (t *fakeTask) Kill(context.Context) error {
 	t.killed = true
 	return nil
 }
+func (t *fakeTask) Close() error { return nil }
 func (t *fakeTask) Wait(context.Context) (int, error) {
 	if t.out != "" {
 		if err := os.WriteFile(filepath.Join(t.outDir, "result.txt"), []byte(t.out), 0o600); err != nil {
@@ -158,12 +159,16 @@ func (v *fakeVerifier) Verify(_ context.Context, t isolatedteardown.Target) isol
 	return isolatedteardown.Report{Verified: true}
 }
 
+func (v *fakeVerifier) VerifyContainerGone(ctx context.Context, t isolatedteardown.Target) isolatedteardown.Report {
+	return v.Verify(ctx, t)
+}
+
 func newTest(t *testing.T, vmm string, verify func(isolatedverify.Expect) (isolatedverify.Result, error)) (*Launcher, *fakeRuntime, *fakeNetNS) {
 	t.Helper()
 	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir()}
 	ns := &fakeNetNS{}
 	l, err := New(Config{
-		NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), GateHostPath: "/usr/lib/nexus/nexus-isolated-gate",
+		NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), StagedRoot: t.TempDir(), GateHostPath: "/usr/lib/nexus/nexus-isolated-gate",
 		ShimExe: "/usr/bin/containerd-shim-kata-isolated-v2", ConfiguredVMM: vmm, HostKernel: "6.18.0",
 		VirtiofsExports: func(string) []string { return []string{"/run/kata/ro:ro"} },
 		ReportTimeout:   time.Second,
@@ -376,52 +381,5 @@ func TestCleanOrphans(t *testing.T) {
 	rt.deleteErr = nil
 	if err := (Ops{L: l, Verifier: &fakeVerifier{ok: false}}).CleanOrphans(context.Background()); err == nil {
 		t.Fatal("unverified orphan teardown not reported")
-	}
-}
-
-type fakeSink struct {
-	receipt  string
-	found    bool
-	uploaded []byte
-}
-
-func (s *fakeSink) Lookup(context.Context, string, string, string) (string, bool, error) {
-	return s.receipt, s.found, nil
-}
-func (s *fakeSink) Upload(_ context.Context, _, _, digest string, r io.Reader) (string, error) {
-	b, err := io.ReadAll(r)
-	s.uploaded = b
-	return `{"type":"blob-store","ref":"r1","digest":"` + digest + `"}`, err
-}
-
-func TestReconcileUploadAndUpload(t *testing.T) {
-	d := strings.Repeat("ab", 32)
-	ctx := context.Background()
-	if _, err := (Ops{}).ReconcileUpload(ctx, "job-1", "k", d); err == nil {
-		t.Fatal("no sink must fail closed")
-	}
-	s := &fakeSink{found: true, receipt: `{"digest":"` + d + `"}`}
-	if r, err := (Ops{Sink: s}).ReconcileUpload(ctx, "job-1", "k", d); err != nil || r == "" {
-		t.Fatal(err)
-	}
-	s.receipt = `{"digest":"` + strings.Repeat("cd", 32) + `"}`
-	if _, err := (Ops{Sink: s}).ReconcileUpload(ctx, "job-1", "k", d); err == nil {
-		t.Fatal("digest mismatch accepted")
-	}
-	if _, err := (Ops{Sink: s}).ReconcileUpload(ctx, "job-1", "k", "XYZ"); err == nil {
-		t.Fatal("invalid digest accepted")
-	}
-
-	l, _, _ := newTest(t, "qemu", passVerify)
-	sb, _ := l.Launch(ctx, "job-1", "g-1", step, "tok")
-	_ = sb.Wait(ctx)
-	digest, err := sb.Output(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s2 := &fakeSink{}
-	r, err := Ops{L: l, Sink: s2}.Upload(ctx, "job-1", "k", digest)
-	if err != nil || !strings.Contains(r, digest) || len(s2.uploaded) == 0 {
-		t.Fatalf("upload %q %v", r, err)
 	}
 }

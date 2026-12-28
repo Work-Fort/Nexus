@@ -15,12 +15,6 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
-// noIsolatedListeners: offline isolated sandboxes (channel mode NONE) never get a host
-// listener or grant, so there is nothing to count.
-type noIsolatedListeners struct{}
-
-func (noIsolatedListeners) OpenListeners(context.Context, string) (int, error) { return 0, nil }
-
 // isolatedOps builds the offline isolated host backend used by startup reconciliation
 // (teardown with independent verification and orphan cleanup). It never advertises an
 // isolated capability; uploads fail closed until an output sink is bound.
@@ -30,6 +24,7 @@ func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 		NetNS:       isolatedkata.VsockNetNS{Roots: vsockproof.Roots{NetNS: isolatedkata.DefaultNetNSRoot}},
 		Runtime:     cd,
 		ScratchRoot: filepath.Join(stateDir, "isolated-scratch"),
+		StagedRoot:  filepath.Join(stateDir, "isolated-staged"),
 	}
 	if exe, err := os.Executable(); err == nil {
 		cfg.GateHostPath = filepath.Join(filepath.Dir(exe), "nexus-isolated-gate")
@@ -46,10 +41,10 @@ func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 			}
 		}
 	}
-	l, _ := isolatedkata.New(cfg) // errors only on missing netns, runtime or scratch root, all set above
+	l, _ := isolatedkata.New(cfg) // errors only on missing netns, runtime or roots, all set above
 	return isolatedkata.Ops{L: l, Verifier: isolatedteardown.Verifier{
 		CD:        isolatedteardown.Containerd{Client: rt.Client(), Namespace: rt.Namespace()},
-		Listeners: noIsolatedListeners{},
+		Listeners: isolatedkata.Listeners{L: l},
 		Sysctls:   isolatedteardown.HostSysctls{ProcRoot: "/proc"},
 	}}
 }

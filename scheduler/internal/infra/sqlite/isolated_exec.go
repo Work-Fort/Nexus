@@ -17,13 +17,14 @@ var _ domain.IsolatedExecutor = (*Store)(nil)
 type execState struct {
 	state, gen, releasedGen string
 	cancel, released, final bool
+	digest, receipt         string
 }
 
 func readExec(ctx context.Context, c *sql.Conn, id string) (execState, error) {
 	var e execState
 	err := c.QueryRowContext(ctx, `SELECT state, sandbox_generation, released_generation, cancel_requested,
-	  workload_released, final_succeeded FROM isolated_jobs WHERE id = ?`, id).
-		Scan(&e.state, &e.gen, &e.releasedGen, &e.cancel, &e.released, &e.final)
+	  workload_released, final_succeeded, output_digest, sink_receipt_json FROM isolated_jobs WHERE id = ?`, id).
+		Scan(&e.state, &e.gen, &e.releasedGen, &e.cancel, &e.released, &e.final, &e.digest, &e.receipt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
 	}
@@ -37,6 +38,26 @@ func (e execState) requireRunning(id string) error {
 	if e.state != domain.JobRunning.String() {
 		return fmt.Errorf("isolated job %s is %s; needs a job claimed at Gate 2 (running): %w",
 			id, e.state, domain.ErrIsolatedInvalidTransition)
+	}
+	return nil
+}
+
+// quarantinedTx reports, inside the caller's transaction, whether any isolated job has a failed
+// cleanup. It is checked inside every serialized transition that may admit, claim, begin or
+// release isolated work, independently of any policy callback the caller supplies.
+func quarantinedTx(ctx context.Context, c *sql.Conn) (bool, error) {
+	var n int
+	err := c.QueryRowContext(ctx, `SELECT COUNT(*) FROM isolated_jobs WHERE cleanup_status = 'failed'`).Scan(&n)
+	return n > 0, err
+}
+
+func refuseIfQuarantined(ctx context.Context, c *sql.Conn, id string) error {
+	q, err := quarantinedTx(ctx, c)
+	if err != nil {
+		return err
+	}
+	if q {
+		return fmt.Errorf("isolated job %s: isolated work is quarantined on this node: %w", id, domain.ErrIsolatedFenceRefused)
 	}
 	return nil
 }
@@ -63,6 +84,9 @@ func (s *Store) BeginIsolatedSandbox(ctx context.Context, id, gen string) error 
 		}
 		if e.final {
 			return fmt.Errorf("isolated job %s: final success already committed: %w", id, domain.ErrIsolatedInvalidTransition)
+		}
+		if err := refuseIfQuarantined(ctx, c, id); err != nil {
+			return err
 		}
 		if e.gen == gen || e.releasedGen == gen {
 			return fmt.Errorf("isolated job %s: sandbox generation %q reused: %w", id, gen, domain.ErrIsolatedInvalidTransition)
@@ -172,6 +196,9 @@ func (s *Store) ReleaseIsolatedWorkload(ctx context.Context, id, gen string, pol
 		case policyAllows == nil || !policyAllows():
 			return fmt.Errorf("isolated job %s: live policy: %w", id, domain.ErrIsolatedFenceRefused)
 		}
+		if err := refuseIfQuarantined(ctx, c, id); err != nil {
+			return err
+		}
 		a, err := jobRecord(ctx, c, id)
 		if err != nil {
 			return err
@@ -191,11 +218,14 @@ func (s *Store) ReleaseIsolatedWorkload(ctx context.Context, id, gen string, pol
 }
 
 // CommitIsolatedFinalSuccess records the durable final success intent (a stable sink key and the
-// expected output digest) before outputs are uploaded. It needs a released workload and no
-// earlier cancel; once committed, a late cancel or a restart no longer fails the job.
-func (s *Store) CommitIsolatedFinalSuccess(ctx context.Context, id, sinkKey, digest string) error {
-	if sinkKey == "" || !domain.ValidSHA256Hex(digest) {
-		return fmt.Errorf("isolated job %s: final success needs a sink key and a lowercase hex SHA-256 digest: %w",
+// expected output digest) before outputs are uploaded. It needs the final step's own generation
+// to be the live, released sandbox (an earlier released generation followed by an unreleased one
+// is refused), persisted PASSED evidence for it, and no earlier cancel; once committed, a late
+// cancel or a restart no longer fails the job. workload_released stays the historical "may have
+// run" bit and is never cleared.
+func (s *Store) CommitIsolatedFinalSuccess(ctx context.Context, id, gen, sinkKey, digest string) error {
+	if sinkKey == "" || !domain.ValidSHA256Hex(digest) || !domain.ValidSandboxGeneration(gen) {
+		return fmt.Errorf("isolated job %s: final success needs a sandbox generation, a sink key and a lowercase hex SHA-256 digest: %w",
 			id, domain.ErrIsolatedInvalidTransition)
 	}
 	return s.immediate(ctx, func(c *sql.Conn) error {
@@ -213,10 +243,22 @@ func (s *Store) CommitIsolatedFinalSuccess(ctx context.Context, id, sinkKey, dig
 			return fmt.Errorf("isolated job %s: %w", id, domain.ErrIsolatedCancelled)
 		case !e.released:
 			return fmt.Errorf("isolated job %s: no workload was released: %w", id, domain.ErrIsolatedInvalidTransition)
+		case e.gen != gen || e.releasedGen != gen:
+			return fmt.Errorf("isolated job %s: generation %q is not the live released sandbox (live %q, released %q): %w",
+				id, gen, e.gen, e.releasedGen, domain.ErrIsolatedInvalidTransition)
+		}
+		a, err := jobRecord(ctx, c, id)
+		if err != nil {
+			return err
+		}
+		if !domain.EvidencePassedForGeneration(a.IsolationEvidence, gen) {
+			return fmt.Errorf("isolated job %s: no persisted PASSED evidence for generation %q: %w", id, gen,
+				domain.ErrIsolatedInvalidTransition)
 		}
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET final_succeeded = 1, sink_key = ?, output_digest = ?,
 		  version = version + 1, updated_at = ? WHERE id = ? AND state = 'running' AND cancel_requested = 0
-		  AND final_succeeded = 0 AND workload_released = 1`, sinkKey, digest, nowStamp(), id)
+		  AND final_succeeded = 0 AND workload_released = 1 AND sandbox_generation = ? AND released_generation = ?`,
+			sinkKey, digest, nowStamp(), id, gen, gen)
 		if err != nil {
 			return err
 		}
@@ -238,10 +280,13 @@ func (s *Store) RecordIsolatedSinkReceipt(ctx context.Context, id, receipt strin
 		if !e.final {
 			return fmt.Errorf("isolated job %s: a receipt needs a committed final success: %w", id, domain.ErrIsolatedInvalidTransition)
 		}
-		var digest string
-		if err := c.QueryRowContext(ctx, `SELECT output_digest FROM isolated_jobs WHERE id = ?`, id).Scan(&digest); err != nil {
-			return err
+		if e.receipt != "" {
+			if e.receipt == receipt {
+				return nil // idempotent: the same verified receipt is already recorded
+			}
+			return fmt.Errorf("isolated job %s: a different receipt is already recorded: %w", id, domain.ErrIsolatedInvalidTransition)
 		}
+		digest := e.digest
 		var rc struct {
 			Digest string `json:"digest"`
 		}
@@ -304,7 +349,7 @@ func (s *Store) IsolatedQuarantined(ctx context.Context) (bool, error) {
 // running job and every job whose cleanup failed.
 func (s *Store) IsolatedRowsToReconcile(ctx context.Context) ([]domain.IsolatedExecRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, state, cleanup_status, sandbox_generation, workload_released,
-	  final_succeeded, sink_key, output_digest FROM isolated_jobs WHERE state = 'running' OR cleanup_status = 'failed' ORDER BY id`)
+	  final_succeeded, sink_key, output_digest, sink_receipt_json FROM isolated_jobs WHERE state = 'running' OR cleanup_status = 'failed' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +358,7 @@ func (s *Store) IsolatedRowsToReconcile(ctx context.Context) ([]domain.IsolatedE
 	for rows.Next() {
 		var r domain.IsolatedExecRow
 		if err := rows.Scan(&r.ID, &r.State, &r.CleanupStatus, &r.SandboxGeneration, &r.WorkloadReleased,
-			&r.FinalSucceeded, &r.SinkKey, &r.OutputDigest); err != nil {
+			&r.FinalSucceeded, &r.SinkKey, &r.OutputDigest, &r.SinkReceipt); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

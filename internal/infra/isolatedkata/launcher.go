@@ -103,6 +103,8 @@ type Task interface {
 	ShimPIDFile() string
 	Wait(ctx context.Context) (exitCode int, err error)
 	Kill(ctx context.Context) error
+	// Close closes both ends of the stdin and stdout pipes; it is idempotent.
+	Close() error
 }
 
 // IsolatedContainer is a container carrying nexus.isolated=true.
@@ -129,7 +131,10 @@ type Config struct {
 	NetNS   NetNS
 	Runtime Runtime
 	// ScratchRoot holds one 0700 directory per generation.
-	ScratchRoot  string
+	ScratchRoot string
+	// StagedRoot holds the durable output archives, <memberJobID>/<gen>.tar. Teardown
+	// and orphan cleanup never touch it, so it must lie outside ScratchRoot.
+	StagedRoot   string
 	GateHostPath string
 	// ShimExe is the exact executable of the wrapped shim; ConfiguredVMM comes from
 	// containerd.KataConfig for RuntimeHandler.
@@ -154,13 +159,18 @@ type Launcher struct {
 	cfg Config
 	mu  sync.Mutex
 	sbx map[string]*Sandbox // by generation
+
+	stagedMu sync.Mutex // serialises changes to StagedRoot
 }
 
 // New returns a launcher. Launch refuses unless the configured VMM is QEMU, so a
 // launcher without a verified Kata configuration can still tear down and clean orphans.
 func New(cfg Config) (*Launcher, error) {
-	if cfg.NetNS == nil || cfg.Runtime == nil || cfg.ScratchRoot == "" {
-		return nil, errors.New("isolated kata: netns, runtime and scratch root are required")
+	if cfg.NetNS == nil || cfg.Runtime == nil || cfg.ScratchRoot == "" || cfg.StagedRoot == "" {
+		return nil, errors.New("isolated kata: netns, runtime, scratch root and staged root are required")
+	}
+	if rel, err := filepath.Rel(cfg.ScratchRoot, cfg.StagedRoot); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+		return nil, errors.New("isolated kata: staged root must be outside the scratch root")
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
@@ -193,6 +203,9 @@ func (l *Launcher) scratch(gen string) string { return filepath.Join(l.cfg.Scrat
 func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step, token string) (*Sandbox, error) {
 	if !genRe.MatchString(gen) {
 		return nil, fmt.Errorf("isolated kata: invalid sandbox generation %q", gen)
+	}
+	if !safeComponent(memberJobID) {
+		return nil, fmt.Errorf("isolated kata: invalid member job id %q", memberJobID)
 	}
 	if l.cfg.ConfiguredVMM != vmmQEMU {
 		return nil, fmt.Errorf("%w: configured %q", ErrUnsupportedVMM, l.cfg.ConfiguredVMM)
@@ -245,6 +258,12 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	}
 	sb.task = task
 	sb.report, sb.reportErr = readReport(ctx, task.Stdout(), l.cfg.ReportTimeout)
+	if sb.reportErr != nil {
+		// Never leave a gate that did not report running or its pipes open.
+		if err := sb.abort(ctx); err != nil {
+			sb.reportErr = errors.Join(sb.reportErr, fmt.Errorf("kill: %w", err))
+		}
+	}
 	return sb, nil
 }
 
@@ -255,7 +274,15 @@ func readReport(ctx context.Context, r io.Reader, timeout time.Duration) (string
 	}
 	ch := make(chan res, 1)
 	br := bufio.NewReader(r)
-	go func() { s, err := isogate.ReadFramedReport(br); ch <- res{s, err} }()
+	go func() {
+		s, err := isogate.ReadFramedReport(br)
+		ch <- res{s, err}
+		if err == nil {
+			// Keep draining so workload output never blocks the shim on a full pipe.
+			// Ends when the pipes are closed.
+			_, _ = io.Copy(io.Discard, br)
+		}
+	}()
 	t := time.NewTimer(timeout)
 	defer t.Stop()
 	select {
@@ -279,8 +306,34 @@ type Sandbox struct {
 	report           string
 	reportErr        error
 
-	mu    sync.Mutex
-	procs []isolatedteardown.ProcRef
+	mu      sync.Mutex
+	procs   []isolatedteardown.ProcRef
+	revoked bool // the release and report pipes are closed
+}
+
+// revoke closes the task's pipes (gate EOF = abort if not released).
+func (s *Sandbox) revoke() error {
+	var err error
+	if s.task != nil {
+		err = s.task.Close()
+	}
+	s.mu.Lock()
+	s.revoked = err == nil
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Sandbox) isRevoked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revoked
+}
+
+// abort kills the task and closes its pipes, even if ctx is already done.
+func (s *Sandbox) abort(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	return s.Kill(ctx)
 }
 
 // Evidence is the ProtoJSON IsolationEvidence entry.
@@ -439,14 +492,18 @@ func (s *Sandbox) Release(_ context.Context, token string) error {
 	return err
 }
 
-// Wait waits for the workload; a non-zero exit is an error.
+// Wait waits for the workload; a non-zero exit is an error. The pipes are closed
+// on return; if the wait itself fails (timeout) the task is killed.
 func (s *Sandbox) Wait(ctx context.Context) error {
 	if s.task == nil {
 		return ErrNoSandbox
 	}
 	code, err := s.task.Wait(ctx)
 	if err != nil {
-		return err
+		return errors.Join(err, s.abort(ctx))
+	}
+	if err := s.revoke(); err != nil {
+		return fmt.Errorf("isolated kata: close pipes: %w", err)
 	}
 	if code != 0 {
 		return fmt.Errorf("isolated kata: step exited %d", code)
@@ -454,18 +511,20 @@ func (s *Sandbox) Wait(ctx context.Context) error {
 	return nil
 }
 
-// Kill closes the release pipe (gate EOF = abort) and kills the task.
+// Kill closes the release pipe (gate EOF = abort), kills the task and closes the pipes.
 func (s *Sandbox) Kill(ctx context.Context) error {
 	if s.task == nil {
 		return nil
 	}
 	_ = s.task.Stdin().Close()
-	return s.task.Kill(ctx)
+	err := s.task.Kill(ctx)
+	return errors.Join(err, s.revoke())
 }
 
-// Output archives the step's output dir deterministically and returns its SHA-256.
+// Output archives the step's output dir deterministically into the durable staged
+// archive of this generation and returns its SHA-256.
 func (s *Sandbox) Output(_ context.Context) (string, error) {
-	return ArchiveOutput(filepath.Join(s.scratch, "out"), filepath.Join(s.scratch, "output.tar"))
+	return s.l.stage(s.memberJobID, s.gen, filepath.Join(s.scratch, "out"))
 }
 
 func exports(f func(string) []string, id string) []string {

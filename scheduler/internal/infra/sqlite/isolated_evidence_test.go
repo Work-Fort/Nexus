@@ -40,8 +40,11 @@ func TestIsolatedEvidenceRejected(t *testing.T) {
 	if err := s.FinishIsolated(ctx, id, "done", "", false, domain.CleanupVerified); err == nil {
 		t.Error("completion with unverified evidence accepted")
 	}
+	// existing evidence is never rewritten through the legacy path (append-only)
+	if err := s.RecordIsolatedEvidence(ctx, id, sqlite.EvidenceJSON(t, id, sqlite.Passed), "", ""); !errors.Is(err, domain.ErrIsolatedEvidenceRewrite) {
+		t.Errorf("evidence rewrite accepted: %v", err)
+	}
 	// a pre-execution failure is refused once the job was claimed
-	sqlite.RecordPassed(t, s, id)
 	if err := s.FinishIsolated(ctx, id, "failed", "x", true, domain.CleanupVerified); err == nil {
 		t.Error("pre-execution failure of a claimed job accepted")
 	}

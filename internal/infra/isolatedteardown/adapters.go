@@ -8,9 +8,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/containerd/containerd/api/services/tasks/v1"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
@@ -53,18 +55,11 @@ func exists(err error) (bool, error) {
 	return false, err
 }
 
-// TaskExists implements ContainerdState.
+// TaskExists implements ContainerdState. It asks the task service directly, so a
+// task left behind without container metadata is still seen.
 func (c Containerd) TaskExists(ctx context.Context, ns, id string) (bool, error) {
-	ctx = namespaces.WithNamespace(ctx, ns)
-	ctr, err := c.Client.LoadContainer(ctx, id)
-	if errdefs.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	_, err = ctr.Task(ctx, nil)
-	return exists(err)
+	_, err := c.Client.TaskService().Get(namespaces.WithNamespace(ctx, ns), &tasks.GetRequest{ContainerID: id})
+	return exists(errgrpc.ToNative(err))
 }
 
 // ContainerExists implements ContainerdState.

@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -11,20 +12,37 @@ import (
 const reconDigest = "abababababababababababababababababababababababababababababababab"
 
 type fakeOps struct {
+	mu         sync.Mutex
 	teardownOK bool
 	orphanErr  error
+	uploadErr  error
 	uploads    map[string]string
 	torn       []string
+	discarded  []string
 }
 
 func (f *fakeOps) Teardown(_ context.Context, id, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.torn = append(f.torn, id)
 	return f.teardownOK, nil
 }
 
-func (f *fakeOps) ReconcileUpload(_ context.Context, id, key, digest string) (string, error) {
+func (f *fakeOps) ReconcileUpload(_ context.Context, id, _, key, digest string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.uploadErr != nil {
+		return "", f.uploadErr
+	}
 	f.uploads[id] = key + "@" + digest
 	return validReceipt, nil
+}
+
+func (f *fakeOps) DiscardStaged(_ context.Context, id, gen string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discarded = append(f.discarded, id+"/"+gen)
+	return nil
 }
 
 func (f *fakeOps) CleanOrphans(context.Context) error { return f.orphanErr }
@@ -89,7 +107,7 @@ func TestReconcileIsolatedRestart(t *testing.T) {
 	pre := reconClaim(t, be, ex, "r1", false)
 	post := reconClaim(t, be, ex, "r2", true)
 	won := reconClaim(t, be, ex, "r3", true)
-	if err := ex.CommitIsolatedFinalSuccess(ctx, won.MemberJobID, "sink/r3", reconDigest); err != nil {
+	if err := ex.CommitIsolatedFinalSuccess(ctx, won.MemberJobID, "g-r3", "sink/r3", reconDigest); err != nil {
 		t.Fatal(err)
 	}
 	ops := &fakeOps{teardownOK: true, uploads: map[string]string{}}

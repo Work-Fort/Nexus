@@ -65,7 +65,7 @@ type fakeIsoSink struct {
 	n      int
 }
 
-func (f *fakeIsoSink) Upload(ctx context.Context, _, _, _ string) (string, error) {
+func (f *fakeIsoSink) Upload(ctx context.Context, _, _, _, _ string) (string, error) {
 	f.n++
 	if f.before != nil {
 		f.before()
