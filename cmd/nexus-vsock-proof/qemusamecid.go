@@ -373,6 +373,10 @@ func (k *kataRun) qemuSameCID(c *kataCase) (err error) {
 	}
 
 	// Cancel C1 mid-stream: listener closed synchronously before QEMU/CID.
+	c1NS, err := nsLink(c1.child.NS)
+	if err != nil {
+		return err
+	}
 	if err := c1.stub.Close(); err != nil {
 		return err
 	}
@@ -381,6 +385,9 @@ func (k *kataRun) qemuSameCID(c *kataCase) (err error) {
 		return fmt.Errorf("cancelled C1 listener still reachable (ok=%v err=%v)", ok, err)
 	}
 	c1.killQEMU()
+	if err := requireNoLeftovers(c, "C1 cancel", c1NS, "", 10*time.Second); err != nil {
+		return err
+	}
 	c.note("C1 cancelled mid-stream: listener closed, then QEMU exited and released guest-cid=%d", k.o.guestCID)
 
 	c3, err := mk("q3")

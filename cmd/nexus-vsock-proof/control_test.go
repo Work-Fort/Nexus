@@ -5,7 +5,9 @@
 package main
 
 import (
+	"bufio"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +69,39 @@ func TestControlAcceptTimeoutAndBadPath(t *testing.T) {
 	for _, p := range []string{"rel/control.sock", "/tmp/x/../control.sock", "/tmp/other.sock"} {
 		if _, err := openControl(p); err == nil {
 			t.Fatalf("%s accepted", p)
+		}
+	}
+}
+
+func TestRunTokenBindsHello(t *testing.T) {
+	tok, err := newRunToken()
+	if err != nil || len(tok) != 2*runTokenBytes {
+		t.Fatalf("token %q %v", tok, err)
+	}
+	other, _ := newRunToken()
+	if other == tok {
+		t.Fatal("tokens repeat")
+	}
+	got, err := readRunToken(bufio.NewReader(strings.NewReader(tok + "\nrest")))
+	if err != nil || got != tok {
+		t.Fatalf("read %q %v", got, err)
+	}
+	for _, in := range []string{"", tok, "zz\n", tok[:10] + "\n", tok + "00\n"} {
+		if _, err := readRunToken(bufio.NewReader(strings.NewReader(in))); err == nil {
+			t.Fatalf("%q accepted", in)
+		}
+	}
+	if err := checkHello(childHello{Generation: "g", Token: tok}, "g", tok); err != nil {
+		t.Fatal(err)
+	}
+	for name, h := range map[string]childHello{
+		"token mismatch":      {Generation: "g", Token: other},
+		"empty token":         {Generation: "g"},
+		"token prefix":        {Generation: "g", Token: tok[:16]},
+		"generation mismatch": {Generation: "h", Token: tok},
+	} {
+		if err := checkHello(h, "g", tok); err == nil {
+			t.Fatalf("%s accepted", name)
 		}
 	}
 }

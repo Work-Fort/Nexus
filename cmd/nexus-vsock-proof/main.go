@@ -12,9 +12,9 @@
 //	nexus-vsock-proof selftest [--mode offline|inference] [--control-fd] -- HELPER...
 //	nexus-vsock-proof child --generation G [--root DIR] [--listen] [--control SOCK]   (privileged)
 //	nexus-vsock-proof exec-in-child --ns PATH -- CMD...               (privileged)
-//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR...] PID...
+//	nexus-vsock-proof verify-proc --ns PATH --mode M [--nexus-inode N] [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] PID...
 //	nexus-vsock-proof verify-trace --ns PATH --log LOG [PID...]
-//	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR...] [--guest-links F --guest-routes F]
+//	nexus-vsock-proof verify-host --qemu-pid N [--virtiofsd-pid N --export DIR... --nested-mount SPEC...] [--guest-links F --guest-routes F]
 //	nexus-vsock-proof shim-wrap [--ns PATH] [--strace-log LOG] -- SHIM-ARGS...   (proof-only handler)
 //	nexus-vsock-proof kata-proof [flags]                              (privileged, live host)
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
@@ -26,12 +26,14 @@
 package main
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -102,6 +104,7 @@ func preflight() error {
 
 type childHello struct {
 	Generation string                  `json:"generation"`
+	Token      string                  `json:"token"` // per-run secret selftest sent on stdin
 	Port       uint32                  `json:"port"`
 	Inode      uint64                  `json:"inode"`
 	Host       vsockproof.HostSnapshot `json:"host_root_before"`
@@ -119,6 +122,14 @@ func child(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	// The first stdin line is selftest's per-run token. It comes on stdin,
+	// not argv, so it stays out of /proc/<pid>/cmdline and passes default
+	// sudo; echoing it in the hello binds the control socket to this run.
+	stdin := bufio.NewReader(os.Stdin)
+	token, err := readRunToken(stdin)
+	if err != nil {
+		return err
+	}
 	sock, err := openControl(*control)
 	if err != nil {
 		return err
@@ -129,7 +140,7 @@ func child(args []string) error {
 		return err
 	}
 	defer c.Close()
-	hello, _ := json.Marshal(childHello{Generation: c.Generation, Port: c.Port, Inode: c.Inode, Host: c.Host})
+	hello, _ := json.Marshal(childHello{Generation: c.Generation, Token: token, Port: c.Port, Inode: c.Inode, Host: c.Host})
 	fds := []*os.File{c.NS}
 	if c.Listener != nil {
 		fds = append(fds, c.Listener)
@@ -144,7 +155,7 @@ func child(args []string) error {
 	go func() { done <- serveProbes(sock, liveChildOps(c.NS)) }()
 	go func() {
 		buf := make([]byte, 1)
-		_, _ = os.Stdin.Read(buf)
+		_, _ = stdin.Read(buf)
 		done <- nil
 	}()
 	return <-done
@@ -169,6 +180,10 @@ func selftest(args []string) error {
 	gen := make([]byte, 6)
 	_, _ = rand.Read(gen)
 	generation := "proof-" + hex.EncodeToString(gen)
+	token, err := newRunToken()
+	if err != nil {
+		return err
+	}
 	hostBefore, err := vsockproof.SnapshotHost("/proc")
 	if err != nil {
 		return err
@@ -204,11 +219,14 @@ func selftest(args []string) error {
 			return err
 		}
 		defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+		if _, err := io.WriteString(stdin, token+"\n"); err != nil {
+			return err
+		}
 		if mine, err = ctl.Accept(30 * time.Second); err != nil {
 			return err
 		}
 		defer mine.Close()
-		return selftestRun(mine, generation, *mode, hostBefore)
+		return selftestRun(mine, generation, token, *mode, hostBefore)
 	}
 	defer mine.Close()
 	stdin, err := cmd.StdinPipe()
@@ -220,7 +238,10 @@ func selftest(args []string) error {
 	}
 	cmd.ExtraFiles[0].Close()
 	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
-	return selftestRun(mine, generation, *mode, hostBefore)
+	if _, err := io.WriteString(stdin, token+"\n"); err != nil {
+		return err
+	}
+	return selftestRun(mine, generation, token, *mode, hostBefore)
 }
 
 func helperCmd(argv []string, generation, mode, control string) *exec.Cmd {
@@ -237,7 +258,7 @@ func helperCmd(argv []string, generation, mode, control string) *exec.Cmd {
 }
 
 // selftestRun receives C's fds over the control channel and runs the checks.
-func selftestRun(mine *os.File, generation, modeS string, hostBefore vsockproof.HostSnapshot) error {
+func selftestRun(mine *os.File, generation, token, modeS string, hostBefore vsockproof.HostSnapshot) error {
 	mode := &modeS
 	msg, files, err := vsockproof.RecvFDs(mine, 2)
 	if err != nil {
@@ -251,6 +272,9 @@ func selftestRun(mine *os.File, generation, modeS string, hostBefore vsockproof.
 	var hello childHello
 	if err := json.Unmarshal(msg, &hello); err != nil || len(files) == 0 {
 		return fmt.Errorf("bad hello from helper: %v", err)
+	}
+	if err := checkHello(hello, generation, token); err != nil {
+		return err
 	}
 	probe := probeClient{sock: mine}
 	report := map[string]any{"generation": generation, "mode": *mode}
@@ -320,6 +344,8 @@ func verifyProc(args []string) error {
 	virtiofsd := fs.Int("virtiofsd-pid", 0, "virtiofsd pid: checked in its own private netns (sandbox intact), not C")
 	var exports stringList
 	fs.Var(&exports, "export", "expected virtiofsd export dir, optional :ro suffix (repeatable)")
+	var nested nestedMountList
+	fs.Var(&nested, "nested-mount", nestedMountUsage)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -367,7 +393,7 @@ func verifyProc(args []string) error {
 		out[a] = map[string]any{"netns": got, "vhost_vsock_open": vsockproof.HasVhostVsock(fds)}
 	}
 	if *virtiofsd != 0 {
-		v, err := vsockproof.VerifyVirtiofsExports("/proc", *virtiofsd, exports)
+		v, err := vsockproof.VerifyVirtiofsExports("/proc", *virtiofsd, exports, nested)
 		if err != nil {
 			return fmt.Errorf("virtiofsd pid %d: %w", *virtiofsd, err)
 		}
@@ -505,6 +531,20 @@ type stringList []string
 func (l *stringList) String() string     { return strings.Join(*l, ",") }
 func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
+const nestedMountUsage = "expected nested virtiofsd mount, POINT=overlay:SNAPSHOTDIR (repeatable)"
+
+type nestedMountList []vsockproof.ExpectedNestedMount
+
+func (l *nestedMountList) String() string { return "" }
+func (l *nestedMountList) Set(v string) error {
+	n, err := vsockproof.ParseExpectedNestedMount(v)
+	if err != nil {
+		return err
+	}
+	*l = append(*l, n)
+	return nil
+}
+
 // verifyHost checks a running Kata sandbox: QEMU holds an active KVM VM and
 // at least one vCPU, the guest kernel identity (release + SHA-256, never the
 // host path), virtiofsd's effective exports, and the guest's interfaces and
@@ -516,6 +556,8 @@ func verifyHost(args []string) error {
 	vfs := fs.Int("virtiofsd-pid", 0, "virtiofsd pid (optional)")
 	var exports stringList
 	fs.Var(&exports, "export", "expected virtiofs export (repeatable)")
+	var nested nestedMountList
+	fs.Var(&nested, "nested-mount", nestedMountUsage)
 	linksFile := fs.String("guest-links", "", "file with the guest's `ip -o link` output")
 	routesFile := fs.String("guest-routes", "", "file with the guest's `ip -o route` output")
 	if err := fs.Parse(args); err != nil {
@@ -536,7 +578,7 @@ func verifyHost(args []string) error {
 	}
 	out["guest_kernel"] = kid
 	if *vfs > 0 {
-		ex, err := vsockproof.VerifyVirtiofsExports("/proc", *vfs, exports)
+		ex, err := vsockproof.VerifyVirtiofsExports("/proc", *vfs, exports, nested)
 		if err != nil {
 			return err
 		}

@@ -192,12 +192,14 @@ func startAddress(out []byte, final bool) string {
 	return ""
 }
 
-// relayStartAddress reads the shim's "start" output from r until it holds an
-// address, then writes that address to w and closes w. It does not depend on
-// r reaching EOF, which never happens while a daemon holds the write end. The
-// Kata shim prints no newline, so the exit of the start process, reported
-// once on exited, also completes the address. The caller must close r to
-// release the reading goroutine.
+// relayStartAddress reads the shim's "start" output from r and, once the
+// start process has exited 0, writes the address to w and closes w. Under
+// strace -D the foreground process is "shim start" itself (the tracer is
+// detached), so its exit status is the shim's verdict: a non-zero exit fails
+// closed even when an address was printed. It does not depend on r reaching
+// EOF, which never happens while a daemon holds the write end: the exit of
+// the start process, reported once on exited, plus a short drain grace ends
+// the output. The caller must close r to release the reading goroutine.
 func relayStartAddress(r io.Reader, w io.WriteCloser, exited <-chan error, timeout time.Duration) (string, error) {
 	chunks := make(chan []byte)
 	done := make(chan struct{})
@@ -225,8 +227,7 @@ func relayStartAddress(r io.Reader, w io.WriteCloser, exited <-chan error, timeo
 	var drained <-chan time.Time
 	hasExited, eof := false, false
 	deadline := time.After(timeout)
-	addr := ""
-	for addr == "" {
+	for !hasExited || !eof {
 		select {
 		case b, ok := <-chunks:
 			if !ok {
@@ -235,25 +236,23 @@ func relayStartAddress(r io.Reader, w io.WriteCloser, exited <-chan error, timeo
 			}
 			out = append(out, b...)
 			if len(out) > startOutputMax {
-				return "", errors.New("shim-wrap: start printed too much without an address")
+				return "", errors.New("shim-wrap: start printed too much without exiting")
 			}
-			addr = startAddress(out, false)
 		case exitErr = <-exited:
 			exited, hasExited = nil, true
 			drained = time.After(startDrainGrace)
 		case <-drained:
 			eof = true
 		case <-deadline:
-			return "", fmt.Errorf("shim-wrap: no address from start within %s", timeout)
+			return "", fmt.Errorf("shim-wrap: start did not exit within %s (stdout %q)", timeout, out)
 		}
-		if addr == "" && hasExited && eof {
-			if exitErr != nil {
-				return "", fmt.Errorf("shim-wrap: start failed: %w (stdout %q)", exitErr, out)
-			}
-			if addr = startAddress(out, true); addr == "" {
-				return "", fmt.Errorf("shim-wrap: start exited without an address (stdout %q)", out)
-			}
-		}
+	}
+	if exitErr != nil {
+		return "", fmt.Errorf("shim-wrap: start failed: %w (stdout %q)", exitErr, out)
+	}
+	addr := startAddress(out, true)
+	if addr == "" {
+		return "", fmt.Errorf("shim-wrap: start exited without an address (stdout %q)", out)
 	}
 	if _, err := io.WriteString(w, addr); err != nil {
 		return "", err

@@ -616,6 +616,10 @@ func (k *kataRun) cancelReuse(c *kataCase) (err error) {
 	if err != nil {
 		return err
 	}
+	c1NS, err := nsLink(c1.child.NS)
+	if err != nil {
+		return err
+	}
 	c1.stub.stream.Store(true)
 	ctx, cancel := context.WithTimeout(k.ctx, 60*time.Second)
 	defer cancel()
@@ -653,6 +657,9 @@ func (k *kataRun) cancelReuse(c *kataCase) (err error) {
 	if err := k.killTask(c1); err != nil {
 		return err
 	}
+	if err := requireNoLeftovers(c, "C1 cancel", c1NS, c1.id, 15*time.Second); err != nil {
+		return err
+	}
 
 	c3, err := k.start(c, "c3", vsockproof.ModeOffline)
 	defer func() { err = errors.Join(err, k.stop(c3)) }()
@@ -673,6 +680,11 @@ func (k *kataRun) reconcileRun(c *kataCase) error {
 	roots := vsockproof.Roots{NetNS: k.o.root}
 	child, err := vsockproof.CreateLocalChild(roots, k.prefix+"orphan", vsockproof.CreateOptions{})
 	if err != nil {
+		return err
+	}
+	orphanNS, err := nsLink(child.NS)
+	if err != nil {
+		_ = child.Close()
 		return err
 	}
 	child.Path = "" // keep the bind mount
@@ -710,7 +722,7 @@ func (k *kataRun) reconcileRun(c *kataCase) error {
 	if m := mountsUnder(string(mi), prefix); len(m) != 0 || len(left) != 0 {
 		return fmt.Errorf("left behind: mounts=%v files=%v", m, left)
 	}
-	return nil
+	return requireNoLeftovers(c, "crash reconciliation", orphanNS, k.prefix+"orphan", 5*time.Second)
 }
 
 func (k *kataRun) guestControl(c *kataCase) (err error) {

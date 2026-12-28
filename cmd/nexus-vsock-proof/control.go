@@ -5,10 +5,15 @@
 package main
 
 import (
+	"bufio"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -117,4 +122,42 @@ func openControl(path string) (*os.File, error) {
 		return nil, fmt.Errorf("connect control socket: %w", err)
 	}
 	return os.NewFile(uintptr(fd), "parent"), nil
+}
+
+// runTokenBytes is the size of selftest's per-run control token (128 bits).
+const runTokenBytes = 16
+
+// newRunToken returns a fresh random per-run token, hex encoded.
+func newRunToken() (string, error) {
+	b := make([]byte, runTokenBytes)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// readRunToken reads the token selftest writes as the first line of the
+// helper's stdin and checks its shape.
+func readRunToken(r *bufio.Reader) (string, error) {
+	line, err := r.ReadString('\n')
+	if err != nil {
+		return "", fmt.Errorf("read run token from stdin: %w", err)
+	}
+	tok := strings.TrimSuffix(line, "\n")
+	if b, err := hex.DecodeString(tok); err != nil || len(b) != runTokenBytes {
+		return "", errors.New("run token on stdin is malformed")
+	}
+	return tok, nil
+}
+
+// checkHello binds the helper's hello to this run: its generation and token
+// must equal the ones selftest chose, or the peer is refused.
+func checkHello(h childHello, generation, token string) error {
+	if h.Generation != generation {
+		return fmt.Errorf("control peer refused: generation %q != %q", h.Generation, generation)
+	}
+	if len(h.Token) != len(token) || subtle.ConstantTimeCompare([]byte(h.Token), []byte(token)) != 1 {
+		return errors.New("control peer refused: run token mismatch")
+	}
+	return nil
 }

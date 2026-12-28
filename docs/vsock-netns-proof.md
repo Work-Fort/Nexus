@@ -27,7 +27,11 @@ before and after every run and fails if they changed.
   `sudo` (`closefrom=3`) strips an inherited fd 3, so no `setcap` grant or
   `sudo -C 4` is needed. One connection is accepted, from root or the caller's
   uid, then the socket is removed (`selftest --control-fd` keeps the old fd 3
-  path). `selftest` then checks the listener accepts a
+  path). The socket is also bound to the run: `selftest` generates a random
+  128-bit token and writes it as the first line of the helper's stdin (never
+  argv, so it stays out of `/proc/<pid>/cmdline` and survives default
+  `sudo`); `child` must echo it, with the generation, in its hello, and
+  `selftest` refuses a peer whose token or generation differs. `selftest` then checks the listener accepts a
   connection from inside C and refuses one from the host root netns. The
   parent needs no capability: the `sock_diag` dump, the namespace
   verification and the dial from inside C are requests to the privileged
@@ -35,6 +39,10 @@ before and after every run and fails if they changed.
 - **Cleanup.** `Child.Close` closes the listener first, then the netns fd,
   then removes the bind mount. `reconcile` removes mounts under the root that
   belong to no live generation (crash recovery).
+  `kata-proof` and `qemu-same-cid` also verify that after C1's mid-stream
+  cancel, and after the simulated crash reconciliation, no shim, QEMU,
+  virtiofsd, `strace` tracer or helper process is left: none may remain in
+  C1's netns or name the sandbox id on its command line.
 - **Proof-only shim (`shim-wrap`).** Installed as the binary of a separate
   proof handler (`io.containerd.kata-vsock-proof.v2`), never as
   `io.containerd.kata.v2`. It verifies C (`ns_mode` local, `g2h_fallback` 0,
@@ -42,8 +50,12 @@ before and after every run and fails if they changed.
   `containerd-shim-kata-v2`, optionally under `strace -D -f` tracing
   `open,openat,openat2,socket,setns,unshare,clone,clone3`. For containerd's
   `shim start` under `--strace-log`, the shim's stdout goes to a local pipe:
-  shim-wrap forwards the single socket address to its own stdout, closes it
-  and exits 0 as soon as `start` prints it (or exits), so containerd gets EOF
+  shim-wrap waits for `start` to exit (bounded by a timeout; under
+  `strace -D` the foreground process is `shim start` itself), fails closed and
+  kills its process group if `start` exits non-zero (even after printing an
+  address), and only on a clean exit 0 forwards the single socket address to
+  its own stdout, closes it and exits 0. A daemonized shim holding the pipe
+  does not block this, so containerd gets EOF
   and proceeds to CreateTask/QEMU while strace stays attached to the
   daemonized shim and records both the shim's `socket(AF_VSOCK)` and QEMU's
   `openat("/dev/vhost-vsock")`. The start process's stderr goes to
@@ -74,8 +86,16 @@ before and after every run and fails if they changed.
   export (and `ro` where `:ro` is given), and every nested mount at or beneath
   an expected export (only `proc` on `/proc` is exempt). Any other export
   path, suffix spoof or writable mount outside the sandbox dir fails closed.
-  Note: nested mounts of a different filesystem under the shared dir (e.g. a
-  container rootfs overlay) are refused by design.
+  Nested mounts of a different filesystem are refused unless listed with
+  `--nested-mount POINT=overlay:SNAPSHOTDIR` (repeatable, on `verify-proc` and
+  `verify-host`), which a real Kata sandbox needs for its container rootfs:
+  `--nested-mount /passthrough/<id>/rootfs=overlay:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots`.
+  `POINT` is the exact mount point inside virtiofsd's namespace, and each entry
+  must match exactly one mount there: an overlay whose `lowerdir`, `upperdir`
+  and `workdir` are all beneath `SNAPSHOTDIR`. A listed mount may be writable;
+  a listed but absent one refuses. Only `overlay` is accepted. Relative or
+  escaped layer paths (containerd uses relative `lowerdir`s when the option
+  string would exceed a page) refuse.
 - **Fail closed.** A missing `child_ns_mode`, `ns_mode != local` or
   `g2h_fallback != 0` refuses.
 

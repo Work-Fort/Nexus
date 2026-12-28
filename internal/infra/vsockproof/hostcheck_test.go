@@ -166,7 +166,7 @@ func TestVerifyVirtiofsExports(t *testing.T) {
 		if expected == nil {
 			expected = []string{dir}
 		}
-		return VerifyVirtiofsExports(f.root(t), hostPID, expected)
+		return VerifyVirtiofsExports(f.root(t), hostPID, expected, nil)
 	}
 	mi := func(s string) func(*virtiofsFake) { return func(f *virtiofsFake) { f.mountinfo = s } }
 
@@ -218,6 +218,107 @@ func TestVerifyVirtiofsExports(t *testing.T) {
 	}
 	if _, err := verify(nil, dir+":ro"); !errors.Is(err, ErrRefused) {
 		t.Errorf("writable read-only export: got %v", err)
+	}
+}
+
+func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
+	const (
+		dir   = "/run/kata/shared/sandboxes/abc/shared"
+		sub   = "/kata/shared/sandboxes/abc/shared"
+		point = "/passthrough/abc/rootfs"
+		snaps = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots"
+	)
+	rootMount := "30 1 0:5 " + sub + " / ro,nosuid shared:1 - tmpfs tmpfs rw\n"
+	procMount := "31 30 0:20 / /proc rw - proc proc rw\n"
+	layers := func(lower, upper, work string) string {
+		return "rw,lowerdir=" + lower + ",upperdir=" + upper + ",workdir=" + work + ",index=off"
+	}
+	lower, upper, work := snaps+"/2/fs:"+snaps+"/1/fs", snaps+"/3/fs", snaps+"/3/work"
+	good := layers(lower, upper, work)
+	overlayAt := func(point, fstype, opts string) string {
+		return "32 30 0:61 / " + point + " rw,relatime shared:2 - " + fstype + " overlay " + opts + "\n"
+	}
+	allow := ExpectedNestedMount{Point: point, FSType: "overlay", SnapshotDir: snaps}
+	verify := func(mounts string, nested ...ExpectedNestedMount) error {
+		f := virtiofsFake{
+			args:          []string{"virtiofsd", "--shared-dir", dir},
+			mountinfo:     rootMount + procMount + mounts,
+			netns:         "net:[4026532999]",
+			hostMountinfo: "1 0 8:1 / / rw - ext4 src rw\n2 1 0:5 / /run rw - tmpfs tmpfs rw\n",
+		}
+		_, err := VerifyVirtiofsExports(f.root(t), hostPID, []string{dir + ":ro"}, nested)
+		return err
+	}
+
+	kata := overlayAt(point, "overlay", good)
+	for name, mounts := range map[string]string{
+		"kata":      kata,
+		"lowerdir+": overlayAt(point, "overlay", "rw,lowerdir+="+snaps+"/1/fs,upperdir="+upper+",workdir="+work),
+	} {
+		if err := verify(mounts, allow); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := verify(kata); !errors.Is(err, ErrRefused) {
+		t.Errorf("without allowlist: got %v", err)
+	}
+
+	evil := snaps + "-evil/3/fs"
+	for name, mounts := range map[string]string{
+		"wrong fstype":        overlayAt(point, "tmpfs", good),
+		"upper outside":       overlayAt(point, "overlay", layers(lower, "/etc", work)),
+		"upper prefix spoof":  overlayAt(point, "overlay", layers(lower, evil, work)),
+		"work prefix spoof":   overlayAt(point, "overlay", layers(lower, upper, evil)),
+		"one lower outside":   overlayAt(point, "overlay", layers(snaps+"/1/fs:"+evil, upper, work)),
+		"lower+ outside":      overlayAt(point, "overlay", good+",lowerdir+=/etc"),
+		"dot-dot upper":       overlayAt(point, "overlay", layers(lower, snaps+"/../x", work)),
+		"relative lower":      overlayAt(point, "overlay", layers("1/fs", upper, work)),
+		"escaped lower":       overlayAt(point, "overlay", layers(snaps+`/1\134:/etc`, upper, work)),
+		"no upperdir":         overlayAt(point, "overlay", "rw,lowerdir="+lower),
+		"second upperdir":     overlayAt(point, "overlay", good+",upperdir="+upper),
+		"no super options":    overlayAt(point, "overlay", ""),
+		"subtree bind":        strings.Replace(kata, "0:61 / ", "0:61 /etc ", 1),
+		"stacked":             kata + kata,
+		"suffix spoof":        overlayAt(point+"2", "overlay", good),
+		"prefix spoof":        overlayAt("/x"+point, "overlay", good),
+		"extra suffix":        kata + overlayAt(point+"2", "overlay", good),
+		"beneath the point":   kata + overlayAt(point+"/x", "overlay", good),
+		"listed but absent":   "",
+		"unlisted write bind": kata + "33 30 8:1 /etc /etc rw - ext4 src rw\n",
+	} {
+		if err := verify(mounts, allow); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		} else if strings.Contains(err.Error(), "snapshots") || strings.Contains(err.Error(), "passthrough") {
+			t.Errorf("%s: path leaked: %v", name, err)
+		}
+	}
+
+	for name, nested := range map[string][]ExpectedNestedMount{
+		"listed twice": {allow, allow},
+		"unvalidated":  {{Point: point, FSType: "overlay", SnapshotDir: "/"}},
+	} {
+		if err := verify(kata, nested...); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestParseExpectedNestedMount(t *testing.T) {
+	got, err := ParseExpectedNestedMount("/passthrough/abc/rootfs=overlay:/var/lib/snapshots")
+	want := ExpectedNestedMount{Point: "/passthrough/abc/rootfs", FSType: "overlay", SnapshotDir: "/var/lib/snapshots"}
+	if err != nil || got != want {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for _, s := range []string{
+		"", "/p", "/p=overlay", "/p:overlay=/s",
+		"p=overlay:/s", "/p=overlay:s", "=overlay:/s", "/p=overlay:",
+		"/=overlay:/s", "/p=overlay:/",
+		"/p/=overlay:/s", "/p/../q=overlay:/s", "/p=overlay:/s/", "/p=overlay://s",
+		"/p=:/s", "/p=tmpfs:/s",
+	} {
+		if _, err := ParseExpectedNestedMount(s); !errors.Is(err, ErrRefused) {
+			t.Errorf("%q: got %v", s, err)
+		}
 	}
 }
 

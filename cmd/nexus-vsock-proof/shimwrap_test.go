@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,10 +70,9 @@ func runRelay(t *testing.T, script string, timeout time.Duration) (string, *exec
 func TestStartAndRelayWithDaemonHoldingStdout(t *testing.T) {
 	const addr = "unix:///run/x.sock"
 	for name, script := range map[string]string{
-		"line, parent running": "sleep 30 & echo " + addr + "; wait",
-		"line, parent exits":   "sleep 30 & echo " + addr,
-		"no newline":           "sleep 30 & printf %s " + addr,
-		"noise first":          "sleep 30 & echo hello; echo " + addr,
+		"line, parent exits": "sleep 30 & echo " + addr,
+		"no newline":         "sleep 30 & printf %s " + addr,
+		"noise first":        "sleep 30 & echo hello; echo " + addr,
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, cmd, err := runRelay(t, script, 5*time.Second)
@@ -86,11 +86,46 @@ func TestStartAndRelayWithDaemonHoldingStdout(t *testing.T) {
 	}
 }
 
+// alive reports whether pid exists and is not a zombie.
+func alive(pid string) bool {
+	b, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return false
+	}
+	_, rest, _ := strings.Cut(string(b), ") ")
+	return !strings.HasPrefix(rest, "Z") && !strings.HasPrefix(rest, "X")
+}
+
+// TestStartAndRelayAddressThenNonZeroExit: "shim start" printing an address
+// and then exiting non-zero must fail closed, relay nothing and kill its
+// process group (the would-be daemon included).
+func TestStartAndRelayAddressThenNonZeroExit(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "bg.pid")
+	script := "sleep 30 & echo $! > " + pidFile + "; echo unix:///run/x.sock; sleep 0.1; exit 7"
+	out, _, err := runRelay(t, script, 5*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "exit status 7") || out != "" {
+		t.Fatalf("got %q, %v", out, err)
+	}
+	b, rerr := os.ReadFile(pidFile)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	pid := strings.TrimSpace(string(b))
+	deadline := time.Now().Add(2 * time.Second)
+	for alive(pid) {
+		if time.Now().After(deadline) {
+			t.Fatalf("background process %s survived the failed start", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestStartAndRelayFailures(t *testing.T) {
 	for name, tc := range map[string]struct{ script, want string }{
-		"non-zero exit": {"sleep 30 & printf unix:///x; exit 3", "exit status 3"},
-		"no address":    {"sleep 30 & exit 0", "without an address"},
-		"timeout":       {"sleep 30", "within"},
+		"non-zero exit":              {"sleep 30 & printf unix:///x; exit 3", "exit status 3"},
+		"no address":                 {"sleep 30 & exit 0", "without an address"},
+		"timeout":                    {"sleep 30", "did not exit"},
+		"address, start never exits": {"sleep 30 & echo unix:///x; wait", "did not exit"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, _, err := runRelay(t, tc.script, time.Second)
