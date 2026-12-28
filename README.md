@@ -165,7 +165,10 @@ the same settings.
 - **Credentials stay on their origin.** Credentials and the client certificate
   go only to trusted origins, matched on exact scheme, host and port: not to
   subdomains, sibling hosts or other ports. A `WWW-Authenticate` realm on
-  another origin must be listed in `trusted_origins` to receive credentials.
+  another origin must be listed in `trusted_origins` to receive credentials;
+  a credentialed token request to an unlisted realm fails without contacting
+  it. A redirect to any other origin drops credentials, also when that origin
+  is itself trusted, so one registry's credentials never reach another.
 - **Blob redirects are followed without credentials.** A registry that
   redirects blob downloads to presigned object storage is followed over a
   separate transport that never sends `Authorization` or cookies and never
@@ -177,6 +180,11 @@ the same settings.
   start, so a pull made earlier with other credentials never authorizes a later
   one. When the tag now points at another digest, the image is pulled again.
   Images from other registries are reused from the cache as before.
+- **Callers need image scope for private images.** A caller whose
+  `image:import` permission has an `image_scope` may create VMs from an image
+  of a trusted (possibly private) registry only when that scope covers its
+  repository, even when the image is already in the node's cache from another
+  project's pull.
 
 ### Snapshotter
 

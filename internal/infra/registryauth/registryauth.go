@@ -80,7 +80,7 @@ type Auth struct {
 	cfg      Config
 	roots    *x509.CertPool
 	certs    *auth.ClientCertSource
-	creds    map[string]credential // keyed by host[:port]
+	creds    map[string]credential // keyed by normalized https origin
 	trusted  map[string]bool       // keyed by normalized origin
 	credRT   http.RoundTripper
 	storeRT  http.RoundTripper
@@ -118,15 +118,16 @@ func New(cfg Config) (*Auth, error) {
 		if err != nil {
 			return nil, err
 		}
-		a.creds = creds
-		for host := range creds {
-			a.trusted[normalizeOrigin("https", host)] = true
+		for host, c := range creds {
+			o := normalizeOrigin("https", host)
+			a.creds[o] = c
+			a.trusted[o] = true
 		}
 	}
 	for host, c := range cfg.Credentials {
-		host = strings.ToLower(host)
-		a.creds[host] = credential{username: c.Username, password: c.Password}
-		a.trusted[normalizeOrigin("https", host)] = true
+		o := normalizeOrigin("https", host)
+		a.creds[o] = credential{username: c.Username, password: c.Password}
+		a.trusted[o] = true
 	}
 	for _, o := range cfg.TrustedOrigins {
 		o = strings.TrimSpace(o)
@@ -184,14 +185,24 @@ func (a *Auth) TrustedHost(host string) bool {
 	return a != nil && a.trusted[normalizeOrigin("https", host)]
 }
 
+// ErrUntrustedOrigin refuses a direct credentialed request to an origin
+// that is not trusted with credentials.
+var ErrUntrustedOrigin = errors.New("refusing to send registry credentials to an untrusted origin")
+
 // RoundTrip routes trusted origins through the credentialed transport and
-// every other origin through the credential-free storage transport with
-// credential headers removed.
+// redirects to every other origin through the credential-free storage
+// transport with credential headers removed. A direct (non-redirect)
+// request carrying credentials to an untrusted origin — such as a token
+// fetch from a WWW-Authenticate realm that is not a trusted origin — fails
+// closed without contacting that origin.
 func (a *Auth) RoundTrip(req *http.Request) (*http.Response, error) {
 	if a.Trusted(req.URL) {
 		return a.credRT.RoundTrip(req)
 	}
 	if hasCredentialHeaders(req.Header) {
+		if req.Response == nil {
+			return nil, fmt.Errorf("%w %s (add it to the trusted registry origins)", ErrUntrustedOrigin, originOf(req.URL))
+		}
 		req = req.Clone(req.Context())
 		stripCredentialHeaders(req.Header)
 	}
@@ -215,9 +226,10 @@ func stripCredentialHeaders(h http.Header) {
 	}
 }
 
-// CheckRedirect strips credentials on any origin change (Go's default keeps
-// Authorization for subdomains) and refuses a redirect off a trusted
-// registry onto plain HTTP elsewhere.
+// CheckRedirect strips credentials on any origin change — also between two
+// trusted origins, so registry A's credentials never reach registry B (Go's
+// default keeps Authorization for subdomains) — and refuses a redirect off
+// an HTTPS origin onto plain HTTP elsewhere.
 func (a *Auth) CheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")
@@ -227,9 +239,7 @@ func (a *Auth) CheckRedirect(req *http.Request, via []*http.Request) error {
 		if req.URL.Scheme != "https" && prev.URL.Scheme == "https" {
 			return fmt.Errorf("refusing redirect from %s to non-HTTPS origin %s", originOf(prev.URL), originOf(req.URL))
 		}
-		if !a.Trusted(req.URL) {
-			stripCredentialHeaders(req.Header)
-		}
+		stripCredentialHeaders(req.Header)
 	}
 	return nil
 }
@@ -245,7 +255,7 @@ func (a *Auth) Credentials(host string) (string, string, error) {
 	if a == nil || !a.TrustedHost(host) {
 		return "", "", nil
 	}
-	if c, ok := a.creds[strings.ToLower(host)]; ok {
+	if c, ok := a.creds[normalizeOrigin("https", host)]; ok {
 		return c.username, c.password, nil
 	}
 	return "", "", nil
@@ -306,6 +316,14 @@ func (p *pinned) RoundTrip(req *http.Request) (*http.Response, error) {
 		return p.auth.credRT.RoundTrip(req)
 	}
 	return p.auth.RoundTrip(req)
+}
+
+// PrivateImage reports whether the image reference comes from a registry
+// trusted with credentials, so it may be private: a copy in a node's image
+// cache must not let a caller outside its image scope run it. It implements
+// domain.ImagePullAuthorizer.
+func (a *Auth) PrivateImage(ref string) bool {
+	return a != nil && a.TrustedHost(RegistryHost(ref))
 }
 
 // authFile is the Docker/Podman auth.json shape.

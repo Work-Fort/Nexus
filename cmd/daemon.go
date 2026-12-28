@@ -284,6 +284,9 @@ type vmRuntimeHandle struct {
 	network domain.Network
 	// attemptPreparer prepares those attempts once the bridge host exists.
 	attemptPreparer *remotedev.LazyAttemptPreparer
+	// imagePull classifies images from credentialed registries as possibly
+	// private (nil: no registry auth configured).
+	imagePull domain.ImagePullAuthorizer
 }
 
 func (h *vmRuntimeHandle) shutdown(ctx context.Context) {
@@ -400,6 +403,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 			return nil, fmt.Errorf("registry auth: %w", err)
 		}
 		runtime.SetRegistryAuth(regAuth)
+		h.imagePull = regAuth
 	}
 	runtime.SetKataConfigDir(filepath.Join(config.GlobalPaths.StateDir, "kata-nested"))
 
@@ -748,6 +752,9 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithCDIResolver(cdi.Resolver{}))
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
 	svcRef = svc
+	if h.imagePull != nil {
+		svc.SetImagePullAuthorizer(h.imagePull)
+	}
 	shmCheck.SetKataMemory(svc.RunningKataMemory)
 	snapSpaceCheck.SetSource(svc.DriveSnapshotSpaceStatuses)
 	rdev.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {

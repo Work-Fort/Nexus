@@ -241,6 +241,30 @@ type VMService struct {
 	// remoteDeviceEndpoints keeps each VM run's read-only remote device
 	// runtime directory (nil: none mounted).
 	remoteDeviceEndpoints domain.RemoteDeviceEndpointRuntime
+
+	// imagePull classifies possibly private images (nil: none are).
+	imagePull domain.ImagePullAuthorizer
+}
+
+// SetImagePullAuthorizer makes VM creation check a caller's image scope
+// before it may run an image that a classifies as possibly private, even
+// when that image is already in the node's image cache.
+func (s *VMService) SetImagePullAuthorizer(a domain.ImagePullAuthorizer) { s.imagePull = a }
+
+// mayRunImage refuses a policy-bound remote caller whose image_scope does
+// not cover a possibly private image: an earlier authenticated pull by
+// another project must never authorize this caller to run it from the
+// warm node cache.
+func (s *VMService) mayRunImage(principal auth.Principal, remote bool, pe *auth.PolicyEngine, ref string) error {
+	if s.imagePull == nil || !remote || pe == nil || !s.imagePull.PrivateImage(ref) {
+		return nil
+	}
+	access := pe.ImageAccess(principal)
+	if access.AllowsRef(ref) {
+		return nil
+	}
+	return fmt.Errorf("image %q is from a private registry and outside your image_scope (%s): %w",
+		ref, access.Repositories(), domain.ErrForbidden)
 }
 
 // SetPolicyProvider registers a live policy provider consulted on VM creation and GPU attachment.
@@ -813,6 +837,9 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	owner := strings.TrimSpace(params.Owner)
 	principal, remote, pe := s.policyCaller(ctx)
+	if err := s.mayRunImage(principal, remote, pe, params.Image); err != nil {
+		return nil, err
+	}
 	// Naming another identity as the principal (the lessee of the VM's remote
 	// device leases) needs device:delegate or node:admin; personal device:use is not enough.
 	if caller, ok := domain.CallerFromContext(ctx); ok && !s.currentPolicy().MayActFor(caller, params.Principal) {

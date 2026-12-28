@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -188,7 +189,7 @@ func TestRedirectToOtherOriginIsCredentialFree(t *testing.T) {
 	}
 }
 
-func TestDirectRequestToUntrustedOriginIsStripped(t *testing.T) {
+func TestUntrustedChallengeRealmRefusedFailClosed(t *testing.T) {
 	dir := t.TempDir()
 	other := newReceiver(t, nil)
 	certFile, keyFile := writeClientCert(t, dir)
@@ -200,20 +201,96 @@ func TestDirectRequestToUntrustedOriginIsStripped(t *testing.T) {
 		t.Fatal(err)
 	}
 	loopback(a)
-	// A token realm outside the trusted set gets neither Basic credentials
-	// nor the client certificate.
+	// A token realm outside the trusted set (e.g. named by a registry's
+	// WWW-Authenticate challenge) is refused with credentials on the request,
+	// and never contacted.
 	req, _ := http.NewRequest(http.MethodGet, "https://auth.example.com:"+other.port()+"/token", nil)
 	req.SetBasicAuth("u", "p")
 	resp, err := a.HTTPClient().Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("expected a fail-closed refusal")
+	}
+	if !errors.Is(err, ErrUntrustedOrigin) {
+		t.Fatalf("err = %v, want ErrUntrustedOrigin", err)
+	}
+	if got := other.requests(); len(got) != 0 {
+		t.Fatalf("untrusted realm was contacted: %+v", got)
+	}
+	// Without credentials (anonymous token fetch) the untrusted origin is
+	// reached through the credential-free transport.
+	req, _ = http.NewRequest(http.MethodGet, "https://auth.example.com:"+other.port()+"/token", nil)
+	resp, err = a.HTTPClient().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
 	if got := other.requests(); len(got) != 1 || got[0].auth != "" || got[0].clientCert {
-		t.Fatalf("untrusted realm got credentials: %+v", got)
+		t.Fatalf("anonymous request to untrusted origin: %+v", got)
 	}
-	if req.Header.Get("Authorization") == "" {
-		t.Fatal("caller's request was mutated")
+}
+
+func TestRedirectBetweenTrustedRegistriesStripsCredentials(t *testing.T) {
+	dir := t.TempDir()
+	regB := newReceiver(t, nil)
+	regA := newReceiver(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://b.example.com:"+regB.port()+"/v2/app/blobs/sha256:x", http.StatusTemporaryRedirect)
+	})
+	a, err := New(Config{
+		CAFile: writeCA(t, dir, regA.srv),
+		Credentials: map[string]UserPass{
+			"a.example.com:" + regA.port(): {Username: "ua", Password: "pa"},
+			"b.example.com:" + regB.port(): {Username: "ub", Password: "pb"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopback(a)
+	req, _ := http.NewRequest(http.MethodGet, "https://a.example.com:"+regA.port()+"/v2/app/blobs/sha256:x", nil)
+	req.SetBasicAuth("ua", "pa")
+	req.Header.Set("Cookie", "session=a")
+	resp, err := a.HTTPClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := regA.requests(); len(got) != 1 || got[0].auth == "" {
+		t.Fatalf("registry A should get its credentials: %+v", got)
+	}
+	got := regB.requests()
+	if len(got) != 1 {
+		t.Fatalf("registry B requests = %d", len(got))
+	}
+	if got[0].auth != "" || got[0].cookie != "" {
+		t.Fatalf("registry A's credentials leaked to registry B: %+v", got[0])
+	}
+}
+
+func TestCredentialsMatchExplicitDefaultPort(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "auth.json")
+	body := fmt.Sprintf(`{"auths":{"https://factory.example.com:443":{"auth":%q}}}`,
+		base64.StdEncoding.EncodeToString([]byte("robot:s3cret")))
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Config{AuthFile: p, Credentials: map[string]UserPass{"Static.Example.com": {Username: "s", Password: "t"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := RegistryHost("factory.example.com/ns/app:v1")
+	if u, pw, _ := a.Credentials(host); u != "robot" || pw != "s3cret" {
+		t.Fatalf("host:443 entry did not match %s: got %q %q", host, u, pw)
+	}
+	if u, pw, _ := a.Credentials("factory.example.com:443"); u != "robot" || pw != "s3cret" {
+		t.Fatalf("explicit port lookup: got %q %q", u, pw)
+	}
+	if u, _, _ := a.Credentials("static.example.com:443"); u != "s" {
+		t.Fatalf("static credential lookup: got %q", u)
+	}
+	if !a.PrivateImage("factory.example.com/proj-a/app@sha256:abc") || a.PrivateImage("docker.io/library/alpine:3") {
+		t.Fatal("PrivateImage classification is wrong")
 	}
 }
 
