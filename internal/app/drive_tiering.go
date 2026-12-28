@@ -389,6 +389,12 @@ func (s *VMService) stageHotLocked(ctx context.Context, d *domain.Drive) (retErr
 // A failure leaves the drive hot with its volume and no cold stream.
 func (s *VMService) offloadLocked(ctx context.Context, d *domain.Drive) (retErr error) {
 	start := time.Now()
+	// A credential never goes to the cold store.
+	if cur, err := s.driveStore.GetDrive(ctx, d.ID); err != nil {
+		return err
+	} else if err := refuseProtected(cur, "offload"); err != nil {
+		return err
+	}
 	if err := s.tiering.cold.Ready(ctx); err != nil {
 		return fmt.Errorf("offload drive %q: %w", d.Name, err)
 	}
@@ -606,6 +612,9 @@ func (s *VMService) tryOffload(ctx context.Context, id string, now time.Time) (b
 	d, err := s.driveStore.GetDrive(ctx, id)
 	if err != nil {
 		return false, err
+	}
+	if d.CredentialProtected {
+		return false, nil // stays hot for good
 	}
 	vmIDs := make([]string, 0, len(d.Attachments))
 	for _, a := range d.Attachments {

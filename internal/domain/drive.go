@@ -35,6 +35,14 @@ type Drive struct {
 	// SnapshotQgroup is the level-1 qgroup that holds the drive and its
 	// snapshots, empty until the first snapshot (or with quotas off).
 	SnapshotQgroup string `json:"snapshot_qgroup,omitempty"`
+	// CredentialProtected marks a drive that holds, held or is about to
+	// hold a private key. It is set before any key is made and stays set
+	// until the drive is deleted: such a drive is never snapshotted, cloned,
+	// exported, offloaded or moved, and mounts read-only in one VM only.
+	CredentialProtected bool `json:"credential_protected,omitempty"`
+	// CredentialVMID is the one VM a protected drive may be attached to;
+	// empty until its first read-only attachment.
+	CredentialVMID string `json:"credential_vm_id,omitempty"`
 	// Snapshots summarises the drive's snapshots and their space. The
 	// service fills it in for responses; it is not stored.
 	Snapshots *DriveSnapshotSummary `json:"-"`

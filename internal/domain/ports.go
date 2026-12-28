@@ -519,6 +519,9 @@ type DriveStore interface {
 	UpdateDriveTier(ctx context.Context, id string, tier DriveTier, updatedAt time.Time) error
 	// UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
 	UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error
+	// UpdateDriveCredentialCustody sets the drive's credential protection
+	// and the one VM it is bound to.
+	UpdateDriveCredentialCustody(ctx context.Context, id string, protected bool, vmID string) error
 	// UpdateDriveOwner replaces the drive's owner and tags.
 	UpdateDriveOwner(ctx context.Context, id, owner string, tags []string) error
 }

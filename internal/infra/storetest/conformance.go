@@ -681,6 +681,27 @@ func testDriveRoundTrip(t *testing.T, s Store) {
 	if got.Tier != domain.DriveTierMigratingToCold || !timeEq(got.TierUpdatedAt, &tierAt) || !got.PinHot {
 		t.Fatalf("after tier update: %+v", got)
 	}
+
+	// Credential custody is off by default and kept once set.
+	if got.CredentialProtected || got.CredentialVMID != "" {
+		t.Fatalf("custody before marking: %+v", got)
+	}
+	must(t, s.UpdateDriveCredentialCustody(ctx, "drv-2", true, "vm-9"))
+	got, err = s.GetDrive(ctx, "drv-2")
+	must(t, err)
+	if !got.CredentialProtected || got.CredentialVMID != "vm-9" {
+		t.Fatalf("after custody update: %+v", got)
+	}
+	all, err = s.ListDrives(ctx)
+	must(t, err)
+	for _, d := range all {
+		if d.ID == "drv-2" && !d.CredentialProtected {
+			t.Fatalf("ListDrives lost custody: %+v", d)
+		}
+	}
+	if err := s.UpdateDriveCredentialCustody(ctx, "drv-none", true, ""); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("custody update of a missing drive = %v, want ErrNotFound", err)
+	}
 }
 
 func testDriveOwnerAndTags(t *testing.T, s Store) {

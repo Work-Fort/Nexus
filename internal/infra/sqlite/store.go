@@ -787,6 +787,13 @@ func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) e
 	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = ? WHERE id = ?`, boolToInt64(pinHot), id)
 }
 
+// UpdateDriveCredentialCustody sets the drive's credential protection and
+// bound VM.
+func (s *Store) UpdateDriveCredentialCustody(ctx context.Context, id string, protected bool, vmID string) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET credential_protected = ?, credential_vm_id = ? WHERE id = ?`,
+		boolToInt64(protected), vmID, id)
+}
+
 // UpdateDriveOwner replaces the drive's owner and tags.
 func (s *Store) UpdateDriveOwner(ctx context.Context, id, owner string, tags []string) error {
 	return s.updateDrive(ctx, id, `UPDATE drives SET owner = ?, tags = ? WHERE id = ?`, owner, marshalDriveTags(tags), id)
@@ -979,11 +986,11 @@ func (s *Store) loadDriveExtras(ctx context.Context, d *domain.Drive) error {
 	_ = s.db.QueryRowContext(ctx, `SELECT owner FROM drives WHERE id = ?`, d.ID).
 		Scan(&d.Owner)
 	var tier, tagsJSON string
-	var pinHot, snapSpace int64
+	var pinHot, snapSpace, credProtected int64
 	var tierAt sql.NullString
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup FROM drives WHERE id = ?`, d.ID).
-		Scan(&tier, &pinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup); err != nil {
+		`SELECT tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup, credential_protected, credential_vm_id FROM drives WHERE id = ?`, d.ID).
+		Scan(&tier, &pinHot, &tierAt, &tagsJSON, &snapSpace, &d.SnapshotQgroup, &credProtected, &d.CredentialVMID); err != nil {
 		return fmt.Errorf("load drive tier and tags: %w", err)
 	}
 	d.SnapshotSpaceBytes = uint64(snapSpace)
@@ -997,6 +1004,7 @@ func (s *Store) loadDriveExtras(ctx context.Context, d *domain.Drive) error {
 	}
 	d.Tier = domain.DriveTier(tier)
 	d.PinHot = pinHot != 0
+	d.CredentialProtected = credProtected != 0
 	d.TierUpdatedAt = nil
 	if tierAt.Valid {
 		t, err := time.Parse(timeFormat, tierAt.String)

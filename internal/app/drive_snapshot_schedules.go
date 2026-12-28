@@ -249,6 +249,17 @@ func (s *VMService) CreateDriveSnapshotSchedule(ctx context.Context, p DriveSnap
 	if err := s.authorizeScheduleChange(ctx, sc); err != nil {
 		return nil, err
 	}
+	if sc.DriveID != "" && s.driveStore != nil {
+		unlockCustody := s.lockCustody(sc.DriveID)
+		defer unlockCustody()
+		d, err := s.driveStore.GetDrive(ctx, sc.DriveID)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseProtected(d, "schedule snapshots of"); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.driveSchedules.CreateDriveSnapshotSchedule(ctx, sc); err != nil {
 		return nil, err
 	}

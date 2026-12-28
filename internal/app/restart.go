@@ -217,6 +217,13 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 					policy = domain.RestartPolicyNone
 				}
 			}
+			if policy != domain.RestartPolicyNone {
+				// A boot start obeys credential custody like every start.
+				if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
+					log.Warn("restore: credential custody, not starting it", "id", vm.ID, "name", vm.Name, "err", err)
+					policy = domain.RestartPolicyNone
+				}
+			}
 			switch policy {
 			case domain.RestartPolicyOnBoot, domain.RestartPolicyAlways:
 				// Best-effort stop stale task (may still be exited in containerd).

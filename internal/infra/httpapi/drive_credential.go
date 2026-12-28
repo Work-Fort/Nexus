@@ -87,6 +87,20 @@ type RetireDriveCredentialInput struct {
 	}
 }
 
+// ProtectDriveInput is POST /v1/drives/{drive_id}/credential/protect.
+type ProtectDriveInput struct {
+	DriveID string `path:"drive_id"`
+}
+
+// DriveCustodyOutput is a drive's credential custody state.
+type DriveCustodyOutput struct {
+	Body struct {
+		DriveID             string `json:"drive_id"`
+		CredentialProtected bool   `json:"credential_protected"`
+		CredentialVMID      string `json:"credential_vm_id,omitempty"`
+	}
+}
+
 // mapCredentialError maps an error of a credential route to a
 // ProvisioningError.
 func mapCredentialError(err error) error {
@@ -168,5 +182,23 @@ func registerDriveCredentialRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapCredentialError(err)
 		}
 		return credentialOutput(c), nil
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "protect-drive-credential",
+		Method:      http.MethodPost,
+		Path:        "/v1/drives/{drive_id}/credential/protect",
+		Summary:     "Mark a drive that already holds a secret as credential protected",
+		Description: "For drives that predate drive credentials. The drive then never leaves this node " +
+			"(no snapshot, clone, export, cold tier or migration) and mounts read-only in its one VM. " +
+			"A shared, read-write, cold or snapshotted drive is refused. Protection is kept until the drive is deleted.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, in *ProtectDriveInput) (*DriveCustodyOutput, error) {
+		d, err := svc.ProtectDriveCredential(ctx, in.DriveID)
+		if err != nil {
+			return nil, mapCredentialError(err)
+		}
+		out := &DriveCustodyOutput{}
+		out.Body.DriveID, out.Body.CredentialProtected, out.Body.CredentialVMID = d.ID, d.CredentialProtected, d.CredentialVMID
+		return out, nil
 	})
 }
