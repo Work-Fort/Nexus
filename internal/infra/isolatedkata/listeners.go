@@ -17,7 +17,8 @@ type Listeners struct{ L *Launcher }
 // OpenListeners returns 0 only when an actual vsock dump of the child netns (through
 // the retained handle, or the bind mount before unmount, or the durable
 // verified_closed record of such a dump) observed no sockets, every tracked sandbox
-// is revoked, and the netns path is now gone. Everything else fails closed.
+// is revoked, any inference channel is revoked with no open stream, and the netns
+// path is now gone. Everything else fails closed.
 func (o Listeners) OpenListeners(_ context.Context, gen string) (int, error) {
 	if o.L == nil || !genRe.MatchString(gen) {
 		return 0, fmt.Errorf("isolated kata: cannot observe listeners of %q", gen)
@@ -26,8 +27,13 @@ func (o Listeners) OpenListeners(_ context.Context, gen string) (int, error) {
 	sb := o.L.sbx[gen]
 	v, observed := o.L.verdicts[gen]
 	o.L.mu.Unlock()
-	if sb != nil && !sb.isRevoked() {
-		return 1, nil
+	if sb != nil {
+		if !sb.isRevoked() {
+			return 1, nil
+		}
+		if ch := sb.inferenceChannel(); ch != nil && (!ch.Revoked() || ch.ActiveConns() > 0) {
+			return max(ch.ActiveConns(), 1), nil
+		}
 	}
 	path, err := o.L.cfg.NetNS.Path(gen)
 	if err != nil {

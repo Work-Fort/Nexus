@@ -191,4 +191,45 @@ func TestVerify(t *testing.T) {
 			}
 		})
 	}
+
+	listener := func(port uint32) vsockproof.VsockSocket {
+		return vsockproof.VsockSocket{State: vsockproof.VsockStateListen, SrcPort: port}
+	}
+	inference := func(edit func(*fixture)) func(*fixture) {
+		return func(f *fixture) {
+			f.e.InferenceProfile, f.e.ChannelMode, f.e.InferencePort = true, "SINGLE_ENDPOINT", 1025
+			f.e.HostSysctls = &VsockSysctls{ChildNSMode: "global", NSMode: "global", G2HFallback: 1}
+			f.e.HostListeners = []vsockproof.VsockSocket{listener(1025)}
+			f.procs[qemuPID].extraFile = map[string]string{"cmdline": "qemu\x00-device\x00vhost-vsock-pci,vhostfd=3,guest-cid=42\x00"}
+			if edit != nil {
+				edit(f)
+			}
+		}
+	}
+	want.GuestCID = 42
+	if got, err := run(t, inference(nil)); err != nil || got != want {
+		t.Fatalf("inference: got %+v, %v", got, err)
+	}
+	for name, edit := range map[string]func(*fixture){
+		"offline with listener": func(f *fixture) { f.e.HostListeners = []vsockproof.VsockSocket{listener(1025)} },
+		"offline single endpoint": func(f *fixture) {
+			inference(nil)(f)
+			f.e.InferenceProfile = false
+		},
+		"offline with port":      func(f *fixture) { f.e.InferencePort = 1025 },
+		"inference mode none":    inference(func(f *fixture) { f.e.ChannelMode = "NONE" }),
+		"inference no listener":  inference(func(f *fixture) { f.e.HostListeners = nil }),
+		"inference port 1024":    inference(func(f *fixture) { f.e.InferencePort = 1024; f.e.HostListeners[0].SrcPort = 1024 }),
+		"inference extra":        inference(func(f *fixture) { f.e.HostListeners = append(f.e.HostListeners, listener(1026)) }),
+		"inference wrong port":   inference(func(f *fixture) { f.e.HostListeners[0].SrcPort = 1026 }),
+		"inference no sysctls":   inference(func(f *fixture) { f.e.HostSysctls = nil }),
+		"inference sysctl drift": inference(func(f *fixture) { f.e.HostSysctls.G2HFallback = 0 }),
+		"inference no guest cid": inference(func(f *fixture) { f.procs[qemuPID].extraFile = map[string]string{"cmdline": "qemu\x00"} }),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got, err := run(t, edit); !errors.Is(err, ErrChannel) || got != (Result{}) {
+				t.Fatalf("got %+v, %v; want %v", got, err, ErrChannel)
+			}
+		})
+	}
 }

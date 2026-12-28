@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package isolatedverify is the live host and guest verifier of an offline
-// Kata isolated sandbox (KATA_OFFLINE profile, QEMU/KVM only). Every check
+// Package isolatedverify is the live host and guest verifier of a Kata isolated
+// sandbox (KATA_OFFLINE and KATA_INFERENCE profiles, QEMU/KVM only). Every check
 // fails closed. It reads a proc tree and the values its caller collected, and
 // changes nothing.
 package isolatedverify
@@ -31,9 +31,19 @@ var (
 )
 
 const (
-	vmmQEMU     = "qemu"
-	channelNone = "NONE"
+	vmmQEMU       = "qemu"
+	channelNone   = "NONE"
+	channelSingle = "SINGLE_ENDPOINT"
+
+	// minInferencePort is the lowest inference port; 1024 is the Kata agent control port.
+	minInferencePort = 1025
 )
+
+// VsockSysctls are the vsock sysctls observed in the host root netns.
+type VsockSysctls struct {
+	ChildNSMode, NSMode string
+	G2HFallback         int
+}
 
 // Expect is what the caller requires of, and observed about, one sandbox.
 type Expect struct {
@@ -48,8 +58,15 @@ type Expect struct {
 	VirtiofsOpts    vsockproof.VirtiofsOptions
 	GuestReport     string // isogate.Report output
 	HostKernel      string // release or /proc/version line
-	ChannelMode     string
-	HostListeners   []vsockproof.VsockSocket
+	// InferenceProfile is true only for KATA_INFERENCE, which requires ChannelMode
+	// SINGLE_ENDPOINT, InferencePort and HostSysctls; otherwise the offline rules
+	// apply (ChannelMode NONE, no listener, no port).
+	InferenceProfile bool
+	InferencePort    uint32
+	HostSysctls      *VsockSysctls
+	ChannelMode      string
+	// HostListeners is the dump of the host-side vsock sockets of the child netns.
+	HostListeners []vsockproof.VsockSocket
 	// Vsock socket inodes from sock_diag in the host root netns and inside
 	// the child netns. Both must be non-nil (empty is fine): nil means no
 	// dump was taken.
@@ -64,6 +81,67 @@ type Result struct {
 	VMM          string
 	KVM          vsockproof.KVMState
 	GuestKernel  string
+	GuestCID     uint32 // KATA_INFERENCE only: the VMM's configured guest CID
+}
+
+// verifyChannel enforces the host channel policy of the sandbox's profile.
+func verifyChannel(e Expect) error {
+	if !e.InferenceProfile {
+		if e.ChannelMode != channelNone || e.InferencePort != 0 {
+			return fmt.Errorf("%w: channel mode %q, port %d on an offline sandbox", ErrChannel, e.ChannelMode, e.InferencePort)
+		}
+		if err := vsockproof.VerifyListeners(vsockproof.ModeOffline, e.HostListeners, 0); err != nil {
+			return fmt.Errorf("%w: %w", ErrChannel, err)
+		}
+		return nil
+	}
+	if e.ChannelMode != channelSingle {
+		return fmt.Errorf("%w: channel mode %q on an inference sandbox", ErrChannel, e.ChannelMode)
+	}
+	if e.InferencePort < minInferencePort {
+		return fmt.Errorf("%w: inference port %d (must be >= %d)", ErrChannel, e.InferencePort, minInferencePort)
+	}
+	var ports []uint32
+	for _, s := range e.HostListeners {
+		if s.Listening() {
+			ports = append(ports, s.SrcPort)
+		}
+	}
+	if len(ports) != 1 || ports[0] != e.InferencePort {
+		return fmt.Errorf("%w: vsock listeners on ports %v, want exactly one on %d", ErrChannel, ports, e.InferencePort)
+	}
+	if h := e.HostSysctls; h == nil || h.ChildNSMode != "global" || h.NSMode != "global" || h.G2HFallback != 1 {
+		return fmt.Errorf("%w: host root vsock sysctls unread or drifted: %+v", ErrChannel, h)
+	}
+	return nil
+}
+
+// guestCID reads the one guest-cid of the VMM's vhost-vsock device from its cmdline.
+func guestCID(procRoot string, pid int) (uint32, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return 0, fmt.Errorf("%w: VMM cmdline: %w", ErrChannel, err)
+	}
+	var cids []uint64
+	for _, arg := range strings.Split(string(b), "\x00") {
+		if !strings.HasPrefix(arg, "vhost-vsock") {
+			continue
+		}
+		for _, opt := range strings.Split(arg, ",") {
+			if v, ok := strings.CutPrefix(opt, "guest-cid="); ok {
+				n, err := strconv.ParseUint(v, 10, 32)
+				if err != nil {
+					return 0, fmt.Errorf("%w: guest-cid %q", ErrChannel, v)
+				}
+				cids = append(cids, n)
+			}
+		}
+	}
+	// 0-2 are reserved and 0xffffffff is VMADDR_CID_ANY.
+	if len(cids) != 1 || cids[0] <= vsockproof.VMAddrCIDHost || cids[0] == 0xffffffff {
+		return 0, fmt.Errorf("%w: VMM guest CIDs %v, want exactly one guest CID", ErrChannel, cids)
+	}
+	return uint32(cids[0]), nil
 }
 
 // Verify checks a live sandbox against e. On error the Result is zero.
@@ -79,11 +157,8 @@ func Verify(e Expect) (Result, error) {
 	if e.ConfiguredVMM != vmmQEMU {
 		return Result{}, fmt.Errorf("%w: %q", ErrUnsupportedVMM, e.ConfiguredVMM)
 	}
-	if e.ChannelMode != channelNone {
-		return Result{}, fmt.Errorf("%w: channel mode %q", ErrChannel, e.ChannelMode)
-	}
-	if err := vsockproof.VerifyListeners(vsockproof.ModeOffline, e.HostListeners, 0); err != nil {
-		return Result{}, fmt.Errorf("%w: %w", ErrChannel, err)
+	if err := verifyChannel(e); err != nil {
+		return Result{}, err
 	}
 	report, err := ParseGuestReport(e.GuestReport)
 	if err != nil {
@@ -134,6 +209,11 @@ func Verify(e Expect) (Result, error) {
 	}
 	if res.VirtiofsdPID, err = verifyVirtiofsd(e, procs); err != nil {
 		return Result{}, err
+	}
+	if e.InferenceProfile {
+		if res.GuestCID, err = guestCID(e.ProcRoot, vmm); err != nil {
+			return Result{}, err
+		}
 	}
 	return res, nil
 }

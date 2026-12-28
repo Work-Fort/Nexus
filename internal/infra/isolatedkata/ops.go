@@ -224,7 +224,8 @@ func (o Ops) teardown(ctx context.Context, gen string, nsExisted bool) (bool, er
 	var procs []isolatedteardown.ProcRef
 	nsPath := ""
 	if sb != nil {
-		errs = append(errs, sb.revoke()) // revoke the release pipe before the kill
+		errs = append(errs, sb.revokeChannel(ctx, "teardown")) // before the kill
+		errs = append(errs, sb.revoke())                       // revoke the release pipe before the kill
 		if ns != nil {
 			nsPath = ns.Path()
 		}
