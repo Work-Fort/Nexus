@@ -207,6 +207,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				})
 			},
 			ContainerdRuntime: vmRT.runtime,
+			// Startup reconciliation of offline isolated jobs runs against the real host backend;
+			// isolated capability advertisement and probing stay off.
+			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir),
 		}
 		if he := vmRT.firewall; he != nil {
 			// already installed by setupVMRuntime on a broker; the scheduler applies it

@@ -17,6 +17,10 @@ type IsolatedOfflineStep struct {
 	Image string
 	Argv  []string
 	Final bool // the last step: its outputs are the job's result
+	// Attempt and Profile bind the step's evidence to the claimed attempt and requested
+	// isolation profile; a mismatch is refused by the evidence check.
+	Attempt int
+	Profile int32
 
 	HostShares     []string
 	Volumes        []string
@@ -155,7 +159,7 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 	}
 	failState := func(err error) (string, string) {
 		if errors.Is(err, domain.ErrIsolatedCancelled) || errors.Is(err, context.Canceled) {
-			return domain.JobCancelled.String(), "cancelled"
+			return domain.JobCancelled.String(), ""
 		}
 		return domain.JobFailed.String(), "isolated_step_failed"
 	}
@@ -210,7 +214,7 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 		}
 		if !st.Final {
 			if ok, terr := run.Ops.Teardown(context.WithoutCancel(ctx), memberJobID, gen); terr != nil || !ok {
-				s.QuarantineIsolated(fmt.Sprintf("isolated job %s: step teardown not verified: %v", memberJobID, terr))
+				// finish re-runs teardown and owns the single quarantine decision.
 				return finish(domain.JobFailed.String(), "isolated_step_teardown_failed", gen,
 					errors.Join(errors.New("step teardown not verified"), terr))
 			}

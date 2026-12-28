@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package isolatedkata
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"path/filepath"
+	"syscall"
+
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
+	"github.com/containerd/containerd/v2/pkg/cio"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/oci"
+	"github.com/containerd/errdefs"
+	specs "github.com/opencontainers/runtime-spec/specs-go"
+)
+
+// Containerd starts isolated sandboxes through the wrapped Kata handler.
+type Containerd struct {
+	Client  *containerd.Client
+	NS      string
+	Snap    string
+	TaskDir string // default /run/containerd/io.containerd.runtime.v2.task
+}
+
+func (c Containerd) Namespace() string   { return c.NS }
+func (c Containerd) Snapshotter() string { return c.Snap }
+
+type ctrTask struct {
+	task   containerd.Task
+	status <-chan containerd.ExitStatus
+	stdin  io.WriteCloser
+	stdout io.Reader
+	pidf   string
+}
+
+func (t *ctrTask) Stdin() io.WriteCloser { return t.stdin }
+func (t *ctrTask) Stdout() io.Reader     { return t.stdout }
+func (t *ctrTask) ShimPIDFile() string   { return t.pidf }
+func (t *ctrTask) Kill(ctx context.Context) error {
+	err := t.task.Kill(ctx, syscall.SIGKILL)
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+func (t *ctrTask) Wait(ctx context.Context) (int, error) {
+	select {
+	case st := <-t.status:
+		code, _, err := st.Result()
+		return int(code), err
+	case <-ctx.Done():
+		return -1, ctx.Err()
+	}
+}
+
+// Start creates the container (image must already be present, pinned by digest),
+// with no CNI, the gate as argv, the gate binary read-only and one writable output dir.
+func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
+	ctx = namespaces.WithNamespace(ctx, c.NS)
+	img, err := c.Client.GetImage(ctx, s.Image)
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", s.Image, err)
+	}
+	ctr, err := c.Client.NewContainer(ctx, s.ID,
+		containerd.WithImage(img),
+		containerd.WithSnapshotter(c.Snap),
+		containerd.WithNewSnapshot(s.ID, img),
+		containerd.WithRuntime(s.RuntimeHandler, nil),
+		containerd.WithContainerLabels(s.Labels),
+		containerd.WithNewSpec(
+			oci.WithImageConfig(img),
+			oci.WithProcessArgs(s.Args...),
+			oci.WithProcessCwd("/"),
+			oci.WithEnv(s.Env),
+			oci.WithLinuxNamespace(specs.LinuxNamespace{Type: specs.NetworkNamespace, Path: s.NetNSPath}),
+			oci.WithMounts([]specs.Mount{
+				{Destination: GateGuestPath, Type: "bind", Source: s.GateHostPath, Options: []string{"rbind", "ro", "nosuid", "nodev"}},
+				{Destination: OutputGuestPath, Type: "bind", Source: s.OutputHostDir, Options: []string{"rbind", "rw", "nosuid", "nodev"}},
+			}),
+			func(_ context.Context, _ oci.Client, _ *containers.Container, sp *oci.Spec) error {
+				sp.Hooks = nil // never run image or user hooks
+				return nil
+			},
+		),
+	)
+	if err != nil {
+		return nil, err
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	task, err := ctr.NewTask(ctx, cio.NewCreator(cio.WithStreams(inR, outW, io.Discard)))
+	if err != nil {
+		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
+		return nil, err
+	}
+	status, err := task.Wait(ctx)
+	if err != nil {
+		_, _ = task.Delete(ctx, containerd.WithProcessKill)
+		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
+		return nil, err
+	}
+	if err := task.Start(ctx); err != nil {
+		_, _ = task.Delete(ctx, containerd.WithProcessKill)
+		_ = ctr.Delete(ctx, containerd.WithSnapshotCleanup)
+		return nil, err
+	}
+	dir := c.TaskDir
+	if dir == "" {
+		dir = "/run/containerd/io.containerd.runtime.v2.task"
+	}
+	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR,
+		pidf: filepath.Join(dir, c.NS, s.ID, "shim.pid")}, nil
+}
+
+// Delete kills and deletes the task, the container and its snapshot. NotFound is success.
+func (c Containerd) Delete(ctx context.Context, id string) error {
+	ctx = namespaces.WithNamespace(ctx, c.NS)
+	ctr, err := c.Client.LoadContainer(ctx, id)
+	if errdefs.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if t, err := ctr.Task(ctx, nil); err == nil {
+		if _, err := t.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+			return err
+		}
+	} else if !errdefs.IsNotFound(err) {
+		return err
+	}
+	if err := ctr.Delete(ctx, containerd.WithSnapshotCleanup); err != nil && !errdefs.IsNotFound(err) {
+		return err
+	}
+	return nil
+}
+
+// ListIsolated lists containers labeled nexus.isolated=true.
+func (c Containerd) ListIsolated(ctx context.Context) ([]IsolatedContainer, error) {
+	ctx = namespaces.WithNamespace(ctx, c.NS)
+	ctrs, err := c.Client.Containers(ctx, fmt.Sprintf(`labels."%s"==true`, LabelIsolated))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]IsolatedContainer, 0, len(ctrs))
+	for _, ct := range ctrs {
+		labels, err := ct.Labels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, IsolatedContainer{ID: ct.ID(), Labels: labels})
+	}
+	return out, nil
+}
