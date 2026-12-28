@@ -24,8 +24,6 @@ import (
 
 	"github.com/charmbracelet/log"
 
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
-
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -43,20 +41,15 @@ const (
 )
 
 // ErrIssuerDenied is the issuer refusing a call (DELEGATION_DENIED).
-var ErrIssuerDenied = fmt.Errorf("issuer refused: %w", domain.ErrForbidden)
+var ErrIssuerDenied = domain.ErrIssuerDenied
 
 // CSRIssuerCapability is workfort.nexus.v1.CsrIssuerCapability.
 type CSRIssuerCapability = domain.CSRIssuerCapability
 
-// CredentialIssuer signs and renews drive credentials: Hive's node
-// enrollment API, called with this node's own enrollment certificate.
+// CredentialIssuer signs and renews drive credentials (domain.CredentialIssuer).
 // A refusal returns an error wrapping ErrIssuerDenied; any other error means
 // the outcome of the call is not known (a lost reply).
-type CredentialIssuer interface {
-	Capability() CSRIssuerCapability
-	Sign(ctx context.Context, req *hivev1.SignAgentEnrollmentCSRRequest) (*hivev1.SignAgentEnrollmentCSRResponse, error)
-	Renew(ctx context.Context, req *hivev1.RenewAgentCertificateRequest) (*hivev1.RenewAgentCertificateResponse, error)
-}
+type CredentialIssuer = domain.CredentialIssuer
 
 type driveCredentials struct {
 	store  domain.DriveCredentialStore
@@ -267,9 +260,9 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 // signCredential asks the issuer to sign rec's stored request and records the
 // outcome. token is empty for a recovery.
 func (s *VMService) signCredential(ctx context.Context, rec *domain.DriveCredential, dir, token string) (*domain.DriveCredential, error) {
-	resp, err := s.creds.issuer.Sign(ctx, &hivev1.SignAgentEnrollmentCSRRequest{
-		EnrollmentToken: token, EnrollmentId: rec.EnrollmentID, NodeId: rec.NodeID, AgentId: rec.PrincipalID,
-		DriveId: rec.DriveID, CsrPem: rec.CSRPEM, CsrFingerprint: rec.CSRFingerprint,
+	res, err := s.creds.issuer.Sign(ctx, domain.CredentialSignRequest{
+		EnrollmentToken: token, EnrollmentID: rec.EnrollmentID, NodeID: rec.NodeID, PrincipalID: rec.PrincipalID,
+		DriveID: rec.DriveID, CSRPEM: rec.CSRPEM, CSRFingerprint: rec.CSRFingerprint,
 	})
 	ctx = context.WithoutCancel(ctx)
 	switch {
@@ -285,15 +278,16 @@ func (s *VMService) signCredential(ctx context.Context, rec *domain.DriveCredent
 		log.Warn("drive credential signing: reply lost, will reconcile", "drive", rec.DriveID, "enrollment", rec.EnrollmentID, "err", err)
 		return rec, nil
 	}
-	return s.applyIssued(ctx, rec, dir, resp.GetStatus(), resp.GetCertificate(), false)
+	return s.applyIssued(ctx, rec, dir, res, false)
 }
 
-// applyIssued records an issuer answer of status (and, when enrolled, its
-// certificate) on rec.
+// applyIssued records an issuer answer (and, when approved, its certificate)
+// on rec.
 func (s *VMService) applyIssued(ctx context.Context, rec *domain.DriveCredential, dir string,
-	status hivev1.AgentEnrollmentStatus, cert *hivev1.IssuedAgentCertificate, renewal bool) (*domain.DriveCredential, error) {
-	switch status {
-	case hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_ENROLLED:
+	res domain.CredentialIssueResult, renewal bool) (*domain.DriveCredential, error) {
+	switch res.Outcome {
+	case domain.CredentialOutcomeApproved:
+		cert := res.Certificate
 		if cert == nil {
 			return rec, nil
 		}
@@ -302,7 +296,7 @@ func (s *VMService) applyIssued(ctx context.Context, rec *domain.DriveCredential
 			return nil, err
 		}
 		rec.Status = domain.DriveCredentialEnrolled
-		rec.CertSerial, rec.CertSHA256 = cert.GetCertSerial(), cert.GetCertSha256()
+		rec.CertSerial, rec.CertSHA256 = cert.CertSerial, cert.CertSHA256
 		if rec.CertSerial == "" {
 			rec.CertSerial = crt.SerialNumber.Text(16)
 		}
@@ -313,20 +307,19 @@ func (s *VMService) applyIssued(ctx context.Context, rec *domain.DriveCredential
 		// The certificate itself is the fallback for missing metadata, so the
 		// renewal schedule always has a lifetime.
 		rec.NotBefore, rec.NotAfter = crt.NotBefore.UTC(), crt.NotAfter.UTC()
-		if ts := cert.GetNotBefore(); ts != nil && ts.AsTime().Unix() > 0 {
-			rec.NotBefore = ts.AsTime().UTC()
+		if ts := cert.NotBefore; ts.Unix() > 0 {
+			rec.NotBefore = ts.UTC()
 		}
-		if ts := cert.GetNotAfter(); ts != nil && ts.AsTime().Unix() > 0 {
-			rec.NotAfter = ts.AsTime().UTC()
+		if ts := cert.NotAfter; ts.Unix() > 0 {
+			rec.NotAfter = ts.UTC()
 		}
 		if renewal {
 			rec.LastRenewedAt = s.creds.now().UTC()
 		}
-	case hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_UNKNOWN_OUTCOME:
+	case domain.CredentialOutcomeUnknown:
 		// Fenced: nothing is asked for again.
 		rec.Status = domain.DriveCredentialUnknownOutcome
-	case hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_PENDING,
-		hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_WAITING_FOR_USER:
+	case domain.CredentialOutcomePending:
 		if !renewal {
 			return rec, nil
 		}
@@ -504,9 +497,9 @@ func (s *VMService) renewCredential(ctx context.Context, c *domain.DriveCredenti
 			return err
 		}
 	}
-	resp, err := s.creds.issuer.Renew(ctx, &hivev1.RenewAgentCertificateRequest{
-		EnrollmentId: rec.EnrollmentID, NodeId: rec.NodeID, AgentId: rec.PrincipalID, DriveId: rec.DriveID,
-		CsrPem: rec.CSRPEM, CsrFingerprint: rec.CSRFingerprint, CurrentCertSerial: rec.CertSerial,
+	res, err := s.creds.issuer.Renew(ctx, domain.CredentialRenewRequest{
+		EnrollmentID: rec.EnrollmentID, NodeID: rec.NodeID, PrincipalID: rec.PrincipalID, DriveID: rec.DriveID,
+		CSRPEM: rec.CSRPEM, CSRFingerprint: rec.CSRFingerprint, CurrentCertSerial: rec.CertSerial,
 	})
 	switch {
 	case errors.Is(err, ErrIssuerDenied):
@@ -517,7 +510,7 @@ func (s *VMService) renewCredential(ctx context.Context, c *domain.DriveCredenti
 	case err != nil:
 		return err
 	}
-	_, err = s.applyIssued(context.WithoutCancel(ctx), rec, dir, resp.GetStatus(), resp.GetCertificate(), true)
+	_, err = s.applyIssued(context.WithoutCancel(ctx), rec, dir, res, true)
 	return err
 }
 
@@ -620,12 +613,12 @@ func pendingKeyMatches(dir, csrPEM string) bool {
 // key in place. The certificate must be for the stored request's key; a
 // recovery after the key moved finds it as client.key. It returns the parsed
 // certificate.
-func installCredential(dir, csrPEM string, cert *hivev1.IssuedAgentCertificate) (*x509.Certificate, error) {
+func installCredential(dir, csrPEM string, cert *domain.IssuedCertificate) (*x509.Certificate, error) {
 	csr, err := parseCSR(csrPEM)
 	if err != nil {
 		return nil, err
 	}
-	blk, _ := pem.Decode([]byte(cert.GetCertificatePem()))
+	blk, _ := pem.Decode([]byte(cert.CertificatePEM))
 	if blk == nil {
 		return nil, fmt.Errorf("issued certificate is not PEM: %w", domain.ErrValidation)
 	}
@@ -637,7 +630,7 @@ func installCredential(dir, csrPEM string, cert *hivev1.IssuedAgentCertificate) 
 		return nil, fmt.Errorf("issued certificate is not for this node's key: %w", domain.ErrValidation)
 	}
 	// An empty or malformed CA never replaces ca.crt.
-	if !hasPEMCertificate(cert.GetCaPem()) {
+	if !hasPEMCertificate(cert.CAPEM) {
 		return nil, fmt.Errorf("issued CA is not a PEM certificate: %w", domain.ErrValidation)
 	}
 	if err := writeCredentialFiles(dir, csr, cert); err != nil {
@@ -665,14 +658,14 @@ func hasPEMCertificate(s string) bool {
 	}
 }
 
-func writeCredentialFiles(dir string, csr *x509.CertificateRequest, cert *hivev1.IssuedAgentCertificate) error {
+func writeCredentialFiles(dir string, csr *x509.CertificateRequest, cert *domain.IssuedCertificate) error {
 	pending := filepath.Join(dir, credentialPendingFile)
 	keyPath := filepath.Join(dir, CredentialKeyFile)
 	if pub, err := readKeyPublic(pending); err == nil && samePublic(pub, csr.PublicKey) {
-		if err := writeFileAtomic(filepath.Join(dir, CredentialCertFile), []byte(cert.GetCertificatePem()), 0o644); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, CredentialCertFile), []byte(cert.CertificatePEM), 0o644); err != nil {
 			return err
 		}
-		if err := writeFileAtomic(filepath.Join(dir, CredentialCAFile), []byte(cert.GetCaPem()), 0o644); err != nil {
+		if err := writeFileAtomic(filepath.Join(dir, CredentialCAFile), []byte(cert.CAPEM), 0o644); err != nil {
 			return err
 		}
 		if err := os.Rename(pending, keyPath); err != nil {
@@ -683,10 +676,10 @@ func writeCredentialFiles(dir string, csr *x509.CertificateRequest, cert *hivev1
 	if pub, err := readKeyPublic(keyPath); err != nil || !samePublic(pub, csr.PublicKey) {
 		return fmt.Errorf("the key of this request is gone from the drive: %w", domain.ErrInvalidState)
 	}
-	if err := writeFileAtomic(filepath.Join(dir, CredentialCertFile), []byte(cert.GetCertificatePem()), 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(dir, CredentialCertFile), []byte(cert.CertificatePEM), 0o644); err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Join(dir, CredentialCAFile), []byte(cert.GetCaPem()), 0o644)
+	return writeFileAtomic(filepath.Join(dir, CredentialCAFile), []byte(cert.CAPEM), 0o644)
 }
 
 func writeFileAtomic(path string, data []byte, mode os.FileMode) error {

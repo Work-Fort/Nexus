@@ -22,9 +22,6 @@ import (
 	"testing"
 	"time"
 
-	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
@@ -67,10 +64,10 @@ type fakeIssuer struct {
 	caCert    *x509.Certificate
 	caPEM     string
 	clock     *fakeClock
-	issued    map[string]*hivev1.IssuedAgentCertificate
+	issued    map[string]*domain.IssuedCertificate
 	issues    int
-	signCalls []*hivev1.SignAgentEnrollmentCSRRequest
-	renews    []*hivev1.RenewAgentCertificateRequest
+	signCalls []domain.CredentialSignRequest
+	renews    []domain.CredentialRenewRequest
 	// onSign: "" signs; "lost" signs but loses the reply; "unknown" answers
 	// UNKNOWN_OUTCOME; "deny" refuses.
 	onSign  string
@@ -95,7 +92,7 @@ func newFakeIssuer(t *testing.T, clk *fakeClock) *fakeIssuer {
 	ca, _ := x509.ParseCertificate(der)
 	return &fakeIssuer{cap: app.CSRIssuerCapability{Available: true, NodeID: "node-1"}, caKey: key, caCert: ca,
 		caPEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), clock: clk,
-		issued: map[string]*hivev1.IssuedAgentCertificate{}}
+		issued: map[string]*domain.IssuedCertificate{}}
 }
 
 func (f *fakeIssuer) Capability() app.CSRIssuerCapability {
@@ -104,7 +101,7 @@ func (f *fakeIssuer) Capability() app.CSRIssuerCapability {
 	return f.cap
 }
 
-func (f *fakeIssuer) sign(csrPEM string) (*hivev1.IssuedAgentCertificate, error) {
+func (f *fakeIssuer) sign(csrPEM string) (*domain.IssuedCertificate, error) {
 	b, _ := pem.Decode([]byte(csrPEM))
 	csr, err := x509.ParseCertificateRequest(b.Bytes)
 	if err != nil {
@@ -119,78 +116,75 @@ func (f *fakeIssuer) sign(csrPEM string) (*hivev1.IssuedAgentCertificate, error)
 		return nil, err
 	}
 	if f.stripMeta {
-		return &hivev1.IssuedAgentCertificate{
-			CertificatePem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), CaPem: f.caPEM}, nil
+		return &domain.IssuedCertificate{
+			CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), CAPEM: f.caPEM}, nil
 	}
 	sum := sha256.Sum256(der)
-	return &hivev1.IssuedAgentCertificate{
-		CertificatePem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), CaPem: f.caPEM,
-		CertSerial: tmpl.SerialNumber.Text(16), CertSha256: hex.EncodeToString(sum[:]),
-		NotBefore: timestamppb.New(tmpl.NotBefore), NotAfter: timestamppb.New(tmpl.NotAfter),
+	return &domain.IssuedCertificate{
+		CertificatePEM: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), CAPEM: f.caPEM,
+		CertSerial: tmpl.SerialNumber.Text(16), CertSHA256: hex.EncodeToString(sum[:]),
+		NotBefore: tmpl.NotBefore, NotAfter: tmpl.NotAfter,
 	}, nil
 }
 
 var errLost = errors.New("connection reset")
 
-func (f *fakeIssuer) Sign(_ context.Context, req *hivev1.SignAgentEnrollmentCSRRequest) (*hivev1.SignAgentEnrollmentCSRResponse, error) {
+func (f *fakeIssuer) Sign(_ context.Context, req domain.CredentialSignRequest) (domain.CredentialIssueResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.persisted != nil && len(f.signCalls) == 0 {
 		f.sawSaved = f.persisted()
 	}
 	f.signCalls = append(f.signCalls, req)
-	id := req.GetEnrollmentId() + "/" + req.GetCsrFingerprint()
+	id := req.EnrollmentID + "/" + req.CSRFingerprint
 	switch f.onSign {
 	case "deny":
-		return nil, app.ErrIssuerDenied
+		return domain.CredentialIssueResult{}, domain.ErrIssuerDenied
 	case "unknown":
-		return &hivev1.SignAgentEnrollmentCSRResponse{EnrollmentId: req.GetEnrollmentId(),
-			Status: hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_UNKNOWN_OUTCOME}, nil
+		return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomeUnknown}, nil
 	}
 	c, ok := f.issued[id]
 	if !ok {
-		if req.GetEnrollmentToken() == "" {
-			return nil, app.ErrIssuerDenied // enroll-empty-token
+		if req.EnrollmentToken == "" {
+			return domain.CredentialIssueResult{}, domain.ErrIssuerDenied // enroll-empty-token
 		}
 		var err error
-		if c, err = f.sign(req.GetCsrPem()); err != nil {
-			return nil, err
+		if c, err = f.sign(req.CSRPEM); err != nil {
+			return domain.CredentialIssueResult{}, err
 		}
 		f.issued[id] = c
 	}
 	if f.onSign == "lost" {
 		f.onSign = ""
-		return nil, errLost
+		return domain.CredentialIssueResult{}, errLost
 	}
-	return &hivev1.SignAgentEnrollmentCSRResponse{EnrollmentId: req.GetEnrollmentId(),
-		Status: hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_ENROLLED, Certificate: c}, nil
+	return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomeApproved, Certificate: c}, nil
 }
 
-func (f *fakeIssuer) Renew(_ context.Context, req *hivev1.RenewAgentCertificateRequest) (*hivev1.RenewAgentCertificateResponse, error) {
+func (f *fakeIssuer) Renew(_ context.Context, req domain.CredentialRenewRequest) (domain.CredentialIssueResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.renews = append(f.renews, req)
 	switch f.onRenew {
 	case "deny":
-		return nil, app.ErrIssuerDenied
+		return domain.CredentialIssueResult{}, domain.ErrIssuerDenied
 	case "unknown":
-		return &hivev1.RenewAgentCertificateResponse{Status: hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_UNKNOWN_OUTCOME}, nil
+		return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomeUnknown}, nil
 	}
-	id := "renew/" + req.GetCurrentCertSerial()
+	id := "renew/" + req.CurrentCertSerial
 	c, ok := f.issued[id]
 	if !ok {
 		var err error
-		if c, err = f.sign(req.GetCsrPem()); err != nil {
-			return nil, err
+		if c, err = f.sign(req.CSRPEM); err != nil {
+			return domain.CredentialIssueResult{}, err
 		}
 		f.issued[id] = c
 	}
 	if f.onRenew == "lost" {
 		f.onRenew = ""
-		return nil, errLost
+		return domain.CredentialIssueResult{}, errLost
 	}
-	return &hivev1.RenewAgentCertificateResponse{EnrollmentId: req.GetEnrollmentId(),
-		Status: hivev1.AgentEnrollmentStatus_AGENT_ENROLLMENT_STATUS_ENROLLED, Certificate: c}, nil
+	return domain.CredentialIssueResult{Outcome: domain.CredentialOutcomeApproved, Certificate: c}, nil
 }
 
 type credEnv struct {
@@ -320,12 +314,12 @@ func TestDriveCredentialEnrollPersistsBeforeDispatchAndInstalls(t *testing.T) {
 		t.Fatal("issuer was called before the record was stored")
 	}
 	call := e.issuer.signCalls[0]
-	if call.GetAgentId() != "agt-1" || call.GetNodeId() != "node-1" || call.GetDriveId() != id {
+	if call.PrincipalID != "agt-1" || call.NodeID != "node-1" || call.DriveID != id {
 		t.Fatalf("sign request = %v", call)
 	}
-	b, _ := pem.Decode([]byte(call.GetCsrPem()))
+	b, _ := pem.Decode([]byte(call.CSRPEM))
 	sum := sha256.Sum256(b.Bytes)
-	if call.GetCsrFingerprint() != hex.EncodeToString(sum[:]) || r.Credential.CSRFingerprint != call.GetCsrFingerprint() {
+	if call.CSRFingerprint != hex.EncodeToString(sum[:]) || r.Credential.CSRFingerprint != call.CSRFingerprint {
 		t.Fatal("fingerprint is not the SHA-256 of the DER request")
 	}
 	dir := filepath.Join(e.base, "drv-sec")
@@ -388,7 +382,7 @@ func TestDriveCredentialLostReplyRecovered(t *testing.T) {
 		t.Fatalf("issues=%d calls=%d", e.issuer.issues, len(e.issuer.signCalls))
 	}
 	first, second := e.issuer.signCalls[0], e.issuer.signCalls[1]
-	if second.GetEnrollmentToken() != "" || second.GetCsrFingerprint() != first.GetCsrFingerprint() || second.GetCsrPem() != first.GetCsrPem() {
+	if second.EnrollmentToken != "" || second.CSRFingerprint != first.CSRFingerprint || second.CSRPEM != first.CSRPEM {
 		t.Fatal("recovery did not resend the same request without the token")
 	}
 	key, _ := os.ReadFile(filepath.Join(e.base, "drv-sec", "client.key"))
@@ -432,7 +426,7 @@ func TestDriveCredentialRenewal(t *testing.T) {
 		t.Fatalf("renews=%d issues=%d", len(e.issuer.renews), e.issuer.issues)
 	}
 	r0, r1 := e.issuer.renews[0], e.issuer.renews[1]
-	if r0.GetCurrentCertSerial() != before.CertSerial || r1.GetCsrFingerprint() != r0.GetCsrFingerprint() {
+	if r0.CurrentCertSerial != before.CertSerial || r1.CSRFingerprint != r0.CSRFingerprint {
 		t.Fatal("retry was not the same renewal")
 	}
 	after, _ := e.store.GetDriveCredential(context.Background(), id, "enr-1")
