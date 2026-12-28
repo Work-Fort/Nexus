@@ -83,3 +83,51 @@ func TestImageScopeInvalid(t *testing.T) {
 		}
 	}
 }
+
+// Running a possibly private image denies by default: a caller that holds
+// vm:launch (or image:import) without a covering image_scope gets no private
+// repositories, while a covering image_scope, "*", node:admin and exempt
+// principals do. ImageAccess, which narrows image:import, is unchanged.
+func TestPrivateImageAccessDefaultDeny(t *testing.T) {
+	pe, err := ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["launcher"], "capabilities": ["vm:launch"]},
+		{"principals": ["importer"], "capabilities": ["vm:launch", "image:import"]},
+		{"principals": ["scoped"], "capabilities": ["vm:launch", "image:import"], "image_scope": {"repositories": ["factory.example/proj-a/*", "factory.example/one"]}},
+		{"principals": ["admin"], "capabilities": ["node:admin"]},
+		{"principals": ["star"], "capabilities": ["*"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := func(who string) Principal { return Principal{Subject: who, AuthMethod: "apikey"} }
+	img := "factory.example/proj-a/app:1"
+	for _, who := range []string{"launcher", "importer", "nobody"} {
+		a := pe.PrivateImageAccess(as(who))
+		if a.All() || a.AllowsRef(img) || a.Repositories() != "" {
+			t.Errorf("%s: private access %v / %q, want none", who, a.All(), a.Repositories())
+		}
+	}
+	s := pe.PrivateImageAccess(as("scoped"))
+	for ref, want := range map[string]bool{
+		img:                            true,
+		"factory.example/one:2":        true,
+		"factory.example/proj-b/app:1": false,
+		"factory.example/one-evil:1":   false,
+	} {
+		if got := s.AllowsRef(ref); got != want {
+			t.Errorf("scoped %q: %v, want %v", ref, got, want)
+		}
+	}
+	for _, who := range []string{"admin", "star"} {
+		if !pe.PrivateImageAccess(as(who)).All() {
+			t.Errorf("%s must not be limited", who)
+		}
+	}
+	if !pe.PrivateImageAccess(Principal{Subject: "loopback", AuthMethod: "loopback"}).All() {
+		t.Error("loopback must not be limited")
+	}
+	// image:import without an image_scope keeps unlimited import access.
+	if !pe.ImageAccess(as("importer")).All() {
+		t.Error("ImageAccess must keep unscoped image:import unlimited")
+	}
+}

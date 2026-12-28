@@ -101,7 +101,7 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 		}
 		// The peer trusts this host and can't know the caller, so the caller's
 		// VM scopes are applied here.
-		caller := vmguard.Caller{}
+		caller := vmguard.Caller{ImagePull: svc.ImagePullAuthorizer()}
 		principal, appPol := svc.CallerPolicy(r.Context())
 		caller.Principal, caller.Policy = principal, auth.EngineOf(appPol)
 		pass, refusal := vmguard.Authorize(r, caller,

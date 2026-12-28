@@ -185,18 +185,51 @@ func (e *PolicyEngine) ImageAccess(p Principal) ImageAccess {
 			continue
 		}
 		scoped = true
-		for _, entry := range rule.ImageScope.Repositories {
-			name, prefix, err := normalizeRepoPattern(entry)
-			if err != nil {
-				continue // rejected at parse time
-			}
-			if prefix {
-				a.prefixes = append(a.prefixes, name)
-			} else {
-				a.exact[name] = true
-			}
-		}
+		a.addScope(rule.ImageScope.Repositories)
 	}
 	a.all = !scoped
 	return a
+}
+
+// PrivateImageAccess returns the possibly private (credential-backed) image
+// repositories p may run, once the request itself was admitted. Unlike
+// ImageAccess, which narrows callers that already hold image:import, it
+// denies by default: a caller is limited to the repositories of the
+// image_scope rules that match it, and a caller no such rule matches gets
+// none. Only an exempt principal, or a rule without an image_scope that
+// grants "*" or node:admin, lifts the limit.
+func (e *PolicyEngine) PrivateImageAccess(p Principal) ImageAccess {
+	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.ImageScope != nil }) {
+		return AllImages()
+	}
+	identities := e.expandIdentities(p)
+	a := ImageAccess{exact: map[string]bool{}}
+	for _, rule := range e.nexusRules {
+		if !matchSrc(rule.Principals, identities) {
+			continue
+		}
+		if rule.ImageScope == nil {
+			if grantsAll(rule) {
+				return AllImages()
+			}
+			continue
+		}
+		a.addScope(rule.ImageScope.Repositories)
+	}
+	return a
+}
+
+// addScope adds the image_scope repository patterns entries to a.
+func (a *ImageAccess) addScope(entries []string) {
+	for _, entry := range entries {
+		name, prefix, err := normalizeRepoPattern(entry)
+		if err != nil {
+			continue // rejected at parse time
+		}
+		if prefix {
+			a.prefixes = append(a.prefixes, name)
+		} else {
+			a.exact[name] = true
+		}
+	}
 }

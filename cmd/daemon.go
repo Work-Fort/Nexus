@@ -154,6 +154,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			RemoteDevices:   vmRT.remoteDevices,
 			AttemptPreparer: attemptPrep,
+			ImagePull:       vmRT.svc.ImagePullAuthorizer(),
 			ExtraMetrics: []prometheus.Collector{
 				vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem)),
 				vmmetrics.NewSnapshotSpace(vmRT.svc),

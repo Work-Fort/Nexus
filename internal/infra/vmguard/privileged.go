@@ -33,14 +33,15 @@ const (
 // maxManifestBytes bounds the manifest of a forwarded archive.
 const maxManifestBytes = 16 << 20
 
-// vmSettings decides whether a VM needs vm:privileged. The names are those of a
-// create request, a VM record and an archive's manifest alike, but only a create
-// request has a template.
+// vmSettings decides whether a VM needs vm:privileged, and which image it runs.
+// The names are those of a create request, a VM record and an archive's
+// manifest alike, but only a create request has a template.
 type vmSettings struct {
 	Runtime          string `json:"runtime"`
 	Init             bool   `json:"init"`
 	NestedContainers bool   `json:"nested_containers"`
 	Template         string `json:"template"`
+	Image            string `json:"image"`
 }
 
 // needsPrivileged takes a VM without a runtime for one on runc: the other
@@ -57,22 +58,17 @@ func needsPrivilegedRefusal(remote bool) *Refusal {
 	return forbidden(detail)
 }
 
-// checkNewVM refuses a request that creates a VM which needs vm:privileged, for
-// a caller who does not have it for every VM.
-func checkNewVM(r *http.Request, creates createsVM) *Refusal {
-	var settings []vmSettings
-	var err error
-	switch creates {
-	case createsFromBody:
-		settings, err = createSettings(r)
-	case createsFromArchive:
-		settings, err = archiveSettings(r)
-	default:
-		return nil
+// newVMSettings reads the settings of the VMs a request creates, from its body.
+func newVMSettings(r *http.Request, creates createsVM) ([]vmSettings, error) {
+	if creates == createsFromArchive {
+		return archiveSettings(r)
 	}
-	if err != nil {
-		return &Refusal{Status: http.StatusBadRequest, Title: "invalid VM", Detail: err.Error()}
-	}
+	return createSettings(r)
+}
+
+// checkPrivileged refuses a request that creates a VM which needs
+// vm:privileged, for a caller who does not have it for every VM.
+func checkPrivileged(settings []vmSettings) *Refusal {
 	for _, s := range settings {
 		if s.needsPrivileged() {
 			return needsPrivilegedRefusal(true)

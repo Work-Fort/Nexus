@@ -64,6 +64,11 @@ type AppPolicy interface {
 	VMLogAccess(p Principal) VMAccess
 	// ImageAccess is the image repositories p may import or run.
 	ImageAccess(p Principal) ImageAccess
+	// PrivateImageAccess is the possibly private (credential-backed) image
+	// repositories p may run. Unlike ImageAccess it denies by default: only
+	// a covering image_scope, "*" or node:admin, or an exempt principal
+	// grants access.
+	PrivateImageAccess(p Principal) ImageAccess
 	CheckNewVM(p Principal, owner string, tags []string) error
 	CheckTagChange(p Principal, before, after []string) error
 }
@@ -155,6 +160,9 @@ func (openImages) Repositories() string  { return "" }
 
 // ImageAccess implements AppPolicy.
 func (OpenPolicy) ImageAccess(Principal) ImageAccess { return openImages{} }
+
+// PrivateImageAccess implements AppPolicy.
+func (OpenPolicy) PrivateImageAccess(Principal) ImageAccess { return openImages{} }
 
 // CheckNewVM implements AppPolicy.
 func (OpenPolicy) CheckNewVM(Principal, string, []string) error { return nil }

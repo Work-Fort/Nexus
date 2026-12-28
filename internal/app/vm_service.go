@@ -251,17 +251,26 @@ type VMService struct {
 // when that image is already in the node's image cache.
 func (s *VMService) SetImagePullAuthorizer(a domain.ImagePullAuthorizer) { s.imagePull = a }
 
+// ImagePullAuthorizer returns what SetImagePullAuthorizer set, nil for none.
+// Requests forwarded to a peer are checked with it before they leave.
+func (s *VMService) ImagePullAuthorizer() domain.ImagePullAuthorizer { return s.imagePull }
+
 // mayRunImage refuses a policy-bound remote caller whose image_scope does
-// not cover a possibly private image: an earlier authenticated pull by
+// not cover a possibly private image (a caller with no image_scope is
+// refused unless it holds "*" or node:admin): an earlier authenticated pull by
 // another project must never authorize this caller to run it from the
 // warm node cache.
 func (s *VMService) mayRunImage(principal domain.Principal, remote bool, pe domain.AppPolicy, ref string) error {
 	if s.imagePull == nil || !remote || pe == nil || !pe.Bound() || !s.imagePull.PrivateImage(ref) {
 		return nil
 	}
-	access := pe.ImageAccess(principal)
+	access := pe.PrivateImageAccess(principal)
 	if access.AllowsRef(ref) {
 		return nil
+	}
+	if access.Repositories() == "" {
+		return fmt.Errorf("image %q is from a private registry and requires a covering image_scope: %w",
+			ref, domain.ErrForbidden)
 	}
 	return fmt.Errorf("image %q is from a private registry and outside your image_scope (%s): %w",
 		ref, access.Repositories(), domain.ErrForbidden)

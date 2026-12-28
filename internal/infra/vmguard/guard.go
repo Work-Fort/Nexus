@@ -33,6 +33,10 @@ type Caller struct {
 	// PathUnchecked marks a request whose capability was not checked against
 	// the forwarded path. Console access then needs an explicit vm:exec rule.
 	PathUnchecked bool
+	// ImagePull classifies possibly private images. The peer runs a forwarded
+	// request as this host, which no image_scope limits, so the caller's
+	// image_scope is applied here. Nil classifies none as private.
+	ImagePull domain.ImagePullAuthorizer
 }
 
 // Peer is the host a request is forwarded to.
@@ -122,12 +126,55 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	if privileged.All() {
 		creates = createsNone
 	}
-	if access.All() {
-		if refusal := checkNewVM(r, creates); refusal != nil {
+	// The body is read once, by whichever check needs it first.
+	var body []vmSettings
+	bodyRead := false
+	readSettings := func(kind createsVM) ([]vmSettings, *Refusal) {
+		if !bodyRead {
+			var err error
+			if body, err = newVMSettings(r, kind); err != nil {
+				return nil, &Refusal{Status: http.StatusBadRequest, Title: "invalid VM", Detail: err.Error()}
+			}
+			bodyRead = true
+		}
+		return body, nil
+	}
+	if access.All() && (creates == createsFromBody || creates == createsFromArchive) {
+		settings, refusal := readSettings(creates)
+		if refusal != nil {
+			return nil, refusal
+		}
+		if refusal := checkPrivileged(settings); refusal != nil {
 			return nil, refusal
 		}
 	}
-	if access.All() && exec.All() && route.kind != routeTags && creates != createsFromVM && !runsAs {
+	images := auth.AllImages()
+	if c.ImagePull != nil {
+		images = c.Policy.PrivateImageAccess(c.Principal)
+	}
+	// imagesOfVM: the image to check is the one of the VM in the path.
+	imagesOfVM := false
+	if !images.All() {
+		kind := route.creates
+		if route.imageBody {
+			kind = createsFromBody
+		}
+		switch kind {
+		case createsFromBody, createsFromArchive:
+			settings, refusal := readSettings(kind)
+			if refusal != nil {
+				return nil, refusal
+			}
+			for _, s := range settings {
+				if refusal := imageRefusal(c.ImagePull, images, s.Image); refusal != nil {
+					return nil, refusal
+				}
+			}
+		case createsFromVM:
+			imagesOfVM = true
+		}
+	}
+	if access.All() && exec.All() && route.kind != routeTags && creates != createsFromVM && !runsAs && !imagesOfVM {
 		return pass, nil
 	}
 	if route.kind == routeRemote && !access.All() {
@@ -150,6 +197,11 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	if !exec.Allows(vm.Owner, vm.Tags) {
 		return nil, forbidden("a health check that runs a command needs vm:exec for that VM")
 	}
+	if imagesOfVM {
+		if refusal := imageRefusal(c.ImagePull, images, vm.Image); refusal != nil {
+			return nil, refusal
+		}
+	}
 	if creates == createsFromVM && vm.needsPrivileged() {
 		// A clone would belong to the peer, so a scope can't cover it.
 		if clone := route.kind == routeRemote; clone || !privileged.Allows(vm.Owner, vm.Tags) {
@@ -167,6 +219,18 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	// The ID, unlike a name, can't come to mean another VM in the meantime.
 	pass.path = "/v1/vms/" + strings.Join(append([]string{vm.ID}, route.rest...), "/")
 	return pass, nil
+}
+
+// imageRefusal refuses ref when it is possibly private and images does not
+// cover it.
+func imageRefusal(pull domain.ImagePullAuthorizer, images auth.ImageAccess, ref string) *Refusal {
+	if images.AllowsRef(ref) || !pull.PrivateImage(ref) {
+		return nil
+	}
+	if images.Repositories() == "" {
+		return forbidden(fmt.Sprintf("image %q is from a private registry and requires a covering image_scope", ref))
+	}
+	return forbidden(fmt.Sprintf("image %q is from a private registry and outside your image_scope (%s)", ref, images.Repositories()))
 }
 
 type vmRecord struct {
