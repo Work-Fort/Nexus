@@ -32,9 +32,11 @@ func (n *dirNetNS) Teardown(gen string) error {
 
 type fakeCD struct{ container bool }
 
-func (f fakeCD) TaskExists(context.Context, string, string) (bool, error)      { return false, nil }
-func (f fakeCD) ContainerExists(context.Context, string, string) (bool, error) { return f.container, nil }
-func (f fakeCD) SnapshotExists(context.Context, string, string) (bool, error)  { return false, nil }
+func (f fakeCD) TaskExists(context.Context, string, string) (bool, error) { return false, nil }
+func (f fakeCD) ContainerExists(context.Context, string, string) (bool, error) {
+	return f.container, nil
+}
+func (f fakeCD) SnapshotExists(context.Context, string, string) (bool, error) { return false, nil }
 
 type zeroListeners struct{}
 
