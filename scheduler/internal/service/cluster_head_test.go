@@ -37,6 +37,10 @@ type fakeMember struct {
 	jobs                 map[string]*domain.Job
 	cancelled            []string
 	claimsAsked          int
+	// stall, when set, holds every ask for its placed jobs after the first one that finds the
+	// member down until it is closed, so the head's answer to that first miss can be seen
+	stall    chan struct{}
+	downAsks int
 }
 
 func newFakeMembers(names ...string) *fakeMembers {
@@ -128,11 +132,22 @@ func (f *fakeMembers) MemberJob(_ context.Context, name, id string) (*domain.Job
 	return &c, nil
 }
 
-func (f *fakeMembers) Placed(_ context.Context, name, head string) ([]domain.PlacedJob, error) {
+func (f *fakeMembers) Placed(ctx context.Context, name, head string) ([]domain.PlacedJob, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	m, err := f.member(name)
 	if err != nil {
+		if fm := f.m[name]; fm != nil && fm.stall != nil {
+			if fm.downAsks++; fm.downAsks > 1 {
+				stall := fm.stall
+				f.mu.Unlock()
+				select {
+				case <-stall:
+				case <-ctx.Done():
+				}
+				f.mu.Lock()
+			}
+		}
 		return nil, err
 	}
 	var out []domain.PlacedJob
@@ -512,12 +527,16 @@ func TestClusterLostAdmissionAnswer(t *testing.T) {
 	// taken, then the member stops answering: the job waits, then goes elsewhere
 	e3, f3 := newHead(t)
 	f3.set("m2", func(m *fakeMember) { m.free = 30 })
-	f3.set("m1", func(m *fakeMember) { m.lost, m.lostDown = true, true })
+	// m1's second ask is held until the wait is seen: the wait lasts only a few polls, which a
+	// loaded machine can let pass between two looks
+	stall := make(chan struct{})
+	f3.set("m1", func(m *fakeMember) { m.lost, m.lostDown, m.stall = true, true, stall })
 	e3.submit(placedBuild)
 	sawWait := false
 	e3.run(func() bool {
-		if strings.Contains(holdOf(e3, "b"), "m1 may have taken it (its answer was lost) and does not answer") {
+		if !sawWait && strings.Contains(holdOf(e3, "b"), "m1 may have taken it (its answer was lost) and does not answer") {
 			sawWait = true
+			close(stall)
 		}
 		// the admissions first, then the job: if m1's admission is still uncertain now, it was
 		// when the admissions were read (the hold text can trail the head giving m1 up)
