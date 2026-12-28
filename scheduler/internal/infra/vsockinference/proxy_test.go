@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -280,12 +281,12 @@ func TestExactRouteOnly(t *testing.T) {
 		"socks":             "\x05\x01\x00",
 		"http/1.0":          strings.Replace(post("/v1/chat/completions", "vsock.local", okBody), "HTTP/1.1", "HTTP/1.0", 1),
 		"put":               strings.Replace(post("/v1/chat/completions", "vsock.local", okBody), "POST", "PUT", 1),
-		"model not allowed": post("/v1/chat/completions", "vsock.local", `{"model":"m2","max_tokens":10}`),
-		"model unknown":     post("/v1/chat/completions", "vsock.local", `{"model":"zz","max_tokens":10}`),
-		"no token cap":      post("/v1/chat/completions", "vsock.local", `{"model":"m1"}`),
-		"over token cap":    post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_completion_tokens":51}`),
-		"bad token cap":     post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_tokens":-1}`),
-		"one cap over":      post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_tokens":1,"max_output_tokens":99}`),
+		"model not allowed": post("/v1/chat/completions", "vsock.local", `{"model":"m2","max_tokens":10,"messages":[]}`),
+		"model unknown":     post("/v1/chat/completions", "vsock.local", `{"model":"zz","max_tokens":10,"messages":[]}`),
+		"no token cap":      post("/v1/chat/completions", "vsock.local", `{"model":"m1","messages":[]}`),
+		"over token cap":    post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_completion_tokens":51,"messages":[]}`),
+		"bad token cap":     post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_tokens":-1,"messages":[]}`),
+		"one cap over":      post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_tokens":1,"max_output_tokens":99,"messages":[]}`),
 		"not json":          post("/v1/chat/completions", "vsock.local", `nope`),
 		"too large":         post("/v1/chat/completions", "vsock.local", `{"model":"m1","max_tokens":1,"p":"`+strings.Repeat("a", 2000)+`"}`),
 	}
@@ -526,7 +527,7 @@ func TestRouteTokenCapsAndStrictJSON(t *testing.T) {
 		{"trailing garbage", `{"model":"m1","max_tokens":10} x`, http.StatusBadRequest},
 		{"not an object", `["m1"]`, http.StatusBadRequest},
 		{"fractional cap", `{"model":"m1","max_tokens":10.5}`, http.StatusBadRequest},
-		{"no cap", `{"model":"m1"}`, http.StatusForbidden},
+		{"no cap", `{"model":"m1","messages":[]}`, http.StatusForbidden},
 		{"max_completion_tokens ok", `{"model":"m1",  "max_completion_tokens":10, "messages":[]}`, http.StatusOK},
 	}
 	for _, c := range cases {
@@ -545,9 +546,9 @@ func TestRouteTokenCapsAndStrictJSON(t *testing.T) {
 func TestResponsesRouteTokenCap(t *testing.T) {
 	f := newFixtureWith(t, okUpstream, func(c *Config, g *fakeGrant) { g.g.Route = "/v1/responses"; c.Ceiling.Route = "/v1/responses" })
 	for body, want := range map[string]int{
-		`{"model":"m1","max_tokens":10}`:            http.StatusBadRequest,
-		`{"model":"m1","max_completion_tokens":10}`: http.StatusBadRequest,
-		`{"model":"m1","max_output_tokens":10}`:     http.StatusOK,
+		`{"model":"m1","max_tokens":10,"input":"x"}`:            http.StatusBadRequest,
+		`{"model":"m1","max_completion_tokens":10,"input":"x"}`: http.StatusBadRequest,
+		`{"model":"m1","max_output_tokens":10,"input":"x"}`:     http.StatusOK,
 	} {
 		if code := f.raw(t, post("/v1/responses", "vsock.local", body)); code != want {
 			t.Errorf("%s: %d, want %d", body, code, want)
@@ -625,3 +626,180 @@ type errCloseListener struct {
 }
 
 func (l errCloseListener) Close() error { _ = l.Listener.Close(); return l.err }
+
+// A guest that stalls its request body is cut by the idle and total limits and frees its slot.
+func TestStalledRequestBodyFreesSlot(t *testing.T) {
+	f := newFixtureWith(t, okUpstream, func(c *Config, _ *fakeGrant) {
+		c.Ceiling.IdleTimeout, c.Ceiling.TotalTimeout = 75*time.Millisecond, 150*time.Millisecond
+	})
+	c, err := net.Dial("tcp", f.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	start := time.Now()
+	_, _ = io.WriteString(c, "POST /v1/chat/completions HTTP/1.1\r\nHost: vsock.local\r\nContent-Length: 500\r\n\r\n{\"model\"")
+	// the handler exit frees the slot; net/http closes the socket itself somewhat later
+	waitFor(t, "handler entry", func() bool { return f.srv.InFlight() == 1 })
+	waitFor(t, "handler exit", func() bool { return f.srv.InFlight() == 0 })
+	if d := time.Since(start); d >= 350*time.Millisecond {
+		t.Fatalf("stalled request held its slot for %v", d)
+	}
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code != http.StatusOK {
+		t.Fatalf("slot not freed: %d", code)
+	}
+	if _, err := io.Copy(io.Discard, c); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal("stalled connection not closed")
+	}
+}
+
+// Revoke aborts a write blocked on a guest that stopped reading, and drains the handler.
+func TestRevokeAbortsBlockedGuestReader(t *testing.T) {
+	var sent atomic.Int64
+	f := newFixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		chunk := []byte(strings.Repeat("a", 32<<10))
+		for range 4096 { // 128 MiB at most
+			n, err := w.Write(chunk)
+			if err != nil {
+				return
+			}
+			sent.Add(int64(n))
+		}
+	})
+	c, err := net.Dial("tcp", f.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_ = c.(*net.TCPConn).SetReadBuffer(4 << 10)
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	_, _ = io.WriteString(c, post("/v1/chat/completions", "vsock.local", okBody))
+	var last int64
+	waitFor(t, "stream to stall", func() bool {
+		time.Sleep(100 * time.Millisecond)
+		prev := last
+		last = sent.Load()
+		return last > 0 && last == prev
+	})
+	if n := f.srv.InFlight(); n != 1 {
+		t.Fatalf("in flight %d", n)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := f.srv.Revoke(ctx, "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.srv.InFlight(); n != 0 {
+		t.Fatalf("%d handlers after revoke", n)
+	}
+}
+
+type countedConn struct {
+	net.Conn
+	open *atomic.Int32
+	once sync.Once
+}
+
+func (c *countedConn) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
+}
+
+func TestRevokeClosesIdleUpstreamConnections(t *testing.T) {
+	var open atomic.Int32
+	f := newFixtureWith(t, okUpstream, func(c *Config, _ *fakeGrant) {
+		c.Upstream.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := (&net.Dialer{}).DialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			open.Add(1)
+			return &countedConn{Conn: conn, open: &open}, nil
+		}
+	})
+	if code := f.raw(t, post("/v1/chat/completions", "vsock.local", okBody)); code != http.StatusOK {
+		t.Fatalf("status %d", code)
+	}
+	if n := open.Load(); n != 1 {
+		t.Fatalf("pooled upstream connections %d", n)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := f.srv.Revoke(ctx, "exit"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "idle upstream close", func() bool { return open.Load() == 0 })
+	if n := f.srv.InFlight(); n != 0 {
+		t.Fatalf("%d handlers after revoke", n)
+	}
+}
+
+// Connections beyond max(2n, n+2) are closed before the HTTP server sees them.
+func TestAcceptedConnectionsBounded(t *testing.T) {
+	f := newFixture(t, okUpstream)
+	dial := func() net.Conn {
+		c, err := net.Dial("tcp", f.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		return c
+	}
+	for range 3 {
+		dial()
+	}
+	waitFor(t, "tracked connections", func() bool { return f.srv.ActiveConns() == 3 })
+	if _, err := dial().Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("excess connection not closed: %v", err)
+	}
+	if n := f.srv.ActiveConns(); n != 3 {
+		t.Fatalf("tracked %d", n)
+	}
+}
+
+// Revoke reports a drain that does not finish within its context.
+func TestRevokeDrainBoundedByContext(t *testing.T) {
+	entered, hold := make(chan struct{}), make(chan struct{})
+	f := newFixtureWith(t, okUpstream, func(c *Config, g *fakeGrant) {
+		c.Grant = slowGrant{Grant: g, entered: entered, hold: hold}
+	})
+	defer close(hold)
+	c, err := net.Dial("tcp", f.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	_, _ = io.WriteString(c, post("/v1/chat/completions", "vsock.local", okBody))
+	<-entered
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := f.srv.Revoke(ctx, "cancel"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("drain: %v", err)
+	}
+}
+
+// slowGrant blocks Consume and ignores cancellation.
+type slowGrant struct {
+	Grant
+	entered, hold chan struct{}
+}
+
+func (g slowGrant) Consume(context.Context, int) error {
+	close(g.entered)
+	<-g.hold
+	return domain.ErrChannelGrantRevoked
+}
+
+// waitFor polls cond for at most 5 seconds.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

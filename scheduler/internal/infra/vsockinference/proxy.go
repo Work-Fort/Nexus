@@ -2,12 +2,14 @@
 
 // Package vsockinference is the host side of the KATA_INFERENCE single-endpoint AF_VSOCK
 // channel: raw HTTP/1.1 from the guest, one exact POST route per grant, Host vsock.local only,
-// model/token/budget/concurrency/byte/timeout enforcement, an explicit header allowlist, a
+// model/token/budget/concurrency/byte/timeout enforcement, a positive per-route allowlist of
+// body fields at every nesting level, an explicit header allowlist, a
 // pinned upstream origin and CA with redirects disabled, and host-side credential injection.
 // Every accepted stream is bound to the expected guest CID, and every connection and request is
 // checked against the durable grant, which refuses use until the release fence committed for the
-// exact sandbox generation. Revoke closes the listener, cancels upstream work and closes every
-// tracked stream, and must run before the sandbox task is killed.
+// exact sandbox generation. Accepted connections are bounded, guest IO is bounded by idle and
+// total deadlines, and Revoke closes the listener, cancels upstream work, closes every tracked
+// stream and drains the handlers; it must run before the sandbox task is killed.
 package vsockinference
 
 import (
@@ -19,10 +21,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,7 +93,9 @@ type Server struct {
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
 	revoked  bool
-	inflight int
+	inflight int // concurrency slots held
+	handlers int // running handlers, each counted in wg
+	wg       sync.WaitGroup
 	cid      uint32
 	vmmAlive func() bool
 }
@@ -136,6 +142,7 @@ func New(cfg Config, ln net.Listener) (*Server, error) {
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 		ConnState:         s.connState,
 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			ctx = context.WithValue(ctx, connKey{}, c)
 			if pc, ok := c.(PeerConn); ok {
 				return context.WithValue(ctx, peerKey{}, pc.PeerCID())
 			}
@@ -188,14 +195,15 @@ func (s *Server) liveTarget(peer uint32) bool {
 	return alive == nil || alive()
 }
 
-// Revoke durably revokes the grant, closes the listener, cancels in-flight upstream contexts and
-// closes every tracked stream. Call it before killing the sandbox task. Idempotent. It returns
-// the grant revocation and listener close errors joined.
+// Revoke durably revokes the grant, closes the listener, cancels in-flight upstream contexts,
+// closes every tracked stream and idle upstream connection, and waits, bounded by ctx, for the
+// handlers to return. Call it before killing the sandbox task. Idempotent. It returns the grant
+// revocation, listener close and drain errors joined.
 func (s *Server) Revoke(ctx context.Context, reason string) error {
 	grantErr := s.cfg.Grant.Revoke(ctx, reason)
 	s.mu.Lock()
 	first := !s.revoked
-	s.revoked = true
+	s.revoked = true // from here no handler is added to wg
 	s.mu.Unlock()
 	var lnErr error
 	if first {
@@ -204,14 +212,42 @@ func (s *Server) Revoke(ctx context.Context, reason string) error {
 		}
 	}
 	s.cancel()
-	_ = s.srv.Close()
 	s.mu.Lock()
 	for c := range s.conns {
 		_ = c.Close()
 		delete(s.conns, c) // closed now; never counted as live again
 	}
 	s.mu.Unlock()
-	return errors.Join(grantErr, lnErr)
+	_ = s.srv.Close()
+	s.cfg.Upstream.CloseIdleConnections()
+	drainErr := s.drain(ctx)
+	// a handler that finished while draining may have returned its connection to the pool
+	s.cfg.Upstream.CloseIdleConnections()
+	return errors.Join(grantErr, lnErr, drainErr)
+}
+
+func (s *Server) drain(ctx context.Context) error {
+	if s.InFlight() == 0 {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("vsock inference: handlers still in flight: %w", ctx.Err())
+	}
+}
+
+// InFlight reports the running handlers.
+func (s *Server) InFlight() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.handlers
 }
 
 // Revoked reports whether Revoke ran.
@@ -243,6 +279,12 @@ func (s *Server) connState(c net.Conn, st http.ConnState) {
 	}
 }
 
+// maxConns bounds the simultaneously accepted connections.
+func (s *Server) maxConns() int {
+	n := s.cfg.Ceiling.MaxConcurrency
+	return max(n*2, n+2)
+}
+
 // peerListener binds every accepted stream to the expected guest CID and the live grant.
 type peerListener struct {
 	net.Listener
@@ -256,7 +298,8 @@ func (l *peerListener) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		pc, ok := c.(PeerConn)
-		if !ok || !l.s.liveTarget(pc.PeerCID()) {
+		// ConnState(StateNew) runs on this goroutine before the next Accept, so the count is exact
+		if !ok || !l.s.liveTarget(pc.PeerCID()) || l.s.ActiveConns() >= l.s.maxConns() {
 			_ = c.Close()
 			continue
 		}
@@ -267,15 +310,6 @@ func (l *peerListener) Accept() (net.Conn, error) {
 		return c, nil
 	}
 }
-
-// routeTokenFields are the token cap fields each route honours; every other token cap field is
-// refused on that route so the upstream can never read a cap we did not validate.
-var routeTokenFields = map[string][]string{
-	"/v1/chat/completions": {"max_tokens", "max_completion_tokens"},
-	"/v1/responses":        {"max_output_tokens"},
-}
-
-var allTokenFields = []string{"max_tokens", "max_completion_tokens", "max_output_tokens"}
 
 // errDuplicateKey and errTrailing reject JSON smuggling.
 var (
@@ -381,6 +415,267 @@ func positiveInt(v any) (int, bool) {
 	return int(i), true
 }
 
+// A check validates one decoded JSON value; path names it in the refusal.
+type check func(path string, v any) error
+
+// field is one allowed object key.
+type field struct {
+	check    check
+	required bool
+}
+
+type fields map[string]field
+
+func req(c check) field { return field{check: c, required: true} }
+func opt(c check) field { return field{check: c} }
+
+func invalid(path, what string) error { return fmt.Errorf("%s %s", path, what) }
+
+// object rejects every key not listed in fs and every missing required key.
+func (fs fields) object(path string, v any) error {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return invalid(path, "must be an object")
+	}
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		f, ok := fs[k]
+		if !ok {
+			return invalid(path+"."+strconv.Quote(k), "is not allowed")
+		}
+		if err := f.check(path+"."+k, m[k]); err != nil {
+			return err
+		}
+	}
+	for k, f := range fs {
+		if _, ok := m[k]; f.required && !ok {
+			return invalid(path+"."+k, "is required")
+		}
+	}
+	return nil
+}
+
+func isString(path string, v any) error {
+	if _, ok := v.(string); !ok {
+		return invalid(path, "must be a string")
+	}
+	return nil
+}
+
+func isBool(path string, v any) error {
+	if _, ok := v.(bool); !ok {
+		return invalid(path, "must be a boolean")
+	}
+	return nil
+}
+
+func isNumber(path string, v any) error {
+	if _, ok := v.(json.Number); !ok {
+		return invalid(path, "must be a number")
+	}
+	return nil
+}
+
+// isObject admits an opaque object (a JSON schema).
+func isObject(path string, v any) error {
+	if _, ok := v.(map[string]any); !ok {
+		return invalid(path, "must be an object")
+	}
+	return nil
+}
+
+func isPositive(path string, v any) error {
+	if _, ok := positiveInt(v); !ok {
+		return invalid(path, "must be a positive integer")
+	}
+	return nil
+}
+
+func isIndex(path string, v any) error {
+	n, ok := v.(json.Number)
+	if _, err := strconv.ParseUint(n.String(), 10, 31); !ok || err != nil {
+		return invalid(path, "must be a non-negative integer")
+	}
+	return nil
+}
+
+func isDataImage(path string, v any) error {
+	if u, ok := v.(string); !ok || !strings.HasPrefix(u, "data:image/") {
+		return invalid(path, "must be a data:image/ URL")
+	}
+	return nil
+}
+
+func isEmptyArray(path string, v any) error {
+	if a, ok := v.([]any); !ok || len(a) != 0 {
+		return invalid(path, "must be an empty array")
+	}
+	return nil
+}
+
+func oneOf(values ...string) check {
+	return func(path string, v any) error {
+		if s, ok := v.(string); !ok || !slices.Contains(values, s) {
+			return invalid(path, "must be one of "+strings.Join(values, ", "))
+		}
+		return nil
+	}
+}
+
+func nullOr(c check) check {
+	return func(path string, v any) error {
+		if v == nil {
+			return nil
+		}
+		return c(path, v)
+	}
+}
+
+func arrayOf(c check) check {
+	return func(path string, v any) error {
+		a, ok := v.([]any)
+		if !ok {
+			return invalid(path, "must be an array")
+		}
+		for i, e := range a {
+			if err := c(path+"["+strconv.Itoa(i)+"]", e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+func stringOr(c check) check {
+	return func(path string, v any) error {
+		if _, ok := v.(string); ok {
+			return nil
+		}
+		return c(path, v)
+	}
+}
+
+// byType dispatches an object on its "type"; def, when set, applies if "type" is absent.
+func byType(def string, variants map[string]fields) check {
+	return func(path string, v any) error {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return invalid(path, "must be an object")
+		}
+		t, present := m["type"]
+		name, _ := t.(string)
+		if !present {
+			name = def
+		}
+		fs, ok := variants[name]
+		if !ok {
+			return invalid(path+".type", "is not allowed")
+		}
+		return fs.object(path, v)
+	}
+}
+
+var (
+	typeField = opt(isString) // byType has already matched the value
+
+	chatContent = stringOr(arrayOf(byType("", map[string]fields{
+		"text":      {"type": typeField, "text": req(isString)},
+		"image_url": {"type": typeField, "image_url": req(fields{"url": req(isDataImage), "detail": opt(isString)}.object)},
+	})))
+	chatToolCall = fields{
+		"index": opt(isIndex), "id": req(isString), "type": req(oneOf("function")),
+		"function": req(fields{"name": req(isString), "arguments": req(isString)}.object),
+	}.object
+	chatFields = fields{
+		"role": req(oneOf("system", "developer", "user", "assistant", "tool")), "content": opt(nullOr(chatContent)), "reasoning_content": opt(isString),
+		"tool_calls": opt(arrayOf(chatToolCall)), "tool_call_id": opt(isString), "name": opt(isString),
+	}
+)
+
+// chatMessage allows absent or null content on assistant messages only.
+func chatMessage(path string, v any) error {
+	if err := chatFields.object(path, v); err != nil {
+		return err
+	}
+	if m, _ := v.(map[string]any); m["content"] == nil && m["role"] != "assistant" {
+		return invalid(path+".content", "is required")
+	}
+	return nil
+}
+
+var (
+	inputText  = fields{"type": typeField, "text": req(isString)}
+	outputText = fields{"type": typeField, "text": req(isString), "annotations": opt(isEmptyArray)}
+	inputImage = fields{"type": typeField, "image_url": req(isDataImage), "detail": opt(isString)}
+
+	responsesContent = stringOr(arrayOf(byType("", map[string]fields{
+		"input_text": outputText, "output_text": outputText, "text": outputText, "input_image": inputImage,
+	})))
+	responsesItem = byType("message", map[string]fields{
+		"message": {"type": typeField, "id": opt(isString), "status": opt(isString),
+			"role": req(oneOf("developer", "system", "user", "assistant")), "content": req(responsesContent)},
+		"function_call": {"type": typeField, "id": opt(isString), "status": opt(isString),
+			"call_id": req(isString), "name": req(isString), "arguments": req(isString)},
+		"function_call_output": {"type": typeField, "call_id": req(isString),
+			"output": req(stringOr(arrayOf(byType("", map[string]fields{"input_text": inputText, "input_image": inputImage}))))},
+		"reasoning": {"type": typeField, "id": opt(isString), "encrypted_content": opt(nullOr(isString)),
+			"summary": opt(arrayOf(byType("", map[string]fields{"summary_text": inputText}))),
+			"content": opt(arrayOf(byType("", map[string]fields{"reasoning_text": inputText})))},
+	})
+)
+
+// toolChoice allows the three modes or one named function described by named.
+func toolChoice(named fields) check {
+	mode := oneOf("auto", "none", "required")
+	return func(path string, v any) error {
+		if _, ok := v.(string); ok {
+			return mode(path, v)
+		}
+		return named.object(path, v)
+	}
+}
+
+// routeSchema is the positive allowlist of one route and the token cap fields it honours.
+type routeSchema struct {
+	body fields
+	caps []string
+}
+
+var routeSchemas = map[string]routeSchema{
+	"/v1/chat/completions": {caps: []string{"max_tokens", "max_completion_tokens"}, body: fields{
+		"model": req(isString), "messages": req(arrayOf(chatMessage)),
+		"tools": opt(arrayOf(fields{"type": req(oneOf("function")), "function": req(fields{
+			"name": req(isString), "description": opt(isString), "parameters": opt(isObject), "strict": opt(isBool),
+		}.object)}.object)),
+		"tool_choice": opt(toolChoice(fields{"type": req(oneOf("function")),
+			"function": req(fields{"name": req(isString)}.object)})),
+		"stream": opt(isBool), "stream_options": opt(fields{"include_usage": opt(isBool)}.object),
+		"max_tokens": opt(isPositive), "max_completion_tokens": opt(isPositive),
+		"n": opt(func(path string, v any) error {
+			if n, ok := positiveInt(v); !ok || n != 1 {
+				return invalid(path, "must be 1")
+			}
+			return nil
+		}),
+		"temperature": opt(isNumber), "top_p": opt(isNumber),
+		"reasoning_effort": opt(isString), "reasoning_budget_tokens": opt(isPositive),
+	}},
+	"/v1/responses": {caps: []string{"max_output_tokens"}, body: fields{
+		"model": req(isString), "input": req(stringOr(arrayOf(responsesItem))), "instructions": opt(isString),
+		"tools": opt(arrayOf(fields{"type": req(oneOf("function")), "name": req(isString),
+			"description": opt(isString), "parameters": opt(isObject), "strict": opt(isBool)}.object)),
+		"tool_choice": opt(toolChoice(fields{"type": req(oneOf("function")), "name": req(isString)})),
+		"stream":      opt(isBool),
+		"store": opt(func(path string, v any) error {
+			if v != false {
+				return invalid(path, "must be false")
+			}
+			return nil
+		}),
+		"max_output_tokens": opt(isPositive), "temperature": opt(isNumber), "top_p": opt(isNumber),
+		"reasoning": opt(fields{"effort": opt(isString), "summary": opt(isString)}.object),
+	}},
+}
+
 func deny(w http.ResponseWriter, code int, msg string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Connection", "close")
@@ -388,18 +683,92 @@ func deny(w http.ResponseWriter, code int, msg string) {
 	_, _ = io.WriteString(w, msg+"\n")
 }
 
+// enter registers a running handler unless the channel is revoked.
+func (s *Server) enter() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.revoked {
+		return false
+	}
+	s.handlers++
+	s.wg.Add(1)
+	return true
+}
+
+func (s *Server) leave() {
+	s.mu.Lock()
+	s.handlers--
+	s.mu.Unlock()
+	s.wg.Done()
+}
+
+// guestDeadline is the deadline of one guest IO operation: idle from now, never past total.
+func (s *Server) guestDeadline(total time.Time) time.Time {
+	if d := time.Now().Add(s.cfg.Ceiling.IdleTimeout); d.Before(total) {
+		return d
+	}
+	return total
+}
+
+// deadlineBody re-arms the guest read deadline before every body read.
+type deadlineBody struct {
+	io.ReadCloser
+	arm func() error
+}
+
+func (b deadlineBody) Read(p []byte) (int, error) {
+	if err := b.arm(); err != nil {
+		return 0, err
+	}
+	return b.ReadCloser.Read(p)
+}
+
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
+	if !s.enter() {
+		deny(w, http.StatusForbidden, "channel revoked")
+		return
+	}
+	defer s.leave()
+	// the total timeout covers the whole exchange, starting before the body is read
+	total := time.Now().Add(s.cfg.Ceiling.TotalTimeout)
+	ctx, cancel := context.WithDeadline(r.Context(), total)
+	defer cancel()
+	rc := http.NewResponseController(w)
+	armRead := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return rc.SetReadDeadline(s.guestDeadline(total))
+	}
+	// also bounds the server's own discard of an unread body after a refusal
+	if r.ContentLength != 0 {
+		_ = armRead()
+	}
+	_ = rc.SetWriteDeadline(s.guestDeadline(total))
+	defer func() { // bounds the server's final flush
+		if ctx.Err() == nil {
+			_ = rc.SetWriteDeadline(s.guestDeadline(total))
+		}
+	}()
+	// cancellation (total timeout, Revoke, lost peer) aborts blocked guest IO; this is stopped
+	// before the deferred cancel above runs
+	if c, ok := r.Context().Value(connKey{}).(net.Conn); ok {
+		stop := context.AfterFunc(ctx, func() { _ = c.SetDeadline(time.Unix(1, 0)) })
+		defer stop()
+	}
+
 	if !s.liveTarget(peerOf(r)) {
 		deny(w, http.StatusForbidden, "channel not bound to this live sandbox")
 		return
 	}
-	g, err := s.cfg.Grant.Check(r.Context())
+	g, err := s.cfg.Grant.Check(ctx)
 	if err != nil {
 		deny(w, http.StatusForbidden, "channel not authorized")
 		return
 	}
 	// exact origin-form route, POST only, synthetic host only
-	if r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Method != http.MethodPost || r.Host != domain.InferenceHost ||
+	schema, known := routeSchemas[g.Route]
+	if !known || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Method != http.MethodPost || r.Host != domain.InferenceHost ||
 		r.RequestURI != g.Route || r.URL.Path != g.Route || r.URL.RawQuery != "" || r.URL.IsAbs() ||
 		g.Route != s.cfg.Ceiling.Route {
 		deny(w, http.StatusForbidden, "route not allowed")
@@ -411,52 +780,62 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release()
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, s.cfg.Ceiling.MaxRequestBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, deadlineBody{ReadCloser: r.Body, arm: armRead},
+		s.cfg.Ceiling.MaxRequestBytes))
 	if err != nil {
-		deny(w, http.StatusRequestEntityTooLarge, "request too large")
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			deny(w, http.StatusRequestEntityTooLarge, "request too large")
+		} else {
+			deny(w, http.StatusRequestTimeout, "request body not received")
+		}
 		return
 	}
-	req, canon, err := strictJSONObject(body)
+	// the idle limit applies to reads of the body, not to the wait for the upstream
+	_ = rc.SetReadDeadline(time.Time{})
+	obj, canon, err := strictJSONObject(body)
 	if err != nil {
 		deny(w, http.StatusBadRequest, "body must be exactly one JSON object without duplicate keys")
 		return
 	}
-	model, _ := req["model"].(string)
+	model, _ := obj["model"].(string)
 	if !slices.Contains(g.Models, model) || !slices.Contains(s.cfg.Ceiling.Models, model) {
 		deny(w, http.StatusForbidden, "model not allowed")
 		return
 	}
-	allowed := routeTokenFields[g.Route]
-	tokens := 0
-	for _, f := range allTokenFields {
-		v, ok := req[f]
-		if !ok {
-			continue
+	if err := schema.body.object("body", obj); err != nil {
+		deny(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tokens, caps := 0, 0
+	for _, f := range schema.caps {
+		if v, ok := obj[f]; ok {
+			tokens, _ = positiveInt(v)
+			caps++
 		}
-		if !slices.Contains(allowed, f) {
-			deny(w, http.StatusBadRequest, f+" is not a token cap for this route")
-			return
-		}
-		n, ok := positiveInt(v)
-		if !ok {
-			deny(w, http.StatusBadRequest, f+" must be a positive integer")
-			return
-		}
-		tokens = max(tokens, n)
+	}
+	if caps > 1 {
+		deny(w, http.StatusBadRequest, "exactly one token cap is allowed")
+		return
 	}
 	limit := min(g.MaxTokens, s.cfg.Ceiling.MaxTokens)
-	if tokens == 0 || tokens > limit {
+	budget, _ := positiveInt(obj["reasoning_budget_tokens"]) // 0 when absent
+	if tokens == 0 || tokens > limit || budget > limit {
 		deny(w, http.StatusForbidden, "a token cap within "+strconv.Itoa(limit)+" is required")
 		return
 	}
-	if err := s.cfg.Grant.Consume(r.Context(), tokens); err != nil {
+	if err := s.cfg.Grant.Consume(ctx, tokens); err != nil {
 		if errors.Is(err, domain.ErrChannelBudgetExhausted) {
-			go func() { _ = s.Revoke(context.Background(), "exhausted") }()
+			go func() {
+				rctx, done := context.WithTimeout(context.Background(), s.cfg.Ceiling.TotalTimeout)
+				defer done()
+				_ = s.Revoke(rctx, "exhausted")
+			}()
 		}
 		deny(w, http.StatusForbidden, "budget exhausted or grant revoked")
 		return
 	}
-	s.forward(w, r.Context(), r.Header, g.Route, canon)
+	s.forward(w, ctx, r.Header, g.Route, canon, total)
 }
 
 // acquire takes a concurrency slot under the live limit min(grant, ceiling).
@@ -477,8 +856,8 @@ func (s *Server) release() {
 }
 
 // forward builds a fresh upstream request with only allowlisted headers plus host-side auth.
-func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.Header, route string, body []byte) {
-	ctx, cancel := context.WithTimeout(parent, s.cfg.Ceiling.TotalTimeout)
+func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.Header, route string, body []byte, total time.Time) {
+	ctx, cancel := context.WithCancel(parent) // cancelled alone when the upstream goes idle
 	defer cancel()
 	up, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Ceiling.Origin+route, bytes.NewReader(body))
 	if err != nil {
@@ -507,8 +886,13 @@ func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.
 			w.Header().Set(h, v)
 		}
 	}
+	rc := http.NewResponseController(w)
+	// arm bounds the next guest write; it never re-arms an exchange that was cancelled
+	arm := func() bool { return parent.Err() == nil && rc.SetWriteDeadline(s.guestDeadline(total)) == nil }
+	if !arm() {
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
-	fl, _ := w.(http.Flusher)
 	idle := time.AfterFunc(s.cfg.Ceiling.IdleTimeout, cancel)
 	defer idle.Stop()
 	buf := make([]byte, 32<<10)
@@ -516,11 +900,14 @@ func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
 			idle.Reset(s.cfg.Ceiling.IdleTimeout)
+			if !arm() {
+				return
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
-			if fl != nil {
-				fl.Flush()
+			if ferr := rc.Flush(); ferr != nil {
+				return
 			}
 		}
 		if rerr != nil {
@@ -529,7 +916,10 @@ func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.
 	}
 }
 
-type peerKey struct{}
+type (
+	peerKey struct{}
+	connKey struct{}
+)
 
 // peerOf returns the vsock peer CID recorded for the request's connection (0 if unknown).
 func peerOf(r *http.Request) uint32 {
