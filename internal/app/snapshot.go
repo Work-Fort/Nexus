@@ -283,6 +283,11 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 	if err := s.authorizePrivileged(ctx, owner, nil, vm.Runtime, vm.Init, vm.NestedContainers); err != nil {
 		return nil, err
 	}
+	// The clone keeps the source's health check: one that runs a command
+	// needs vm:exec on the clone, as on create.
+	if err := s.authorizeHealthCommand(ctx, newName, owner, nil, vm.HealthCheck); err != nil {
+		return nil, err
+	}
 	// As on create: the clone runs the source's image, which must be inside the
 	// caller's image_scope when it comes from a private registry.
 	if err := s.mayRunImage(principal, remote, pe, vm.Image); err != nil {

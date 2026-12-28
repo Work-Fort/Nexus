@@ -182,3 +182,47 @@ func TestNewVMHealthCheckCommandNeedsExec(t *testing.T) {
 		}
 	}
 }
+
+// A clone keeps its source's health check and gets no tags, so cloning a VM
+// whose check runs a command needs vm:exec on the untagged clone.
+func TestCloneHealthCheckCommandNeedsExec(t *testing.T) {
+	t.Parallel()
+	const policy = `{"nexus": [
+		{"principals": ["launch"], "capabilities": ["vm:launch"]},
+		{"principals": ["both"], "capabilities": ["vm:launch", "vm:exec"]},
+		{"principals": ["split"], "capabilities": ["vm:launch"]},
+		{"principals": ["split"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["agent"]}}
+	]}`
+	checks := map[string]*domain.HealthCheck{
+		"http":    {HTTP: &domain.HTTPHealthCheck{Port: 80}},
+		"command": {Command: []string{"true"}},
+	}
+	for _, tc := range []struct {
+		as, check string
+		ok        bool
+	}{
+		{"launch", "http", true},
+		{"launch", "command", false},
+		{"both", "command", true},
+		{"split", "command", false},
+		{"split", "http", true},
+	} {
+		n := newScopeNode(t, policy, nil)
+		src, err := n.svc.CreateVM(context.Background(), domain.CreateVMParams{
+			Name: "src", Owner: "someone", Tags: []string{"agent"}, HealthCheck: checks[tc.check]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.svc.CreateSnapshot(context.Background(), src.ID, "s"); err != nil {
+			t.Fatal(err)
+		}
+		want := map[bool]int{true: 201, false: 403}[tc.ok]
+		if code, out := request(t, n, tc.as, "POST", "/v1/vms/src/snapshots/s/clone", `{"name":"copy"}`); code != want {
+			t.Errorf("%s clones a VM with a %s check: %d %s, want %d", tc.as, tc.check, code, out, want)
+		}
+		_, err = n.store.GetByName(context.Background(), "copy")
+		if (err == nil) != tc.ok {
+			t.Errorf("%s clones a VM with a %s check: clone stored = %v", tc.as, tc.check, err == nil)
+		}
+	}
+}
