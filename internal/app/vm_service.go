@@ -1230,9 +1230,6 @@ func (s *VMService) StartVMWithOptions(ctx context.Context, ref string, opts Sta
 		return err
 	}
 	defer unlock()
-	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
-		return err
-	}
 	return s.startVMLocked(ctx, vm.ID, &opts)
 }
 
@@ -1255,6 +1252,11 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	}
 	if vm.Held {
 		return errHeld(vm)
+	}
+	// Every start, the daemon's own included, mounts protected drives only
+	// read-only in the one VM they are bound to.
+	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
+		return err
 	}
 	if opts != nil {
 		if opts.ReplaceSecrets {
@@ -2721,12 +2723,13 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 	if d, err = s.driveStore.GetDrive(ctx, d.ID); err != nil {
 		return err
 	}
-	if err := checkCustodyAttach(d, vm.ID, opts.ReadOnly); err != nil {
+	// The drive's own owner and tags decide, read-only included, whether or
+	// not it is attached anywhere. Authorization comes first so a caller who
+	// may not use the drive learns nothing about its custody.
+	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
 		return err
 	}
-	// The drive's own owner and tags decide, read-only included, whether or
-	// not it is attached anywhere.
-	if err := s.authorizeDrive(ctx, d, driveChangeCaps...); err != nil {
+	if err := checkCustodyAttach(d, vm.ID, opts.ReadOnly); err != nil {
 		return err
 	}
 	// The first attachment marks a keyed drive as used for good.
@@ -2758,7 +2761,8 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 		return fmt.Errorf("store attach: %w", err)
 	}
 	// A protected drive is bound to the first VM it is attached to.
-	if d.CredentialProtected && d.CredentialVMID == "" {
+	firstBind := d.CredentialProtected && d.CredentialVMID == ""
+	if firstBind {
 		if err := s.driveStore.UpdateDriveCredentialCustody(ctx, d.ID, true, vm.ID); err != nil {
 			s.driveStore.DetachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 			return fmt.Errorf("bind drive %q to VM %s: %w", d.Name, vm.Name, err)
@@ -2767,6 +2771,10 @@ func (s *VMService) AttachDriveWithOptions(ctx context.Context, driveRef, vmRef 
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
 		s.driveStore.DetachDrive(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
+		if firstBind {
+			// Undo the binding but never the protection.
+			s.driveStore.UpdateDriveCredentialCustody(ctx, d.ID, true, "") //nolint:errcheck // best-effort rollback
+		}
 		return fmt.Errorf("recreate container: %w", err)
 	}
 	s.syncDrive(ctx, s.reloadDrive(ctx, d))

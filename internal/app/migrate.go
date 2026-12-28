@@ -117,6 +117,11 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	if vm.State == domain.VMStateRunning {
 		return nil, fmt.Errorf("VM %s was started while it was being migrated: %w", vm.Name, domain.ErrInvalidState)
 	}
+	// Enrollment or backfill may have protected a drive since the check
+	// above; under the VM lock nothing can attach or bind one any more.
+	if err := s.refuseProtectedVMDrives(ctx, vm.ID, "migrate"); err != nil {
+		return nil, err
+	}
 	s.cancelRestart(vm.ID)
 
 	restoreOnError := func() {

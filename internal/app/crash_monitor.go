@@ -453,6 +453,10 @@ func (s *VMService) restartVM(ctx context.Context, id string, p *pendingRestart)
 
 // startAgain replaces vm's exited task with a new one and records it.
 func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
+	// A restart obeys credential custody like every start.
+	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
+		return err
+	}
 	releaseMem, err := s.checkStartHeadroom(ctx, vm)
 	if err != nil {
 		return err
