@@ -9,6 +9,8 @@ import (
 
 func TestCheckNodeAdmitsVM(t *testing.T) {
 	inference := EvictionTaint{Key: "inference", Value: "true", Effect: "NoSchedule"}
+	noLocal := EvictionTaint{Key: NodeTaintNoLocalWorkloads, Value: "true", Effect: "NoSchedule"}
+	broker := EvictionTaint{Key: NodeTaintCloudBroker, Value: "true", Effect: "NoSchedule"}
 	cases := []struct {
 		name    string
 		node    EvictionPeer
@@ -29,6 +31,11 @@ func TestCheckNodeAdmitsVM(t *testing.T) {
 		{"wrong effect", EvictionPeer{Taints: []EvictionTaint{inference}}, []string{"tolerate:inference:NoExecute"}, "inference=true:NoSchedule"},
 		{"ephemeral refuses", EvictionPeer{Ephemeral: true}, nil, "ephemeral=true:NoSchedule"},
 		{"ephemeral admits evictable", EvictionPeer{Ephemeral: true}, []string{"evictable"}, ""},
+		{"no-local-workloads", EvictionPeer{Name: "n1", Taints: []EvictionTaint{noLocal}}, nil, "node n1 runs no local workloads"},
+		{"no-local-workloads ignores tolerate-any", EvictionPeer{Taints: []EvictionTaint{noLocal}}, []string{"tolerate-any"}, "no-local-workloads=true:NoSchedule"},
+		{"no-local-workloads ignores tolerate-key", EvictionPeer{Taints: []EvictionTaint{noLocal}}, []string{"tolerate-no-local-workloads", "tolerate:no-local-workloads=true:NoSchedule"}, "runs no local workloads"},
+		{"cloud-broker admits ordinary vm", EvictionPeer{Taints: []EvictionTaint{broker}}, nil, ""},
+		{"cloud-broker does not mask other taints", EvictionPeer{Taints: []EvictionTaint{broker, inference}}, nil, "inference=true:NoSchedule"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,6 +51,11 @@ func TestCheckNodeAdmitsVM(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("error %q does not name %q", err, tc.wantErr)
+			}
+			for _, tg := range tc.node.Taints {
+				if tg.Key == NodeTaintNoLocalWorkloads && strings.Contains(err.Error(), "tolerate") {
+					t.Fatalf("no-local-workloads refusal suggests a toleration: %q", err)
+				}
 			}
 		})
 	}

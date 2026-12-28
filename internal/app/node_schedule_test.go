@@ -3,9 +3,11 @@ package app_test
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -130,5 +132,87 @@ func TestStartVMObeysNodeSchedule(t *testing.T) {
 	node.set(domain.EvictionPeer{Taints: []domain.EvictionTaint{{Key: "soft", Effect: "PreferNoSchedule"}}})
 	if err := e.svc.StartVM(ctx, plain.ID); err != nil {
 		t.Fatalf("PreferNoSchedule start: %v", err)
+	}
+}
+
+func volumeCalls(e quotaEnv) int {
+	e.volumes.mu.Lock()
+	defer e.volumes.mu.Unlock()
+	return len(e.volumes.calls)
+}
+
+func TestImportVMObeysNodeSchedule(t *testing.T) {
+	e := newQuotaEnv(t, 50)
+	e.openGate()
+	ctx := e.loopback
+	imp := func(name string, tags []string) error {
+		_, err := e.svc.ImportVM(ctx, archive(t, app.ExportManifest{VM: app.ManifestVM{Name: name, Tags: tags}}, 0), false)
+		return err
+	}
+
+	node := &liveNode{}
+	e.svc.SetNodeScheduleProvider(node.get)
+	inference := domain.EvictionTaint{Key: "inference", Value: "true", Effect: "NoSchedule"}
+	for _, r := range []struct {
+		name string
+		peer domain.EvictionPeer
+	}{
+		{"cordoned", domain.EvictionPeer{Cordoned: true}},
+		{"tainted", domain.EvictionPeer{Taints: []domain.EvictionTaint{inference}}},
+		{"no-local", domain.EvictionPeer{Taints: []domain.EvictionTaint{{Key: domain.NodeTaintNoLocalWorkloads, Value: "true", Effect: "NoSchedule"}}}},
+	} {
+		node.set(r.peer)
+		before := volumeCalls(e)
+		wantUnschedulable(t, "import "+r.name, imp("imp-"+r.name, []string{"tolerate-no-local-workloads"}))
+		if _, err := e.store.GetByName(ctx, "imp-"+r.name); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("%s: refused import stored a VM (err %v)", r.name, err)
+		}
+		if after := volumeCalls(e); after != before {
+			t.Fatalf("%s: refused import touched storage (%d -> %d calls)", r.name, before, after)
+		}
+	}
+
+	// The manifest's tags carry the VM's tolerations.
+	node.set(domain.EvictionPeer{Taints: []domain.EvictionTaint{inference}})
+	if err := imp("imp-tolerated", []string{"tolerate-inference"}); err != nil {
+		t.Fatalf("tolerated import: %v", err)
+	}
+	if err := imp("imp-tol-any", []string{"tolerate:inference=true:NoSchedule"}); err != nil {
+		t.Fatalf("tolerate:k=v:Effect import: %v", err)
+	}
+}
+
+func TestCloneSnapshotObeysNodeSchedule(t *testing.T) {
+	e := newQuotaEnv(t, 50)
+	e.openGate()
+	ctx := e.loopback
+	vm, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "src", Cores: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateSnapshot(ctx, vm.ID, "s"); err != nil {
+		t.Fatal(err)
+	}
+
+	node := &liveNode{}
+	e.svc.SetNodeScheduleProvider(node.get)
+	for i, p := range []domain.EvictionPeer{
+		{Cordoned: true},
+		{Draining: true},
+		{Taints: []domain.EvictionTaint{{Key: "inference", Value: "true", Effect: "NoSchedule"}}},
+	} {
+		node.set(p)
+		name := fmt.Sprintf("clone-%d", i)
+		_, err := e.svc.CloneSnapshot(ctx, vm.ID, "s", name)
+		wantUnschedulable(t, "clone", err)
+		if _, err := e.store.GetByName(ctx, name); !errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("refused clone stored a VM (err %v)", err)
+		}
+	}
+
+	// The cloud-broker system taint never blocks an ordinary VM.
+	node.set(domain.EvictionPeer{Taints: []domain.EvictionTaint{{Key: domain.NodeTaintCloudBroker, Value: "true", Effect: "NoSchedule"}}})
+	if _, err := e.svc.CloneSnapshot(ctx, vm.ID, "s", "clone-ok"); err != nil {
+		t.Fatalf("clone on cloud broker: %v", err)
 	}
 }

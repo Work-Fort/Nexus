@@ -253,11 +253,24 @@ func ShouldEvictForTaints(sourceTaints []EvictionTaint, tags []string) bool {
 // not tolerate. Another node, or a later retry, may admit the VM.
 var ErrNodeUnschedulable = errors.New("node unschedulable")
 
+// System taint keys the scheduler sets on a node. They mirror the scheduler's
+// TaintNoLocalWorkloads and TaintCloudBroker and are never matched against
+// VM tolerations.
+const (
+	// NodeTaintNoLocalWorkloads marks a node that runs no local workloads.
+	NodeTaintNoLocalWorkloads = "no-local-workloads"
+	// NodeTaintCloudBroker marks a node holding a cloud account; it only
+	// repels host-network work, never an ordinary VM.
+	NodeTaintCloudBroker = "cloud-broker"
+)
+
 // CheckNodeAdmitsVM reports whether a VM with tags may be created or started
 // on the node described by node. It applies the same rules as PeerAdmitsVM
 // (an ephemeral node carries an implicit ephemeral=true:NoSchedule taint) and
 // returns an ErrNodeUnschedulable naming the reason when it may not:
-// cordoned, draining, or the first untolerated NoSchedule/NoExecute taint.
+// cordoned, draining, the no-local-workloads system taint (refused whatever
+// the VM tolerates), or the first untolerated NoSchedule/NoExecute taint. The
+// cloud-broker system taint is ignored.
 // PreferNoSchedule is a soft preference and never refuses.
 func CheckNodeAdmitsVM(node EvictionPeer, tags []string) error {
 	name := node.Name
@@ -277,9 +290,20 @@ func CheckNodeAdmitsVM(node EvictionPeer, tags []string) error {
 		taints = append(append([]EvictionTaint(nil), taints...),
 			EvictionTaint{Key: "ephemeral", Value: "true", Effect: "NoSchedule"})
 	}
+	// System taints are not matched against tolerations (as in the
+	// scheduler's EvaluateTaints): no-local-workloads refuses every local VM,
+	// whatever it tolerates, and cloud-broker never blocks an ordinary VM.
+	for _, t := range taints {
+		if t.Key == NodeTaintNoLocalWorkloads {
+			return fmt.Errorf("%s runs no local workloads (%s): %w", name, t.String(), ErrNodeUnschedulable)
+		}
+	}
 	tols := ParseVMTolerations(tags)
 	for _, t := range taints {
 		if t.Effect != "NoSchedule" && t.Effect != "NoExecute" {
+			continue
+		}
+		if t.Key == NodeTaintCloudBroker {
 			continue
 		}
 		if evictTolerated(t, tols) {

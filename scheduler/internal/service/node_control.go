@@ -869,16 +869,22 @@ func (n *NodeControl) recordEvictions(list []rootdomain.MigratedWorkload) {
 // ephemeral, taints) as seen by POST /v1/node/cordon and /v1/node/taints, so
 // the VM service can refuse VMs this node does not admit.
 func (s *Service) LocalEvictionPeer() rootdomain.EvictionPeer {
+	if s == nil || s.nodeCtrl == nil {
+		return rootdomain.EvictionPeer{}
+	}
 	nc := s.nodeCtrl
 	nc.mu.RLock()
 	defer nc.mu.RUnlock()
 	st := nc.scheduleStateLocked()
+	// A node without local workloads keeps its system taint even when
+	// POST /v1/node/taints replaced the list without it.
+	taints := domain.WithNoLocalWorkloadsTaint(st.Taints, s.cfg.NoLocalWorkloads)
 	return rootdomain.EvictionPeer{
 		Name:      st.Name,
 		Ephemeral: st.Ephemeral,
 		Cordoned:  st.Cordoned,
 		Draining:  st.Draining,
-		Taints:    toEvictionTaints(st.Taints),
+		Taints:    toEvictionTaints(taints),
 	}
 }
 
