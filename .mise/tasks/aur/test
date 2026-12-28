@@ -49,6 +49,7 @@ package() {
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     # group "nexus" may run the setcap helpers (see nexus-virt.install)
     install -Dm644 "$_projroot/dist/nexus.sysusers" "${pkgdir}/usr/lib/sysusers.d/nexus-virt.conf"
+    install -Dm644 "$_projroot/dist/nexus.tmpfiles" "${pkgdir}/usr/lib/tmpfiles.d/nexus-virt.conf"
     # same as the polkit package: gid 102 is polkitd, which must read the rules
     install -dm750 -g 102 "${pkgdir}/etc/polkit-1/rules.d"
     install -m644 "$_projroot/dist/49-nexus-resolved.rules" "${pkgdir}/etc/polkit-1/rules.d/49-nexus-resolved.rules"

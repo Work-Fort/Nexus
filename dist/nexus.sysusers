@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-# Group allowed to run the Nexus privileged helpers (nexus-netns,
+# Dedicated non-login system account "nexus" for shared desktops and cluster
+# nodes (run the daemon as user@<nexus-uid>.service with linger). The "u" line
+# also creates group "nexus".
+#
+# Group "nexus" may run the Nexus privileged helpers (nexus-netns,
 # nexus-cni-exec, nexus-quota, nexus-secrets, nexus-btrfs, nexus-dns,
 # nexus-nft). The helpers carry file capabilities and are installed root:nexus
-# mode 0750, so only root and members of this group can execute them. Add the user that runs the
-# nexus daemon (systemctl --user) to this group.
-g nexus - -
+# mode 0750, so only root and members of this group can execute them. On a
+# personal single-user install, add your own user to this group instead
+# (usermod -aG nexus <user>). The group is a helper-execution group, not a
+# private service boundary: Nexus state stays owner-only (0700/0600).
+u nexus - "Nexus compute daemon" /var/lib/nexus /usr/bin/nologin
