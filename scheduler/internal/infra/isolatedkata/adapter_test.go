@@ -29,3 +29,13 @@ func TestStepPassesEverySurfaceOn(t *testing.T) {
 		t.Fatalf("clean step refused: %v", clean.Surfaces)
 	}
 }
+
+func TestStepPassesInferenceEndpoint(t *testing.T) {
+	got := Step(service.IsolatedOfflineStep{Name: "s", Image: "i", Argv: []string{"x"}, Profile: 2, InferenceEndpoint: "local"})
+	if got.InferenceEndpoint != "local" || got.Profile != 2 {
+		t.Fatalf("%+v", got)
+	}
+	if off := Step(service.IsolatedOfflineStep{Name: "s", Image: "i", Argv: []string{"x"}, Profile: 1}); off.InferenceEndpoint != "" {
+		t.Fatalf("offline step got an endpoint: %+v", off)
+	}
+}

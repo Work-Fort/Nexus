@@ -30,6 +30,9 @@ type IsolatedOfflineStep struct {
 	RemoteDevices  []string
 	ReuseWorkspace bool
 	Network        string // must be "" or "none"
+	// InferenceEndpoint is the allowlist key of a KATA_INFERENCE step's single host channel;
+	// it must be empty for every other profile. Never a URL, host or port.
+	InferenceEndpoint string
 }
 
 // ErrIsolatedSurfaceRefused: an offline isolated step asked for a host surface v1 refuses.

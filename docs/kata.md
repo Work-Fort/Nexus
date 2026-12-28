@@ -311,26 +311,27 @@ listeners, no `NEXUS_VSOCK_*` variables). An offline job that names an
 
 ### Bootstrap ceilings
 
-The host bootstrap config declares ceilings only. The API can never loosen
+The host bootstrap config declares ceilings only (`scheduler.isolated.inference_endpoints.<name>`). The API can never loosen
 them, and a job spec names only the allowlist key (`isolation.inference_endpoint`),
 never a URL, host or port.
 
 ```yaml
-isolated:
-  inference_endpoints:
-    local:
-      origin: https://inference.example:8443  # exact https origin, no path
-      ca_file: /etc/nexus/inference-ca.pem    # pinned CA; system roots are not used
-      auth_env: NEXUS_INFERENCE_TOKEN         # host-side credential source
-      routes: [/v1/chat/completions]          # exact POST routes only
-      models: [model-a]
-      max_tokens: 4096                        # per request
-      max_requests: 200                       # per grant
-      max_token_budget: 400000                # per grant
-      max_concurrency: 2
-      max_request_bytes: 1048576
-      idle_timeout: 60s
-      total_timeout: 10m
+scheduler:
+  isolated:
+    inference_endpoints:
+      local:
+        origin: https://inference.example:8443  # exact https origin, no path
+        ca_file: /etc/nexus/inference-ca.pem    # pinned CA; system roots are not used
+        auth_env: INFERENCE_UPSTREAM_TOKEN      # host-side credential source
+        routes: [/v1/chat/completions]          # exact POST routes only
+        models: [model-a]
+        max_tokens: 4096                        # per request
+        max_requests: 200                       # per grant
+        max_token_budget: 400000                # per grant
+        max_concurrency: 2
+        max_request_bytes: 1048576
+        idle_timeout: 60s
+        total_timeout: 10m
 ```
 
 An invalid entry fails config load. Allowed routes are `/v1/chat/completions`

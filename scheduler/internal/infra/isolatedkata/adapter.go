@@ -39,7 +39,8 @@ func Step(st service.IsolatedOfflineStep) ik.Step {
 	add(len(st.RemoteDevices) > 0, "remote_devices")
 	add(st.ReuseWorkspace, "workspace reuse")
 	add(st.Network != "" && st.Network != "none", "network "+st.Network)
-	return ik.Step{Name: st.Name, Image: st.Image, Argv: st.Argv, Attempt: st.Attempt, Profile: st.Profile, Final: st.Final, Surfaces: surf}
+	return ik.Step{Name: st.Name, Image: st.Image, Argv: st.Argv, Attempt: st.Attempt, Profile: st.Profile, Final: st.Final, Surfaces: surf,
+		InferenceEndpoint: st.InferenceEndpoint}
 }
 
 var (
