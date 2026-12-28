@@ -207,12 +207,13 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	l.mu.Unlock()
 	var errs []error
 	var procs []isolatedteardown.ProcRef
+	var ns ChildNS
 	nsPath := ""
 	if sb != nil {
 		errs = append(errs, sb.revoke()) // revoke the release pipe before the kill
 		if sb.ns != nil {
+			ns = sb.ns
 			nsPath = sb.ns.Path()
-			errs = append(errs, sb.ns.Close())
 		}
 		procs = sb.Procs()
 	}
@@ -227,7 +228,24 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	found, err := l.discoverProcs(ContainerID(gen))
 	errs = append(errs, err)
 	procs = mergeProcs(procs, found)
+	containerSeen := sb != nil && sb.task != nil || len(procs) > 0
+	if ctrs, err := l.cfg.Runtime.ListIsolated(ctx); err != nil {
+		containerSeen = true // cannot prove no sandbox existed
+		errs = append(errs, fmt.Errorf("isolated kata: list isolated containers: %w", err))
+	} else {
+		for _, c := range ctrs {
+			if c.ID == ContainerID(gen) {
+				containerSeen = true
+			}
+		}
+	}
 	errs = append(errs, l.cfg.Runtime.Delete(ctx, ContainerID(gen)))
+	// Observe C's vsock sockets through the retained handle (or the bind mount) after
+	// the task is gone and before the handle is closed and C unmounted.
+	l.setVerdict(gen, l.observeListeners(gen, nsPath, ns, containerSeen))
+	if ns != nil {
+		errs = append(errs, ns.Close())
+	}
 	errs = append(errs, l.cfg.NetNS.Teardown(gen))
 	errs = append(errs, os.RemoveAll(l.scratch(gen)))
 	if o.Verifier == nil {
@@ -251,6 +269,7 @@ func (o Ops) Teardown(ctx context.Context, memberJobID, gen string) (bool, error
 	}
 	l.mu.Lock()
 	delete(l.sbx, gen)
+	delete(l.verdicts, gen)
 	l.mu.Unlock()
 	return true, nil
 }

@@ -152,8 +152,9 @@ func TestListeners(t *testing.T) {
 	if err := sb.Kill(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := obs.OpenListeners(ctx, "g-1"); n != 0 || err != nil {
-		t.Fatal(n, err)
+	// Killed but never observed: closed stdio and no path prove nothing.
+	if _, err := obs.OpenListeners(ctx, "g-1"); err == nil {
+		t.Fatal("unobserved netns reported clean")
 	}
 	if err := os.WriteFile(filepath.Join(ns.root, "g-1"), nil, 0o600); err != nil {
 		t.Fatal(err)

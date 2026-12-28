@@ -513,6 +513,10 @@ func (s *Store) FinishIsolated(ctx context.Context, id, state, errorCode string,
 				return fmt.Errorf("isolated job %s: done needs the verified receipt of the committed output: %w",
 					id, domain.ErrIsolatedInvalidTransition)
 			}
+			if !domain.ReceiptMatchesDigest(e.receipt, e.digest) {
+				return fmt.Errorf("isolated job %s: recorded receipt does not match the committed output digest: %w",
+					id, domain.ErrIsolatedInvalidTransition)
+			}
 		}
 		from := a.JobState
 		a.JobState, a.ErrorCode, a.FailedPreExecution, a.CleanupStatus = state, errorCode, failedPre, cleanup

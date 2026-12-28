@@ -169,3 +169,67 @@ func (o Ops) upload(ctx context.Context, memberJobID, gen, sinkKey, digest strin
 	}
 	return checkReceipt(r, digest)
 }
+
+// CleanStaged scans <StagedRoot>/<memberJobID>/: it removes every interrupted .tmp-*
+// entry, every <gen>.tar that keep rejects, and every entry that is not a staged
+// archive, keeps every archive keep accepts untouched, removes job dirs left empty,
+// and syncs every dir it changed.
+func (o Ops) CleanStaged(_ context.Context, keep func(memberJobID, gen string) bool) error {
+	l := o.L
+	if keep == nil {
+		return errors.New("isolated kata: staged cleanup needs a keep set")
+	}
+	l.stagedMu.Lock()
+	defer l.stagedMu.Unlock()
+	jobs, err := os.ReadDir(l.cfg.StagedRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("isolated kata: staged root: %w", err)
+	}
+	var errs []error
+	rootChanged := false
+	for _, j := range jobs {
+		jdir := filepath.Join(l.cfg.StagedRoot, j.Name())
+		if !j.IsDir() || !safeComponent(j.Name()) || strings.HasPrefix(j.Name(), ".tmp-") {
+			errs = append(errs, os.RemoveAll(jdir))
+			rootChanged = true
+			continue
+		}
+		ents, err := os.ReadDir(jdir)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("isolated kata: staged dir %s: %w", j.Name(), err))
+			continue
+		}
+		changed, kept := false, 0
+		for _, e := range ents {
+			gen, isTar := strings.CutSuffix(e.Name(), ".tar")
+			if isTar && e.Type().IsRegular() && genRe.MatchString(gen) && keep(j.Name(), gen) {
+				kept++
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(jdir, e.Name())); err != nil {
+				errs = append(errs, fmt.Errorf("isolated kata: remove staged %s/%s: %w", j.Name(), e.Name(), err))
+				kept++
+				continue
+			}
+			changed = true
+		}
+		if kept == 0 {
+			if err := os.Remove(jdir); err != nil {
+				errs = append(errs, fmt.Errorf("isolated kata: remove staged dir %s: %w", j.Name(), err))
+			} else {
+				rootChanged = true
+				continue
+			}
+		}
+		if changed {
+			errs = append(errs, syncDir(jdir))
+		}
+	}
+	if rootChanged {
+		errs = append(errs, syncDir(l.cfg.StagedRoot))
+	}
+	return errors.Join(errs...)
+}

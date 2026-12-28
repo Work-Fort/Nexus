@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
 )
@@ -28,7 +29,13 @@ type IsolatedExecutor interface {
 	MarkIsolatedCleanupVerified(ctx context.Context, id string) error
 	IsolatedQuarantined(ctx context.Context) (bool, error)
 	IsolatedRowsToReconcile(ctx context.Context) ([]IsolatedExecRow, error)
+	// IsolatedStagedKeepSet lists the (member job, generation) pairs whose staged output archive
+	// must be kept: running jobs with a committed final success.
+	IsolatedStagedKeepSet(ctx context.Context) (map[IsolatedStagedKey]bool, error)
 }
+
+// IsolatedStagedKey names one staged output archive.
+type IsolatedStagedKey struct{ MemberJobID, SandboxGeneration string }
 
 // IsolatedExecRow is the executor state of an isolated job that startup reconciliation must
 // look at: a running job (unknown outcome or committed success) or a terminal job whose
@@ -111,4 +118,16 @@ func EvidencePassedForGeneration(raw, gen string) bool {
 		}
 	}
 	return false
+}
+
+// ReceiptMatchesDigest reports whether receipt is a strictly valid sink receipt whose digest is
+// exactly digest (the committed output digest).
+func ReceiptMatchesDigest(receipt, digest string) bool {
+	if !ValidSHA256Hex(digest) || validateSinkReceipt(receipt) != nil {
+		return false
+	}
+	var rc struct {
+		Digest string `json:"digest"`
+	}
+	return json.Unmarshal([]byte(receipt), &rc) == nil && rc.Digest == digest
 }

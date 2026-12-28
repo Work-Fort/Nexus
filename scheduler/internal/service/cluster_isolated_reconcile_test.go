@@ -19,6 +19,23 @@ type fakeOps struct {
 	uploads    map[string]string
 	torn       []string
 	discarded  []string
+	discardErr error
+	cleanErr   error
+	cleaned    [][2]string // staged keys CleanStaged was asked to keep, probed by cleanProbe
+	cleanProbe [][2]string
+	cleanRuns  int
+}
+
+func (f *fakeOps) CleanStaged(_ context.Context, keep func(id, gen string) bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleanRuns++
+	for _, k := range f.cleanProbe {
+		if keep(k[0], k[1]) {
+			f.cleaned = append(f.cleaned, k)
+		}
+	}
+	return f.cleanErr
 }
 
 func (f *fakeOps) Teardown(_ context.Context, id, _ string) (bool, error) {
@@ -42,7 +59,7 @@ func (f *fakeOps) DiscardStaged(_ context.Context, id, gen string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.discarded = append(f.discarded, id+"/"+gen)
-	return nil
+	return f.discardErr
 }
 
 func (f *fakeOps) CleanOrphans(context.Context) error { return f.orphanErr }

@@ -82,6 +82,8 @@ type NetNS interface {
 	// Path is the bind-mount path of gen's child netns, known without a live handle
 	// (restart reconciliation and orphan cleanup).
 	Path(gen string) (string, error)
+	// DumpVsockAt opens the bind-mounted child netns at path and dumps its vsock sockets.
+	DumpVsockAt(path string) ([]vsockproof.VsockSocket, error)
 	Orphans(live map[string]bool) ([]string, error)
 	HostInode() (string, error)
 	HostVsock() ([]vsockproof.VsockSocket, error)
@@ -134,8 +136,12 @@ type Config struct {
 	ScratchRoot string
 	// StagedRoot holds the durable output archives, <memberJobID>/<gen>.tar. Teardown
 	// and orphan cleanup never touch it, so it must lie outside ScratchRoot.
-	StagedRoot   string
-	GateHostPath string
+	StagedRoot string
+	// NetNSStateRoot holds the durable per-generation child netns state (allocated,
+	// verified_closed). Like StagedRoot it must lie outside ScratchRoot; empty means
+	// <dir of StagedRoot>/isolated-netns-state.
+	NetNSStateRoot string
+	GateHostPath   string
 	// ShimExe is the exact executable of the wrapped shim; ConfiguredVMM comes from
 	// containerd.KataConfig for RuntimeHandler.
 	ShimExe, ConfiguredVMM string
@@ -161,6 +167,8 @@ type Launcher struct {
 	sbx map[string]*Sandbox // by generation
 
 	stagedMu sync.Mutex // serialises changes to StagedRoot
+	stateMu  sync.Mutex // serialises changes to NetNSStateRoot
+	verdicts map[string]listenerVerdict
 }
 
 // New returns a launcher. Launch refuses unless the configured VMM is QEMU, so a
@@ -169,8 +177,13 @@ func New(cfg Config) (*Launcher, error) {
 	if cfg.NetNS == nil || cfg.Runtime == nil || cfg.ScratchRoot == "" || cfg.StagedRoot == "" {
 		return nil, errors.New("isolated kata: netns, runtime, scratch root and staged root are required")
 	}
-	if rel, err := filepath.Rel(cfg.ScratchRoot, cfg.StagedRoot); err == nil && (rel == "." || filepath.IsLocal(rel)) {
-		return nil, errors.New("isolated kata: staged root must be outside the scratch root")
+	if cfg.NetNSStateRoot == "" {
+		cfg.NetNSStateRoot = filepath.Join(filepath.Dir(cfg.StagedRoot), "isolated-netns-state")
+	}
+	for _, r := range []string{cfg.StagedRoot, cfg.NetNSStateRoot} {
+		if rel, err := filepath.Rel(cfg.ScratchRoot, r); err == nil && (rel == "." || filepath.IsLocal(rel)) {
+			return nil, errors.New("isolated kata: staged and netns state roots must be outside the scratch root")
+		}
 	}
 	if cfg.ProcRoot == "" {
 		cfg.ProcRoot = "/proc"
@@ -190,7 +203,7 @@ func New(cfg Config) (*Launcher, error) {
 	if cfg.StartTime == nil {
 		cfg.StartTime = procStartTime
 	}
-	return &Launcher{cfg: cfg, sbx: map[string]*Sandbox{}}, nil
+	return &Launcher{cfg: cfg, sbx: map[string]*Sandbox{}, verdicts: map[string]listenerVerdict{}}, nil
 }
 
 // ContainerID is the containerd id (and snapshot key) of a generation.
@@ -236,6 +249,15 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	}
 	outDir := filepath.Join(sb.scratch, "out")
 	if err := os.Mkdir(outDir, 0o700); err != nil {
+		return sb, err
+	}
+	nsPath, err := l.cfg.NetNS.Path(gen)
+	if err != nil {
+		return sb, fmt.Errorf("isolated kata: child netns path: %w", err)
+	}
+	// Write-ahead: C may exist from here on, so a vanished path is never taken as
+	// proof that it was never created.
+	if err := l.writeNetNSState(netnsRecord{Generation: gen, NSPath: nsPath, State: NetNSAllocated}); err != nil {
 		return sb, err
 	}
 	ns, err := l.cfg.NetNS.Create(gen)

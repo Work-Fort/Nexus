@@ -25,6 +25,8 @@ func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 		Runtime:     cd,
 		ScratchRoot: filepath.Join(stateDir, "isolated-scratch"),
 		StagedRoot:  filepath.Join(stateDir, "isolated-staged"),
+		// Durable child netns state, outside the scratch root.
+		NetNSStateRoot: filepath.Join(stateDir, "isolated-netns-state"),
 	}
 	if exe, err := os.Executable(); err == nil {
 		cfg.GateHostPath = filepath.Join(filepath.Dir(exe), "nexus-isolated-gate")

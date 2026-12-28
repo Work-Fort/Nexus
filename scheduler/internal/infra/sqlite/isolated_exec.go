@@ -88,6 +88,19 @@ func (s *Store) BeginIsolatedSandbox(ctx context.Context, id, gen string) error 
 		if err := refuseIfQuarantined(ctx, c, id); err != nil {
 			return err
 		}
+		if e.gen == "" {
+			// First executor step: never adopt evidence or a receipt a legacy writer left.
+			a, err := jobRecord(ctx, c, id)
+			if err != nil {
+				return err
+			}
+			if a.SinkReceipt != "" || e.receipt != "" {
+				return fmt.Errorf("isolated job %s: a receipt is already recorded: %w", id, domain.ErrIsolatedInvalidTransition)
+			}
+			if a.IsolationEvidence != "" && a.IsolationEvidence != "[]" {
+				return fmt.Errorf("isolated job %s: legacy evidence is already recorded: %w", id, domain.ErrIsolatedEvidenceRewrite)
+			}
+		}
 		if e.gen == gen || e.releasedGen == gen {
 			return fmt.Errorf("isolated job %s: sandbox generation %q reused: %w", id, gen, domain.ErrIsolatedInvalidTransition)
 		}
@@ -239,6 +252,8 @@ func (s *Store) CommitIsolatedFinalSuccess(ctx context.Context, id, gen, sinkKey
 		switch {
 		case e.final:
 			return fmt.Errorf("isolated job %s: final success already committed: %w", id, domain.ErrIsolatedInvalidTransition)
+		case e.receipt != "":
+			return fmt.Errorf("isolated job %s: a receipt is already recorded: %w", id, domain.ErrIsolatedInvalidTransition)
 		case e.cancel:
 			return fmt.Errorf("isolated job %s: %w", id, domain.ErrIsolatedCancelled)
 		case !e.released:
@@ -362,6 +377,26 @@ func (s *Store) IsolatedRowsToReconcile(ctx context.Context) ([]domain.IsolatedE
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// IsolatedStagedKeepSet lists the (member job, generation) pairs of running jobs with a committed
+// final success: only their staged output archives are kept.
+func (s *Store) IsolatedStagedKeepSet(ctx context.Context) (map[domain.IsolatedStagedKey]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, sandbox_generation FROM isolated_jobs
+	  WHERE state = 'running' AND final_succeeded = 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[domain.IsolatedStagedKey]bool{}
+	for rows.Next() {
+		var k domain.IsolatedStagedKey
+		if err := rows.Scan(&k.MemberJobID, &k.SandboxGeneration); err != nil {
+			return nil, err
+		}
+		out[k] = true
 	}
 	return out, rows.Err()
 }

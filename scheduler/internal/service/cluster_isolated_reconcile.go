@@ -22,6 +22,9 @@ type IsolatedSandboxOps interface {
 	// DiscardStaged deletes the durably staged output archive of sandboxGeneration; it is called
 	// only once the verified receipt is persisted.
 	DiscardStaged(ctx context.Context, memberJobID, sandboxGeneration string) error
+	// CleanStaged removes interrupted temp files and every staged archive whose (member job,
+	// generation) keep rejects, and keeps every archive keep accepts untouched.
+	CleanStaged(ctx context.Context, keep func(memberJobID, sandboxGeneration string) bool) error
 	// CleanOrphans removes isolated containers, child namespace mounts and scratch directories no
 	// job owns, and verifies they are gone.
 	CleanOrphans(ctx context.Context) error
@@ -61,6 +64,15 @@ func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps)
 	if err := ops.CleanOrphans(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("isolated orphans: %w", err))
 	}
+	// Staged archives are kept only for unresolved committed successes, read after the rows
+	// above were reconciled.
+	if keep, err := ex.IsolatedStagedKeepSet(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("isolated staged keep set: %w", err))
+	} else if err := ops.CleanStaged(ctx, func(id, gen string) bool {
+		return keep[domain.IsolatedStagedKey{MemberJobID: id, SandboxGeneration: gen}]
+	}); err != nil {
+		errs = append(errs, fmt.Errorf("isolated staged outputs: %w", err))
+	}
 	if err := errors.Join(errs...); err != nil {
 		s.QuarantineIsolated(err.Error())
 		return err
@@ -91,12 +103,17 @@ func (s *Service) reconcileIsolatedRow(ctx context.Context, ex domain.IsolatedEx
 			if err := ex.RecordIsolatedSinkReceipt(ctx, r.ID, receipt); err != nil {
 				return err
 			}
+		} else if !domain.ReceiptMatchesDigest(r.SinkReceipt, r.OutputDigest) {
+			// A persisted receipt for different bytes is never reused: the job stays fenced
+			// running, its staged archive is kept, and the node is quarantined.
+			return fmt.Errorf("persisted receipt does not match committed output digest %q: %w",
+				r.OutputDigest, domain.ErrIsolatedInvalidTransition)
 		} // else: crash after the receipt, before done: reuse the persisted receipt, no re-upload
 		if err := s.finishAfterTeardown(ctx, ex, ops, r, domain.JobDone.String(), ""); err != nil {
 			return err
 		}
 		if err := ops.DiscardStaged(ctx, r.ID, r.SandboxGeneration); err != nil {
-			s.log.Warn("isolated staged output not removed", "job", r.ID, "err", err)
+			return fmt.Errorf("discard staged output: %w", err)
 		}
 		return nil
 	case domain.ReconcileFailUnknownOutcome:

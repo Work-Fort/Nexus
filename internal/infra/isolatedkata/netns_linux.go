@@ -57,6 +57,16 @@ func (n VsockNetNS) Create(gen string) (ChildNS, error) {
 	}
 	return vsockChild{c}, nil
 }
+
+// DumpVsockAt opens the bind-mounted netns file at path and dumps its vsock sockets.
+func (n VsockNetNS) DumpVsockAt(path string) ([]vsockproof.VsockSocket, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return vsockproof.DumpVsock(f)
+}
 func (n VsockNetNS) Teardown(gen string) error { return n.roots().Teardown(gen) }
 func (n VsockNetNS) Orphans(live map[string]bool) ([]string, error) {
 	return n.roots().Orphans(live)

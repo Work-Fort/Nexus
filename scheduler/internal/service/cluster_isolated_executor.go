@@ -358,7 +358,14 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 		sinkKey := "isolated/" + memberJobID
 		if err := ex.CommitIsolatedFinalSuccess(ctx, memberJobID, gen, sinkKey, digest); err != nil {
 			st, code := failState(err)
-			return finish(st, code, gen, err)
+			ferr := finish(st, code, gen, err)
+			// Never committed: the staged archive is abandoned. A failed removal quarantines
+			// the node; startup CleanStaged retries it.
+			if derr := run.Ops.DiscardStaged(tctxOf(), memberJobID, gen); derr != nil {
+				s.QuarantineIsolated(fmt.Sprintf("isolated job %s: abandoned staged output not removed: %v", memberJobID, derr))
+				ferr = errors.Join(ferr, derr)
+			}
+			return ferr
 		}
 		active.setSandbox(nil)
 		// A committed success wins over a late cancel: everything after runs without ctx.
@@ -378,7 +385,10 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 		ferr := finish(domain.JobDone.String(), "", gen, nil)
 		if ferr == nil {
 			if err := run.Ops.DiscardStaged(uctx, memberJobID, gen); err != nil {
-				s.log.Warn("isolated staged output not removed", "job", memberJobID, "err", err)
+				// The job is done; the leftover archive quarantines the node until startup
+				// CleanStaged removes it.
+				s.QuarantineIsolated(fmt.Sprintf("isolated job %s: staged output not removed: %v", memberJobID, err))
+				return fmt.Errorf("isolated job %s: discard staged output: %w", memberJobID, err)
 			}
 		}
 		return ferr

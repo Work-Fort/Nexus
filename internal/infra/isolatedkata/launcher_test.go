@@ -29,19 +29,31 @@ const guestReport = "== /proc/version\nLinux version 6.12.1-kata (b@h) #1 SMP\n"
 type fakeChild struct {
 	path   string
 	closed bool
+	socks  []vsockproof.VsockSocket
+	dumped bool // DumpVsock ran while the handle was still open
 }
 
-func (c *fakeChild) Path() string                                 { return c.path }
-func (c *fakeChild) Inode() string                                { return "net:[2]" }
-func (c *fakeChild) DumpVsock() ([]vsockproof.VsockSocket, error) { return nil, nil }
-func (c *fakeChild) UnixTable() ([]byte, error)                   { return nil, nil }
-func (c *fakeChild) Close() error                                 { c.closed = true; return nil }
+func (c *fakeChild) Path() string  { return c.path }
+func (c *fakeChild) Inode() string { return "net:[2]" }
+func (c *fakeChild) DumpVsock() ([]vsockproof.VsockSocket, error) {
+	if c.closed {
+		return nil, errors.New("handle closed")
+	}
+	c.dumped = true
+	return c.socks, nil
+}
+func (c *fakeChild) UnixTable() ([]byte, error) { return nil, nil }
+func (c *fakeChild) Close() error               { c.closed = true; return nil }
 
 type fakeNetNS struct {
-	mu       sync.Mutex
-	created  map[string]bool
-	orphans  []string
-	tornDown []string
+	mu         sync.Mutex
+	atSocks    []vsockproof.VsockSocket // returned by DumpVsockAt
+	atDumps    []string
+	childSocks []vsockproof.VsockSocket
+	children   map[string]*fakeChild
+	created    map[string]bool
+	orphans    []string
+	tornDown   []string
 }
 
 func (n *fakeNetNS) Create(gen string) (ChildNS, error) {
@@ -51,7 +63,12 @@ func (n *fakeNetNS) Create(gen string) (ChildNS, error) {
 		n.created = map[string]bool{}
 	}
 	n.created[gen] = true
-	return &fakeChild{path: "/run/nexus/netns/isolated/" + gen}, nil
+	c := &fakeChild{path: "/run/nexus/netns/isolated/" + gen, socks: n.childSocks}
+	if n.children == nil {
+		n.children = map[string]*fakeChild{}
+	}
+	n.children[gen] = c
+	return c, nil
 }
 func (n *fakeNetNS) Teardown(gen string) error {
 	n.mu.Lock()
@@ -68,7 +85,13 @@ func (n *fakeNetNS) Orphans(live map[string]bool) ([]string, error) {
 	}
 	return out, nil
 }
-func (n *fakeNetNS) Path(gen string) (string, error)              { return "/run/nexus/netns/isolated/" + gen, nil }
+func (n *fakeNetNS) Path(gen string) (string, error) { return "/run/nexus/netns/isolated/" + gen, nil }
+func (n *fakeNetNS) DumpVsockAt(path string) ([]vsockproof.VsockSocket, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.atDumps = append(n.atDumps, path)
+	return n.atSocks, nil
+}
 func (n *fakeNetNS) HostInode() (string, error)                   { return "net:[1]", nil }
 func (n *fakeNetNS) HostVsock() ([]vsockproof.VsockSocket, error) { return nil, nil }
 
