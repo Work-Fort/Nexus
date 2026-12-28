@@ -228,7 +228,9 @@ covers:
   recorded receipt is reused; otherwise the sink is asked for `(sink_key, digest)`,
   and only on an authoritative absence is the staged archive rehashed against the
   digest and uploaded again under the same key. A sink error keeps the job
-  `running` and the staged archive intact for the next start;
+  `running` and the staged archive intact for the next start. When the
+  sandbox teardown is verified, a sink outage alone does not quarantine the
+  node; an unverified teardown does;
 - any other `running` job has an unknown outcome. It is torn down, verified and
   finished `failed` with `daemon_restarted` (`failed_pre_execution = false`).
   It is never reset to `pending`;
@@ -237,7 +239,12 @@ covers:
 - staged output archives are kept only for `running` jobs with a committed final
   success. Interrupted temporary files and every other archive (abandoned before
   commit, or left after `done`) are removed. A staging cleanup error quarantines
-  the node and is retried on the next start.
+  the node and is retried on the next start;
+- child namespace state records are kept only for `running` jobs (so a
+  `verified_closed` record still proves the closed namespace of a committed
+  success awaiting its upload) and for jobs whose cleanup failed. Interrupted
+  temporary files and every other record are removed. A cleanup error
+  quarantines the node and is retried on the next start.
 
 A persisted receipt is reused only when its digest equals the committed output
 digest; otherwise the job stays `running`, its staged archive is kept and the
