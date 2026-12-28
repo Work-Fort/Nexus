@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"errors"
 	"io"
 	"log/slog"
@@ -78,7 +79,16 @@ func (ca *e2eCA) leaf(t *testing.T, serial int64, name string, usage x509.ExtKey
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
-func e2eStore(t *testing.T, name string) *sqlite.Store {
+// e2eStoreT is the store surface the e2e test needs (a port view of the SQLite adapter).
+type e2eStoreT interface {
+	domain.Store
+	domain.IsolatedLedger
+	service.IsolatedHeadStore
+	CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent) error
+	DB() *sql.DB
+}
+
+func e2eStore(t *testing.T, name string) e2eStoreT {
 	t.Helper()
 	s, err := sqlite.Open(filepath.Join(t.TempDir(), name+".db"))
 	if err != nil {
@@ -90,7 +100,7 @@ func e2eStore(t *testing.T, name string) *sqlite.Store {
 
 // e2eFixture is one head and one member joined by real mutual TLS.
 type e2eFixture struct {
-	member, head *sqlite.Store
+	member, head e2eStoreT
 	client, evil *peerclient.Client
 	coord        *service.IsolatedHeadCoordinator
 	noCaps       atomic.Bool
