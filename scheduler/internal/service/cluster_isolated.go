@@ -18,8 +18,8 @@ type IsolatedCapabilityProbe func(ctx context.Context, req domain.IsolationReq) 
 func (s *Service) SetIsolatedCapabilityProbe(p IsolatedCapabilityProbe) { s.isoProbe = p }
 
 func (s *Service) isolatedLedger() (domain.IsolatedLedger, error) {
-	l, ok := s.store.(domain.IsolatedLedger)
-	if !ok {
+	l := s.isoLedger
+	if l == nil {
 		return nil, &domain.ValidationError{Problems: []string{"isolated placement: this store has no isolated ledger"}}
 	}
 	return l, nil

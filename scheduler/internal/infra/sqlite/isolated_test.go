@@ -216,7 +216,17 @@ func TestIsolatedLegacyAmbiguity(t *testing.T) {
 	if state, err := s.IsolatedJobState(ctx, b.MemberJobID); err != nil || state != "pending" {
 		t.Fatalf("state = %q, %v; want pending", state, err)
 	}
-	add(t, s, b.MemberJobID, 0, baseline) // an older binary reusing the id after a downgrade
+	// an older binary (no cross-table check) reusing the id after a downgrade
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO jobs (id, owner, priority, attempt, state, server_key, submitted_at, spec, run, lane)
+	  VALUES (?, 'o', 0, 1, 0, '', 1798416000, '{}', '{}', 'main')`, b.MemberJobID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetJob(ctx, b.MemberJobID); !errors.Is(err, domain.ErrIsolatedAmbiguous) {
+		t.Errorf("legacy GetJob error = %v, want ErrIsolatedAmbiguous", err)
+	}
+	if err := s.CreateJob(ctx, &domain.Job{ID: b.MemberJobID, Owner: "o"}); !errors.Is(err, domain.ErrAlreadyExists) {
+		t.Errorf("legacy CreateJob of an isolated id = %v, want ErrAlreadyExists", err)
+	}
 	if _, err := s.IsolatedJobState(ctx, b.MemberJobID); !errors.Is(err, domain.ErrIsolatedAmbiguous) {
 		t.Errorf("IsolatedJobState error = %v, want ErrIsolatedAmbiguous", err)
 	}

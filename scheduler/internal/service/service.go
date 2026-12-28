@@ -317,6 +317,8 @@ type Service struct {
 	attemptPrep rootdomain.RemoteDeviceAttemptPreparer
 	// isoProbe is the live isolated capability check (nil: isolated admissions are refused).
 	isoProbe IsolatedCapabilityProbe
+	// isoLedger is the isolated placement attempt ledger (nil: the store has none).
+	isoLedger domain.IsolatedLedger
 
 	cfg     Config
 	store   domain.Store
@@ -402,7 +404,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		}
 	}
 	changes := newChanges()
-	ledger, _ := d.Store.(domain.JobEventLedger) // before the wrappers, which do not carry it
+	ledger, _ := d.Store.(domain.JobEventLedger)    // before the wrappers, which do not carry it
+	isoLedger, _ := d.Store.(domain.IsolatedLedger) // before the wrappers, too
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
 	events := &jobEvents{sink: d.Events, ledger: ledger, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
@@ -453,7 +456,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	for name, u := range d.PeerURLs {
 		peerURLs[name] = strings.TrimRight(u, "/")
 	}
-	s := &Service{
+	s := &Service{isoLedger: isoLedger,
 		cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes,
 		log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier,
 		outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d),

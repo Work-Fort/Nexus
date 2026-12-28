@@ -22,6 +22,11 @@ import (
 // leaves out; Proto's Job.spec comment tells readers to ignore them.
 var specExtras = []string{"engine_state", "lease", "placed_by", "cluster_job", "cluster_machines"}
 
+// protoNotYetServed are Proto fields this daemon does not serve yet: an ordinary submit with
+// "isolation" stays refused (fail closed) while isolated runtime execution is held; isolated jobs
+// are placed only through /v1/cluster/placements/v2/isolated. Remove entries as they land.
+var protoNotYetServed = map[string]bool{"isolation": true, "isolation_evidence": true, "resolved_source_commit": true}
+
 // decodeProtoJob decodes a job answer into Proto Job, refusing unknown and
 // mistyped fields (only huma's "$schema" link and spec's documented extras
 // are taken out first).
@@ -134,14 +139,14 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 	// Every Job field is set: none of today's keys was missed by the decode.
 	jf := m.ProtoReflect().Descriptor().Fields()
 	for i := 0; i < jf.Len(); i++ {
-		if fd := jf.Get(i); !m.ProtoReflect().Has(fd) {
+		if fd := jf.Get(i); !m.ProtoReflect().Has(fd) && !protoNotYetServed[string(fd.Name())] {
 			t.Errorf("Job.%s not set from today's answer", fd.Name())
 		}
 	}
 	spec := m.GetSpec().ProtoReflect()
 	sf := spec.Descriptor().Fields()
 	for i := 0; i < sf.Len(); i++ {
-		if fd := sf.Get(i); !spec.Has(fd) {
+		if fd := sf.Get(i); !spec.Has(fd) && !protoNotYetServed[string(fd.Name())] {
 			t.Errorf("Job.spec.%s not set from today's answer", fd.Name())
 		}
 	}
@@ -211,6 +216,9 @@ func TestSubmitJobRequestFieldsAreRead(t *testing.T) {
 	for i := 0; i < fields.Len(); i++ {
 		fd := fields.Get(i)
 		name := string(fd.Name())
+		if protoNotYetServed[name] {
+			continue
+		}
 		val := `""`
 		switch {
 		case fd.IsList():
