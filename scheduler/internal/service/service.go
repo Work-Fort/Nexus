@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/qmuntal/stateless"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
@@ -299,15 +298,14 @@ func (t *transitions) fireLocked(ctx context.Context, id string, trigger domain.
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	sm := domain.ConfigureJobMachine(
-		func(ctx context.Context) (stateless.State, error) {
-			s, err := t.store.JobState(ctx, id)
-			return s, err
+		func(ctx context.Context) (domain.JobState, error) {
+			return t.store.JobState(ctx, id)
 		},
-		func(ctx context.Context, s stateless.State) error {
-			if err := t.store.SetJobState(ctx, id, s.(domain.JobState)); err != nil {
+		func(ctx context.Context, s domain.JobState) error {
+			if err := t.store.SetJobState(ctx, id, s); err != nil {
 				return err
 			}
-			moved, to = true, s.(domain.JobState)
+			moved, to = true, s
 			return nil
 		},
 	)

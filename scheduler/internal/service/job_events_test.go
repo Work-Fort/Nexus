@@ -14,6 +14,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/webhooks"
 )
 
 // eventLog is a job event sink that keeps every event.
@@ -36,6 +37,12 @@ func msg(ev domain.JobEvent) jobMsg { m, _ := ev.Payload.(jobMsg); return m }
 func (l *eventLog) Emit(_ context.Context, ev domain.JobEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	// assert on the wire messages the webhook adapter makes of the domain data
+	m, err := webhooks.Message(ev.Payload)
+	if err != nil {
+		return err
+	}
+	ev.Payload = m
 	l.events = append(l.events, ev)
 	return nil
 }

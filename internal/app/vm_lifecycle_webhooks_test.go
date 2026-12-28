@@ -57,7 +57,7 @@ func TestLifecycleWebhooksEachOnceWithPayload(t *testing.T) {
 	ctx := context.Background()
 	e := newStopEnv(t)
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 
 	labels := map[string]string{"example.item": "wi_x"}
 	id := e.run(domain.CreateVMParams{Name: "box", Labels: labels, Tags: []string{"agent"}})
@@ -103,7 +103,7 @@ func TestLifecycleWebhooksEachOnceWithPayload(t *testing.T) {
 func TestLifecycleWebhooksLabelFilter(t *testing.T) {
 	e := newStopEnv(t)
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 	labelled := e.run(domain.CreateVMParams{Name: "labelled", Labels: map[string]string{"example.item": "wi_x"}})
 	plain := e.run(domain.CreateVMParams{Name: "plain"})
 
@@ -130,7 +130,7 @@ func TestLifecycleWebhooksNotSentOnFailure(t *testing.T) {
 	e := newStopEnv(t)
 	rec := &lifecycleRecorder{}
 	id := e.run(domain.CreateVMParams{Name: "box"})
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 
 	if _, err := e.svc.CreateVM(ctx, domain.CreateVMParams{Name: "bad", Shell: "/bin/sh", Labels: map[string]string{"": "x"}}); err == nil {
 		t.Error("creating a VM with an invalid label succeeded")
@@ -155,9 +155,9 @@ func TestLifecycleWebhooksNotSentOnFailure(t *testing.T) {
 func TestLifecycleWebhookEmitErrorDoesNotFailOperation(t *testing.T) {
 	ctx := context.Background()
 	e := newStopEnv(t)
-	e.svc.SetWebhookEmitter(func(context.Context, string, time.Time, map[string]string, proto.Message) error {
+	e.svc.SetWebhookEmitter(wireEmitter(func(context.Context, string, time.Time, map[string]string, proto.Message) error {
 		return errors.New("queue down")
-	})
+	}))
 	id := e.run(domain.CreateVMParams{Name: "box"})
 	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
 		t.Fatal(err)
@@ -183,8 +183,8 @@ func TestLifecycleWebhookMovedFromDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	srcRec, dstRec := &lifecycleRecorder{}, &lifecycleRecorder{}
-	src.SetWebhookEmitter(srcRec.emit)
-	dst.SetWebhookEmitter(dstRec.emit)
+	src.SetWebhookEmitter(wireEmitter(srcRec.emit))
+	dst.SetWebhookEmitter(wireEmitter(dstRec.emit))
 
 	if _, err := src.MigrateVM(ctx, "app", "node-b", srv.URL, false); err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestLifecycleWebhookMovedFromDestination(t *testing.T) {
 	}
 	other := node("node-c")
 	otherRec := &lifecycleRecorder{}
-	other.SetWebhookEmitter(otherRec.emit)
+	other.SetWebhookEmitter(wireEmitter(otherRec.emit))
 	if _, err := other.ImportAndStartVM(ctx, &archive, false, false); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestLifecycleWebhooksCarryProjectAndEndpoints(t *testing.T) {
 	ctx := context.Background()
 	e := newStopEnv(t)
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 
 	eps := []domain.VMEndpoint{
 		{Name: "web", Port: 8080, Protocol: "http"},
@@ -282,7 +282,7 @@ func (r *lifecycleRecorder) count(typ string) int {
 func TestLifecycleWebhookStoppedOnOwnExit(t *testing.T) {
 	e := newCrashEnv(t)
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 	id := e.run(domain.CreateVMParams{Name: "box", Labels: map[string]string{"example.item": "wi_x"}})
 
 	e.crash(id)
@@ -311,7 +311,7 @@ func TestLifecycleWebhookStoppedOnceForAPIStop(t *testing.T) {
 	ctx := context.Background()
 	e := newCrashEnv(t)
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 	id := e.run(domain.CreateVMParams{Name: "box"})
 
 	if err := e.svc.StopVMWithOptions(ctx, id, app.StopVMOptions{Force: true}); err != nil {
@@ -331,7 +331,7 @@ func TestLifecycleWebhookDeleteRunningSendsStopped(t *testing.T) {
 	e := newStopEnv(t)
 	id := e.run(domain.CreateVMParams{Name: "box"})
 	rec := &lifecycleRecorder{}
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 	if err := e.svc.DeleteVM(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestLifecycleWebhookRestartAfterExit(t *testing.T) {
 	e := newCrashEnv(t)
 	rec := &lifecycleRecorder{}
 	id := e.runAlways("box", domain.RestartStrategyImmediate)
-	e.svc.SetWebhookEmitter(rec.emit)
+	e.svc.SetWebhookEmitter(wireEmitter(rec.emit))
 	e.crash(id)
 	eventually(t, "restart", func() bool { return e.get(id).State == domain.VMStateRunning && e.starts(id) >= 2 })
 	want := []string{domain.EventVMStopped, domain.EventVMStarted}

@@ -159,7 +159,11 @@ func (d *Dispatcher) poke() {
 // Envelope builds the Standard Webhooks body of an event: type, timestamp and data, the data
 // being the event's workfort.nexus.v1 message as snake_case ProtoJSON.
 func Envelope(ev domain.JobEvent) ([]byte, error) {
-	return wire.MarshalStandardWebhook(ev.Type, ev.At, ev.Payload)
+	msg, err := Message(ev.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return wire.MarshalStandardWebhook(ev.Type, ev.At, msg)
 }
 
 // Emit stores the event for every enabled subscription that wants it and queues its delivery.

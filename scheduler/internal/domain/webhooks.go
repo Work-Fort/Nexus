@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
@@ -68,16 +66,15 @@ func ValidJobEventType(t string) bool {
 	return false
 }
 
-// JobEvent is one thing that happened to a job. Payload is the event's data object: a
-// workfort.nexus.v1 job event message (JobSubmitted, JobStarted, JobStepFinished,
-// JobArtifactsReady or JobFinished) carrying the common fields (meta, job_id, owner, labels,
-// state, at, links) and the type's own.
+// JobEvent is one thing that happened to a job or VM. Payload is the event's data as a
+// domain value: one of the *Job...Data types for a job event. The webhook adapter encodes
+// it as the event's workfort.nexus.v1 message.
 type JobEvent struct {
 	Type    string
 	At      time.Time
 	Labels  map[string]string
 	JobID   string
-	Payload proto.Message
+	Payload any
 }
 
 // JobEventSink takes job events; the webhook dispatcher queues them for its subscribers.

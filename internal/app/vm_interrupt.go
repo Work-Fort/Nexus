@@ -4,15 +4,9 @@ package app
 import (
 	"context"
 	"fmt"
-	"math"
 	"time"
 
-	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/charmbracelet/log"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/structpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
@@ -162,7 +156,7 @@ const (
 )
 
 // WebhookEmitter queues an event for the webhook subscriptions.
-type WebhookEmitter func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error
+type WebhookEmitter func(ctx context.Context, typ string, at time.Time, labels map[string]string, event domain.VMWebhookEvent) error
 
 // SetWebhookEmitter makes the service send its VM events through emit: the
 // lifecycle events vm.created, vm.started, vm.stopped, vm.deleted and
@@ -176,16 +170,9 @@ func (s *VMService) SetWebhookEmitter(emit WebhookEmitter) {
 	s.webhookMu.Unlock()
 }
 
-// HoldGeneration32 is a hold generation as the uint32 JSON number of the
-// typed VmHold: Nexus stores an int64, so it is clamped to [0, MaxUint32].
+// HoldGeneration32 is domain.HoldGeneration32.
 func HoldGeneration32(g int64) uint32 {
-	switch {
-	case g <= 0:
-		return 0
-	case g > math.MaxUint32:
-		return math.MaxUint32
-	}
-	return uint32(g)
+	return domain.HoldGeneration32(g)
 }
 
 // principalName is who is calling, for logs and events.
@@ -213,30 +200,16 @@ func (s *VMService) emitHoldEvent(ctx context.Context, typ string, vm *domain.VM
 	if s.webhookEmitter() == nil {
 		return
 	}
-	meta := map[string]any{
-		"hold_generation": float64(vm.HoldGeneration),
-		"hold_id":         vm.HoldID,
-		"principal":       principal,
-		"held":            vm.Held,
-		"paused":          vm.Paused,
-	}
-	if outcome != "" {
-		meta["outcome"] = outcome
-	}
-	md, err := structpb.NewStruct(meta)
-	if err != nil {
-		log.Warn("vm event metadata", "type", typ, "err", err)
-	}
-	msg := vmWebhookMessage(ev, vm, at)
-	msg.Metadata = md
-	msg.Hold = &nexusv1.VmHold{
+	msg := vmWebhookEvent(ev, vm, at)
+	msg.Hold = &domain.VMHoldEventDetail{
 		Held:       vm.Held,
-		Generation: HoldGeneration32(vm.HoldGeneration),
-		HoldId:     vm.HoldID,
+		Generation: vm.HoldGeneration,
+		HoldID:     vm.HoldID,
 		Reason:     vm.HoldReason,
 		Principal:  principal,
+		Paused:     vm.Paused,
+		Outcome:    outcome,
 	}
-	msg.ReleaseOutcome = outcome
 	s.sendWebhook(ctx, typ, at, ev.Labels, msg)
 }
 
@@ -249,7 +222,7 @@ func (s *VMService) webhookEmitter() WebhookEmitter {
 
 // sendWebhook queues msg for the webhook subscriptions. It never fails the
 // caller: an error is logged.
-func (s *VMService) sendWebhook(ctx context.Context, typ string, at time.Time, labels map[string]string, msg *nexusv1.VmEvent) {
+func (s *VMService) sendWebhook(ctx context.Context, typ string, at time.Time, labels map[string]string, msg domain.VMWebhookEvent) {
 	emit := s.webhookEmitter()
 	if emit == nil {
 		return
@@ -258,36 +231,29 @@ func (s *VMService) sendWebhook(ctx context.Context, typ string, at time.Time, l
 	ectx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if err := emit(ectx, typ, at, labels, msg); err != nil {
-		log.Warn("vm event not queued for webhooks", "type", typ, "vm", msg.GetVmId(), "err", err)
+		log.Warn("vm event not queued for webhooks", "type", typ, "vm", msg.VMID, "err", err)
 	}
 }
 
-// vmWebhookMessage is the typed VmEvent for ev, the stream event of vm.
-func vmWebhookMessage(ev VMEvent, vm *domain.VM, at time.Time) *nexusv1.VmEvent {
-	msg := &nexusv1.VmEvent{
-		Meta:      &commonv1.EventMeta{Source: "nexus", Subject: vm.ID},
-		Type:      ev.Type,
-		VmId:      vm.ID,
-		VmName:    vm.Name,
-		NodeId:    ev.NodeID,
-		Owner:     vm.Owner,
-		RunsAs:    vm.RunsAs,
-		State:     ev.State,
-		Reason:    ev.Reason,
-		Timestamp: timestamppb.New(at),
-		Tags:      ev.Tags,
-		Labels:    ev.Labels,
-		ProjectId: vm.ProjectID,
-		Endpoints: VMEndpointsProto(ev.Endpoints),
+// vmWebhookEvent is the webhook event for ev, the stream event of vm.
+func vmWebhookEvent(ev VMEvent, vm *domain.VM, at time.Time) domain.VMWebhookEvent {
+	return domain.VMWebhookEvent{
+		Type:          ev.Type,
+		VMID:          vm.ID,
+		VMName:        vm.Name,
+		NodeID:        ev.NodeID,
+		Owner:         vm.Owner,
+		RunsAs:        vm.RunsAs,
+		State:         ev.State,
+		Reason:        ev.Reason,
+		At:            at,
+		ExitCode:      ev.ExitCode,
+		DrainDeadline: ev.DrainDeadline,
+		Tags:          ev.Tags,
+		Labels:        ev.Labels,
+		ProjectID:     vm.ProjectID,
+		Endpoints:     ev.Endpoints,
 	}
-	if ev.ExitCode != nil {
-		c := int32(*ev.ExitCode)
-		msg.ExitCode = &c
-	}
-	if ev.DrainDeadline != nil {
-		msg.DrainDeadline = timestamppb.New(*ev.DrainDeadline)
-	}
-	return msg
 }
 
 // emitLifecycleEvent sends a VM lifecycle event (vm.created, vm.started,
@@ -305,7 +271,7 @@ func (s *VMService) emitLifecycleEvent(ctx context.Context, typ string, vm *doma
 		// Sent from the node that runs the VM now.
 		ev.NodeID = s.nodeID()
 	}
-	s.sendWebhook(ctx, typ, at, ev.Labels, vmWebhookMessage(ev, vm, at))
+	s.sendWebhook(ctx, typ, at, ev.Labels, vmWebhookEvent(ev, vm, at))
 }
 
 // emitStopped sends vm.stopped for a VM that went from running to stopped,

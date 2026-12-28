@@ -3,10 +3,9 @@ package domain_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
-
-	"github.com/qmuntal/stateless"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
@@ -74,8 +73,8 @@ func TestSplitPartsStaysUnderTheLimit(t *testing.T) {
 func TestJobMachineTransitions(t *testing.T) {
 	state := domain.JobPending
 	sm := domain.ConfigureJobMachine(
-		func(context.Context) (stateless.State, error) { return state, nil },
-		func(_ context.Context, s stateless.State) error { state = s.(domain.JobState); return nil })
+		func(context.Context) (domain.JobState, error) { return state, nil },
+		func(_ context.Context, s domain.JobState) error { state = s; return nil })
 	ctx := context.Background()
 	fire := func(tr domain.JobTrigger, want domain.JobState) {
 		t.Helper()
@@ -86,7 +85,7 @@ func TestJobMachineTransitions(t *testing.T) {
 	refuse := func(tr domain.JobTrigger) {
 		t.Helper()
 		before := state
-		if err := sm.FireCtx(ctx, tr); err == nil || state != before {
+		if err := sm.FireCtx(ctx, tr); !errors.Is(err, domain.ErrTransitionNotPermitted) || state != before {
 			t.Fatalf("trigger %d was allowed in state %s", tr, before)
 		}
 	}

@@ -70,7 +70,7 @@ func (c *LendController) LendMemory(_ context.Context) (LendStatus, error) {
 	}
 
 	if c.SlicePath != "" {
-		unit, err := domain.RenderNexusSliceUnit(c.Config, domain.ModeLending)
+		unit, err := RenderNexusSliceUnit(c.Config, domain.ModeLending)
 		if err != nil {
 			return LendStatus{}, err
 		}
@@ -110,7 +110,7 @@ func (c *LendController) ReclaimMemory(ctx context.Context) (LendStatus, error) 
 	}
 
 	if c.SlicePath != "" {
-		unit, err := domain.RenderNexusSliceUnit(c.Config, domain.ModeReserved)
+		unit, err := RenderNexusSliceUnit(c.Config, domain.ModeReserved)
 		if err != nil {
 			return LendStatus{}, err
 		}

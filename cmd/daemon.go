@@ -30,6 +30,7 @@ import (
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/dns"
 	"github.com/Work-Fort/Nexus/internal/infra/dnslink"
+	"github.com/Work-Fort/Nexus/internal/infra/eventwire"
 	"github.com/Work-Fort/Nexus/internal/infra/hiveissuer"
 	"github.com/Work-Fort/Nexus/internal/infra/hostmem"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
@@ -198,7 +199,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				warnUnenforcedRestrictedShares(vmRT.hostShares, pe)
 			},
 			OnWebhooksReady: func(emit func(ctx context.Context, typ string, at time.Time, labels map[string]string, payload proto.Message) error) {
-				vmRT.svc.SetWebhookEmitter(emit)
+				vmRT.svc.SetWebhookEmitter(func(ctx context.Context, typ string, at time.Time, labels map[string]string, ev domain.VMWebhookEvent) error {
+					return emit(ctx, typ, at, labels, eventwire.VMEvent(ev))
+				})
 			},
 			ContainerdRuntime: vmRT.runtime,
 		}
