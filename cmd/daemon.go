@@ -38,6 +38,7 @@ import (
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
 	"github.com/Work-Fort/Nexus/internal/infra/ownership"
+	"github.com/Work-Fort/Nexus/internal/infra/registryauth"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 	"github.com/Work-Fort/Nexus/internal/infra/resolved"
 	"github.com/Work-Fort/Nexus/internal/infra/secretfs"
@@ -386,6 +387,20 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	}
 	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
 	runtime.SetVMLogger(config.GetString("vm-logger"))
+	if rc := (registryauth.Config{
+		CAFile:         config.GetString("registry-ca-file"),
+		AuthFile:       config.GetString("registry-auth-file"),
+		CertFile:       config.GetString("registry-cert-file"),
+		KeyFile:        config.GetString("registry-key-file"),
+		TrustedOrigins: config.GetStringSlice("registry-trusted-origins"),
+		HostsDir:       config.GetString("registry-hosts-dir"),
+	}); rc.Enabled() {
+		regAuth, err := registryauth.New(rc)
+		if err != nil {
+			return nil, fmt.Errorf("registry auth: %w", err)
+		}
+		runtime.SetRegistryAuth(regAuth)
+	}
 	runtime.SetKataConfigDir(filepath.Join(config.GlobalPaths.StateDir, "kata-nested"))
 
 	detachVMs := config.GetBool("vm-detach-on-shutdown")
@@ -945,6 +960,12 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
 	cmd.Flags().Bool("secrets-allow-swap", false, "Allow secret files on kernels whose tmpfs has no noswap (before 6.4), where their pages may be swapped out")
 	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs VMs' output with each line's stream and time (empty: runc VMs' output is logged without them, Kata VMs' output is discarded)")
+	cmd.Flags().String("registry-ca-file", "", "PEM CA bundle trusted (with the system roots) for OCI registry pulls")
+	cmd.Flags().String("registry-auth-file", "", "auth.json with OCI registry credentials; its hosts are trusted with credentials")
+	cmd.Flags().String("registry-cert-file", "", "Client mTLS certificate presented only to trusted registry origins (reloaded on change)")
+	cmd.Flags().String("registry-key-file", "", "Key for --registry-cert-file")
+	cmd.Flags().StringSlice("registry-trusted-origins", nil, "Registry origins and token realms (host[:port] or scheme://host[:port]) allowed to receive credentials")
+	cmd.Flags().String("registry-hosts-dir", "", "containerd certs.d style directory (<host>/hosts.toml, ca.crt) for registry hosts")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
 	cmd.Flags().String("vpn-helper", "", "Override path to nexus-vpn-<provider> plugin binary")
