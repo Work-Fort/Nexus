@@ -206,3 +206,42 @@ covers:
   It is never reset to `pending`;
 - orphaned isolated containers, child namespace mounts and scratch directories
   are removed. Any failure quarantines the node.
+
+### Host backend
+
+The host backend creates, for each step, a fresh child network namespace `C`
+under `/run/nexus/netns/isolated/<sandbox_generation>`. It is made from a
+disposable parent with `child_ns_mode = local`; `net.vsock.ns_mode = local` is
+verified and `net.vsock.g2h_fallback = 0` is set and verified inside `C` only.
+The host root namespace is left at `{global, global, 1}`. The backend also
+creates a `0700` scratch directory per generation.
+
+The sandbox is started through the wrapped `io.containerd.kata-isolated.v2`
+runtime handler, which joins `C` before the shim starts. Containers carry the
+labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
+`nexus.step` and `nexus.sandbox_generation`. Each container gets no CNI
+network, no OCI hooks and two mounts: the pinned `nexus-isolated-gate` binary,
+read-only, at `/.nexus/nexus-isolated-gate`, and the generation's output
+directory at `/out`. The gate is the process argv. The image entrypoint is
+never used.
+
+The gate writes its framed guest report (kernel, interfaces, IPv4 and IPv6
+routes) on stdout. It then waits on stdin for `RELEASE <token>`. EOF, a broken
+pipe, a timeout or a wrong token makes it exit `125` without running anything.
+
+The host verifies the shim executable from containerd's `shim.pid`, a QEMU VMM
+with active `kvm-vm` and `kvm-vcpu` descriptors, shim and VMM in `C`, no
+foreign vsock descriptors, `virtiofsd` in a private namespace with the expected
+split read-only exports, a loopback-only guest and no host listener in `C`.
+Only then is the evidence entry persisted and the release fence taken.
+
+After the final step, the output directory is archived as a deterministic tar
+(sorted names, zeroed times and owners). The SHA-256 of that archive is the
+committed digest. Teardown records the shim, VMM and `virtiofsd` start times
+during verification and checks them again afterwards.
+
+The daemon wires this backend into startup reconciliation whenever the
+containerd runtime is available. It needs no Kata configuration for teardown
+and orphan cleanup. Launching refuses unless the handler's Kata configuration
+names QEMU. Uploads and upload reconciliation fail closed until an output sink
+is bound.
