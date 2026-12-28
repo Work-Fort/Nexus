@@ -49,6 +49,10 @@ func (a appPolicy) HostShareAccess(p Principal) domain.HostShareAccess {
 	return a.PolicyEngine.HostShareAccess(p)
 }
 
+func (a appPolicy) ImageAccess(p Principal) domain.ImageAccess {
+	return a.PolicyEngine.ImageAccess(p)
+}
+
 func (a appPolicy) HostShareAccessForOwner(owner string) domain.HostShareAccess {
 	return a.PolicyEngine.HostShareAccessForOwner(owner)
 }

@@ -29,6 +29,16 @@ type HostShareAccess interface {
 	Allows(entry string) bool
 }
 
+// ImageAccess is the set of image repositories a caller may use.
+type ImageAccess interface {
+	// All reports whether no image_scope limits the caller.
+	All() bool
+	// AllowsRef reports whether the image reference is covered.
+	AllowsRef(ref string) bool
+	// Repositories lists the repositories that a limited caller may use.
+	Repositories() string
+}
+
 // AppPolicy is the authorization policy as the application layer consults it.
 // A value is never nil: OpenPolicy stands for "no policy binds this request".
 type AppPolicy interface {
@@ -52,6 +62,8 @@ type AppPolicy interface {
 	VMExecAccess(p Principal, ref string) VMAccess
 	VMLaunchAccess(p Principal, ref string) VMAccess
 	VMLogAccess(p Principal) VMAccess
+	// ImageAccess is the image repositories p may import or run.
+	ImageAccess(p Principal) ImageAccess
 	CheckNewVM(p Principal, owner string, tags []string) error
 	CheckTagChange(p Principal, before, after []string) error
 }
@@ -134,6 +146,15 @@ func (OpenPolicy) VMLaunchAccess(p Principal, _ string) VMAccess {
 
 // VMLogAccess implements AppPolicy.
 func (OpenPolicy) VMLogAccess(Principal) VMAccess { return openAccess{all: true} }
+
+type openImages struct{}
+
+func (openImages) All() bool             { return true }
+func (openImages) AllowsRef(string) bool { return true }
+func (openImages) Repositories() string  { return "" }
+
+// ImageAccess implements AppPolicy.
+func (OpenPolicy) ImageAccess(Principal) ImageAccess { return openImages{} }
 
 // CheckNewVM implements AppPolicy.
 func (OpenPolicy) CheckNewVM(Principal, string, []string) error { return nil }

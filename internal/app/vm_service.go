@@ -255,8 +255,8 @@ func (s *VMService) SetImagePullAuthorizer(a domain.ImagePullAuthorizer) { s.ima
 // not cover a possibly private image: an earlier authenticated pull by
 // another project must never authorize this caller to run it from the
 // warm node cache.
-func (s *VMService) mayRunImage(principal auth.Principal, remote bool, pe *auth.PolicyEngine, ref string) error {
-	if s.imagePull == nil || !remote || pe == nil || !s.imagePull.PrivateImage(ref) {
+func (s *VMService) mayRunImage(principal domain.Principal, remote bool, pe domain.AppPolicy, ref string) error {
+	if s.imagePull == nil || !remote || pe == nil || !pe.Bound() || !s.imagePull.PrivateImage(ref) {
 		return nil
 	}
 	access := pe.ImageAccess(principal)
