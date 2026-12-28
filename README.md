@@ -1414,7 +1414,8 @@ In the API it is the `health_check` object of `POST /v1/vms`, and the body of
 | `start_period_sec` | 120 | Time after a start, or after the check was set, in which failures don't count |
 | `failure_threshold` | 5 | Failures before the VM is restarted |
 | `timeout_threshold_sec` | 600 | Time with timeouts before the VM is restarted |
-| `max_restarts` | 3 | Restarts without recovering before Nexus gives up |
+| `max_restarts` | 3 | Restarts without recovering before Nexus gives up; must be unset with `observe_only` |
+| `observe_only` | false | Only report health in `health` and events; never restart the VM for it |
 
 A check has one of these results:
 
@@ -1438,6 +1439,12 @@ stopped or having their image updated are left alone.
 After `max_restarts` restarts without recovering, Nexus **gives up**: the VM keeps
 running and being checked, but is not restarted. Ten healthy minutes in a row, an
 explicit start, or setting the check again start over.
+
+With `"observe_only": true` the check only observes: states and their events
+(`healthy`, `unhealthy`, `health_error`) work as above, but Nexus never restarts
+the VM for its health or gives up on it, also after a daemon restart. The
+`restart_policy` for crashes is unaffected. Switching a VM to an observe-only
+check while a health restart is under way is refused (409) until the VM runs again.
 
 The check survives image updates, clones and export/import. VM responses have:
 

@@ -51,6 +51,32 @@ func TestHealthCheckNormalize(t *testing.T) {
 	}
 }
 
+func TestHealthCheckNormalizeObserveOnly(t *testing.T) {
+	in := &HealthCheck{HTTP: &HTTPHealthCheck{Port: 8080}, ObserveOnly: true}
+	got, err := in.Normalize()
+	want := &HealthCheck{HTTP: &HTTPHealthCheck{Port: 8080, Path: "/"}, IntervalSec: 30, TimeoutSec: 10, StartPeriodSec: 120,
+		FailureThreshold: 5, TimeoutThresholdSec: 600, ObserveOnly: true}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("observe-only defaults = %+v, %v (max_restarts must stay 0)", got, err)
+	}
+	if again, err := got.Normalize(); err != nil || !reflect.DeepEqual(again, got) {
+		t.Fatalf("not idempotent: %+v, %v", again, err)
+	}
+	for _, n := range []int{1, 3, -1, MaxRestartTries + 1} {
+		c := &HealthCheck{Command: []string{"true"}, ObserveOnly: true, MaxRestarts: n}
+		if _, err := c.Normalize(); !errors.Is(err, ErrValidation) {
+			t.Errorf("observe_only with max_restarts %d: %v", n, err)
+		}
+	}
+	// Without observe_only nothing changes.
+	if got, err := (&HealthCheck{Command: []string{"true"}}).Normalize(); err != nil || got.MaxRestarts != DefaultHealthMaxRestarts || got.ObserveOnly {
+		t.Fatalf("default = %+v, %v", got, err)
+	}
+	if _, err := (&HealthCheck{Command: []string{"true"}, MaxRestarts: -1}).Normalize(); !errors.Is(err, ErrValidation) {
+		t.Fatalf("negative max_restarts = %v", err)
+	}
+}
+
 func TestHealthCheckFailureExitCodes(t *testing.T) {
 	byDefault, listed := &HealthCheck{}, &HealthCheck{FailureExitCodes: []int{2, 127}}
 	for code, want := range map[int][2]bool{1: {true, false}, 2: {true, true}, 126: {false, false}, 127: {false, true}, 137: {true, false}} {
