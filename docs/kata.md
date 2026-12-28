@@ -152,13 +152,24 @@ transactions.
    success was committed and the live policy allows it. Only after this commit
    does the host send the release token. From then on the attempt *may have
    run* (`failed_pre_execution = false`), even if the token never arrived.
-7. **Final success intent:** before outputs are uploaded, `final_succeeded = 1`
+7. **Final success intent:** the final step's outputs are archived to a durable
+   staging area outside the scratch root (`<state>/isolated-staged/<job>/<generation>.tar`,
+   written atomically and synced). Before they are uploaded, `final_succeeded = 1`
    is recorded with a stable `sink_key` and the expected output digest (a
-   lowercase hex SHA-256). A
+   lowercase hex SHA-256). The commit needs the final step's own generation to be
+   the live, released sandbox with persisted `PASSED` evidence; once committed the
+   job can only finish `done`. A
    committed final success beats a late cancel: the cancel is answered
    `ALREADY_COMPLETED`.
 8. **Receipt and finish:** the verified output receipt (its digest must match
-   the committed digest) is recorded, then the job finishes `done`.
+   the committed digest) is recorded once and never replaced, then the job
+   finishes `done` and the staged archive is deleted.
+
+The step plan is checked before anything is launched: at least one step, and
+exactly the last step is final. Quarantine is checked inside the admission,
+claim, sandbox-begin and release transactions, independently of the caller's
+policy. A cancel for a running job interrupts its active execution at once,
+killing the sandbox even while it blocks on launch, report or wait.
 
 When verification or the fence fails, the workload is never released. The
 sandbox is torn down and verified, and the job finishes `failed` or
@@ -186,9 +197,9 @@ never touches the terminal state, evidence or receipt.
 
 A failed step-to-step teardown also quarantines the node and fails the job. A
 cancel while the workload runs kills it (listeners and streams are revoked
-first) and finishes the job `cancelled`. A lost upload reply leaves the job
-`running` with its final success intent committed, and the next start finishes
-it.
+first) and finishes the job `cancelled`. A failed upload tears the runtime
+resources down at once (keeping the staged archive) and leaves the job
+`running` with its final success intent committed; the next start finishes it.
 
 ### Restart reconciliation
 
@@ -199,8 +210,11 @@ job is left to reconcile, the daemon quarantines isolated work. Reconciliation
 covers:
 
 - a finished job with a failed cleanup gets teardown and verification again;
-- a `running` job with a committed final success has its upload reconciled by
-  `(sink_key, digest)` and finishes `done`;
+- a `running` job with a committed final success finishes `done`: an already
+  recorded receipt is reused; otherwise the sink is asked for `(sink_key, digest)`,
+  and only on an authoritative absence is the staged archive rehashed against the
+  digest and uploaded again under the same key. A sink error keeps the job
+  `running` and the staged archive intact for the next start;
 - any other `running` job has an unknown outcome. It is torn down, verified and
   finished `failed` with `daemon_restarted` (`failed_pre_execution = false`).
   It is never reset to `pending`;
