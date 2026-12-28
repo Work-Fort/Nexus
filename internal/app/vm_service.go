@@ -2088,7 +2088,12 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 	if err != nil {
 		return nil, err
 	}
-	principal, _, pe := s.policyCaller(ctx)
+	principal, remote, pe := s.policyCaller(ctx)
+	// As on create: a cached private image outside the caller's image_scope
+	// must not be swapped into the VM.
+	if err := s.mayRunImage(principal, remote, pe, newImage); err != nil {
+		return nil, err
+	}
 	var limits domain.NexusPolicyLimits
 	if pe.Bound() {
 		limits, _ = pe.EffectiveLimits(principal)

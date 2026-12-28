@@ -526,6 +526,11 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := s.authorizePrivileged(ctx, owner, manifest.VM.Tags, runtime, manifest.VM.Init, manifest.VM.NestedContainers); err != nil {
 		return nil, err
 	}
+	// As on create: an imported manifest must not name a cached private image
+	// outside the caller's image_scope.
+	if err := s.mayRunImage(principal, remote, pe, manifest.VM.Image); err != nil {
+		return nil, err
+	}
 
 	driveSizes := make(map[string]uint64, len(manifest.Drives))
 	var driveBytes int64
