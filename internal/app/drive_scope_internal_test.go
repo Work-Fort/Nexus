@@ -22,7 +22,7 @@ func TestImportedDriveOwners(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := &VMService{}
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 
 	bob := auth.Principal{Subject: "bob", AuthMethod: "apikey"}
 	carol := auth.Principal{Subject: "carol", AuthMethod: "apikey"}

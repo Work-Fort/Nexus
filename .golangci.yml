@@ -74,7 +74,7 @@ linters:
         # Domain purity (hexagonal audit, doc_4c1f6b0a5dfc420e). internal/domain is
         # standard library only; scheduler/internal/domain may also import inward on the
         # root domain and scheduler/internal/labels. Zero exceptions. The same rules,
-        # plus the per-import adapter allowlist for internal/app and
+        # plus the no-adapter rule for internal/app and
         # scheduler/internal/service, are enforced by
         # internal/archtest (TestNothingGoesAroundThePorts).
         domain-stdlib-only:
@@ -97,40 +97,13 @@ linters:
             - github.com/Work-Fort/Nexus/scheduler/internal/labels
 
         # internal/app and scheduler/internal/service reach adapters through ports.
-        # The files excluded below hold the existing adapter imports that Slice 2 of
-        # the hexagonal audit moves behind ports; this list may only shrink. The
-        # exact per-import allowlist is internal/archtest (infraAllowlist).
+        # Zero exceptions; internal/archtest (TestNothingGoesAroundThePorts) enforces
+        # the same rule.
         app-service-no-adapters:
           files:
             - "**/internal/app/**"
             - "**/scheduler/internal/service/**"
             - "!$test"
-            - "!**/internal/app/backup.go"
-            - "!**/internal/app/device_check.go"
-            - "!**/internal/app/drive_clone.go"
-            - "!**/internal/app/drive_scope.go"
-            - "!**/internal/app/drive_snapshot_schedules.go"
-            - "!**/internal/app/drive_snapshot_space.go"
-            - "!**/internal/app/drive_snapshots.go"
-            - "!**/internal/app/keyed.go"
-            - "!**/internal/app/migrate.go"
-            - "!**/internal/app/quota.go"
-            - "!**/internal/app/share_access.go"
-            - "!**/internal/app/vm_endpoints.go"
-            - "!**/internal/app/vm_interrupt.go"
-            - "!**/internal/app/vm_logs.go"
-            - "!**/internal/app/vm_scope.go"
-            - "!**/internal/app/vm_service.go"
-            - "!**/scheduler/internal/service/api_keys.go"
-            - "!**/scheduler/internal/service/build_profiles.go"
-            - "!**/scheduler/internal/service/bundles.go"
-            - "!**/scheduler/internal/service/cloud_pools.go"
-            - "!**/scheduler/internal/service/image_scope.go"
-            - "!**/scheduler/internal/service/job_scope.go"
-            - "!**/scheduler/internal/service/link_health.go"
-            - "!**/scheduler/internal/service/node_control.go"
-            - "!**/scheduler/internal/service/policy.go"
-            - "!**/scheduler/internal/service/service.go"
           list-mode: lax
           deny:
             - pkg: github.com/Work-Fort/Nexus/internal/infra

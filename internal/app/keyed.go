@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // Keyed creates and conditional cleanup (workfort.nexus.v1
@@ -48,7 +47,7 @@ func (s *VMService) KeyedEnabled() bool { return s.keyed != nil }
 // authenticated identity, or "local" for calls without one (loopback, an
 // unauthenticated trusted daemon, cluster peers).
 func KeyedCaller(ctx context.Context) string {
-	if p, ok := auth.CallerFromContext(ctx); ok {
+	if p, ok := domain.CallerFromContext(ctx); ok {
 		return p.AuthMethod + ":" + p.Subject
 	}
 	return "local"
@@ -89,7 +88,7 @@ func (s *VMService) KeyedOwner(ctx context.Context, requested string) (string, e
 	if owner == "" && remote && principal.Subject != "" {
 		owner = principal.Subject
 	}
-	if pe != nil {
+	if pe.Bound() {
 		return policyOwner(pe, principal, requested)
 	}
 	return owner, nil

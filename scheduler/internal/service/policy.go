@@ -10,8 +10,6 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -40,8 +38,8 @@ type PolicyWrite struct {
 	// DryRun validates (and checks the tier) without storing anything.
 	DryRun bool
 	// Tier is the caller's admin tier: delegated admins may not touch the super-admin tier.
-	Tier auth.AdminTier
-	// CallerNames are the names a policy may use for the caller (auth.AdminCallerNames), so a
+	Tier rootdomain.AdminTier
+	// CallerNames are the names a policy may use for the caller (the policy identities of the caller), so a
 	// delegated admin may not change a rule or group that applies to itself.
 	CallerNames []string
 }
@@ -64,11 +62,11 @@ type PolicySetResult struct {
 	domain.PolicyRevision
 }
 
-func (s *Service) policyFSM() (*consensus.RaftNode, *consensus.ClusterFSM) {
+func (s *Service) policyFSM() (domain.ClusterCoordinator, rootdomain.ClusterStateReader) {
 	return s.clusterKeyFSM()
 }
 
-func policyFromCluster(rec consensus.ClusterPolicyRevision) domain.PolicyRevision {
+func policyFromCluster(rec rootdomain.ClusterPolicyRevision) domain.PolicyRevision {
 	t, _ := time.Parse(time.RFC3339Nano, rec.CreatedAt)
 	return domain.PolicyRevision{
 		Revision: rec.Revision, RawPolicy: rec.RawPolicy, SHA256: rec.SHA256,
@@ -146,20 +144,19 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 	if len(raw) > MaxPolicyBytes {
 		return PolicySetResult{}, &PolicyInvalidError{Reason: fmt.Sprintf("policy exceeds %d bytes", MaxPolicyBytes)}
 	}
-	engine, err := auth.ParsePolicy(raw)
-	if err != nil {
-		return PolicySetResult{}, &PolicyInvalidError{Reason: err.Error()}
+	if s.policyRules == nil {
+		return PolicySetResult{}, s.policyUnavailable()
 	}
 	// The document's assertion tests run on every validate, save and rollback (all come
 	// through here), and a failing one refuses the write.
-	if err := auth.RunAssertionTests(raw, engine); err != nil {
+	if assertionFailed, err := s.policyRules.Validate(raw); err != nil {
 		inv := &PolicyInvalidError{Reason: err.Error()}
-		if errors.Is(err, auth.ErrAssertionFailed) {
+		if assertionFailed {
 			inv.Code = "assertion_failed"
 		}
 		return PolicySetResult{}, inv
 	}
-	if w.Tier == auth.TierNone {
+	if w.Tier == rootdomain.TierNone {
 		return PolicySetResult{}, &domain.ForbiddenError{Reason: "changing the runtime policy needs an admin"}
 	}
 	rn, fsm := s.policyFSM()
@@ -182,8 +179,8 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 	if w.ExpectedRevision != nil && *w.ExpectedRevision != latest {
 		return PolicySetResult{}, fmt.Errorf("active revision is %d, expected %d: %w", latest, *w.ExpectedRevision, domain.ErrPolicyConflict)
 	}
-	if w.Tier == auth.TierDelegated {
-		if err := auth.CheckDelegatedPolicyChange([]byte(active.RawPolicy), raw, s.bootstrapAdmins, w.callerNames()); err != nil {
+	if w.Tier == rootdomain.TierDelegated {
+		if err := s.policyRules.CheckDelegatedChange([]byte(active.RawPolicy), raw, s.bootstrapAdmins, w.callerNames()); err != nil {
 			return PolicySetResult{}, &domain.ForbiddenError{Reason: "delegated admins may not change the super-admin tier: " + err.Error()}
 		}
 	}
@@ -194,7 +191,7 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 	}
 	rev := domain.PolicyRevision{
 		RawPolicy: w.RawPolicy,
-		SHA256:    auth.PolicySHA256(raw),
+		SHA256:    s.policyRules.Digest(raw),
 		UpdatedBy: strings.TrimSpace(w.Actor),
 		Comment:   strings.TrimSpace(w.Comment),
 		CreatedAt: now,
@@ -211,14 +208,14 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 	pin := latest
 
 	if rn != nil && fsm != nil {
-		payload, err := json.Marshal(consensus.SetPolicyPayload{
+		payload, err := json.Marshal(rootdomain.SetPolicyPayload{
 			RawPolicy: rev.RawPolicy, SHA256: rev.SHA256, UpdatedBy: rev.UpdatedBy, Comment: rev.Comment,
 			CreatedAt: now.Format(time.RFC3339Nano), ExpectedRevision: &pin,
 		})
 		if err != nil {
 			return PolicySetResult{}, err
 		}
-		if _, err := rn.Propose(ctx, consensus.CoordinationCommand{Op: consensus.OpSetPolicy, Payload: payload}); err != nil {
+		if _, err := rn.Propose(ctx, rootdomain.CoordinationCommand{Op: rootdomain.OpSetPolicy, Payload: payload}); err != nil {
 			return PolicySetResult{}, fmt.Errorf("replicate policy via raft: %w", err)
 		}
 		stored, ok, err := fsm.ActivePolicy()

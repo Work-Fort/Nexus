@@ -147,3 +147,6 @@ func (m *VIPManager) OnLeadershipChange(ctx context.Context, isLeader bool) erro
 	m.held = false
 	return m.Announcer.Release(ctx, m.Interface, m.CIDR)
 }
+
+// VirtualCIDR is the address the manager moves.
+func (m *VIPManager) VirtualCIDR() string { return m.CIDR }

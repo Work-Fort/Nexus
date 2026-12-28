@@ -165,11 +165,11 @@ func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*
 		n.mgr.SetRemoteVMResolver(bridge.ResolveVM)
 		n.mgr.SetVMReleaseHook(host.ReleaseVM)
 		mux := http.NewServeMux()
-		var policy func(context.Context) (auth.Principal, *auth.PolicyEngine)
+		var policy func(context.Context) (domain.Principal, domain.AppPolicy)
 		if o.policy != nil {
-			policy = func(ctx context.Context) (auth.Principal, *auth.PolicyEngine) {
+			policy = func(ctx context.Context) (domain.Principal, domain.AppPolicy) {
 				p, _ := auth.PrincipalFromContext(ctx)
-				return p, o.policy
+				return p, auth.AsAppPolicy(o.policy)
 			}
 		}
 		httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, n.mgr, policy, n.peers, host, n.vms)

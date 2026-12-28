@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -14,13 +14,12 @@ import (
 
 // jobAccess is the caller's access to jobs and bundles. A call without a caller is the
 // daemon's own, or comes from a daemon without authentication: nothing limits it.
-func (s *Service) jobAccess(ctx context.Context) auth.JobAccess {
-	var policy *auth.PolicyEngine
-	p, ok := auth.PrincipalFromContext(ctx)
-	if ok && s.authPolicy != nil {
-		policy = s.authPolicy()
+func (s *Service) jobAccess(ctx context.Context) domain.JobAccess {
+	p, ok := rootdomain.PrincipalFromContext(ctx)
+	if !ok || s.authPolicy == nil {
+		return domain.Unlimited{}
 	}
-	return policy.JobAccess(p)
+	return s.authPolicy().JobAccess(p)
 }
 
 func forbidden(format string, args ...any) error {
@@ -47,7 +46,7 @@ func (s *Service) mayControl(ctx context.Context, job *domain.Job) error {
 // scopeDoc checks a limited caller's job document and returns it with the caller as its owner.
 // The document is written anew from what was checked, so that nothing reads it differently,
 // also not the member that a placed job's document is passed on to.
-func scopeDoc(a auth.JobAccess, raw []byte) ([]byte, error) {
+func scopeDoc(a domain.JobAccess, raw []byte) ([]byte, error) {
 	if a.All() {
 		return raw, nil
 	}
@@ -92,7 +91,7 @@ func scopeDoc(a auth.JobAccess, raw []byte) ([]byte, error) {
 }
 
 // scopeSpec checks what the parse read of a limited caller's job.
-func scopeSpec(a auth.JobAccess, spec *domain.JobSpec) error {
+func scopeSpec(a domain.JobAccess, spec *domain.JobSpec) error {
 	switch {
 	case a.All():
 		return nil

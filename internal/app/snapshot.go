@@ -433,7 +433,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		newVM.NetNSPath = netInfo.NetNSPath
 	}
 
-	if pe != nil {
+	if pe.Bound() {
 		newVM.IdleTimeoutSec, newVM.MaxDurationSec = clampTimeouts(limits, vm.IdleTimeoutSec, vm.MaxDurationSec)
 		newVM.StoppedTTLSec = s.clampStoppedTTL(true, limits, vm.StoppedTTLSec, newVM.IdleTimeoutSec, newVM.MaxDurationSec)
 	}

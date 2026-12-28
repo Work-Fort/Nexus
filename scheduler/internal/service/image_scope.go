@@ -12,7 +12,8 @@ import (
 	"path"
 	"strings"
 
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
 // What a caller whose image:import permission has an image_scope may do
@@ -22,10 +23,10 @@ import (
 // imageAccess is the caller's access to image repositories. A call without a
 // caller is the daemon's own, or comes from a daemon without authentication:
 // nothing limits it.
-func (s *Service) imageAccess(ctx context.Context) auth.ImageAccess {
-	p, ok := auth.PrincipalFromContext(ctx)
+func (s *Service) imageAccess(ctx context.Context) domain.ImageAccess {
+	p, ok := rootdomain.PrincipalFromContext(ctx)
 	if !ok || s.authPolicy == nil {
-		return auth.AllImages()
+		return domain.Unlimited{}
 	}
 	return s.authPolicy().ImageAccess(p)
 }
@@ -45,7 +46,7 @@ const maxImageIndexBytes = 4 << 20
 // spoolScopedImport copies a limited caller's archive to a temporary file,
 // checks that every image it names is in an allowed repository, and returns
 // the file rewound for the import. The caller closes and removes it.
-func spoolScopedImport(a auth.ImageAccess, r io.Reader) (*os.File, error) {
+func spoolScopedImport(a domain.ImageAccess, r io.Reader) (*os.File, error) {
 	f, err := os.CreateTemp("", "nexus-image-import-*.tar")
 	if err != nil {
 		return nil, fmt.Errorf("spool image archive: %w", err)

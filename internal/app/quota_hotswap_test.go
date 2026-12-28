@@ -18,7 +18,7 @@ func TestQuotaFollowsRuntimePolicyHotSwap(t *testing.T) {
 	if err := holder.SetRevision(1, []byte(fmt.Sprintf(quotaPolicy, 1))); err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(holder.Engine)
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(holder.Engine))
 
 	if _, err := e.svc.CreateVM(e.agent, domain.CreateVMParams{Name: "one", Cores: 1}); err != nil {
 		t.Fatalf("first VM: %v", err)

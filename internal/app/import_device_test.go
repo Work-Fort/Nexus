@@ -11,6 +11,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/cdi"
 )
 
 const devicePolicy = `{
@@ -37,11 +38,12 @@ func newDeviceEnv(t *testing.T) quotaEnv {
 	e := newQuotaEnv(t, 9)
 	e.openGate()
 	app.WithConfig(app.VMServiceConfig{CDIDirs: []string{dir}})(e.svc)
+	app.WithCDIResolver(cdi.Resolver{})(e.svc)
 	pe, err := auth.ParsePolicy([]byte(devicePolicy))
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	e.svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	return e
 }
 

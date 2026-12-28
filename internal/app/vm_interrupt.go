@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // ErrHeld is returned when something would start or resume a held VM. It
@@ -177,7 +176,7 @@ func HoldGeneration32(g int64) uint32 {
 
 // principalName is who is calling, for logs and events.
 func principalName(ctx context.Context) string {
-	if p, ok := auth.PrincipalFromContext(ctx); ok && p.Subject != "" {
+	if p, ok := domain.PrincipalFromContext(ctx); ok && p.Subject != "" {
 		return p.Subject
 	}
 	return "local"

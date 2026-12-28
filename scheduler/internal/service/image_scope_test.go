@@ -11,6 +11,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
@@ -67,7 +68,7 @@ func newScopedImageService(t *testing.T) (*service.Service, *fakeImageMgr, func(
 	svc, _ := service.New(service.Config{Policy: &domain.Policy{}}, service.Deps{
 		Store:      st,
 		Images:     mgr,
-		AuthPolicy: func() *auth.PolicyEngine { return pe },
+		AuthPolicy: authz.Provider(func() *auth.PolicyEngine { return pe }),
 	})
 	as := func(who string) context.Context {
 		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})

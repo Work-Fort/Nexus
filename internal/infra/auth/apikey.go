@@ -3,21 +3,17 @@ package auth
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
-// KeyPrefix identifies admin-issued revocable Nexus agent/service API keys.
-const KeyPrefix = "nxk_"
+// KeyPrefix starts every raw API key.
+const KeyPrefix = domain.APIKeyPrefix
 
 // ErrInvalidAPIKey is returned when an API key is malformed, expired, revoked, or unknown.
-// Error messages never contain raw token contents.
-var ErrInvalidAPIKey = errors.New("invalid, expired, or revoked api key")
+var ErrInvalidAPIKey = domain.ErrInvalidAPIKey
 
 // APIKeyValidator validates an nxk_ bearer key and returns its authenticated Principal.
 type APIKeyValidator interface {
@@ -25,20 +21,10 @@ type APIKeyValidator interface {
 }
 
 // HashAPIKey returns the SHA-256 hex digest of a raw key token.
-func HashAPIKey(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
-}
+func HashAPIKey(raw string) string { return domain.HashAPIKey(raw) }
 
 // GenerateAPIKey creates a random nxk_-prefixed API key alongside its SHA-256 hex hash.
-func GenerateAPIKey() (rawToken, tokenHash string, err error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", "", fmt.Errorf("generate api key: %w", err)
-	}
-	rawToken = KeyPrefix + hex.EncodeToString(buf)
-	return rawToken, HashAPIKey(rawToken), nil
-}
+func GenerateAPIKey() (rawToken, tokenHash string, err error) { return domain.GenerateAPIKey() }
 
 // ExtractBearerAPIKey extracts a raw Bearer nxk_ token from r, reporting whether one was present.
 func ExtractBearerAPIKey(r *http.Request) (string, bool) {

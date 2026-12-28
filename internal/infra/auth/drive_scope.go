@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // DriveAccess is the set of drives a caller may act on. A rule's vm_scope
@@ -98,7 +100,7 @@ const capDriveCreate = "drive:create"
 // expiry, and managing snapshot schedules and snapshot space. It is a
 // protected capability: only the super-admin tier may put it into a rule
 // (CheckDelegatedPolicyChange). "*" and node:admin imply it.
-const CapDriveSnapshotAdmin = "drive:snapshot-admin"
+const CapDriveSnapshotAdmin = domain.CapDriveSnapshotAdmin
 
 // DriveSnapshotAdminAccess returns the drives whose snapshots p may delete or
 // whose snapshot expiry p may change. Unlike DriveAccess it needs a rule that

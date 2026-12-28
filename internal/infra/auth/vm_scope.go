@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -18,7 +19,7 @@ const (
 	capVMLaunch  = "vm:launch"
 	capVMExec    = "vm:exec"
 	// CapVMLogs allows reading a VM's main-process output and nothing else.
-	CapVMLogs = "vm:logs"
+	CapVMLogs = domain.CapVMLogs
 
 	ownerSelf = "self"
 )
@@ -26,7 +27,7 @@ const (
 // CapVMPrivileged allows giving a VM more rights than usual: init mode without
 // Kata, and nested containers. It is needed in addition to vm:launch. Check it
 // with VMGrantedAccess, as having no rule that grants it must refuse.
-const CapVMPrivileged = "vm:privileged"
+const CapVMPrivileged = domain.CapVMPrivileged
 
 // VMScope limits a nexus rule to some VMs. A VM is in scope when it carries any
 // of Tags, or when Owner is "self" and the caller owns it.

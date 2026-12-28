@@ -16,6 +16,7 @@ import (
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 	"github.com/Work-Fort/Proto/wire"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
@@ -316,7 +317,9 @@ func TestPeerQueryHidesInvisibleDevicesAndFencing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := func(context.Context) (auth.Principal, *auth.PolicyEngine) { return auth.Principal{}, pe }
+	policy := func(context.Context) (domain.Principal, domain.AppPolicy) {
+		return auth.Principal{}, auth.AsAppPolicy(pe)
+	}
 	recs := func() []*nexusv1.LocalRemoteDeviceRecord {
 		return []*nexusv1.LocalRemoteDeviceRecord{
 			{Device: &nexusv1.RemoteDevice{Id: "rdev_other", Owner: "user:alice", Lease: &nexusv1.RemoteDeviceLease{LeaseId: "rdl_1", Lessee: "user:bob"}},
@@ -345,7 +348,9 @@ func TestPeerQueryHidesInvisibleDevicesAndFencing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy2 := func(context.Context) (auth.Principal, *auth.PolicyEngine) { return auth.Principal{}, pe2 }
+	policy2 := func(context.Context) (domain.Principal, domain.AppPolicy) {
+		return auth.Principal{}, auth.AsAppPolicy(pe2)
+	}
 	user := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "user:user", AuthMethod: "oidc"})
 	for _, r := range visibleRemoteDeviceRecords(user, policy2, recs()) {
 		if r.GetActiveLeaseId() != "" || r.GetActiveLeaseGeneration() != 0 {

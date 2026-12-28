@@ -56,7 +56,7 @@ func newRDevServerWith(t *testing.T, o rdevOptions) *rdevServer {
 	mgr := remotedev.New(remotedev.Options{Authz: o.authz, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	svc := app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{}, app.WithRemoteDevices(mgr))
 	if o.policy != nil {
-		svc.SetPolicyProvider(func() *auth.PolicyEngine { return o.policy })
+		svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return o.policy }))
 	}
 	health := app.NewHealthService()
 	health.Start(context.Background())

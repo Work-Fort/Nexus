@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // ErrPolicyRevisionConflict reports that an OpSetPolicy command named an expected revision that
@@ -14,26 +15,12 @@ var ErrPolicyRevisionConflict = errors.New("policy revision conflict")
 
 // ClusterPolicyRevision is one replicated, immutable runtime authorization policy revision.
 // The active policy is the revision with the highest number.
-type ClusterPolicyRevision struct {
-	Revision  int64  `json:"revision"`
-	RawPolicy string `json:"raw_policy,omitempty"`
-	SHA256    string `json:"sha256"`
-	UpdatedBy string `json:"updated_by"`
-	Comment   string `json:"comment"`
-	CreatedAt string `json:"created_at"`
-}
+type ClusterPolicyRevision = rootdomain.ClusterPolicyRevision
 
 // SetPolicyPayload is the OpSetPolicy command payload. The FSM assigns Revision (the newest
 // stored revision + 1) deterministically. When ExpectedRevision is set and differs from the newest
 // stored revision (0 = none), the command is rejected without changing state.
-type SetPolicyPayload struct {
-	RawPolicy        string `json:"raw_policy"`
-	SHA256           string `json:"sha256"`
-	UpdatedBy        string `json:"updated_by"`
-	Comment          string `json:"comment"`
-	CreatedAt        string `json:"created_at"`
-	ExpectedRevision *int64 `json:"expected_revision,omitempty"`
-}
+type SetPolicyPayload = rootdomain.SetPolicyPayload
 
 // PolicyObserver is told about the active policy revision whenever OpSetPolicy applies or a
 // snapshot restores (ok is false when the restored state holds no policy). It runs after the

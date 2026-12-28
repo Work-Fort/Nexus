@@ -208,7 +208,7 @@ func TestMigrateVMWithinScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	src.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	bot := auth.WithPrincipal(ctx, auth.Principal{Subject: "bot", AuthMethod: "apikey"})
 
 	if _, err := src.MigrateVM(bot, "outside", "", srv.URL, false); !errors.Is(err, domain.ErrForbidden) {

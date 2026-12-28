@@ -12,6 +12,7 @@ import (
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
@@ -107,7 +108,7 @@ const attachPendingWait = 2 * time.Second
 // Order: validate -> registration epoch -> act-for delegation -> selector and
 // owner -> authorizer -> request_id ledger -> bind -> commit. Every refusal
 // before the ledger has no side effect.
-func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Context) (auth.Principal, *auth.PolicyEngine)) http.HandlerFunc {
+func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		transport, ok := peerTransport(r)
 		if !ok {
@@ -130,7 +131,8 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 		ctx := withForwardedCaller(auth.WithPrincipal(r.Context(), caller), req.GetCaller())
 		var pe *auth.PolicyEngine
 		if policy != nil {
-			_, pe = policy(ctx)
+			_, bound := policy(ctx)
+			pe = auth.EngineOf(bound)
 		}
 		// Personal device:use never lets the caller act for another worker.
 		if !auth.MayActFor(pe, caller, b.WorkerPrincipal) {

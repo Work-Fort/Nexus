@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // groupClusterPeers is the group of every client certificate that is a node peer.
-const groupClusterPeers = "cluster:peers"
+const groupClusterPeers = domain.GroupClusterPeers
 
 // MTLSConfig configures TLS 1.3 mutual authentication for daemon and peer HTTP traffic.
 type MTLSConfig struct {

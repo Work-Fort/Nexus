@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
@@ -63,7 +64,7 @@ func newScopeAPI(t *testing.T) *scopeAPI {
 		"app": testkit.BuildProfile("/srv/git/demo.git", 8), "other": testkit.BuildProfile("/srv/git/demo.git", 8)}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800, ResultsRoot: dir, IdlePoll: time.Second},
-		service.Deps{Store: store, Machine: mach, Log: log, AuthPolicy: policy, Bundles: bundles.New(t.TempDir(), 0),
+		service.Deps{Store: store, Machine: mach, Log: log, AuthPolicy: authz.Provider(policy), Bundles: bundles.New(t.TempDir(), 0),
 			Workspaces: &workspace.Root{Dir: pol.Builds.WorkspaceRoot, IsRAMFunc: func(string) (bool, error) { return true, nil }}})
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")

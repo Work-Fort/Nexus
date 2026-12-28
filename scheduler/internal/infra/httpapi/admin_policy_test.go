@@ -17,6 +17,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
@@ -59,11 +60,15 @@ func newPolicyService(t *testing.T, rn *consensus.RaftNode, holder *auth.StorePo
 	if err != nil {
 		t.Fatal(err)
 	}
+	deps := service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler),
+		PolicyHolder: holder, PolicyRules: authz.Rules{}, BootstrapAdmins: bootstrap}
+	if rn != nil { // a nil pointer in the port would not compare equal to nil
+		deps.Raft = rn
+	}
 	svc, _ := service.New(service.Config{
 		MachineName: "node", Policy: testkit.Policy(1), BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800,
 		ResultsRoot: dir, IdlePoll: time.Second,
-	}, service.Deps{Store: store, Machine: mach, Log: slog.New(slog.DiscardHandler), Raft: rn,
-		PolicyHolder: holder, BootstrapAdmins: bootstrap})
+	}, deps)
 	return svc
 }
 

@@ -19,15 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/artifacts"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
-	"github.com/Work-Fort/Nexus/internal/infra/interactive"
-	"github.com/Work-Fort/Nexus/internal/infra/storage"
-	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/labels"
 )
 
@@ -198,10 +191,10 @@ type Deps struct {
 	// disables probing (status omits host inventory and hardware-gated jobs are rejected).
 	Inventory rootdomain.InventoryProvider
 	// Phase 6.2 cluster, interactive workstation, RDMA, and build-group wiring (all optional).
-	Raft     *consensus.RaftNode
-	Gossip   *consensus.ObservationalStore
-	VIP      *consensus.VIPManager
-	Lend     *interactive.LendController
+	Raft     domain.ClusterCoordinator
+	Gossip   domain.ObservationStore
+	VIP      domain.VIPStatus
+	Lend     domain.LendControl
 	Router   *rootdomain.RuntimeRouter
 	RDMAMon  rootdomain.RDMAMonitor
 	RDMAGang *RDMAGangCoordinator
@@ -209,8 +202,8 @@ type Deps struct {
 	// peers (0: DefaultLinkHealthInterval).
 	LinkHealthInterval time.Duration
 	Checkouts          *SharedCheckoutManager
-	OCI                *artifacts.OCIArtifactClient
-	NFSMgr             *storage.NFSManager
+	OCI                domain.OCIArtifacts
+	NFSMgr             domain.NFSMounts
 	NFSSpecs           []rootdomain.NFSMountSpec
 	InitialTaints      []domain.Taint
 	Ephemeral          bool
@@ -228,22 +221,24 @@ type Deps struct {
 	// Without it, such cross-node attaches fail closed (local devices are unaffected).
 	AttemptPreparer rootdomain.RemoteDeviceAttemptPreparer
 	// PeerPool and LinkMonitor enable multi-link failover and carrier-triggered undock evacuation.
-	PeerPool    *transport.EndpointPool
-	LinkMonitor *transport.LinkMonitor
+	PeerPool    domain.PeerEndpoints
+	LinkMonitor domain.LinkControl
 	// PeerStatusReader queries live peer node scheduling state (taints/cordon/ephemeral).
 	PeerStatusReader PeerStatusReader
 	// Bundles stages remote tool scripts and input archives for zero-SSH cluster workflows.
-	Bundles *bundles.Store
+	Bundles domain.BundleStore
 	// APIKeys stores revocable hashed nxk_ agent/service keys (defaults to Store if Store implements APIKeyStore).
 	APIKeys domain.APIKeyStore
 	// AuthPolicy returns the policy whose job_scope and image_scope limits apply to callers; nil: none do.
-	AuthPolicy func() *auth.PolicyEngine
+	AuthPolicy func() domain.CallerPolicy
 	// PolicyStore stores runtime authorization policy revisions when Raft consensus is off
 	// (defaults to Store if it implements PolicyStore). With consensus on, the ClusterFSM does.
 	PolicyStore domain.PolicyStore
 	// PolicyHolder is the live database-backed policy; the service swaps it after a standalone
 	// write (with consensus on, the ClusterFSM observer swaps it on every node).
-	PolicyHolder *auth.StorePolicyHolder
+	PolicyHolder domain.PolicyHolder
+	// PolicyRules checks runtime policy documents; nil: the policy cannot be written.
+	PolicyRules domain.PolicyRules
 	// BootstrapAdmins are the protected super-admins from daemon configuration.
 	BootstrapAdmins []string
 	// LogReader optionally overrides journalctl/dmesg execution in tests.
@@ -378,11 +373,12 @@ type Service struct {
 	buildsObs        []func(json.RawMessage)
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
-	authPolicy       func() *auth.PolicyEngine
+	authPolicy       func() domain.CallerPolicy
 
 	policyMu        sync.Mutex
 	policyStore     domain.PolicyStore
-	policyHolder    *auth.StorePolicyHolder
+	policyHolder    domain.PolicyHolder
+	policyRules     domain.PolicyRules
 	bootstrapAdmins []string
 
 	events   *jobEvents
@@ -468,6 +464,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 		apiKeys:          apiKeyStore,
 		policyStore:      policyStore,
 		policyHolder:     d.PolicyHolder,
+		policyRules:      d.PolicyRules,
 		bootstrapAdmins:  append([]string(nil), d.BootstrapAdmins...),
 		events:           events,
 		webhooks:         d.Webhooks,
@@ -857,15 +854,11 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 // mayActFor refuses an authenticated caller that names another identity as the job's
 // principal (the lessee of its remote device leases) without device:delegate or node:admin.
 func (s *Service) mayActFor(ctx context.Context, principal string) error {
-	caller, ok := auth.CallerFromContext(ctx)
+	caller, ok := rootdomain.CallerFromContext(ctx)
 	if !ok {
 		return nil
 	}
-	var policy *auth.PolicyEngine
-	if s.authPolicy != nil {
-		policy = s.authPolicy()
-	}
-	if auth.MayActFor(policy, caller, principal) {
+	if s.authPolicy == nil || s.authPolicy().MayActFor(caller, principal) {
 		return nil
 	}
 	return forbidden("%q may not submit a job for principal %q (needs device:delegate or node:admin)", caller.Subject, strings.TrimSpace(principal))
@@ -889,7 +882,7 @@ func (s *Service) attachRemoteDevices(ctx context.Context, job *domain.Job) (boo
 	// Leases for an authenticated caller who named no principal are for the caller, so an
 	// authorizer checks it and not this daemon's own identity.
 	if strings.TrimSpace(job.Spec.Principal) == "" {
-		if caller, ok := auth.CallerFromContext(ctx); ok {
+		if caller, ok := rootdomain.CallerFromContext(ctx); ok {
 			job.Spec.Principal = caller.Subject
 		}
 	}

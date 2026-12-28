@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/tailscale/hujson"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // Admin capabilities.
@@ -26,29 +28,14 @@ const (
 )
 
 // AdminTier is the administrative tier of a caller.
-type AdminTier int
+type AdminTier = domain.AdminTier
 
+// The administrative tiers (see domain.AdminTier).
 const (
-	// TierNone may not administer.
-	TierNone AdminTier = iota
-	// TierDelegated is a delegated operations admin (policy:delegate, key:admin or admin:keys).
-	TierDelegated
-	// TierSuper is a protected super-admin (bootstrap admin, policy:admin, "*", loopback or a
-	// cluster peer).
-	TierSuper
+	TierNone      = domain.TierNone
+	TierDelegated = domain.TierDelegated
+	TierSuper     = domain.TierSuper
 )
-
-// String names the tier.
-func (t AdminTier) String() string {
-	switch t {
-	case TierSuper:
-		return "super"
-	case TierDelegated:
-		return "delegated"
-	default:
-		return "none"
-	}
-}
 
 // ParseAdminTier is the inverse of String (unknown names are TierNone).
 func ParseAdminTier(s string) AdminTier {
@@ -90,7 +77,7 @@ func IsBootstrapAdmin(bootstrap []string, p Principal) bool {
 	}
 	// The bare subject: agents by name, and an OIDC person only for a
 	// provider-assigned subject (deprecated form).
-	if !p.IsOIDC() || p.legacyBareSubject() {
+	if !p.IsOIDC() || p.LegacyBareSubject() {
 		if s := strings.TrimSpace(p.Subject); s != "" {
 			ids[s] = true
 		}

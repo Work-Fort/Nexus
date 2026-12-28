@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -179,7 +178,7 @@ func (s *VMService) applyDriveSnapshotScheduleParams(ctx context.Context, sc *do
 func (s *VMService) authorizeScheduleChange(ctx context.Context, sc *domain.DriveSnapshotSchedule) error {
 	p, pe := s.CallerPolicy(ctx)
 	access := pe.DriveSnapshotAdminAccess(p)
-	caps := []string{auth.CapDriveSnapshotAdmin}
+	caps := []string{domain.CapDriveSnapshotAdmin}
 	if sc.DriveID != "" {
 		d, err := s.driveStore.GetDrive(ctx, sc.DriveID)
 		if errors.Is(err, domain.ErrNotFound) {
@@ -199,16 +198,16 @@ func (s *VMService) authorizeScheduleChange(ctx context.Context, sc *domain.Driv
 	}
 	if !access.CoversDriveSelector(sc.Owner, sc.Tags, sc.AllDrives) {
 		if sc.AllDrives {
-			return fmt.Errorf("a schedule for every drive needs %s without a vm_scope: %w", auth.CapDriveSnapshotAdmin, domain.ErrForbidden)
+			return fmt.Errorf("a schedule for every drive needs %s without a vm_scope: %w", domain.CapDriveSnapshotAdmin, domain.ErrForbidden)
 		}
 		return fmt.Errorf("schedule %q selects drives outside the vm_scope of your %s permission: %w",
-			sc.Name, auth.CapDriveSnapshotAdmin, domain.ErrForbidden)
+			sc.Name, domain.CapDriveSnapshotAdmin, domain.ErrForbidden)
 	}
 	return nil
 }
 
 // scheduleVisible reports whether a caller with read access may see sc.
-func (s *VMService) scheduleVisible(sc *domain.DriveSnapshotSchedule, access auth.DriveAccess, drives map[string]*domain.Drive) bool {
+func (s *VMService) scheduleVisible(sc *domain.DriveSnapshotSchedule, access domain.DriveAccess, drives map[string]*domain.Drive) bool {
 	if sc.DriveID != "" {
 		if d := drives[sc.DriveID]; d != nil {
 			return access.Allows(d.Owner, d.Tags)

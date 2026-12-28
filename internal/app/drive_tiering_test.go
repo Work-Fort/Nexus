@@ -587,7 +587,7 @@ func TestColdDriveCountsOnceTowardQuota(t *testing.T) {
 	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
 		app.WithStorage(store, st),
 		app.WithColdDrives(app.ColdDriveConfig{Enabled: true, IdleCooldown: testCooldown}, cold))
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	agent := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-a", AuthMethod: "apikey"})
 
 	big, err := svc.CreateDrive(agent, domain.CreateDriveParams{Name: "big", Size: "1536Mi", MountPath: "/big"})

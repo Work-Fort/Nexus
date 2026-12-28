@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // SetAdvertisedAddress sets the host:port other machines reach this node at,
@@ -30,14 +29,14 @@ func (s *VMService) AdvertisedAddress() string {
 // MetricsAccess returns the VMs whose metrics endpoints the caller may
 // discover and scrape: those its vm:metrics rules cover (node:admin covers
 // every VM).
-func (s *VMService) MetricsAccess(ctx context.Context) auth.VMAccess {
-	return s.actionAccess(ctx, auth.CapVMMetrics)
+func (s *VMService) MetricsAccess(ctx context.Context) domain.VMAccess {
+	return s.actionAccess(ctx, domain.CapVMMetrics)
 }
 
 // CheckMetrics reports whether the caller may scrape vm's metrics endpoints.
 func (s *VMService) CheckMetrics(ctx context.Context, vm *domain.VM) error {
 	if !s.MetricsAccess(ctx).Allows(vm.Owner, vm.Tags) {
-		return errOutOfScope([]string{auth.CapVMMetrics})
+		return errOutOfScope([]string{domain.CapVMMetrics})
 	}
 	return nil
 }

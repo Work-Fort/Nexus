@@ -9,13 +9,12 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 // callerShareAccess returns the restricted host share entries the caller may
 // attach. Steps of an action that was already authorized, the local host and
 // every caller without a policy in force may attach all of them.
-func (s *VMService) callerShareAccess(ctx context.Context) auth.HostShareAccess {
+func (s *VMService) callerShareAccess(ctx context.Context) domain.HostShareAccess {
 	p, pe := s.CallerPolicy(ctx)
 	return pe.HostShareAccess(p)
 }
@@ -24,7 +23,7 @@ func (s *VMService) callerShareAccess(ctx context.Context) auth.HostShareAccess 
 // attach. A cluster peer imports on a migration, for the VM's owner, so the
 // owner from the manifest is checked by name; an owner-less VM is exempt. Any
 // other caller is checked itself.
-func importShareAccess(pe *auth.PolicyEngine, p auth.Principal, remote bool, manifestOwner string) auth.HostShareAccess {
+func importShareAccess(pe domain.AppPolicy, p domain.Principal, remote bool, manifestOwner string) domain.HostShareAccess {
 	if remote && p.IsClusterPeer() {
 		return pe.HostShareAccessForOwner(manifestOwner)
 	}
@@ -36,9 +35,9 @@ func importShareAccess(pe *auth.PolicyEngine, p auth.Principal, remote bool, man
 // unknown or unrestricted shares are left to the usual checks. It runs before
 // anything looks at the host, so a refused caller learns nothing about the
 // directories below a share. The error names the entry, never a host path.
-func (s *VMService) checkShareAttach(access auth.HostShareAccess, entries []string) error {
+func (s *VMService) checkShareAttach(access domain.HostShareAccess, entries []string) error {
 	if refused := s.refusedShares(access, entries); len(refused) > 0 {
-		return fmt.Errorf("host share %q is restricted: attaching it needs the %s permission for it: %w", refused[0], auth.CapHostShareAttach, domain.ErrShareNotPermitted)
+		return fmt.Errorf("host share %q is restricted: attaching it needs the %s permission for it: %w", refused[0], domain.CapHostShareAttach, domain.ErrShareNotPermitted)
 	}
 	return nil
 }
@@ -46,7 +45,7 @@ func (s *VMService) checkShareAttach(access auth.HostShareAccess, entries []stri
 // refusedShares returns the entries of entries, trimmed and without
 // duplicates, that name a restricted share of this node that access doesn't
 // cover.
-func (s *VMService) refusedShares(access auth.HostShareAccess, entries []string) []string {
+func (s *VMService) refusedShares(access domain.HostShareAccess, entries []string) []string {
 	if access.All() || len(entries) == 0 {
 		return nil
 	}
@@ -91,7 +90,7 @@ func (s *VMService) checkOwnerShares(vm *domain.VM) error {
 	}
 	if s.hostShareStartCheck() == domain.HostShareStartCheckEnforce {
 		return fmt.Errorf("host share %q is restricted and the VM's owner %q no longer has the %s permission for it; detach it or restore the grant: %w",
-			refused[0], vm.Owner, auth.CapHostShareAttach, domain.ErrShareNotPermitted)
+			refused[0], vm.Owner, domain.CapHostShareAttach, domain.ErrShareNotPermitted)
 	}
 	for _, entry := range refused {
 		log.Warn("VM owner is not granted a restricted host share it has; refused under host-share-start-check: enforce",

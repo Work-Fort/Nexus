@@ -11,7 +11,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -193,7 +192,7 @@ func (s *VMService) snapshotScope(ctx context.Context, snap *domain.DriveSnapsho
 
 // authorizeSnapshot checks that access covers snap's drive, and reports the
 // drive (live, or as recorded) for errors.
-func (s *VMService) authorizeSnapshot(ctx context.Context, snap *domain.DriveSnapshot, access auth.DriveAccess, caps []string) (*domain.Drive, error) {
+func (s *VMService) authorizeSnapshot(ctx context.Context, snap *domain.DriveSnapshot, access domain.DriveAccess, caps []string) (*domain.Drive, error) {
 	d, err := s.snapshotScope(ctx, snap, nil)
 	if err != nil {
 		return nil, err
@@ -341,13 +340,13 @@ func (s *VMService) RestoreDriveSnapshot(ctx context.Context, p RestoreDriveSnap
 	if owner == "" {
 		owner = src.Owner
 	}
-	principal, hasPrincipal := auth.PrincipalFromContext(ctx)
+	principal, hasPrincipal := domain.PrincipalFromContext(ctx)
 	isNonLoopback := hasPrincipal && !(principal.AuthMethod == "loopback" && principal.Subject == "loopback")
 	if strings.TrimSpace(p.Owner) == "" && isNonLoopback && principal.Subject != "" {
 		owner = principal.Subject
 	}
 	var admit func() error
-	if pe := s.currentPolicy(); pe != nil && isNonLoopback {
+	if pe := s.currentPolicy(); pe.Bound() && isNonLoopback {
 		if owner, err = policyOwner(pe, principal, p.Owner); err != nil {
 			return nil, err
 		}
@@ -402,7 +401,7 @@ func (s *VMService) authorizeSnapshotAdmin(ctx context.Context, id string) (*dom
 		return nil, err
 	}
 	p, pe := s.CallerPolicy(ctx)
-	caps := []string{auth.CapDriveSnapshotAdmin}
+	caps := []string{domain.CapDriveSnapshotAdmin}
 	if _, err := s.authorizeSnapshot(ctx, snap, pe.DriveSnapshotAdminAccess(p), caps); err != nil {
 		return nil, err
 	}

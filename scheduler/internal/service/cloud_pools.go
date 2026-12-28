@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -37,17 +37,17 @@ func (s *Service) NotifyCloudPools(raw json.RawMessage) {
 }
 
 // clusterFSM returns the replicated cluster state when consensus is enabled.
-func (s *Service) clusterFSM() (*consensus.RaftNode, *consensus.ClusterFSM) {
+func (s *Service) clusterFSM() (domain.ClusterCoordinator, rootdomain.ClusterStateReader) {
 	if s.nodeCtrl == nil {
 		return nil, nil
 	}
 	s.nodeCtrl.mu.RLock()
 	rn := s.nodeCtrl.raft
 	s.nodeCtrl.mu.RUnlock()
-	if rn == nil || rn.ClusterFSM() == nil {
+	if rn == nil || rn.StateReader() == nil {
 		return nil, nil
 	}
-	return rn, rn.ClusterFSM()
+	return rn, rn.StateReader()
 }
 
 // replicatedCloudPools reads cloud_pools from ClusterFSM. ok is false without consensus.
@@ -66,12 +66,12 @@ func (s *Service) replicatedCloudPools() (raw json.RawMessage, found, ok bool, e
 // proposeCloudPools writes cloud_pools through Raft with the body this node read as the
 // precondition, then reads it back so a lost race is reported rather than hidden.
 func (s *Service) proposeCloudPools(ctx context.Context, prev json.RawMessage, prevFound bool, clean json.RawMessage) error {
-	pre := consensus.ConfigAbsent
+	pre := rootdomain.ConfigAbsent
 	if prevFound {
-		pre = consensus.ConfigBodyHash(prev)
+		pre = rootdomain.ConfigBodyHash(prev)
 	}
-	_, err := s.ProposeClusterSync(ctx, consensus.CoordinationCommand{
-		Op: consensus.OpSetConfig, Key: domain.ConfigSectionCloudPools, Payload: clean, Precondition: pre,
+	_, err := s.ProposeClusterSync(ctx, rootdomain.CoordinationCommand{
+		Op: rootdomain.OpSetConfig, Key: domain.ConfigSectionCloudPools, Payload: clean, Precondition: pre,
 	})
 	if err != nil {
 		return err
@@ -85,7 +85,7 @@ func (s *Service) proposeCloudPools(ctx context.Context, prev json.RawMessage, p
 			return nil
 		}
 		if found != prevFound || (found && !bytes.Equal(raw, prev)) {
-			return fmt.Errorf("cloud_pools: %w (read it again and retry)", consensus.ErrConfigConflict)
+			return fmt.Errorf("cloud_pools: %w (read it again and retry)", rootdomain.ErrConfigConflict)
 		}
 		select {
 		case <-ctx.Done():

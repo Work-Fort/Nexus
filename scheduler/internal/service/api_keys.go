@@ -12,8 +12,6 @@ import (
 	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
-	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 )
 
@@ -46,16 +44,16 @@ type IssuedAPIKey struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (s *Service) clusterKeyFSM() (*consensus.RaftNode, *consensus.ClusterFSM) {
-	if s.nodeCtrl == nil || s.nodeCtrl.raft == nil || s.nodeCtrl.raft.ClusterFSM() == nil {
+func (s *Service) clusterKeyFSM() (domain.ClusterCoordinator, rootdomain.ClusterStateReader) {
+	if s.nodeCtrl == nil || s.nodeCtrl.raft == nil || s.nodeCtrl.raft.StateReader() == nil {
 		return nil, nil
 	}
-	return s.nodeCtrl.raft, s.nodeCtrl.raft.ClusterFSM()
+	return s.nodeCtrl.raft, s.nodeCtrl.raft.StateReader()
 }
 
 // CreateAPIKey mints a revocable hashed nxk_ agent/service key replicated via Raft (when enabled) and stored in SQLite.
 func (s *Service) CreateAPIKey(ctx context.Context, identity string, ttl time.Duration) (IssuedAPIKey, error) {
-	rawToken, tokenHash, err := auth.GenerateAPIKey()
+	rawToken, tokenHash, err := rootdomain.GenerateAPIKey()
 	if err != nil {
 		return IssuedAPIKey{}, err
 	}
@@ -122,7 +120,7 @@ func (s *Service) persistAPIKey(ctx context.Context, identity, tokenHash string,
 		APIKey: domain.APIKey{
 			ID:        keyID,
 			Identity:  id,
-			Prefix:    auth.KeyPrefix,
+			Prefix:    rootdomain.APIKeyPrefix,
 			CreatedAt: now,
 			ExpiresAt: expiresAt,
 		},
@@ -134,10 +132,10 @@ func (s *Service) persistAPIKey(ctx context.Context, identity, tokenHash string,
 		} else if found {
 			return domain.APIKey{}, fmt.Errorf("api key id already registered: %w", rootdomain.ErrAlreadyExists)
 		}
-		payload, err := json.Marshal(consensus.ClusterAPIKeyRecord{
+		payload, err := json.Marshal(rootdomain.ClusterAPIKeyRecord{
 			ID:        keyID,
 			Identity:  id,
-			Prefix:    auth.KeyPrefix,
+			Prefix:    rootdomain.APIKeyPrefix,
 			TokenHash: tokenHash,
 			CreatedAt: now.Format(time.RFC3339Nano),
 			ExpiresAt: expiresAt.Format(time.RFC3339Nano),
@@ -145,8 +143,8 @@ func (s *Service) persistAPIKey(ctx context.Context, identity, tokenHash string,
 		if err != nil {
 			return domain.APIKey{}, err
 		}
-		if _, err := rn.Propose(ctx, consensus.CoordinationCommand{
-			Op:      consensus.OpUpsertAPIKey,
+		if _, err := rn.Propose(ctx, rootdomain.CoordinationCommand{
+			Op:      rootdomain.OpUpsertAPIKey,
 			Key:     keyID,
 			Payload: payload,
 		}); err != nil {
@@ -274,8 +272,8 @@ func (s *Service) RevokeAPIKeyKnown(ctx context.Context, id string, knownElsewhe
 	payload, _ := json.Marshal(struct {
 		RevokedAt string `json:"revoked_at"`
 	}{RevokedAt: now.Format(time.RFC3339Nano)})
-	if _, err := rn.Propose(ctx, consensus.CoordinationCommand{
-		Op:      consensus.OpRevokeAPIKey,
+	if _, err := rn.Propose(ctx, rootdomain.CoordinationCommand{
+		Op:      rootdomain.OpRevokeAPIKey,
 		Key:     keyID,
 		Payload: payload,
 	}); err != nil {
@@ -322,7 +320,7 @@ func (s *Service) apiKeyNow() time.Time {
 }
 
 // ValidateAPIKey verifies a raw nxk_ token with ValidateAPIKeyToken against this service's stores.
-func (s *Service) ValidateAPIKey(ctx context.Context, rawToken string) (auth.Principal, error) {
+func (s *Service) ValidateAPIKey(ctx context.Context, rawToken string) (rootdomain.Principal, error) {
 	rn, fsm := s.clusterKeyFSM()
 	var cluster ClusterKeyState
 	var ready func() bool
@@ -338,26 +336,26 @@ const CatchUpWait = time.Second
 
 // ClusterKeyState is the replicated API key state ValidateAPIKeyToken consults.
 type ClusterKeyState interface {
-	GetAPIKeyByHash(hash string) (consensus.ClusterAPIKeyRecord, bool, error)
-	APIKeyRevocation(id string) (consensus.ClusterAPIKeyRevocation, bool, error)
+	GetAPIKeyByHash(hash string) (rootdomain.ClusterAPIKeyRecord, bool, error)
+	APIKeyRevocation(id string) (rootdomain.ClusterAPIKeyRevocation, bool, error)
 }
 
 // ValidateAPIKeyToken is the one API key check. It fails closed: when cluster is set (consensus
 // on) the node must be caught up with committed Raft state (ready), a key revoked or expired in
 // either store or tombstoned in Raft is refused, and any lookup error or malformed timestamp
 // refuses the key rather than falling back to the other store.
-func ValidateAPIKeyToken(ctx context.Context, local domain.APIKeyStore, cluster ClusterKeyState, ready func() bool, now time.Time, rawToken string) (auth.Principal, error) {
-	deny := auth.Principal{}
-	if !strings.HasPrefix(rawToken, auth.KeyPrefix) || len(rawToken) <= len(auth.KeyPrefix) {
-		return deny, auth.ErrInvalidAPIKey
+func ValidateAPIKeyToken(ctx context.Context, local domain.APIKeyStore, cluster ClusterKeyState, ready func() bool, now time.Time, rawToken string) (rootdomain.Principal, error) {
+	deny := rootdomain.Principal{}
+	if !strings.HasPrefix(rawToken, rootdomain.APIKeyPrefix) || len(rawToken) <= len(rootdomain.APIKeyPrefix) {
+		return deny, rootdomain.ErrInvalidAPIKey
 	}
 	if local == nil && cluster == nil {
-		return deny, auth.ErrInvalidAPIKey
+		return deny, rootdomain.ErrInvalidAPIKey
 	}
 	if cluster != nil && (ready == nil || !ready()) {
-		return deny, auth.ErrInvalidAPIKey
+		return deny, rootdomain.ErrInvalidAPIKey
 	}
-	hash := auth.HashAPIKey(rawToken)
+	hash := rootdomain.HashAPIKey(rawToken)
 	identity := ""
 	tombstoned := func(id string) bool {
 		_, found, err := cluster.APIKeyRevocation(id)
@@ -366,15 +364,15 @@ func ValidateAPIKeyToken(ctx context.Context, local domain.APIKeyStore, cluster 
 	if cluster != nil {
 		cr, found, err := cluster.GetAPIKeyByHash(hash)
 		if err != nil {
-			return deny, auth.ErrInvalidAPIKey
+			return deny, rootdomain.ErrInvalidAPIKey
 		}
 		if found {
 			if strings.TrimSpace(cr.RevokedAt) != "" || tombstoned(cr.ID) {
-				return deny, auth.ErrInvalidAPIKey
+				return deny, rootdomain.ErrInvalidAPIKey
 			}
 			expiresAt, err := parseClusterTime(cr.ExpiresAt)
 			if err != nil || !now.Before(expiresAt) {
-				return deny, auth.ErrInvalidAPIKey
+				return deny, rootdomain.ErrInvalidAPIKey
 			}
 			identity = cr.Identity
 		}
@@ -384,27 +382,27 @@ func ValidateAPIKeyToken(ctx context.Context, local domain.APIKeyStore, cluster 
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 		case err != nil:
-			return deny, auth.ErrInvalidAPIKey
+			return deny, rootdomain.ErrInvalidAPIKey
 		default:
 			if rec.RevokedAt != nil || !now.Before(rec.ExpiresAt) {
-				return deny, auth.ErrInvalidAPIKey
+				return deny, rootdomain.ErrInvalidAPIKey
 			}
 			if cluster != nil && tombstoned(rec.ID) {
-				return deny, auth.ErrInvalidAPIKey
+				return deny, rootdomain.ErrInvalidAPIKey
 			}
 			if identity != "" && identity != rec.Identity {
-				return deny, auth.ErrInvalidAPIKey
+				return deny, rootdomain.ErrInvalidAPIKey
 			}
 			identity = rec.Identity
 		}
 	}
 	if identity == "" {
-		return deny, auth.ErrInvalidAPIKey
+		return deny, rootdomain.ErrInvalidAPIKey
 	}
-	return auth.Principal{Subject: identity, AuthMethod: "apikey"}, nil
+	return rootdomain.Principal{Subject: identity, AuthMethod: "apikey"}, nil
 }
 
-func apiKeyFromClusterRecord(cr consensus.ClusterAPIKeyRecord) (domain.APIKey, bool) {
+func apiKeyFromClusterRecord(cr rootdomain.ClusterAPIKeyRecord) (domain.APIKey, bool) {
 	createdAt, err := parseClusterTime(cr.CreatedAt)
 	if err != nil {
 		return domain.APIKey{}, false

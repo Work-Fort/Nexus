@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"sort"
 	"strings"
 )
@@ -31,23 +32,10 @@ const (
 const MovePhaseBegun = "begun"
 
 // ClusterVMNameRecord reserves a cluster-unique VM name for one VM ID.
-type ClusterVMNameRecord struct {
-	Name string `json:"name"`
-	VMID string `json:"vm_id"`
-}
+type ClusterVMNameRecord = rootdomain.ClusterVMNameRecord
 
 // ClusterMoveRecord is one move of a VM between nodes.
-type ClusterMoveRecord struct {
-	ID        string `json:"id"`
-	VMID      string `json:"vm_id"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Epoch     uint64 `json:"epoch"`
-	Phase     string `json:"phase"`
-	StartedAt int64  `json:"started_at,omitempty"`
-	Decided   string `json:"decided"`
-	UpdatedAt int64  `json:"updated_at,omitempty"`
-}
+type ClusterMoveRecord = rootdomain.ClusterMoveRecord
 
 // OwnershipPayload is the payload of every ownership command; each reads the fields it needs.
 //

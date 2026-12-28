@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,45 +31,26 @@ import (
 )
 
 // NodeRole defines a member's Raft quorum and leadership eligibility.
-type NodeRole string
+type NodeRole = rootdomain.NodeRole
 
 const (
-	// RoleVoter participates in quorum, replicates state, may become leader, and may run workloads.
-	RoleVoter NodeRole = "voter"
-	// RoleWitness votes in Raft quorum and replicates logs but never becomes leader or runs workloads.
-	RoleWitness NodeRole = "witness"
-	// RoleNonVoter replicates committed state as a Raft learner without voting or leading.
-	RoleNonVoter NodeRole = "non_voter"
+	RoleVoter    = rootdomain.RoleVoter
+	RoleWitness  = rootdomain.RoleWitness
+	RoleNonVoter = rootdomain.RoleNonVoter
 )
 
 // PeerConfig identifies a peer in the Raft consensus group.
-type PeerConfig struct {
-	ID            string   `json:"id"`
-	RaftID        uint64   `json:"raft_id,omitempty"`
-	Addr          string   `json:"addr"`
-	FallbackAddrs []string `json:"fallback_addrs,omitempty"`
-	Role          NodeRole `json:"role"`
-}
-
-// CountsInQuorum reports whether role participates in Raft voting quorum.
-func (r NodeRole) CountsInQuorum() bool {
-	return r == RoleVoter || r == RoleWitness
-}
-
-// CanLead reports whether role is eligible to campaign or become Raft leader.
-func (r NodeRole) CanLead() bool {
-	return r == RoleVoter
-}
+type PeerConfig = rootdomain.PeerConfig
 
 // CoordinationOp identifies replicated cluster control-plane mutations.
-type CoordinationOp string
+type CoordinationOp = rootdomain.CoordinationOp
 
 const (
 	OpEnqueueJob  CoordinationOp = "enqueue_job"
 	OpAssignJob   CoordinationOp = "assign_job"
 	OpCompleteJob CoordinationOp = "complete_job"
-	OpSetTaints   CoordinationOp = "set_taints"
-	OpSetCordon   CoordinationOp = "set_cordon"
+	OpSetTaints                  = rootdomain.OpSetTaints
+	OpSetCordon                  = rootdomain.OpSetCordon
 
 	OpUpsertNode    CoordinationOp = "upsert_node"
 	OpDeleteNode    CoordinationOp = "delete_node"
@@ -78,12 +60,12 @@ const (
 	OpDeleteDrive   CoordinationOp = "delete_drive"
 	OpUpsertNetwork CoordinationOp = "upsert_network"
 	OpDeleteNetwork CoordinationOp = "delete_network"
-	OpSetConfig     CoordinationOp = "set_config"
+	OpSetConfig                    = rootdomain.OpSetConfig
 	OpSetKV         CoordinationOp = "set_kv"
 	OpDeleteKV      CoordinationOp = "delete_kv"
-	OpUpsertAPIKey  CoordinationOp = "upsert_api_key"
-	OpRevokeAPIKey  CoordinationOp = "revoke_api_key"
-	OpSetPolicy     CoordinationOp = "set_policy"
+	OpUpsertAPIKey                 = rootdomain.OpUpsertAPIKey
+	OpRevokeAPIKey                 = rootdomain.OpRevokeAPIKey
+	OpSetPolicy                    = rootdomain.OpSetPolicy
 
 	// OpRegisterNode writes a node's directory record (addresses, zone, role) and allocates its
 	// Raft ID from the never-reused counter when it has none. Other node fields are kept.
@@ -99,29 +81,7 @@ const (
 )
 
 // CoordinationCommand is a serialized state-machine command replicated via Raft.
-type CoordinationCommand struct {
-	Op       CoordinationOp  `json:"op"`
-	JobID    string          `json:"job_id,omitempty"`
-	NodeID   string          `json:"node_id,omitempty"`
-	Status   string          `json:"status,omitempty"`
-	Taints   []string        `json:"taints,omitempty"`
-	Cordoned bool            `json:"cordoned,omitempty"`
-	Key      string          `json:"key,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
-	// RequestID, when set, makes every node remember the command's outcome so the proposer can
-	// read it back (see ProposeChecked). It does not change how the command applies.
-	RequestID string `json:"request_id,omitempty"`
-	// Precondition, for OpSetConfig: the sha256 (hex) of the section body the proposer
-	// read, or ConfigAbsent when it read none. Empty: no precondition. A command whose
-	// precondition no longer holds changes nothing, so two concurrent edits do not
-	// silently overwrite each other. The body hash is used rather than updated_at because
-	// updated_at is each node's own apply time.
-	Precondition string `json:"precondition,omitempty"`
-	// ProposedAt is the proposer's clock (Unix milliseconds) when the command was proposed.
-	// Records it writes take their updated_at from it, so every node holds the same value.
-	// Entries from older releases carry none and use the applying node's clock.
-	ProposedAt int64 `json:"proposed_at,omitempty"`
-}
+type CoordinationCommand = rootdomain.CoordinationCommand
 
 // IndexedFSM is a state machine that knows which entries it already holds: its state outlives
 // restarts, so the committed entries RaftNode replays on start may already be in it. RaftNode
@@ -308,7 +268,7 @@ type RaftTransport interface {
 
 var (
 	// ErrNotLeader indicates a proposal targeted a follower or witness rather than the current leader.
-	ErrNotLeader = errors.New("node is not raft leader")
+	ErrNotLeader = rootdomain.ErrNotLeader
 	// ErrIneligibleLeader indicates a witness or non-voter attempted to start an election.
 	ErrIneligibleLeader = errors.New("node role cannot lead raft cluster")
 )
@@ -2104,4 +2064,21 @@ func (n *RaftNode) AwaitCaughtUp(ctx context.Context, max time.Duration) bool {
 		case <-tk.C:
 		}
 	}
+}
+
+// StateReader returns the replicated cluster state for reads, or nil without a ClusterFSM.
+func (n *RaftNode) StateReader() rootdomain.ClusterStateReader {
+	if n.clusterFSM == nil {
+		return nil
+	}
+	return n.clusterFSM
+}
+
+// SyncableOp is the package function SyncableOp, for consumers of a coordinator port.
+func (n *RaftNode) SyncableOp(op CoordinationOp) bool { return SyncableOp(op) }
+
+// ValidateSyncCommand is the package function ValidateSyncCommand, for consumers of a
+// coordinator port.
+func (n *RaftNode) ValidateSyncCommand(cmd CoordinationCommand) error {
+	return ValidateSyncCommand(cmd)
 }

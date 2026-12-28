@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
+	"github.com/Work-Fort/Nexus/internal/infra/cdi"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
@@ -189,7 +190,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				policyFn = fn
-				vmRT.svc.SetPolicyProvider(fn)
+				vmRT.svc.SetPolicyProvider(auth.AppPolicyProvider(fn))
 			},
 			OnRuntimePolicyLoaded: func() {
 				var pe *auth.PolicyEngine
@@ -729,6 +730,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithHealth(health))
 
 	h.network = network
+	svcOpts = append(svcOpts, app.WithCDIResolver(cdi.Resolver{}))
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
 	svcRef = svc
 	shmCheck.SetKataMemory(svc.RunningKataMemory)
@@ -744,7 +746,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		// A lease forwarded from another node targets this node's VM: the
 		// caller must hold live access to it, vm_scope included.
 		if caller, ok := auth.CallerFromContext(ctx); ok {
-			if _, pe := svc.CallerPolicy(ctx); pe != nil && pe.HasNexusRules() && !httpapi.PolicyVMAccess(pe, caller, vm.ID, vm.Owner, vm.Tags) {
+			if _, pe := svc.CallerPolicy(ctx); auth.EngineOf(pe).HasNexusRules() && !httpapi.PolicyVMAccess(auth.EngineOf(pe), caller, vm.ID, vm.Owner, vm.Tags) {
 				return remotedev.VMNetwork{}, fmt.Errorf("caller may not use vm %s: %w", ref, domain.ErrForbidden)
 			}
 		}

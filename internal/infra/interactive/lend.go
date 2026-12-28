@@ -7,6 +7,7 @@ package interactive
 import (
 	"context"
 	"fmt"
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,13 +18,7 @@ import (
 )
 
 // LendStatus summarizes whether the workstation lends memory and how much preemptible jobs borrow.
-type LendStatus struct {
-	Mode                   domain.InteractiveMode `json:"mode"`
-	NexusMemoryGiB         int                    `json:"nexus_memory_gib"`
-	NexusCores             int                    `json:"nexus_cores"`
-	BorrowedPreemptibleGiB int                    `json:"borrowed_preemptible_gib"`
-	EvictedJobIDs          []string               `json:"evicted_job_ids,omitempty"`
-}
+type LendStatus = rootdomain.LendStatus
 
 // LendController switches an interactive node between ModeReserved and ModeLending.
 type LendController struct {

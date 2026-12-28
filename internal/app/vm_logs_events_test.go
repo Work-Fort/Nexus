@@ -476,7 +476,7 @@ func TestStoppedTTL_PolicyClamp(t *testing.T) {
 			svc := app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{}, app.WithConfig(app.VMServiceConfig{
 				DefaultImage: "alpine", DefaultRuntime: "runc", DefaultStoppedTTLSec: tc.cfgDefault,
 			}))
-			svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+			svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 			ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-ttl", AuthMethod: "apikey"})
 			vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "ttl", StoppedTTLSec: tc.requested})
 			if err != nil {

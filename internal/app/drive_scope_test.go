@@ -48,7 +48,7 @@ func newDriveScopeEnv(t *testing.T) driveScopeEnv {
 	t.Cleanup(func() { store.Close() })
 	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
 		app.WithStorage(store, newMockStorage()), app.WithSnapshotStore(store))
-	svc.SetPolicyProvider(func() *auth.PolicyEngine { return pe })
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	if err := store.Create(context.Background(), &domain.VM{
 		ID: "vm-box", Name: "box", Owner: "me", State: domain.VMStateStopped, Image: "alpine:latest",
 		Runtime: "io.containerd.runc.v2", CreatedAt: time.Now().UTC(),

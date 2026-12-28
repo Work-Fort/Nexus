@@ -15,6 +15,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 )
 
@@ -101,7 +102,8 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 		// The peer trusts this host and can't know the caller, so the caller's
 		// VM scopes are applied here.
 		caller := vmguard.Caller{}
-		caller.Principal, caller.Policy = svc.CallerPolicy(r.Context())
+		principal, appPol := svc.CallerPolicy(r.Context())
+		caller.Principal, caller.Policy = principal, auth.EngineOf(appPol)
 		pass, refusal := vmguard.Authorize(r, caller,
 			vmguard.Peer{URL: baseURL, Transport: fwd.PeerTransport(), Self: self}, r.URL.Path)
 		if refusal != nil {

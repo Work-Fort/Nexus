@@ -9,7 +9,6 @@ import (
 	"github.com/charmbracelet/log"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -28,7 +27,7 @@ var (
 // maxDriveTags bounds a drive's tags, as for VMs.
 const maxDriveTags = 20
 
-func (s *VMService) driveAccess(ctx context.Context, caps ...string) auth.DriveAccess {
+func (s *VMService) driveAccess(ctx context.Context, caps ...string) domain.DriveAccess {
 	p, pe := s.CallerPolicy(ctx)
 	return pe.DriveAccess(p, caps...)
 }
