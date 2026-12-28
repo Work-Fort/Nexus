@@ -397,8 +397,9 @@ other key is refused and only validated content is re-encoded upstream.
 Images are inline `data:image/` URIs only (no remote URLs, `file_id` or
 `input_file`). Tools are inline `function` tools only; provider-executed tools
 (`web_search`, `file_search`, `code_interpreter`, `mcp`, ...) are refused.
-Opaque `extra_content` is refused. On `/v1/responses`, `store` may only be
-`false`, and `background`, `previous_response_id`, `conversation`, `include`,
+Opaque `extra_content` is refused. On `/v1/responses`, `store` is required
+and must be literal `false` (missing, `null` or `true` is refused); replayed
+items carry no `id` and reasoning items no `encrypted_content`; and `background`, `previous_response_id`, `conversation`, `include`,
 `metadata`, `user`, `prompt` and `service_tier` are refused. Replayed
 assistant, reasoning and tool items are checked by the same rules as fresh
 input.

@@ -45,9 +45,9 @@ const responsesTail = `,"stream":true,"store":false,"max_output_tokens":40,"reas
 var responsesTurns = []struct{ name, body string }{
 	{"first turn", `{"model":"m1","instructions":"You are Adjutant.","input":[` + userItem + `],` + responsesTools + responsesTail},
 	{"after tool result", `{"model":"m1","instructions":"You are Adjutant.","input":[` + userItem + `,
-		{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"Use ls."}],"content":[{"type":"reasoning_text","text":"ls"}],"encrypted_content":"opaque"},
-		{"type":"message","id":"msg_1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Listing.","annotations":[]}]},
-		{"type":"function_call","id":"fc_1","status":"completed","call_id":"call_1","name":"bash","arguments":"{\"command\":\"ls\"}"},
+		{"type":"reasoning","summary":[{"type":"summary_text","text":"Use ls."}],"content":[{"type":"reasoning_text","text":"ls"}]},
+		{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Listing.","annotations":[]}]},
+		{"type":"function_call","status":"completed","call_id":"call_1","name":"bash","arguments":"{\"command\":\"ls\"}"},
 		{"type":"function_call_output","call_id":"call_1","output":"a.go\nb.go"},
 		{"type":"function_call","call_id":"call_2","name":"bash","arguments":"{}"},
 		{"type":"function_call_output","call_id":"call_2","output":[{"type":"input_text","text":"shot"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}]}],` +
@@ -109,9 +109,11 @@ func TestGuestInteropRefused(t *testing.T) {
 	}
 	chatMsg := func(msg string) string { return `{"model":"m1","max_tokens":10,"messages":[` + msg + `]}` }
 	resp := func(extra string) string {
-		return `{"model":"m1","max_output_tokens":10,"input":"x"` + extra + `}`
+		return `{"model":"m1","max_output_tokens":10,"store":false,"input":"x"` + extra + `}`
 	}
-	item := func(it string) string { return `{"model":"m1","max_output_tokens":10,"input":[` + it + `]}` }
+	item := func(it string) string {
+		return `{"model":"m1","max_output_tokens":10,"store":false,"input":[` + it + `]}`
+	}
 	image := func(url string) string {
 		return chatMsg(`{"role":"user","content":[{"type":"image_url","image_url":{"url":"` + url + `"}}]}`)
 	}
@@ -140,7 +142,13 @@ func TestGuestInteropRefused(t *testing.T) {
 		"legacy function_call":    chatMsg(`{"role":"user","content":"x","function_call":{}}`),
 	}
 	responsesCases := map[string]string{
-		"store true":            resp(`,"store":true`),
+		"store true":            `{"model":"m1","max_output_tokens":10,"store":true,"input":"x"}`,
+		"store null":            `{"model":"m1","max_output_tokens":10,"store":null,"input":"x"}`,
+		"store missing":         `{"model":"m1","max_output_tokens":10,"input":"x"}`,
+		"encrypted_content":     item(`{"type":"reasoning","summary":[],"encrypted_content":"opaque"}`),
+		"reasoning id":          item(`{"type":"reasoning","id":"rs_1","summary":[]}`),
+		"message id":            item(`{"type":"message","id":"msg_1","role":"assistant","content":"x"}`),
+		"function_call id":      item(`{"type":"function_call","id":"fc_1","call_id":"c","name":"f","arguments":"{}"}`),
 		"background":            resp(`,"background":true`),
 		"previous_response_id":  resp(`,"previous_response_id":"resp_1"`),
 		"conversation":          resp(`,"conversation":"c"`),
@@ -161,7 +169,7 @@ func TestGuestInteropRefused(t *testing.T) {
 		"input_file":            item(`{"role":"user","content":[{"type":"input_file","file_id":"f"}]}`),
 		"output input_file":     item(`{"type":"function_call_output","call_id":"c","output":[{"type":"input_file","file_id":"f"}]}`),
 		"item reference":        item(`{"type":"item_reference","id":"msg_1"}`),
-		"replayed reasoning":    item(`{"type":"reasoning","id":"rs_1","summary":[],"x":1}`),
+		"replayed reasoning":    item(`{"type":"reasoning","summary":[],"x":1}`),
 		"reasoning summary":     item(`{"type":"reasoning","summary":[{"type":"summary_text","text":"t","x":1}]}`),
 		"assistant message":     item(`{"type":"message","role":"assistant","content":"x","x":1}`),
 		"assistant part":        item(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":"t","logprobs":[]}]}`),

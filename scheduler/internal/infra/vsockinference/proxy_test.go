@@ -546,9 +546,9 @@ func TestRouteTokenCapsAndStrictJSON(t *testing.T) {
 func TestResponsesRouteTokenCap(t *testing.T) {
 	f := newFixtureWith(t, okUpstream, func(c *Config, g *fakeGrant) { g.g.Route = "/v1/responses"; c.Ceiling.Route = "/v1/responses" })
 	for body, want := range map[string]int{
-		`{"model":"m1","max_tokens":10,"input":"x"}`:            http.StatusBadRequest,
-		`{"model":"m1","max_completion_tokens":10,"input":"x"}`: http.StatusBadRequest,
-		`{"model":"m1","max_output_tokens":10,"input":"x"}`:     http.StatusOK,
+		`{"model":"m1","max_tokens":10,"store":false,"input":"x"}`:            http.StatusBadRequest,
+		`{"model":"m1","max_completion_tokens":10,"store":false,"input":"x"}`: http.StatusBadRequest,
+		`{"model":"m1","max_output_tokens":10,"store":false,"input":"x"}`:     http.StatusOK,
 	} {
 		if code := f.raw(t, post("/v1/responses", "vsock.local", body)); code != want {
 			t.Errorf("%s: %d, want %d", body, code, want)

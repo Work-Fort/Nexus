@@ -611,13 +611,13 @@ var (
 		"input_text": outputText, "output_text": outputText, "text": outputText, "input_image": inputImage,
 	})))
 	responsesItem = byType("message", map[string]fields{
-		"message": {"type": typeField, "id": opt(isString), "status": opt(isString),
+		"message": {"type": typeField, "status": opt(isString),
 			"role": req(oneOf("developer", "system", "user", "assistant")), "content": req(responsesContent)},
-		"function_call": {"type": typeField, "id": opt(isString), "status": opt(isString),
+		"function_call": {"type": typeField, "status": opt(isString),
 			"call_id": req(isString), "name": req(isString), "arguments": req(isString)},
 		"function_call_output": {"type": typeField, "call_id": req(isString),
 			"output": req(stringOr(arrayOf(byType("", map[string]fields{"input_text": inputText, "input_image": inputImage}))))},
-		"reasoning": {"type": typeField, "id": opt(isString), "encrypted_content": opt(nullOr(isString)),
+		"reasoning": {"type": typeField,
 			"summary": opt(arrayOf(byType("", map[string]fields{"summary_text": inputText}))),
 			"content": opt(arrayOf(byType("", map[string]fields{"reasoning_text": inputText})))},
 	})
@@ -665,7 +665,8 @@ var routeSchemas = map[string]routeSchema{
 			"description": opt(isString), "parameters": opt(isObject), "strict": opt(isBool)}.object)),
 		"tool_choice": opt(toolChoice(fields{"type": req(oneOf("function")), "name": req(isString)})),
 		"stream":      opt(isBool),
-		"store": opt(func(path string, v any) error {
+		// store must be present and literally false so nothing is kept upstream.
+		"store": req(func(path string, v any) error {
 			if v != false {
 				return invalid(path, "must be false")
 			}
