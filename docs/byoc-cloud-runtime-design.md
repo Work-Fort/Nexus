@@ -170,7 +170,9 @@ providers as `WorkloadRuntime` adapters behind it.
    machine. It has no CPU, memory, price or provider fields.
 9. Nexus has no secret store and no secret references. Profile `env` is
    plain config, and `GET /v1/config/builds` returns it to any principal
-   that matches a policy rule.
+   that matches a policy rule. (Since changed: every `/v1/config` route,
+   reads included, now needs `node:admin`; per-profile routes need
+   `build:profile` or `node:admin`.)
 10. Host-launched steps inherit the daemon's whole environment
     (`steprun/detached.go`, `steprun/steprun.go`). Cloud credentials in
     the daemon's environment would be readable by local job steps.
