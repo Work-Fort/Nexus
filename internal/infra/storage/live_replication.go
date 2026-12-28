@@ -45,7 +45,7 @@ func (r *LiveBtrfsStreamRunner) DeleteSnapshot(ctx context.Context, snapPath str
 	if r.DeleteFn != nil {
 		return r.DeleteFn(ctx, snapPath)
 	}
-	return btrfs.DeleteSubvolume(snapPath)
+	return removeSubvolumeWith(ctx, r.BtrfsHelper, snapPath)
 }
 
 type byteCountWriter struct {
