@@ -196,6 +196,15 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 		return fmt.Errorf("create job %s: %w", j.ID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// ids are unique across legacy and isolated storage (checked in the same transaction)
+	var iso int
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM isolated_jobs WHERE id = ?) +
+	  (SELECT COUNT(*) FROM isolated_placement_attempts WHERE member_job_id = ?)`, j.ID, j.ID).Scan(&iso); err != nil {
+		return fmt.Errorf("create job %s: %w", j.ID, err)
+	}
+	if iso > 0 {
+		return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
+	}
 	_, err = tx.ExecContext(ctx,
 		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run), j.Spec.LaneName())
@@ -227,6 +236,13 @@ func (s *Store) GetJob(ctx context.Context, id string) (*domain.Job, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get job %s: %w", id, err)
+	}
+	// an id an older binary created in jobs while isolated storage holds it too (a downgrade
+	// collision): every legacy lookup and control fails closed instead of reading either row
+	if amb, aerr := s.LegacyIDIsAmbiguous(ctx, id); aerr != nil {
+		return nil, fmt.Errorf("get job %s: %w", id, aerr)
+	} else if amb {
+		return nil, fmt.Errorf("get job %s: %w", id, domain.ErrIsolatedAmbiguous)
 	}
 	return j, nil
 }

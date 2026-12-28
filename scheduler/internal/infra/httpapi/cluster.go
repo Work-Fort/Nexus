@@ -31,6 +31,7 @@ func RegisterCluster(mux *http.ServeMux, svc *service.Service, accept Allower) {
 	mux.HandleFunc("POST /v1/cluster/placements", g(c.admit))
 	mux.HandleFunc("GET /v1/cluster/placed", g(c.placed))
 	mux.HandleFunc("POST /v1/cluster/placed/{id}/cancel", g(c.cancel))
+	registerClusterIsolated(mux, c, g)
 }
 
 type clusterAPI struct{ svc *service.Service }

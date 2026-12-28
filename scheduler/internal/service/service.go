@@ -315,6 +315,8 @@ type Service struct {
 	// attemptPrep prepares them (nil: no per-attempt network isolation).
 	attempts    *jobAttempts
 	attemptPrep rootdomain.RemoteDeviceAttemptPreparer
+	// isoProbe is the live isolated capability check (nil: isolated admissions are refused).
+	isoProbe IsolatedCapabilityProbe
 
 	cfg     Config
 	store   domain.Store
