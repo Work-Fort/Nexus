@@ -3,6 +3,7 @@
 package vsockproof
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,5 +99,104 @@ func TestTracePIDReuse(t *testing.T) {
 	}
 	if analyze(t, log+"104 socket(AF_VSOCK, SOCK_STREAM, 0) = 4\n").Err() == nil {
 		t.Fatal("reused private pid's vsock socket accepted")
+	}
+}
+
+// With strace --decode-pids=pidns, a thread virtiofsd's PID-1 child (111,
+// in its own PID namespace) clones returns its in-namespace id 2 while
+// strace prefixes the thread's own lines with 112.
+func TestTraceDecodedPIDNS(t *testing.T) {
+	good := traceYGood + "111 clone3({flags=CLONE_VM|CLONE_THREAD, exit_signal=0}, 88) = 2 /* 112 in strace's PID NS */\n112 socket(AF_UNIX, SOCK_STREAM, 0) = 5<socket:[906]>\n"
+	v := analyze(t, good)
+	if err := v.Err(); err != nil || len(v.OutsideTree) != 0 {
+		t.Fatalf("pidns thread refused: %v (%+v)", err, v)
+	}
+	if !slices.Contains(v.PrivateTasks, 112) {
+		t.Fatalf("pidns thread not private: %v", v.PrivateTasks)
+	}
+	// Split across threads, the translation comes on the resumed half.
+	split := traceYGood + "111 clone(child_stack=NULL, flags=CLONE_VM|CLONE_THREAD <unfinished ...>\n112 socket(AF_UNIX, SOCK_STREAM, 0) = 5\n[pid   111] <... clone resumed>) = 2 /* 112 in strace's PID NS */\n"
+	if v := analyze(t, split); v.Err() != nil {
+		t.Fatalf("split pidns clone refused: %v", v.Err())
+	}
+	for name, extra := range map[string]string{
+		"private pidns vsock":  "111 clone(child_stack=NULL, flags=SIGCHLD) = 2 /* 112 in strace's PID NS */\n112 socket(AF_VSOCK, SOCK_STREAM, 0) = 3\n",
+		"private pidns vhost":  "111 clone(child_stack=NULL, flags=SIGCHLD) = 2 /* 112 in strace's PID NS */\n112 openat(AT_FDCWD</>, \"/dev/vhost-vsock\", O_RDWR) = 3</dev/vhost-vsock>\n",
+		"private pidns setns":  "111 clone(child_stack=NULL, flags=SIGCHLD) = 2 /* 112 in strace's PID NS */\n112 setns(3<net:[4026533245]>, CLONE_NEWNET) = 0\n",
+		"untranslated ns pid":  "111 clone(child_stack=NULL, flags=SIGCHLD) = 2\n112 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n",
+		"translated elsewhere": "555 clone(child_stack=NULL, flags=SIGCHLD) = 2 /* 556 in strace's PID NS */\n556 socket(AF_UNIX, SOCK_STREAM, 0) = 3\n",
+	} {
+		if v := analyze(t, traceYGood+extra); v.Err() == nil {
+			t.Errorf("%s: accepted (%+v)", name, v)
+		}
+	}
+}
+
+const traceCPath = "/run/nexus/netns/vsockproof/traced01"
+
+func analyzePath(t *testing.T, log, nsPath string) TraceVerdict {
+	t.Helper()
+	ev, err := ParseTrace(strings.NewReader(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return AnalyzeTrace(TraceInput{Events: ev, RootNetNS: traceC, ChildNetNS: traceC, ChildNetNSPath: nsPath})
+}
+
+// strace -y prints an fd opened from a bind-mounted nsfs file as the path.
+const pathSetns = "100 openat(AT_FDCWD</>, \"" + traceCPath + "\", O_RDONLY|O_CLOEXEC) = 19<" + traceCPath + ">\n" +
+	"100 setns(19<" + traceCPath + ">, CLONE_NEWNET) = 0\n" +
+	"102 setns(24<" + traceCPath + ">, CLONE_NEWNET) = 0\n"
+
+func TestTraceVerifiedNSPath(t *testing.T) {
+	kata := "100 mount(\"/run/kata-containers/shared/sandboxes/x/rw\", \"/run/kata-containers/shared/sandboxes/x/ro\", NULL, MS_BIND|MS_REC, NULL) = 0\n" +
+		"100 mount(NULL, \"/\", NULL, MS_REC|MS_SLAVE, NULL) = 0\n" +
+		"100 unlinkat(AT_FDCWD</run/kata-containers>, \"shared/x.sock\", 0) = 0\n" +
+		"111 mount(\"/src\", \"/\", NULL, MS_BIND|MS_REC, NULL) = 0\n" +
+		"111 umount2(\"/run\", MNT_DETACH) = 0\n"
+	v := analyzePath(t, traceYGood+kata+pathSetns, traceCPath)
+	if err := v.Err(); err != nil || len(v.AllowedSetns) != 3 {
+		t.Fatalf("verified path setns refused: %v (%+v)", err, v)
+	}
+	if analyzePath(t, traceYGood+pathSetns, "").Err() == nil {
+		t.Error("path setns accepted without a verified ChildNetNSPath")
+	}
+	for name, extra := range map[string]string{
+		"foreign bind path":   "101 setns(23</run/netns/other>, CLONE_NEWNET) = 0\n",
+		"deleted":             "101 setns(23<" + traceCPath + " (deleted)>, CLONE_NEWNET) = 0\n",
+		"umount2":             "102 umount2(\"" + traceCPath + "\", MNT_DETACH) = 0\n",
+		"umount parent":       "102 umount2(\"/run/nexus\", MNT_DETACH) = 0\n",
+		"mount over":          "102 mount(\"/tmp/x\", \"" + traceCPath + "\", NULL, MS_BIND, NULL) = 0\n",
+		"mount over dir":      "102 mount(\"tmpfs\", \"/run/nexus/netns\", \"tmpfs\", 0, NULL) = 0\n",
+		"renameat":            "102 renameat(AT_FDCWD</>, \"/tmp/x\", 5</run/nexus/netns/vsockproof>, \"traced01\") = 0\n",
+		"rename dir":          "102 rename(\"/run/nexus/netns/vsockproof\", \"/tmp/y\") = 0\n",
+		"unlinkat":            "102 unlinkat(5</run/nexus/netns/vsockproof>, \"traced01\", 0) = 0\n",
+		"symlinkat":           "102 symlinkat(\"/run/netns/x\", AT_FDCWD</run/nexus/netns>, \"vsockproof\") = 0\n",
+		"move_mount":          "102 move_mount(7<anon_inode:[fsmount]>, \"\", AT_FDCWD</>, \"/run/nexus/netns/vsockproof/traced01\", MOVE_MOUNT_F_EMPTY_PATH) = 0\n",
+		"unresolved unlink":   "102 unlinkat(5, \"traced01\", 0) = 0\n",
+		"path from outside C": "100 clone(child_stack=NULL, flags=SIGCHLD) = 120\n120 setns(3<net:[1]>, CLONE_NEWNET) = 0\n120 setns(4<" + traceCPath + ">, CLONE_NEWNET) = 0\n",
+	} {
+		if v := analyzePath(t, traceYGood+pathSetns+extra, traceCPath); v.Err() == nil {
+			t.Errorf("%s: accepted (%+v)", name, v)
+		}
+	}
+}
+
+// After a refused switch, the task no longer counts as in C.
+func TestTraceRefusedSetnsLeavesC(t *testing.T) {
+	v := analyze(t, traceYGood+"101 setns(23, CLONE_NEWNET) = 0\n101 socket(AF_VSOCK, SOCK_STREAM, 0) = 30\n")
+	if len(v.VsockSockets) != 1 {
+		t.Fatalf("vsock after refused setns counted: %+v", v)
+	}
+}
+
+func TestTraceRootPIDFromEarliestSeq(t *testing.T) {
+	ev, err := ParseTrace(strings.NewReader(traceYGood))
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(ev)
+	if v := AnalyzeTrace(TraceInput{Events: ev, RootNetNS: traceC, ChildNetNS: traceC}); v.RootPID != 100 || v.Err() != nil {
+		t.Fatalf("root %d: %v", v.RootPID, v.Err())
 	}
 }

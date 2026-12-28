@@ -34,7 +34,11 @@ const (
 	// root-only by kata-proof.
 	shimNSDir = "/run/nexus/vsockproof/shim"
 
-	shimTraceSet = "trace=?open,openat,?openat2,socket,setns,unshare,clone,?clone3,?fork,?vfork"
+	// shimTraceSet also traces mount and path changes, so verify-trace can
+	// prove nothing traced changed C's bind-mount path before a setns that
+	// strace -y names by that path.
+	shimTraceSet = "trace=?open,openat,?openat2,socket,setns,unshare,clone,?clone3,?fork,?vfork," +
+		"mount,umount2,?move_mount,?rename,renameat,?renameat2,?unlink,unlinkat,?rmdir,?symlink,symlinkat"
 
 	// startAddressTimeout bounds the wait for a traced "start" to print its
 	// address.
@@ -311,10 +315,12 @@ func tracedStart(nsFD *os.File, argv []string, errLog string) error {
 	return nil
 }
 
-// writeRootNetNS records "0 net:[N]" for verify-trace, where N is read from
-// a thread that has joined nsFD and pid 0 means the first traced process
-// (strace's tracee, which starts in that netns).
-func writeRootNetNS(nsFD *os.File, path string) error {
+// writeRootNetNS records "0 net:[N] NSPATH" for verify-trace, where N is
+// read from a thread that has joined nsFD, pid 0 means the first traced
+// process (strace's tracee, which starts in that netns) and NSPATH is C's
+// bind-mount path, proven to be an nsfs file with inode N in a root-only
+// directory (strace -y prints setns fds opened from it as this path).
+func writeRootNetNS(nsFD *os.File, nsPath, path string) error {
 	var st unix.Stat_t
 	if err := unix.Fstat(int(nsFD.Fd()), &st); err != nil {
 		return err
@@ -330,7 +336,11 @@ func writeRootNetNS(nsFD *os.File, path string) error {
 	if want := fmt.Sprintf("net:[%d]", st.Ino); got != want {
 		return fmt.Errorf("shim-wrap: joined %s, want %s", got, want)
 	}
-	return os.WriteFile(path, []byte("0 "+got+"\n"), 0o600)
+	canon, err := vsockproof.VerifyNetNSPath(nsPath, st.Ino)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte("0 "+got+" "+canon+"\n"), 0o600)
 }
 
 // shimWrap is the PROOF-ONLY shim for the runtime handler
@@ -351,7 +361,9 @@ func writeRootNetNS(nsFD *os.File, path string) error {
 // With a strace log, strace runs with -D (detached tracer) so that the
 // "start" invocation can exit while the daemonized shim stays traced (its
 // output is relayed, see tracedStart; stderr goes to LOG.stderr), and
-// with -A so later invocations do not truncate the log. Use one log per
+// with -A so later invocations do not truncate the log. --decode-pids=pidns
+// translates pids returned inside virtiofsd's private PID namespace into
+// strace's, so verify-trace can tie those threads to their parent. Use one log per
 // sandbox. LOG.netns records the traced root's netns for verify-trace.
 func shimWrap(args []string) error {
 	cfg, err := parseShimArgs(args, os.Getenv)
@@ -394,10 +406,10 @@ func shimWrap(args []string) error {
 		return err
 	}
 	if cfg.Strace != "" && !deleting {
-		if err := writeRootNetNS(f, cfg.Strace+".netns"); err != nil {
+		if err := writeRootNetNS(f, cfg.NS, cfg.Strace+".netns"); err != nil {
 			return err
 		}
-		argv = append([]string{"strace", "-D", "-f", "-y", "-A", "-o", cfg.Strace, "-e", shimTraceSet}, argv...)
+		argv = append([]string{"strace", "-D", "-f", "-y", "--decode-pids=pidns", "-A", "-o", cfg.Strace, "-e", shimTraceSet}, argv...)
 		if shimAction(cfg.Args) == "start" {
 			return tracedStart(f, argv, cfg.Strace+".stderr")
 		}

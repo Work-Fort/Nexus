@@ -47,9 +47,17 @@ before and after every run and fails if they changed.
   proof handler (`io.containerd.kata-vsock-proof.v2`), never as
   `io.containerd.kata.v2`. It verifies C (`ns_mode` local, `g2h_fallback` 0,
   no uplinks), joins C with `setns` and execs runtime-rs's
-  `containerd-shim-kata-v2`, optionally under `strace -D -f -y` tracing (`-y` records each fd's
-  kernel target, e.g. `setns(19<net:[4026533245]>, CLONE_NEWNET) = 0`)
-  `open,openat,openat2,socket,setns,unshare,clone,clone3`. For containerd's
+  `containerd-shim-kata-v2`, optionally under `strace -D -f -y --decode-pids=pidns`
+  tracing (`-y` records each fd's kernel target, e.g.
+  `setns(19<net:[4026533245]>, CLONE_NEWNET) = 0`; `--decode-pids=pidns`
+  translates pids returned inside virtiofsd's private PID namespace, e.g.
+  `clone(...) = 2 /* 112 in strace's PID NS */`) of
+  `open,openat,openat2,socket,setns,unshare,clone,clone3,fork,vfork` plus the
+  mount and path-changing calls
+  `mount,umount2,move_mount,rename,renameat,renameat2,unlink,unlinkat,rmdir,symlink,symlinkat`.
+  Before tracing it proves `--ns` is an nsfs file with C's inode in a
+  root-only (uid 0, mode 0700) directory, reached without a symlink, and
+  records `0 net:[C] <path>` in `LOG.netns`. For containerd's
   `shim start` under `--strace-log`, the shim's stdout goes to a local pipe:
   shim-wrap waits for `start` to exit (bounded by a timeout; under
   `strace -D` the foreground process is `shim start` itself), fails closed and
@@ -72,8 +80,20 @@ before and after every run and fails if they changed.
   ancestry fails closed. It tracks each task's netns in call order, inherited
   at clone: every `/dev/vhost-vsock` open and every `AF_VSOCK` socket must be
   made by a task proven to be in C. The only allowed `setns` is C -> C, by a
-  task already in C, with the `-y` target `net:[C]`; an unresolved target, a
-  foreign netns, or nstype 0 not targeting C refuses. virtiofsd's
+  task already in C, with the `-y` target `net:[C]`, or the bind-mount path of
+  C: strace -y prints an fd opened from a bind-mounted nsfs file as its path
+  (e.g. `setns(19</run/nexus/netns/vsockproof/<gen>>, CLONE_NEWNET)`), not
+  `net:[C]`. The path is accepted only if `--ns` is the path recorded in
+  `LOG.netns`, verify-trace re-proves it (nsfs, C's inode, root-only
+  directory, no symlink) and no non-private traced task unmounted, mounted
+  over (propagation-only `MS_SHARED`/`MS_SLAVE`/`MS_PRIVATE` changes excepted),
+  renamed, unlinked or symlinked that path or any directory above it; an
+  unresolvable path argument also counts as a change. An unresolved target, a
+  foreign netns or path (including `... (deleted)`), or nstype 0 not targeting
+  C refuses, and a task that made a refused switch no longer counts as in C.
+  Clone results are read through `--decode-pids=pidns`, so a thread cloned
+  inside virtiofsd's private PID namespace (returning, say, `2`) is tied to
+  its parent by the pid strace prints for it. virtiofsd's
   self-sandbox (`unshare`/`clone` with `CLONE_NEWNET`, optionally
   `CLONE_NEWPID`) marks that task and its descendants private: they must
   never open `/dev/vhost-vsock`, create an `AF_VSOCK` socket or call a netns

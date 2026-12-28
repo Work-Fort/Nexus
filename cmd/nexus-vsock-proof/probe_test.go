@@ -73,17 +73,21 @@ func TestReadRootNetNS(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "log.netns")
 	_ = os.WriteFile(p, []byte("0 net:[4026532000]\n"), 0o600)
-	ns, pid, err := readRootNetNS(p)
-	if err != nil || ns != "net:[4026532000]" || pid != 0 {
-		t.Fatalf("%q %d %v", ns, pid, err)
+	ns, pid, nsPath, err := readRootNetNS(p)
+	if err != nil || ns != "net:[4026532000]" || pid != 0 || nsPath != "" {
+		t.Fatalf("%q %d %q %v", ns, pid, nsPath, err)
 	}
-	for _, bad := range []string{"", "x net:[1]", "-1 net:[1]"} {
+	_ = os.WriteFile(p, []byte("0 net:[4026532000] /run/nexus/netns/vsockproof/c\n"), 0o600)
+	if ns, _, nsPath, err := readRootNetNS(p); err != nil || ns != "net:[4026532000]" || nsPath != "/run/nexus/netns/vsockproof/c" {
+		t.Fatalf("%q %q %v", ns, nsPath, err)
+	}
+	for _, bad := range []string{"", "x net:[1]", "-1 net:[1]", "0 mnt:[1]", "0 net:[1] rel/path", "0 net:[1] /a/../b", "0 net:[1] /a /b"} {
 		_ = os.WriteFile(p, []byte(bad), 0o600)
-		if _, _, err := readRootNetNS(p); err == nil {
+		if _, _, _, err := readRootNetNS(p); err == nil {
 			t.Fatalf("%q accepted", bad)
 		}
 	}
-	if _, _, err := readRootNetNS(filepath.Join(dir, "missing")); err == nil {
+	if _, _, _, err := readRootNetNS(filepath.Join(dir, "missing")); err == nil {
 		t.Fatal("missing record accepted")
 	}
 }

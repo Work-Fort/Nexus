@@ -20,9 +20,11 @@
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
 //
 // Live Kata proof: create C with `child`, then run the proof shim under
-// `exec-in-child --ns C -- strace -f -y -o LOG -e trace=openat,open,socket,setns,unshare,clone,clone3 <kata runtime-rs proof command>`,
-// then `verify-trace LOG` (QEMU opened /dev/vhost-vsock with no netns
-// change, i.e. inside C) and `verify-proc` on the shim and QEMU pids.
+// `shim-wrap --strace-log LOG` (strace -D -f -y --decode-pids=pidns, see
+// shimTraceSet), then `verify-trace --ns C --log LOG` (every
+// /dev/vhost-vsock open and AF_VSOCK socket made inside C, the only setns
+// C -> C by inode or by C's verified, untouched bind-mount path) and
+// `verify-proc` on the shim and QEMU pids.
 package main
 
 import (
@@ -36,6 +38,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -430,9 +433,23 @@ func verifyTrace(args []string) error {
 	if err := unix.Fstat(int(ns.Fd()), &nsStat); err != nil {
 		return err
 	}
-	rootNetNS, rootPID, err := readRootNetNS(*rootFile)
+	rootNetNS, rootPID, recPath, err := readRootNetNS(*rootFile)
 	if err != nil {
 		return err
+	}
+	// strace -y names a setns fd opened from C's bind mount by its path.
+	// Accept that path only if --ns is that same path, verified as an nsfs
+	// file with C's inode in a root-only directory.
+	childPath := ""
+	if recPath != "" {
+		canon, err := vsockproof.VerifyNetNSPath(*nsPath, nsStat.Ino)
+		if err != nil {
+			return err
+		}
+		if canon != recPath {
+			return fmt.Errorf("verify-trace: --ns %s is not the netns path %s recorded by shim-wrap", canon, recPath)
+		}
+		childPath = canon
 	}
 	f, err := os.Open(*log)
 	if err != nil {
@@ -444,10 +461,11 @@ func verifyTrace(args []string) error {
 		return err
 	}
 	v := vsockproof.AnalyzeTrace(vsockproof.TraceInput{
-		Events:     ev,
-		RootPID:    rootPID,
-		RootNetNS:  rootNetNS,
-		ChildNetNS: fmt.Sprintf("net:[%d]", nsStat.Ino),
+		Events:         ev,
+		RootPID:        rootPID,
+		RootNetNS:      rootNetNS,
+		ChildNetNS:     fmt.Sprintf("net:[%d]", nsStat.Ino),
+		ChildNetNSPath: childPath,
 	})
 	out := map[string]any{"trace": v}
 	verr := v.Err()
@@ -460,19 +478,29 @@ func verifyTrace(args []string) error {
 	return verr
 }
 
-// readRootNetNS parses "PID net:[N]" written by shim-wrap. PID 0 means the
-// first traced process (strace's child, which inherits strace's netns).
-func readRootNetNS(path string) (string, int, error) {
+// readRootNetNS parses "PID net:[N] [NSPATH]" written by shim-wrap. PID 0
+// means the first traced process (strace's child, which inherits strace's
+// netns); NSPATH is C's verified bind-mount path ("" in older records).
+func readRootNetNS(path string) (netns string, pid int, nsPath string, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "", 0, fmt.Errorf("traced root netns record: %w", err)
+		return "", 0, "", fmt.Errorf("traced root netns record: %w", err)
 	}
-	var pid int
-	var netns string
-	if _, err := fmt.Sscanf(string(b), "%d %s", &pid, &netns); err != nil || pid < 0 {
-		return "", 0, fmt.Errorf("bad traced root netns record %q", strings.TrimSpace(string(b)))
+	f := strings.Fields(string(b))
+	bad := fmt.Errorf("bad traced root netns record %q", strings.TrimSpace(string(b)))
+	if len(f) < 2 || len(f) > 3 || !strings.HasPrefix(f[1], "net:[") {
+		return "", 0, "", bad
 	}
-	return netns, pid, nil
+	if pid, err = strconv.Atoi(f[0]); err != nil || pid < 0 {
+		return "", 0, "", bad
+	}
+	if len(f) == 3 {
+		nsPath = f[2]
+		if !filepath.IsAbs(nsPath) || filepath.Clean(nsPath) != nsPath {
+			return "", 0, "", bad
+		}
+	}
+	return f[1], pid, nsPath, nil
 }
 
 func verifyNoForeign(ns *os.File, pids []string, out map[string]any) error {
