@@ -4,6 +4,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -126,6 +127,102 @@ func TestHealthCheckCommandNeedsExec(t *testing.T) {
 			if code != tc.want || (code == 403 && got != nil) || (code == 200 && (got == nil) != strings.Contains(tc.body, "disabled")) {
 				t.Errorf("remote=%v %s sets %s on %s: %d %s, stored %+v", remote, tc.as, tc.body, tc.vm, code, out, got)
 			}
+		}
+	}
+}
+
+// Creating or importing a VM with a command check runs commands in it as well,
+// so it needs vm:exec on the new VM, as setting the check later does.
+func TestNewVMHealthCheckCommandNeedsExec(t *testing.T) {
+	t.Parallel()
+	const policy = `{"nexus": [
+		{"principals": ["launch"], "capabilities": ["vm:launch"]},
+		{"principals": ["both"], "capabilities": ["vm:launch", "vm:exec"]},
+		{"principals": ["split"], "capabilities": ["vm:launch"]},
+		{"principals": ["split"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["agent"]}}
+	]}`
+	httpCheck := &domain.HealthCheck{HTTP: &domain.HTTPHealthCheck{Port: 80}}
+	command := &domain.HealthCheck{Command: []string{"true"}}
+	for _, tc := range []struct {
+		as    string
+		tags  []string
+		check *domain.HealthCheck
+		ok    bool
+	}{
+		{"launch", nil, httpCheck, true},
+		{"launch", nil, command, false},
+		{"both", nil, command, true},
+		{"split", []string{"agent"}, command, true},
+		{"split", []string{"web"}, command, false},
+		{"split", []string{"web"}, httpCheck, true},
+	} {
+		n := newScopeNode(t, policy, nil)
+		check, _ := json.Marshal(tc.check)
+		want := map[bool]int{true: 201, false: 403}[tc.ok]
+		what := fmt.Sprintf("%s with tags %v and check %s", tc.as, tc.tags, check)
+
+		body, _ := json.Marshal(map[string]any{"name": "made", "tags": tc.tags, "health_check": tc.check})
+		if code, out := request(t, n, tc.as, "POST", "/v1/vms", string(body)); code != want {
+			t.Errorf("%s creates: %d %s", what, code, out)
+		}
+		body, _ = json.Marshal(map[string]any{"idempotency_key": "k", "name": "keyed", "tags": tc.tags, "health_check": tc.check})
+		if code, out := request(t, n, tc.as, "POST", "/v1/keyed/vms", string(body)); code != want {
+			t.Errorf("%s creates keyed: %d %s", what, code, out)
+		}
+		archive := healthArchive(t, "brought", tc.tags, tc.check)
+		if code, out := request(t, n, tc.as, "POST", "/v1/vms/import", string(archive), "Content-Type", "application/octet-stream"); code != want {
+			t.Errorf("%s imports: %d %s", what, code, out)
+		}
+		vms, err := n.store.List(context.Background(), domain.VMFilter{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wantVMs := map[bool]int{true: 3, false: 0}[tc.ok]; len(vms) != wantVMs {
+			t.Errorf("%s left %d VMs, want %d", what, len(vms), wantVMs)
+		}
+	}
+}
+
+// A clone keeps its source's health check and gets no tags, so cloning a VM
+// whose check runs a command needs vm:exec on the untagged clone.
+func TestCloneHealthCheckCommandNeedsExec(t *testing.T) {
+	t.Parallel()
+	const policy = `{"nexus": [
+		{"principals": ["launch"], "capabilities": ["vm:launch"]},
+		{"principals": ["both"], "capabilities": ["vm:launch", "vm:exec"]},
+		{"principals": ["split"], "capabilities": ["vm:launch"]},
+		{"principals": ["split"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["agent"]}}
+	]}`
+	checks := map[string]*domain.HealthCheck{
+		"http":    {HTTP: &domain.HTTPHealthCheck{Port: 80}},
+		"command": {Command: []string{"true"}},
+	}
+	for _, tc := range []struct {
+		as, check string
+		ok        bool
+	}{
+		{"launch", "http", true},
+		{"launch", "command", false},
+		{"both", "command", true},
+		{"split", "command", false},
+		{"split", "http", true},
+	} {
+		n := newScopeNode(t, policy, nil)
+		src, err := n.svc.CreateVM(context.Background(), domain.CreateVMParams{
+			Name: "src", Owner: "someone", Tags: []string{"agent"}, HealthCheck: checks[tc.check]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.svc.CreateSnapshot(context.Background(), src.ID, "s"); err != nil {
+			t.Fatal(err)
+		}
+		want := map[bool]int{true: 201, false: 403}[tc.ok]
+		if code, out := request(t, n, tc.as, "POST", "/v1/vms/src/snapshots/s/clone", `{"name":"copy"}`); code != want {
+			t.Errorf("%s clones a VM with a %s check: %d %s, want %d", tc.as, tc.check, code, out, want)
+		}
+		_, err = n.store.GetByName(context.Background(), "copy")
+		if (err == nil) != tc.ok {
+			t.Errorf("%s clones a VM with a %s check: clone stored = %v", tc.as, tc.check, err == nil)
 		}
 	}
 }
