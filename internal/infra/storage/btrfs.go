@@ -68,7 +68,7 @@ func (s *BtrfsStorage) CreateVolume(ctx context.Context, name string, sizeBytes 
 	}
 
 	if err := s.SetVolumeQuota(ctx, name, sizeBytes); err != nil {
-		btrfs.DeleteSubvolume(path) //nolint:errcheck // rollback best-effort
+		s.removeSubvolume(context.WithoutCancel(ctx), path) //nolint:errcheck // rollback best-effort
 		return "", err
 	}
 
@@ -96,7 +96,7 @@ func (s *BtrfsStorage) SetVolumeQuota(ctx context.Context, name string, sizeByte
 func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 	path := filepath.Join(s.basePath, name)
 	limit := s.clearVolumeQuota(ctx, name)
-	if err := deleteSubvolume(path); err != nil {
+	if err := s.removeSubvolume(ctx, path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -110,8 +110,52 @@ func (s *BtrfsStorage) DeleteVolume(ctx context.Context, name string) error {
 	return nil
 }
 
-// deleteSubvolume removes a subvolume; replaceable in tests.
+// deleteSubvolume removes a subvolume, falling back to removing it file by
+// file; replaceable in tests.
 var deleteSubvolume = btrfs.DeleteSubvolume
+
+// createSnapshot snapshots a subvolume; replaceable in tests.
+var createSnapshot = btrfs.CreateSnapshot
+
+// destroySubvolume destroys a subvolume as the daemon, whole or not at all;
+// replaceable in tests.
+var destroySubvolume = btrfs.DestroySubvolume
+
+// removeSubvolume removes the subvolume at path. Without the btrfs helper it
+// is btrfs.DeleteSubvolume. With the helper, the daemon first asks the kernel
+// to destroy the subvolume itself; when the kernel refuses for lack of
+// privilege (EPERM: the filesystem is not mounted with user_subvol_rm_allowed;
+// EACCES: the subvolume root is not the daemon's to write), the helper
+// destroys it with CAP_SYS_ADMIN. It never removes files one by one then, so
+// a failure leaves the subvolume whole, even when it holds files of other
+// users such as a guest's database. A plain directory (not a subvolume) is
+// removed as before. A missing path fails with fs.ErrNotExist.
+func (s *BtrfsStorage) removeSubvolume(ctx context.Context, path string) error {
+	return removeSubvolumeWith(ctx, s.btrfsHelper, path)
+}
+
+func removeSubvolumeWith(ctx context.Context, helper, path string) error {
+	if helper == "" {
+		return deleteSubvolume(path)
+	}
+	err := destroySubvolume(path)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, btrfs.ErrNotSubvolume):
+		return deleteSubvolume(path)
+	case !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EACCES):
+		return err
+	}
+	out, herr := exec.CommandContext(ctx, helper, "delete", path).CombinedOutput()
+	if herr == nil {
+		return nil
+	}
+	if _, lerr := os.Lstat(path); errors.Is(lerr, fs.ErrNotExist) {
+		return nil // removed meanwhile
+	}
+	return fmt.Errorf("%w; nexus-btrfs delete: %w: %s", err, herr, bytes.TrimSpace(out))
+}
 
 // quotaUsage reads a subvolume's usage and limits; replaceable in tests.
 var quotaUsage = btrfs.GetQuotaUsage
@@ -152,10 +196,10 @@ func (s *BtrfsStorage) SendVolume(ctx context.Context, name string, w io.Writer)
 	srcPath := filepath.Join(s.basePath, name)
 	snapPath := srcPath + ".export-snap"
 
-	if err := btrfs.CreateSnapshot(srcPath, snapPath, true); err != nil {
+	if err := createSnapshot(srcPath, snapPath, true); err != nil {
 		return fmt.Errorf("create export snapshot %s: %w", name, err)
 	}
-	defer btrfs.DeleteSubvolume(snapPath) //nolint:errcheck
+	defer s.removeSubvolume(context.WithoutCancel(ctx), snapPath) //nolint:errcheck // best-effort cleanup
 
 	return s.sendStream(ctx, snapPath, w)
 }
@@ -181,7 +225,7 @@ func (s *BtrfsStorage) ReceiveVolume(ctx context.Context, name string, r io.Read
 	}
 	defer func() {
 		if err != nil {
-			discardStaging(staging)
+			s.discardStaging(context.WithoutCancel(ctx), staging)
 			return
 		}
 		os.Remove(staging) //nolint:errcheck // empty after the rename
@@ -340,23 +384,23 @@ func quarantineIn(dir, name string) (string, error) {
 // RemoveStaleStaging removes receive staging directories (".receive-*") an
 // interrupted ReceiveVolume left behind, with any subvolume in them. Call it
 // only while no receive can be running, such as at daemon start.
-func (s *BtrfsStorage) RemoveStaleStaging(context.Context) (int, error) {
+func (s *BtrfsStorage) RemoveStaleStaging(ctx context.Context) (int, error) {
 	matches, err := filepath.Glob(filepath.Join(s.basePath, ".receive-*"))
 	if err != nil {
 		return 0, err
 	}
 	for _, m := range matches {
-		discardStaging(m)
+		s.discardStaging(ctx, m)
 	}
 	return len(matches), nil
 }
 
 // discardStaging removes a receive staging directory and any subvolume a
 // failed receive left in it.
-func discardStaging(staging string) {
+func (s *BtrfsStorage) discardStaging(ctx context.Context, staging string) {
 	entries, _ := os.ReadDir(staging)
 	for _, e := range entries {
-		btrfs.DeleteSubvolume(filepath.Join(staging, e.Name())) //nolint:errcheck // best-effort; RemoveAll follows
+		s.removeSubvolume(ctx, filepath.Join(staging, e.Name())) //nolint:errcheck // best-effort; RemoveAll follows
 	}
 	os.RemoveAll(staging) //nolint:errcheck // best-effort cleanup
 }
@@ -415,13 +459,13 @@ func (s *BtrfsStorage) SnapshotVolume(_ context.Context, volumeName, snapshotNam
 }
 
 // RestoreVolume replaces the named volume with a writable copy of the snapshot.
-func (s *BtrfsStorage) RestoreVolume(_ context.Context, snapshotName, volumeName string) error {
+func (s *BtrfsStorage) RestoreVolume(ctx context.Context, snapshotName, volumeName string) error {
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
 	volPath := filepath.Join(s.basePath, volumeName)
-	if err := btrfs.DeleteSubvolume(volPath); err != nil {
+	if err := s.removeSubvolume(ctx, volPath); err != nil {
 		return fmt.Errorf("delete volume for restore: %w", err)
 	}
-	if err := btrfs.CreateSnapshot(snapPath, volPath, false); err != nil {
+	if err := createSnapshot(snapPath, volPath, false); err != nil {
 		return fmt.Errorf("restore volume from snapshot: %w", err)
 	}
 	return nil
@@ -445,9 +489,9 @@ func (s *BtrfsStorage) CloneVolume(_ context.Context, snapshotName, newVolumeNam
 }
 
 // DeleteVolumeSnapshot removes a read-only volume snapshot.
-func (s *BtrfsStorage) DeleteVolumeSnapshot(_ context.Context, snapshotName string) error {
+func (s *BtrfsStorage) DeleteVolumeSnapshot(ctx context.Context, snapshotName string) error {
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
-	if err := deleteSubvolume(snapPath); err != nil {
+	if err := s.removeSubvolume(ctx, snapPath); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // already gone
 		}
@@ -510,7 +554,7 @@ func (s *BtrfsStorage) SnapshotDrive(ctx context.Context, volumeName, driveID, s
 		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
 	}
 	if err := s.runQuotaHelper(ctx, "group-assign", dest, btrfs.FormatQgroupID(group)); err != nil {
-		if derr := btrfs.DeleteSubvolume(dest); derr != nil {
+		if derr := s.removeSubvolume(context.WithoutCancel(ctx), dest); derr != nil {
 			err = errors.Join(err, fmt.Errorf("remove the snapshot again: %w", derr))
 		}
 		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
@@ -619,7 +663,7 @@ func (s *BtrfsStorage) DriveSnapshotExclusiveBytes(_ context.Context, driveID, s
 }
 
 // DeleteDriveSnapshot removes a drive snapshot; a missing one is no error.
-func (s *BtrfsStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID string) error {
+func (s *BtrfsStorage) DeleteDriveSnapshot(ctx context.Context, driveID, snapID string) error {
 	path, err := s.driveSnapshotPath(driveID, snapID)
 	if err != nil {
 		return err
@@ -627,7 +671,7 @@ func (s *BtrfsStorage) DeleteDriveSnapshot(_ context.Context, driveID, snapID st
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err := deleteSubvolume(path); err != nil {
+	if err := s.removeSubvolume(ctx, path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // removed since the check above
 		}
@@ -645,7 +689,7 @@ const rollbackPrefix = ".rollback-"
 // writable snapshot of a drive snapshot. The copy is made first, beside the
 // volume, so a failure to make it leaves the volume untouched; only then is
 // the old volume deleted and the copy renamed into its place.
-func (s *BtrfsStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, snapID, volumeName string) error {
+func (s *BtrfsStorage) RollbackFromDriveSnapshot(ctx context.Context, driveID, snapID, volumeName string) error {
 	snapPath, err := s.driveSnapshotPath(driveID, snapID)
 	if err != nil {
 		return err
@@ -660,15 +704,15 @@ func (s *BtrfsStorage) RollbackFromDriveSnapshot(_ context.Context, driveID, sna
 	tmpPath := filepath.Join(s.basePath, rollbackPrefix+volumeName)
 	// A crash during an earlier rollback may have left its copy.
 	if _, err := os.Lstat(tmpPath); err == nil {
-		if err := btrfs.DeleteSubvolume(tmpPath); err != nil {
+		if err := s.removeSubvolume(ctx, tmpPath); err != nil {
 			return fmt.Errorf("remove leftover rollback copy of %s: %w", volumeName, err)
 		}
 	}
-	if err := btrfs.CreateSnapshot(snapPath, tmpPath, false); err != nil {
+	if err := createSnapshot(snapPath, tmpPath, false); err != nil {
 		return fmt.Errorf("copy drive snapshot %s/%s for rollback: %w", driveID, snapID, err)
 	}
-	if err := btrfs.DeleteSubvolume(volPath); err != nil {
-		if rmErr := btrfs.DeleteSubvolume(tmpPath); rmErr != nil {
+	if err := s.removeSubvolume(ctx, volPath); err != nil {
+		if rmErr := s.removeSubvolume(context.WithoutCancel(ctx), tmpPath); rmErr != nil {
 			return fmt.Errorf("delete volume %s for rollback: %w (and removing the copy: %v)", volumeName, err, rmErr)
 		}
 		return fmt.Errorf("delete volume %s for rollback: %w", volumeName, err)

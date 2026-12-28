@@ -315,22 +315,12 @@ func deleteSubvolume(path string, ops deleteOps) error {
 
 // snapDestroy destroys the subvolume name in the directory parent.
 func snapDestroy(parent, name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, filepath.Separator) {
-		return fmt.Errorf("invalid subvolume name %q: %w", name, unix.EINVAL)
-	}
-	var args ioctlVolArgs
-	if len(name) > len(args.Name)-1 {
-		return ErrNameTooLong
-	}
-	copy(args.Name[:], name)
-
 	fd, err := unix.Open(parent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open parent %s: %w", parent, err)
 	}
 	defer unix.Close(fd)
-
-	return ioctl(uintptr(fd), iocSnapDestroy, uintptr(unsafe.Pointer(&args)))
+	return SnapDestroyAt(fd, name)
 }
 
 // removeTree removes the directory at path and its contents through the VFS.

@@ -20,6 +20,10 @@
 //	nexus-btrfs send [-p <parent>] <subvolume-path> — write send stream to stdout
 //	nexus-btrfs receive <dest-dir>          — read send stream from stdin
 //	nexus-btrfs set-readonly <path> <bool>  — set/clear read-only flag
+//	nexus-btrfs delete <subvolume-path>     — destroy a subvolume (see delete.go)
+//
+// delete does not exec btrfs: the helper issues BTRFS_IOC_SNAP_DESTROY itself
+// with its own CAP_SYS_ADMIN, on the parent directory it opened and checked.
 package main
 
 import (
@@ -48,6 +52,12 @@ func main() {
 	roots, err := helperroots.Load(helperroots.Storage)
 	if err != nil {
 		fail(err)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "delete" {
+		if err := runDelete(roots, os.Args[2:]); err != nil {
+			fail(err)
+		}
+		return
 	}
 	argv, fds, err := buildArgs(roots, os.Args[1:])
 	if err != nil {
@@ -102,7 +112,7 @@ func buildArgs(roots *helperroots.Roots, args []string) (argv []string, fds []in
 		}
 	}()
 	if len(args) == 0 {
-		return nil, nil, errors.New("usage: nexus-btrfs <send|receive|set-readonly> ...")
+		return nil, nil, errors.New("usage: nexus-btrfs <send|receive|set-readonly|delete> ...")
 	}
 	switch args[0] {
 	case "send":
