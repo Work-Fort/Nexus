@@ -19,7 +19,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 
 	"golang.org/x/sys/unix"
@@ -78,13 +77,16 @@ func main() {
 
 // execBtrfs replaces the current process with `btrfs <args...>`.
 func execBtrfs(args ...string) {
-	btrfsPath, err := exec.LookPath("btrfs")
+	// Only a root-owned btrfs from a system directory: never the caller's PATH, which
+	// would let any member of the helper group run its own program with these caps.
+	btrfsPath, err := caps.FindTrusted("/usr/bin/btrfs", "/usr/sbin/btrfs", "/bin/btrfs", "/sbin/btrfs")
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-btrfs: btrfs not found: %v\n", err)
+		fmt.Fprintf(os.Stderr, "nexus-btrfs: no trusted btrfs binary: %v\n", err)
 		os.Exit(1)
 	}
 	argv := append([]string{"btrfs"}, args...)
-	if err := unix.Exec(btrfsPath, argv, os.Environ()); err != nil {
+	env := []string{"PATH=" + caps.SafePath, "LC_ALL=C"}
+	if err := unix.Exec(btrfsPath, argv, env); err != nil {
 		fmt.Fprintf(os.Stderr, "nexus-btrfs: exec btrfs: %v\n", err)
 		os.Exit(1)
 	}

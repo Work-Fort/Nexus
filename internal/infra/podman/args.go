@@ -153,6 +153,7 @@ func SystemdRunArgs(unit, containerName string, stopTimeout time.Duration, podma
 		"--collect",
 		"--unit=" + unitBase,
 		"--property=TimeoutStopSec=" + strconv.Itoa(stopSec),
+		"--property=UMask=0077",
 		"--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 " + containerName,
 		"--property=Description=nexus workload",
 		"--",

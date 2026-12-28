@@ -32,6 +32,9 @@ import (
 
 func main() {
 	runtime.LockOSThread()
+	// Programs found through PATH (iptables, the plugin's own children) come from
+	// system directories only, never the caller's PATH.
+	_ = os.Setenv("PATH", caps.SafePath)
 
 	pluginName := filepath.Base(os.Args[0])
 
@@ -66,10 +69,16 @@ func main() {
 	if realDir == "" {
 		realDir = "/opt/cni/bin"
 	}
-	realPlugin := filepath.Join(realDir, pluginName)
-
-	if _, err := os.Stat(realPlugin); err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-cni-exec: real plugin not found: %s\n", realPlugin)
+	if !validPluginName(pluginName) {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: invalid plugin name %q\n", pluginName)
+		os.Exit(1)
+	}
+	// The plugin and every directory above it must be root-owned and not writable by
+	// group or others: otherwise any member of the helper group could point
+	// NEXUS_CNI_REAL_BIN_DIR at its own program and run it with these caps.
+	realPlugin, err := caps.TrustedExecutable(filepath.Join(realDir, pluginName))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "nexus-cni-exec: real plugin not trusted: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -85,6 +94,19 @@ func main() {
 		fmt.Fprintf(os.Stderr, "nexus-cni-exec: exec %s: %v\n", realPlugin, err)
 		os.Exit(1)
 	}
+}
+
+// validPluginName reports whether name is a plain CNI plugin file name.
+func validPluginName(name string) bool {
+	if name == "" || name == "." || name == ".." || len(name) > 64 {
+		return false
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return false
+		}
+	}
+	return true
 }
 
 // validIfName checks that name is a valid Linux interface name:

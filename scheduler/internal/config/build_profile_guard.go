@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
+
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // AllowedVolumeConfig is one entry of builds.allowed_volumes: a host folder that holders of
@@ -109,16 +112,40 @@ func CheckMountableHostPath(p string) (string, error) {
 	return resolved, nil
 }
 
+// bootstrapDenied is the file's denied_host_paths as last read by Load. It lives outside
+// BuildsConfig so that the builds section read back from the database, which never carries
+// it, is still checked against it.
+var bootstrapDenied atomic.Pointer[[]string]
+
+func setDeniedHostPaths(d []string) {
+	cp := append([]string(nil), d...)
+	bootstrapDenied.Store(&cp)
+}
+
+func deniedHostPaths() []string {
+	if p := bootstrapDenied.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 func (c *Config) validateAllowedVolumes() error {
+	if err := rootdomain.ValidateDeniedHostPaths(c.DeniedHostPaths); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	if c.Builds == nil {
 		return nil
 	}
+	setDeniedHostPaths(c.DeniedHostPaths)
 	for i, a := range c.Builds.AllowedVolumes {
 		at := fmt.Sprintf("config: builds.allowed_volumes[%d]", i)
 		if len(a.Profiles) == 0 {
 			return errors.New(at + ".profiles: the profile names allowed to use this mount (at least one)")
 		}
 		if _, err := CheckMountableHostPath(Expand(a.HostPath)); err != nil {
+			return fmt.Errorf("%s.host_path: %w", at, err)
+		}
+		if err := rootdomain.CheckDeniedHostPath(Expand(a.HostPath), c.DeniedHostPaths); err != nil {
 			return fmt.Errorf("%s.host_path: %w", at, err)
 		}
 	}
@@ -155,6 +182,9 @@ func (b *BuildsConfig) volumeAllowed(name, v string) error {
 	}
 	resolved, err := CheckMountableHostPath(host)
 	if err != nil {
+		return fmt.Errorf("volume %q: %w", v, err)
+	}
+	if err := rootdomain.CheckDeniedHostPath(host, deniedHostPaths()); err != nil {
 		return fmt.Errorf("volume %q: %w", v, err)
 	}
 	var reasons []string

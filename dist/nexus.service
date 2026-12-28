@@ -9,6 +9,14 @@ Type=simple
 ExecStart=%h/.local/bin/nexus daemon
 ExecReload=/bin/kill -HUP $MAINPID
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Optional system-wide environment for the dedicated "nexus" account (e.g.
+# NEXUS_CONFIG). Without --config or NEXUS_CONFIG the daemon reads
+# ~/.config/nexus/config.yaml, falling back to /etc/nexus/config.yaml.
+EnvironmentFile=-/etc/nexus/env
+# Owner-only files: the "nexus" helper group must never read the daemon's
+# databases, Raft state, sockets, keys or logs. Transient step, workload and
+# engine units set UMask=0077 themselves (unit settings don't carry over).
+UMask=0077
 Restart=on-failure
 RestartSec=5
 # A stop leaves a running scheduler step alone (it runs in a unit of its own) and is quick.

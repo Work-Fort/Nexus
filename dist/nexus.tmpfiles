@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+# Directories of the dedicated "nexus" account. Group "nexus" is the helper
+# execution group, not a private boundary: everything private is owner-only.
+# /etc/nexus holds non-secret operator config (config.yaml, env), readable by
+# the nexus account; private keys, peer tokens and TLS material go in
+# /etc/nexus/private (owner-only).
+d /etc/nexus 0750 root nexus -
+d /etc/nexus/private 0700 nexus nexus -
+d /var/lib/nexus 0700 nexus nexus -
+d /var/lib/nexus/.config 0700 nexus nexus -
+d /var/lib/nexus/.config/nexus 0700 nexus nexus -
+d /var/lib/nexus/.local 0700 nexus nexus -
+d /var/lib/nexus/.local/share 0700 nexus nexus -
+d /var/lib/nexus/.local/state 0700 nexus nexus -
