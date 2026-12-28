@@ -10,6 +10,7 @@ import (
 )
 
 func TestDeniedHostPathsAllowedVolumes(t *testing.T) {
+	t.Cleanup(func() { setDeniedHostPaths(nil) })
 	root := t.TempDir()
 	home := filepath.Join(root, "home")
 	alice := filepath.Join(home, "alice")
@@ -53,6 +54,7 @@ func TestDeniedHostPathsAllowedVolumes(t *testing.T) {
 }
 
 func TestLoadReadsTopLevelDeniedHostPaths(t *testing.T) {
+	t.Cleanup(func() { setDeniedHostPaths(nil) })
 	p := filepath.Join(t.TempDir(), "config.yaml")
 	if err := os.WriteFile(p, []byte("denied_host_paths: [/home, /root]\nscheduler:\n  builds: {}\n"), 0o600); err != nil {
 		t.Fatal(err)

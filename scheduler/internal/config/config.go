@@ -1275,11 +1275,9 @@ type BuildsConfig struct {
 	// Bootstrap-only (never stored in or read from /v1/config): the host folders build:profile
 	// holders may mount (AllowedVolumes), and the isolation and runtime a build:profile write
 	// may not go below (DefaultIsolation: none or sandbox; DefaultRuntime: "", containerd, kata).
-	AllowedVolumes []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
-	// deniedHostPaths: Config.DeniedHostPaths, copied in by Load.
-	deniedHostPaths  []string
-	DefaultIsolation string `koanf:"default_isolation" json:"-"`
-	DefaultRuntime   string `koanf:"default_runtime" json:"-"`
+	AllowedVolumes   []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
+	DefaultIsolation string                `koanf:"default_isolation" json:"-"`
+	DefaultRuntime   string                `koanf:"default_runtime" json:"-"`
 }
 
 // CombineBundleTLSConfig is builds.combine_bundle_tls: the client certificate the web-bundle
@@ -1712,9 +1710,7 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read configuration: %w", err)
 	}
 	c.DeniedHostPaths = whole.Strings("denied_host_paths")
-	if c.Builds != nil {
-		c.Builds.deniedHostPaths = c.DeniedHostPaths
-	}
+	setDeniedHostPaths(c.DeniedHostPaths)
 	def := func(s *string, v string) {
 		if *s == "" {
 			*s = v
