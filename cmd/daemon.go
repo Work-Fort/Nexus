@@ -535,6 +535,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		NetworkAutoMigrate:   config.GetBool("network-auto-migrate"),
 		DetachOnShutdown:     detachVMs,
 		HostShares:           hostShares,
+		DeniedHostPaths:      config.GetStringSlice("denied_host_paths"),
 		VMLogDir:             filepath.Join(config.GlobalPaths.StateDir, "vm-logs"),
 		VMLogMaxBytes:        app.DefaultVMLogMaxBytes,
 		DefaultStoppedTTLSec: app.DefaultStoppedTTLSec,
@@ -1069,6 +1070,10 @@ func loadHostShares() ([]domain.HostShare, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load host_shares: %w", err)
 	}
+	denied := config.GetStringSlice("denied_host_paths")
+	if err := domain.ValidateDeniedHostPaths(denied); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
 	hostShares := make([]domain.HostShare, 0, len(rawShares))
 	seenShares := make(map[string]bool, len(rawShares))
 	for _, rs := range rawShares {
@@ -1084,6 +1089,9 @@ func loadHostShares() ([]domain.HostShare, error) {
 		}
 		if err := domain.ValidateHostShare(sh); err != nil {
 			return nil, fmt.Errorf("config host_shares: %w", err)
+		}
+		if err := domain.CheckDeniedHostPath(sh.HostPath, denied); err != nil {
+			return nil, fmt.Errorf("config host_shares %q: %w", sh.Name, err)
 		}
 		if seenShares[sh.Name] {
 			return nil, fmt.Errorf("config host_shares: duplicate share name %q", sh.Name)

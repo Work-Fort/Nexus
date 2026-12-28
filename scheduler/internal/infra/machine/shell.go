@@ -321,7 +321,7 @@ func engineStartScript(run domain.EngineRun) string {
 		}
 	}
 	return `systemctl --user reset-failed ` + run.Unit + ` 2>/dev/null; systemd-run --user --quiet --unit=` + quote(strings.TrimSuffix(run.Unit, ".service")) +
-		` --slice=` + quote(rootdomain.EngineSlice) + ` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + propArgs.String() + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
+		` --slice=` + quote(rootdomain.EngineSlice) + ` --collect --property=` + quote("TimeoutStopSec="+strconv.Itoa(stopSec)) + ` --property=UMask=0077` + propArgs.String() + post + ` --property=` + quote("Description=nexus engine") + ` -- ` + words
 }
 
 // StartEngine runs the command line as a transient user unit and returns without waiting

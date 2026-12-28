@@ -351,6 +351,7 @@ func testShellEngine(t *testing.T, m domain.Machine, home string) {
 	want := append([]string{
 		"--user", "--quiet", "--unit=nexus-llama-server", "--slice=nexus.slice", "--collect",
 		"--property=TimeoutStopSec=120",
+		"--property=UMask=0077",
 		"--property=MemorySwapMax=0",
 		"--property=OOMScoreAdjust=500",
 		"--property=ManagedOOMMemoryPressure=kill",
@@ -428,6 +429,7 @@ func testShellEngineContainer(t *testing.T, m domain.Machine, home string) {
 	want := append([]string{
 		"--user", "--quiet", "--unit=nexus-env-engine", "--slice=nexus.slice", "--collect",
 		"--property=TimeoutStopSec=30",
+		"--property=UMask=0077",
 		"--property=MemorySwapMax=0",
 		"--property=OOMScoreAdjust=500",
 		"--property=ManagedOOMMemoryPressure=kill",

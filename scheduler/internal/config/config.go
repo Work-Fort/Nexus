@@ -355,6 +355,10 @@ type Config struct {
 	// Enabled: "nexus daemon" runs the scheduler. Off by default: an empty section is not a
 	// configuration the scheduler can run with (server.base_url and others are required).
 	Enabled bool `koanf:"enabled"`
+	// DeniedHostPaths is the file's top-level denied_host_paths (bootstrap only, never stored in
+	// the database or changed over the API): host folders no build volume may equal, lie under,
+	// or be an ancestor of.
+	DeniedHostPaths []string `koanf:"-" json:"-"`
 	// LocalWorkloads: this node runs local workloads (VMs, engines, builds, step tools,
 	// service containers). Default true. false makes a broker-only node: placement never
 	// selects it for local work (domain.TaintNoLocalWorkloads), the runtime router refuses
@@ -1271,9 +1275,11 @@ type BuildsConfig struct {
 	// Bootstrap-only (never stored in or read from /v1/config): the host folders build:profile
 	// holders may mount (AllowedVolumes), and the isolation and runtime a build:profile write
 	// may not go below (DefaultIsolation: none or sandbox; DefaultRuntime: "", containerd, kata).
-	AllowedVolumes   []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
-	DefaultIsolation string                `koanf:"default_isolation" json:"-"`
-	DefaultRuntime   string                `koanf:"default_runtime" json:"-"`
+	AllowedVolumes []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
+	// deniedHostPaths: Config.DeniedHostPaths, copied in by Load.
+	deniedHostPaths  []string
+	DefaultIsolation string `koanf:"default_isolation" json:"-"`
+	DefaultRuntime   string `koanf:"default_runtime" json:"-"`
 }
 
 // CombineBundleTLSConfig is builds.combine_bundle_tls: the client certificate the web-bundle
@@ -1599,8 +1605,29 @@ func xdg(envName, fallback string) string {
 // Dir is the configuration directory.
 func Dir() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), Name) }
 
-// Path is the configuration file.
-func Path() string { return filepath.Join(Dir(), "config.yaml") }
+// SystemPath is the system-wide configuration file used by a dedicated service account
+// when it has no per-user file.
+var SystemPath = "/etc/nexus/config.yaml"
+
+// UserPath is the per-user configuration file (~/.config/nexus/config.yaml).
+func UserPath() string { return filepath.Join(Dir(), "config.yaml") }
+
+// Path is the configuration file when --config is not given: NEXUS_CONFIG when set, else the
+// per-user file when it exists, else SystemPath when it is readable, else the per-user path.
+func Path() string {
+	if v := strings.TrimSpace(os.Getenv("NEXUS_CONFIG")); v != "" {
+		return v
+	}
+	user := UserPath()
+	if _, err := os.Stat(user); err == nil {
+		return user
+	}
+	if f, err := os.Open(SystemPath); err == nil {
+		_ = f.Close()
+		return SystemPath
+	}
+	return user
+}
 
 // DataDir holds the database.
 func DataDir() string { return filepath.Join(xdg("XDG_DATA_HOME", ".local/share"), Name) }
@@ -1683,6 +1710,10 @@ func Load(path string) (*Config, error) {
 	var c Config
 	if err := k.Unmarshal("", &c); err != nil {
 		return nil, fmt.Errorf("read configuration: %w", err)
+	}
+	c.DeniedHostPaths = whole.Strings("denied_host_paths")
+	if c.Builds != nil {
+		c.Builds.deniedHostPaths = c.DeniedHostPaths
 	}
 	def := func(s *string, v string) {
 		if *s == "" {

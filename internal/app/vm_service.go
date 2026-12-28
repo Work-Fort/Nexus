@@ -39,6 +39,9 @@ type VMServiceConfig struct {
 	DetachOnShutdown   bool
 	Metrics            MetricsConfig
 	HostShares         []domain.HostShare
+	// DeniedHostPaths is the bootstrap denied_host_paths: host folders no
+	// share may equal, lie under, or be an ancestor of (checked again at start).
+	DeniedHostPaths []string
 	// VMLogDir holds each VM's captured main-process output (<id>.log and
 	// one rotated <id>.log.1). Empty disables log capture.
 	VMLogDir string
@@ -4080,6 +4083,9 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 		}
 	}
 	for _, sh := range shares {
+		if err := domain.CheckDeniedHostPath(sh.HostPath, s.config.DeniedHostPaths); err != nil {
+			return fmt.Errorf("host share %q: %w", sh.Name, err)
+		}
 		if _, err := s.statHostPath(sh.HostPath); err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("host share %q host_path %q does not exist: %w", sh.Name, sh.HostPath, domain.ErrValidation)

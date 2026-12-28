@@ -122,20 +122,7 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 		run, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		_ = exec.CommandContext(run, "systemctl", "--user", "reset-failed", h.Unit).Run() // a left-over of the same name
-		args := []string{"--user", "--quiet", "--collect", "--unit", h.Unit, "--description", "nexus step",
-			"--property=KillMode=control-group", "--property=TimeoutStopSec=20"}
-		if c.MaxSeconds > 0 {
-			args = append(args, "--property=RuntimeMaxSec="+strconv.Itoa(c.MaxSeconds+60))
-		}
-		for _, p := range c.Properties {
-			args = append(args, "--property="+p)
-		}
-		if c.ContainerName != "" {
-			// a container outlives the podman client that started it: remove it whenever
-			// the unit ends (done, stopped, timed out)
-			args = append(args, "--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 "+c.ContainerName)
-		}
-		args = append(append(args, "--"), sup...)
+		args := stepUnitArgs(h.Unit, c, sup)
 		if out, err := exec.CommandContext(run, "systemd-run", args...).CombinedOutput(); err != nil {
 			return nil, fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
 		}
@@ -429,4 +416,24 @@ func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, memEven
 	}
 	oom := memEvents != "" && oomKills(memEvents) > oomBefore
 	return write(Status{Exit: code, Timeout: timedOut, OOMKill: oom})
+}
+
+// stepUnitArgs is the systemd-run argument list of a step's transient user unit. UMask=0077
+// is set explicitly: the daemon's own unit settings do not carry over to transient units, so
+// without it files and sockets a step creates could be group- or world-readable.
+func stepUnitArgs(unit string, c domain.StepCommand, sup []string) []string {
+	args := []string{"--user", "--quiet", "--collect", "--unit", unit, "--description", "nexus step",
+		"--property=KillMode=control-group", "--property=TimeoutStopSec=20", "--property=UMask=0077"}
+	if c.MaxSeconds > 0 {
+		args = append(args, "--property=RuntimeMaxSec="+strconv.Itoa(c.MaxSeconds+60))
+	}
+	for _, p := range c.Properties {
+		args = append(args, "--property="+p)
+	}
+	if c.ContainerName != "" {
+		// a container outlives the podman client that started it: remove it whenever
+		// the unit ends (done, stopped, timed out)
+		args = append(args, "--property=ExecStopPost=/usr/bin/env podman rm -f --ignore --time 0 "+c.ContainerName)
+	}
+	return append(append(args, "--"), sup...)
 }
