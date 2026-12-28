@@ -20,6 +20,8 @@ import (
 	"oras.land/oras-go/v2/content/memory"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
+
+	"github.com/Work-Fort/Nexus/internal/infra/registryauth"
 )
 
 const defaultArtifactType = "application/vnd.nexus.artifact.v1"
@@ -32,6 +34,11 @@ type OCIArtifactClient struct {
 	BaseURL   string
 	HTTP      *http.Client
 	PlainHTTP *bool
+	// Auth, when set, supplies the CA trust bundle, the origin-pinned
+	// credential/mTLS transport (signed blob redirects go through a
+	// credential-free storage transport) and the registry credentials.
+	// It replaces HTTP.
+	Auth *registryauth.Auth
 }
 
 func (c *OCIArtifactClient) remoteRepo(repo string) (*remote.Repository, error) {
@@ -53,10 +60,26 @@ func (c *OCIArtifactClient) remoteRepo(repo string) (*remote.Repository, error) 
 		r.PlainHTTP = u.Scheme == "http"
 	}
 	httpClient := c.HTTP
+	ac := &auth.Client{}
+	if c.Auth != nil {
+		httpClient = c.Auth.HTTPClient()
+		a := c.Auth
+		ac.Credential = func(_ context.Context, hostport string) (auth.Credential, error) {
+			user, pass, err := a.Credentials(hostport)
+			if err != nil {
+				return auth.EmptyCredential, err
+			}
+			if user == "" {
+				return auth.Credential{RefreshToken: pass}, nil
+			}
+			return auth.Credential{Username: user, Password: pass}, nil
+		}
+	}
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	r.Client = &auth.Client{Client: httpClient}
+	ac.Client = httpClient
+	r.Client = ac
 	return r, nil
 }
 

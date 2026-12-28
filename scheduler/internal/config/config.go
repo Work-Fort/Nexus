@@ -661,6 +661,9 @@ type Config struct {
 	Caches *CachesConfig `koanf:"caches"`
 	// RDMA configures hardware RDMA monitoring and multi-node RDMA gang coordination.
 	RDMA *RDMAConfig `koanf:"rdma"`
+	// Registry configures CA trust and credentials for OCI registry pulls
+	// (containerd image pulls and OCI artifacts). Absent: anonymous pulls.
+	Registry *RegistryAuthConfig `koanf:"registry"`
 	// Storage configures live btrfs send/receive replication and shared NFSv4 mounts.
 	Storage *StorageConfig `koanf:"storage"`
 	// Auth configures generic OIDC bearer auth, mTLS peer auth, and HuJSON ACL policy.
@@ -785,6 +788,19 @@ type CachesConfig struct {
 	RegistryUsername  string `koanf:"registry_username"`
 	RegistryPassword  string `koanf:"registry_password"`
 	RegistryPlainHTTP bool   `koanf:"registry_plain_http"`
+}
+
+// RegistryAuthConfig configures authenticated, CA-trusted OCI registry access.
+// Credentials and the client certificate go only to TrustedOrigins and the
+// hosts named in AuthFile (exact scheme, host and port); signed blob
+// redirects to other origins are followed without them.
+type RegistryAuthConfig struct {
+	CAFile         string   `koanf:"ca_file"`
+	AuthFile       string   `koanf:"auth_file"`
+	CertFile       string   `koanf:"cert_file"`
+	KeyFile        string   `koanf:"key_file"`
+	TrustedOrigins []string `koanf:"trusted_origins"`
+	HostsDir       string   `koanf:"hosts_dir"`
 }
 
 // RDMAConfig configures hardware RDMA probing and bandwidth monitoring.

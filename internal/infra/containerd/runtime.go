@@ -34,6 +34,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cdi"
+	"github.com/Work-Fort/Nexus/internal/infra/registryauth"
 )
 
 const (
@@ -58,6 +59,14 @@ type Runtime struct {
 
 	kataConfigDir string     // see SetKataConfigDir
 	kataConfigMu  sync.Mutex // guards the contents of kataConfigDir
+
+	// registry, when set, supplies the resolver (CA trust, origin-pinned
+	// credentials) for every pull and revalidates warm-cache images from
+	// trusted registries. See SetRegistryAuth.
+	registry *registryauth.Auth
+	// authorizePull revalidates a cached image against its registry with
+	// the configured credentials before reuse; nil uses resolveDigest.
+	authorizePull func(ctx context.Context, ref string) (digest.Digest, error)
 
 	distroMu    sync.RWMutex             // guards distroCache
 	distroCache map[digest.Digest]string // image target digest -> distro ID
@@ -152,22 +161,82 @@ func imageRecordFromClient(ctx context.Context, img client.Image) ImageRecord {
 	}
 }
 
+// SetRegistryAuth makes every pull use a's CA trust bundle and origin-pinned
+// registry credentials, and requires cached images from a's trusted
+// registries to be re-authorized against the registry before reuse. nil
+// restores anonymous pulls with containerd's default resolver.
+func (r *Runtime) SetRegistryAuth(a *registryauth.Auth) { r.registry = a }
+
+func (r *Runtime) pullOpts(ctx context.Context) []client.RemoteOpt {
+	opts := []client.RemoteOpt{
+		client.WithPullUnpack,
+		client.WithPullSnapshotter(r.snapshotter),
+	}
+	if r.registry != nil {
+		opts = append(opts, client.WithResolver(r.registry.Resolver(ctx)))
+	}
+	return opts
+}
+
+// resolveDigest asks the registry for ref's manifest digest using the
+// configured credentials.
+func (r *Runtime) resolveDigest(ctx context.Context, ref string) (digest.Digest, error) {
+	ctx, cancel := context.WithTimeout(ctx, registryauth.DefaultResolveTimeout)
+	defer cancel()
+	_, desc, err := r.registry.Resolver(ctx).Resolve(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return desc.Digest, nil
+}
+
+// needsPullAuthorization reports whether a cached copy of image may only be
+// reused after the caller's credentials are re-checked at the registry: the
+// image comes from a registry trusted with credentials, i.e. it may be
+// private, and a previous caller's pull must not authorize this one.
+func (r *Runtime) needsPullAuthorization(image string) bool {
+	return r.registry != nil && r.registry.TrustedHost(registryauth.RegistryHost(image))
+}
+
+// authorizeCached re-authorizes a warm-cache image. It returns false when the
+// registry now serves a different digest for the reference (fall through to a
+// full pull), and an error when the registry refuses the caller.
+func (r *Runtime) authorizeCached(ctx context.Context, image string, img client.Image) (bool, error) {
+	if !r.needsPullAuthorization(image) {
+		return true, nil
+	}
+	check := r.authorizePull
+	if check == nil {
+		check = r.resolveDigest
+	}
+	d, err := check(ctx, image)
+	if err != nil {
+		return false, classifyPullError(r.namespace, image, fmt.Errorf("authorize cached image: %w", err))
+	}
+	return d == img.Target().Digest, nil
+}
+
 // pullImage ensures the image is available and unpacked locally. It checks the
 // local content store first (fast path for images already pulled or imported),
 // unpacks if needed, and falls back to a full Pull if the image is absent.
+// Cached images from trusted (possibly private) registries are re-authorized
+// with the configured credentials first.
 func (r *Runtime) pullImage(ctx context.Context, image string) (client.Image, error) {
 	if img, err := r.client.GetImage(ctx, image); err == nil {
-		if ok, _ := img.IsUnpacked(ctx, r.snapshotter); ok {
-			return img, nil
+		ok, aerr := r.authorizeCached(ctx, image, img)
+		if aerr != nil {
+			return nil, aerr
 		}
-		if err := img.Unpack(ctx, r.snapshotter); err == nil {
-			return img, nil
+		if ok {
+			if unpacked, _ := img.IsUnpacked(ctx, r.snapshotter); unpacked {
+				return img, nil
+			}
+			if err := img.Unpack(ctx, r.snapshotter); err == nil {
+				return img, nil
+			}
 		}
 	}
-	img, err := r.client.Pull(ctx, image,
-		client.WithPullUnpack,
-		client.WithPullSnapshotter(r.snapshotter),
-	)
+	img, err := r.client.Pull(ctx, image, r.pullOpts(ctx)...)
 	if err != nil {
 		return nil, classifyPullError(r.namespace, image, err)
 	}
@@ -207,10 +276,7 @@ func (r *Runtime) InspectImage(ctx context.Context, ref string) (ImageRecord, bo
 // PullImage pulls and unpacks ref into containerd's configured namespace.
 func (r *Runtime) PullImage(ctx context.Context, ref string) (ImageRecord, error) {
 	ctx = r.nsCtx(ctx)
-	img, err := r.client.Pull(ctx, ref,
-		client.WithPullUnpack,
-		client.WithPullSnapshotter(r.snapshotter),
-	)
+	img, err := r.client.Pull(ctx, ref, r.pullOpts(ctx)...)
 	if err != nil {
 		return ImageRecord{}, classifyPullError(r.namespace, ref, err)
 	}

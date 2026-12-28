@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,6 +37,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/inventory"
 	"github.com/Work-Fort/Nexus/internal/infra/podman"
 	"github.com/Work-Fort/Nexus/internal/infra/rdma"
+	"github.com/Work-Fort/Nexus/internal/infra/registryauth"
 	"github.com/Work-Fort/Nexus/internal/infra/storage"
 	"github.com/Work-Fort/Nexus/internal/infra/transport"
 	api "github.com/Work-Fort/Nexus/scheduler/internal/client"
@@ -507,6 +509,10 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		inv = inventory.NewHostProbe()
 	}
 
+	regAuth, err := registryAuth(cfg)
+	if err != nil {
+		return fmt.Errorf("registry auth: %w", err)
+	}
 	var ctrdRT *ctrd.Runtime
 	var ctrdAdapter *ctrd.WorkloadAdapter
 	runtimes := []rootdomain.WorkloadRuntime{podman.New()}
@@ -528,6 +534,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		ctrdRT, err = ctrd.New(sock, ns, cfg.Runner.ContainerSnapshotter, "")
 		if err != nil {
 			return fmt.Errorf("connect containerd runtime: %w", err)
+		}
+		if regAuth != nil {
+			ctrdRT.SetRegistryAuth(regAuth)
 		}
 		defer func() { _ = ctrdRT.Close() }()
 		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
@@ -655,7 +664,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 
 	lendCtrl := initInteractive(cfg)
 	rdmaMon, rdmaGang := initRDMA(cfg, inv, router)
-	goCache, checkouts, ociClient := initCaches(cfg)
+	goCache, checkouts, ociClient := initCaches(cfg, regAuth)
 	nfsMgr, nfsSpecs, recvHandler := initStorage(cfg, rdmaMon)
 
 	var ephemeral bool
@@ -1646,7 +1655,7 @@ func initRDMA(cfg *config.Config, inv rootdomain.InventoryProvider, router *root
 	return mon, gang
 }
 
-func initCaches(cfg *config.Config) (*caches.GoCacheServer, *service.SharedCheckoutManager, *artifacts.OCIArtifactClient) {
+func initCaches(cfg *config.Config, regAuth *registryauth.Auth) (*caches.GoCacheServer, *service.SharedCheckoutManager, *artifacts.OCIArtifactClient) {
 	if cfg.Caches == nil {
 		return nil, nil, nil
 	}
@@ -1667,9 +1676,32 @@ func initCaches(cfg *config.Config) (*caches.GoCacheServer, *service.SharedCheck
 		oci = &artifacts.OCIArtifactClient{
 			BaseURL:   cfg.Caches.RegistryURL,
 			PlainHTTP: &plain,
+			Auth:      regAuth,
 		}
 	}
 	return goCache, checkouts, oci
+}
+
+// registryAuth builds the OCI registry trust and credential set from the
+// registry block, plus caches.registry_username/password for the artifact
+// registry's host. nil when nothing is configured (anonymous pulls).
+func registryAuth(cfg *config.Config) (*registryauth.Auth, error) {
+	var rc registryauth.Config
+	if r := cfg.Registry; r != nil {
+		rc = registryauth.Config{
+			CAFile: r.CAFile, AuthFile: r.AuthFile, CertFile: r.CertFile, KeyFile: r.KeyFile,
+			TrustedOrigins: r.TrustedOrigins, HostsDir: r.HostsDir,
+		}
+	}
+	if c := cfg.Caches; c != nil && c.RegistryURL != "" && c.RegistryUsername != "" {
+		if u, err := url.Parse(c.RegistryURL); err == nil && u.Host != "" {
+			rc.Credentials = map[string]registryauth.UserPass{u.Host: {Username: c.RegistryUsername, Password: c.RegistryPassword}}
+		}
+	}
+	if !rc.Enabled() {
+		return nil, nil
+	}
+	return registryauth.New(rc)
 }
 
 func initStorage(cfg *config.Config, rdmaMon rootdomain.RDMAMonitor) (*storage.NFSManager, []rootdomain.NFSMountSpec, http.Handler) {

@@ -656,3 +656,13 @@ func (NoopDNSManager) AddRecord(context.Context, string, string) error          
 func (NoopDNSManager) RemoveRecord(context.Context, string) error                    { return nil }
 func (NoopDNSManager) GenerateResolvConf(string, string, *DNSConfig) (string, error) { return "", nil }
 func (NoopDNSManager) CleanupResolvConf(string) error                                { return nil }
+
+// ImagePullAuthorizer tells the service layer which image references may be
+// private, so that a copy already in the node's image cache (pulled earlier
+// by another caller with the node's registry credentials) does not let a
+// caller outside its image scope run it.
+type ImagePullAuthorizer interface {
+	// PrivateImage reports whether ref comes from a registry trusted with
+	// credentials, i.e. the image may be private.
+	PrivateImage(ref string) bool
+}
