@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -54,9 +55,13 @@ type CredentialIssuer = domain.CredentialIssuer
 type driveCredentials struct {
 	store  domain.DriveCredentialStore
 	issuer CredentialIssuer
-	now    func() time.Time
-	mu     sync.Mutex
-	locks  map[string]*credLock
+	// profiles are the operator-configured named issuers. A credential
+	// enrolled through one always goes back to it; nothing falls back to
+	// issuer.
+	profiles map[string]CredentialIssuer
+	now      func() time.Time
+	mu       sync.Mutex
+	locks    map[string]*credLock
 }
 
 // credLock serializes work on one drive's credentials; entries are dropped
@@ -75,6 +80,39 @@ func WithDriveCredentials(store domain.DriveCredentialStore, issuer CredentialIs
 		}
 		s.creds = &driveCredentials{store: store, issuer: issuer, now: now, locks: map[string]*credLock{}}
 	}
+}
+
+// WithCredentialIssuerProfiles adds operator-configured named issuers that an
+// enrollment may choose with issuer_profile. Apply after WithDriveCredentials.
+func WithCredentialIssuerProfiles(profiles map[string]CredentialIssuer) func(*VMService) {
+	return func(s *VMService) {
+		if s.creds == nil {
+			return
+		}
+		s.creds.profiles = make(map[string]CredentialIssuer, len(profiles))
+		for name, iss := range profiles {
+			if name != "" && iss != nil {
+				s.creds.profiles[name] = iss
+			}
+		}
+	}
+}
+
+// issuerFor returns the issuer of a profile ("" is the default issuer). An
+// unknown or unconfigured profile fails closed: it never falls back to the
+// default issuer.
+func (dc *driveCredentials) issuerFor(profile string) (CredentialIssuer, error) {
+	if profile == "" {
+		if dc.issuer == nil {
+			return nil, fmt.Errorf("no_issuer: %w", domain.ErrIssuerUnavailable)
+		}
+		return dc.issuer, nil
+	}
+	iss, ok := dc.profiles[profile]
+	if !ok {
+		return nil, fmt.Errorf("issuer profile %q: %w: %w", profile, domain.ErrUnknownIssuerProfile, domain.ErrIssuerUnavailable)
+	}
+	return iss, nil
 }
 
 func (dc *driveCredentials) lock(driveID string) func() {
@@ -101,11 +139,31 @@ func (dc *driveCredentials) lock(driveID string) func() {
 func (s *VMService) NodeID() string { return s.nodeID() }
 
 // CSRIssuer reports whether this node can enroll drive credentials.
+// IssuerProfiles lists the named profiles whose issuer is available now.
 func (s *VMService) CSRIssuer() CSRIssuerCapability {
-	if s.creds == nil || s.creds.issuer == nil {
+	if s.creds == nil {
 		return CSRIssuerCapability{UnavailableReason: "no_issuer"}
 	}
-	return s.creds.issuer.Capability()
+	c := CSRIssuerCapability{UnavailableReason: "no_issuer"}
+	if s.creds.issuer != nil {
+		c = s.creds.issuer.Capability()
+	}
+	names := make([]string, 0, len(s.creds.profiles))
+	for name := range s.creds.profiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pc := s.creds.profiles[name].Capability()
+		if !pc.Available {
+			continue
+		}
+		c.IssuerProfiles = append(c.IssuerProfiles, name)
+		if !c.Available {
+			c.Available, c.NodeID, c.UnavailableReason = true, pc.NodeID, ""
+		}
+	}
+	return c
 }
 
 // EnrollCredentialParams is workfort.nexus.v1.EnrollDriveCredentialRequest.
@@ -118,6 +176,10 @@ type EnrollCredentialParams struct {
 	SubjectCommonName string   `json:"subject_common_name"`
 	DNSSANs           []string `json:"dns_sans"`
 	URISANs           []string `json:"uri_sans"`
+	// IssuerProfile names an operator-configured issuer profile ("" for the
+	// default issuer). It is part of the request hash and stored with the
+	// credential.
+	IssuerProfile string `json:"issuer_profile,omitempty"`
 	// EnrollmentToken is SECRET: memory only, never stored, logged or returned.
 	EnrollmentToken string `json:"-"`
 }
@@ -166,7 +228,12 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 	if s.creds == nil {
 		return nil, fmt.Errorf("drive credentials not enabled: %w", domain.ErrIssuerUnavailable)
 	}
-	ic := s.CSRIssuer()
+	p.IssuerProfile = strings.TrimSpace(p.IssuerProfile)
+	issuer, err := s.creds.issuerFor(p.IssuerProfile)
+	if err != nil {
+		return nil, err
+	}
+	ic := issuer.Capability()
 	if !ic.Available {
 		return nil, fmt.Errorf("%s: %w", ic.UnavailableReason, domain.ErrIssuerUnavailable)
 	}
@@ -178,6 +245,15 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 		"enrollment_id": p.EnrollmentID, "principal_id": p.PrincipalID, "subject_common_name": p.SubjectCommonName} {
 		if strings.TrimSpace(v) == "" {
 			return nil, fmt.Errorf("%s is required: %w", name, domain.ErrValidation)
+		}
+	}
+	// The issuer checks the subject before any custody, key or record.
+	if v, ok := issuer.(domain.CredentialRequestValidator); ok {
+		if err := v.ValidateCredentialRequest(p.SubjectCommonName, p.DNSSANs, p.URISANs); err != nil {
+			if !errors.Is(err, domain.ErrValidation) {
+				err = fmt.Errorf("%w: %w", err, domain.ErrValidation)
+			}
+			return nil, err
 		}
 	}
 	uris := make([]*url.URL, 0, len(p.URISANs))
@@ -257,7 +333,7 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 	now := s.creds.now().UTC()
 	rec := &domain.DriveCredential{
 		DriveID: d.ID, EnrollmentID: p.EnrollmentID, NodeID: ic.NodeID, PrincipalID: p.PrincipalID,
-		IdempotencyKey: p.IdempotencyKey, RequestHash: hash, Status: domain.DriveCredentialPending,
+		IssuerProfile: p.IssuerProfile, IdempotencyKey: p.IdempotencyKey, RequestHash: hash, Status: domain.DriveCredentialPending,
 		CSRFingerprint: fp, CSRPEM: csrPEM, CreatedAt: now, UpdatedAt: now,
 	}
 	// Persist before the issuer is asked.
@@ -273,7 +349,14 @@ func (s *VMService) EnrollDriveCredential(ctx context.Context, p EnrollCredentia
 // signCredential asks the issuer to sign rec's stored request and records the
 // outcome. token is empty for a recovery.
 func (s *VMService) signCredential(ctx context.Context, rec *domain.DriveCredential, dir, token string) (*domain.DriveCredential, error) {
-	res, err := s.creds.issuer.Sign(ctx, domain.CredentialSignRequest{
+	// Always the issuer of the stored profile: never another one.
+	issuer, err := s.creds.issuerFor(rec.IssuerProfile)
+	if err != nil {
+		log.Warn("drive credential signing: issuer profile not configured; staying pending",
+			"drive", rec.DriveID, "enrollment", rec.EnrollmentID, "profile", rec.IssuerProfile)
+		return nil, err
+	}
+	res, err := issuer.Sign(ctx, domain.CredentialSignRequest{
 		EnrollmentToken: token, EnrollmentID: rec.EnrollmentID, NodeID: rec.NodeID, PrincipalID: rec.PrincipalID,
 		DriveID: rec.DriveID, CSRPEM: rec.CSRPEM, CSRFingerprint: rec.CSRFingerprint,
 	})
@@ -434,10 +517,6 @@ func (s *VMService) RenewDriveCredentials(ctx context.Context) {
 	if s.creds == nil {
 		return
 	}
-	ic := s.CSRIssuer()
-	if !ic.Available {
-		return
-	}
 	all, err := s.creds.store.ListDriveCredentials(ctx, "")
 	if err != nil {
 		log.Warn("drive credentials: list failed", "err", err)
@@ -445,7 +524,17 @@ func (s *VMService) RenewDriveCredentials(ctx context.Context) {
 	}
 	now := s.creds.now()
 	for _, c := range all {
-		if c.NodeID != ic.NodeID {
+		// Each credential goes to the issuer of its own stored profile. A
+		// profile that is gone (or unavailable) leaves it alone: no fallback.
+		issuer, err := s.creds.issuerFor(c.IssuerProfile)
+		if err != nil {
+			if c.Status == domain.DriveCredentialPending || c.Status == domain.DriveCredentialEnrolled {
+				log.Warn("drive credential: issuer profile not configured", "drive", c.DriveID,
+					"enrollment", c.EnrollmentID, "profile", c.IssuerProfile)
+			}
+			continue
+		}
+		if ic := issuer.Capability(); !ic.Available || c.NodeID != ic.NodeID {
 			continue
 		}
 		switch c.Status {
@@ -493,6 +582,10 @@ func (s *VMService) renewCredential(ctx context.Context, c *domain.DriveCredenti
 	if err != nil || rec.Status != domain.DriveCredentialEnrolled {
 		return err
 	}
+	issuer, err := s.creds.issuerFor(rec.IssuerProfile)
+	if err != nil {
+		return err
+	}
 	// A pending key that matches the stored request is a retry of a renewal
 	// whose reply was lost: send the same request again.
 	if !pendingKeyMatches(dir, rec.CSRPEM) {
@@ -510,7 +603,7 @@ func (s *VMService) renewCredential(ctx context.Context, c *domain.DriveCredenti
 			return err
 		}
 	}
-	res, err := s.creds.issuer.Renew(ctx, domain.CredentialRenewRequest{
+	res, err := issuer.Renew(ctx, domain.CredentialRenewRequest{
 		EnrollmentID: rec.EnrollmentID, NodeID: rec.NodeID, PrincipalID: rec.PrincipalID, DriveID: rec.DriveID,
 		CSRPEM: rec.CSRPEM, CSRFingerprint: rec.CSRFingerprint, CurrentCertSerial: rec.CertSerial,
 	})

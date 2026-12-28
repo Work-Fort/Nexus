@@ -91,3 +91,10 @@ type CredentialIssuer interface {
 	Sign(ctx context.Context, req CredentialSignRequest) (CredentialIssueResult, error)
 	Renew(ctx context.Context, req CredentialRenewRequest) (CredentialIssueResult, error)
 }
+
+// CredentialRequestValidator is an optional CredentialIssuer extension that
+// checks an enrollment's subject before any key, drive mark or record
+// exists. An error wraps ErrValidation.
+type CredentialRequestValidator interface {
+	ValidateCredentialRequest(commonName string, dnsSANs, uriSANs []string) error
+}
