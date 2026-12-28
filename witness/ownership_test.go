@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -43,6 +44,12 @@ func tickEvery(ctx context.Context, n *consensus.RaftNode, d time.Duration) {
 // hangGuard bounds a wait only against a hang, not as a timing claim: how long the leader
 // and the witness take depends on the machine's load.
 const hangGuard = time.Minute
+
+// tickPeriod drives both Raft nodes; see TestWitnessAppliesOwnershipCommands.
+const tickPeriod = 100 * time.Millisecond
+
+// maxProposeAttempts bounds re-proposals after a leader step-down.
+const maxProposeAttempts = 5
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
@@ -100,17 +107,49 @@ func TestWitnessAppliesOwnershipCommands(t *testing.T) {
 	defer func() { _ = leader.Close() }()
 	leaderH.h.Store(leader.Handler())
 
-	tickEvery(ctx, leader, 20*time.Millisecond)
-	tickEvery(ctx, witness, 20*time.Millisecond)
+	// Ten ticks make the leader's CheckQuorum window: a leader that hears nothing from the
+	// witness for that long steps down. At 100ms the window is a second, which scheduling
+	// jitter on a loaded CI runner rarely reaches; propose below still survives a step-down.
+	tickEvery(ctx, leader, tickPeriod)
+	tickEvery(ctx, witness, tickPeriod)
 
-	waitFor(t, "n1 to lead", func() bool {
-		_, isLeader, _, _ := leader.Status()
-		if isLeader {
-			return true
+	lead := func() {
+		waitFor(t, "n1 to lead", func() bool {
+			_, isLeader, _, _ := leader.Status()
+			if isLeader {
+				return true
+			}
+			_, _ = leader.StartElection(ctx)
+			return false
+		})
+	}
+	lead()
+
+	// propose commits cmd exactly once and returns the leader's recorded result. Under load the
+	// leader can step down (CheckQuorum) between or during proposals; the witness never
+	// campaigns, so n1 leads again. Its log is the only one that can win, so once it leads again
+	// and a linearizable read confirms the commit index, an entry it appended before stepping
+	// down is applied, or it was never appended and is proposed again with the same request ID.
+	lfsm := leader.ClusterFSM()
+	propose := func(cmd consensus.CoordinationCommand) error {
+		for attempt := 1; ; attempt++ {
+			pctx, pcancel := context.WithTimeout(ctx, hangGuard)
+			err := leader.ProposeChecked(pctx, cmd)
+			pcancel()
+			if !errors.Is(err, consensus.ErrNotLeader) || attempt == maxProposeAttempts {
+				return err
+			}
+			t.Logf("leader stepped down during %s (attempt %d): %v", cmd.Op, attempt, err)
+			lead()
+			if _, err := leader.LinearizableRead(ctx, hangGuard); err != nil {
+				t.Logf("linearizable read after re-election: %v", err)
+				continue
+			}
+			if res, ok := lfsm.Result(cmd.RequestID); ok {
+				return res
+			}
 		}
-		_, _ = leader.StartElection(ctx)
-		return false
-	})
+	}
 
 	type step struct {
 		op      consensus.CoordinationOp
@@ -139,10 +178,7 @@ func TestWitnessAppliesOwnershipCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := consensus.CoordinationCommand{Op: s.op, Payload: raw, RequestID: consensus.NewRequestID()}
-		pctx, pcancel := context.WithTimeout(ctx, hangGuard)
-		err = leader.ProposeChecked(pctx, cmd)
-		pcancel()
-		if err != nil {
+		if err := propose(cmd); err != nil {
 			t.Fatalf("leader %s: %v", s.op, err)
 		}
 		// The witness applies the same entry once the leader tells it the commit index. Its own
