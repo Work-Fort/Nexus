@@ -98,12 +98,19 @@ func TestIsolatedHeadCompletedReceiptAdoption(t *testing.T) {
 	receipt := ""
 	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
 		return &domain.IsolatedResolveResult{Outcome: domain.ResolveAdmittedCompleted, Attempt: &domain.StoredIsolatedAttempt{
-			Binding: b, Status: domain.IsolatedAdmitted, JobState: "done", CleanupStatus: domain.CleanupVerified, SinkReceipt: receipt}}, nil
+			Binding: b, Status: domain.IsolatedAdmitted, JobState: "done", CleanupStatus: domain.CleanupVerified,
+			IsolationEvidence: passedEvidence(b), SinkReceipt: receipt}}, nil
 	}
 	if _, err := c.Resolve(ctx, "hj"); !errors.Is(err, service.ErrIsolatedAnswerRejected) {
 		t.Fatalf("completion without receipt: %v", err)
 	}
-	receipt = `{"type":"blob-store","ref":"upload-1","digest":"abababababababababababababababababababababababababababababababab"}`
+	for _, bad := range []string{`{}`, `{"r":1}`, `{"type":"t","ref":"r","digest":"ABAB"}`} {
+		receipt = bad
+		if _, err := c.Resolve(ctx, "hj"); !errors.Is(err, service.ErrIsolatedAnswerRejected) {
+			t.Fatalf("completion with receipt %s: %v", bad, err)
+		}
+	}
+	receipt = validReceipt
 	in, err := c.Resolve(ctx, "hj")
 	if err != nil || !in.Completed || in.CompletedAttempt != 1 || in.SinkReceipt != receipt || in.Uncertain {
 		t.Fatalf("adopt: %+v %v", in, err)
@@ -148,7 +155,8 @@ func TestIsolatedHeadCancelTransitions(t *testing.T) {
 		_, _ = c.Dispatch(ctx, "hj", "a", raw, isoP1)
 		f.cancel = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
 			return &domain.IsolatedCancelResult{Outcome: domain.CancelAlreadyCompleted,
-				Attempt: &domain.StoredIsolatedAttempt{Binding: b, Status: domain.IsolatedAdmitted, JobState: "done", SinkReceipt: "{}"}}, nil
+				Attempt: &domain.StoredIsolatedAttempt{Binding: b, Status: domain.IsolatedAdmitted, JobState: "done",
+					IsolationEvidence: passedEvidence(b), SinkReceipt: validReceipt}}, nil
 		}
 		in, err := c.Cancel(ctx, "hj")
 		if err != nil || !in.Completed {

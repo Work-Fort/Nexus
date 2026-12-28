@@ -345,20 +345,10 @@ func AuthorizeIsolatedRequeue(in domain.IsolatedHeadIntent, hist []domain.Isolat
 	return nil
 }
 
-// checkAttemptConsistent rejects contradictory attempt records.
+// checkAttemptConsistent rejects contradictory or not strictly valid attempt records.
 func checkAttemptConsistent(a domain.StoredIsolatedAttempt) error {
-	state := strings.ToLower(a.JobState)
-	switch a.Status {
-	case domain.IsolatedFencedNeverAdmitted:
-		if a.JobState != "" || a.FailedPreExecution || a.SinkReceipt != "" || a.VerifiedHypervisor != "" || a.IsolationEvidence != "" {
-			return fmt.Errorf("%w: fenced attempt %d carries admitted-only fields", ErrIsolatedAnswerRejected, a.Binding.Attempt)
-		}
-	case domain.IsolatedAdmitted:
-		if a.FailedPreExecution && (state != domain.JobFailed.String() || a.SinkReceipt != "" || a.VerifiedHypervisor != "") {
-			return fmt.Errorf("%w: attempt %d failed before execution yet ran", ErrIsolatedAnswerRejected, a.Binding.Attempt)
-		}
-	default:
-		return fmt.Errorf("%w: attempt %d has unknown status %q", ErrIsolatedAnswerRejected, a.Binding.Attempt, a.Status)
+	if err := domain.ValidateStoredIsolatedAttempt(a); err != nil {
+		return fmt.Errorf("%w: %w", ErrIsolatedAnswerRejected, err)
 	}
 	return nil
 }

@@ -257,7 +257,9 @@ func ValidateIsolatedBinding(b IsolatedBinding, raw []byte, machine string) erro
 		probs = append(probs, "raw_job.id must equal binding.member_job_id")
 	}
 	if v, ok := keys["network"]; ok {
-		if json.Unmarshal(v, &network) != nil || (network != "" && network != "none") {
+		// a JSON string only: null decodes to "" without error and is refused
+		if !strings.HasPrefix(strings.TrimSpace(string(v)), `"`) ||
+			json.Unmarshal(v, &network) != nil || (network != "" && network != "none") {
 			probs = append(probs, "raw_job.network: an isolated job has network none")
 		}
 	}
@@ -386,21 +388,10 @@ func isolatedReplaceableFailure(a StoredIsolatedAttempt) bool {
 		(a.FailedPreExecution || a.ReplaySafe) && IsolatedRetryableErrorCode(a.ErrorCode)
 }
 
-// IsolatedAttemptConsistent rejects contradictory attempt records: a fence carrying any
-// admitted-only field, or a pre-execution failure that is active, done, or has a sink receipt or
-// a verified hypervisor.
+// IsolatedAttemptConsistent rejects contradictory or not strictly valid attempt records (see
+// ValidateStoredIsolatedAttempt).
 func IsolatedAttemptConsistent(a StoredIsolatedAttempt) bool {
-	switch a.Status {
-	case IsolatedFencedNeverAdmitted:
-		return a.JobState == "" && !a.FailedPreExecution && a.SinkReceipt == "" && a.VerifiedHypervisor == "" &&
-			a.IsolationEvidence == "" && (a.CleanupStatus == "" || a.CleanupStatus == CleanupUnknown)
-	case IsolatedAdmitted:
-		if a.FailedPreExecution {
-			return strings.ToLower(a.JobState) == JobFailed.String() && a.SinkReceipt == "" && a.VerifiedHypervisor == ""
-		}
-		return true
-	}
-	return false
+	return ValidateStoredIsolatedAttempt(a) == nil
 }
 
 // IsolatedStateTerminal reports whether a stored isolated job state name is terminal.

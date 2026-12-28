@@ -20,6 +20,12 @@ func TestIsolatedCallsRefuseInvalidEvidence(t *testing.T) {
 		return strings.TrimSuffix(preExec, "}") + "," + evidence + `{"job_id":"x","requested_profile":1,` + field + `}]}`
 	}
 	good := `{"type":"blob-store","ref":"u1","digest":"` + strings.Repeat("ab", 32) + `"}`
+	withVMM := strings.Replace(strings.Replace(attemptJSON, `"isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE"}`,
+		`"isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE","required_vmm":"qemu"}`, 1),
+		`"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE",`, `"requested_profile":"ISOLATION_PROFILE_KATA_OFFLINE","requested_vmm":"qemu",`, 1)
+	preExecState := func(state string) string {
+		return strings.Replace(preExec, `"job_state":"failed"`, state, 1)
+	}
 	for name, tc := range map[string]struct {
 		attempt string
 		ok      bool
@@ -38,12 +44,38 @@ func TestIsolatedCallsRefuseInvalidEvidence(t *testing.T) {
 		"pre-exec kvm vcpu":    {preExecWith(`"kvm_vcpu_active":true`), false},
 		"pre-exec vmm":         {preExecWith(`"actual_vmm":"qemu"`), false},
 		"pre-exec passed":      {preExecWith(`"verification_result":"ISOLATION_VERIFICATION_RESULT_PASSED"`), false},
+		"done with error code": {strings.Replace(attemptJSON, `"job_state":"done"`, `"job_state":"done","error_code":"boom"`, 1), false},
+		"pre-exec pending":     {preExecState(`"job_state":"pending"`), false},
+		"pre-exec running":     {preExecState(`"job_state":"running"`), false},
+		"pre-exec cancelled":   {preExecState(`"job_state":"cancelled"`), false},
+		"pre-exec no state":    {strings.Replace(preExec, `"job_state":"failed",`, ``, 1), false},
+		"required vmm":         {withVMM, true},
+		"hypervisor not vmm":   {strings.Replace(withVMM, `"verified_hypervisor":"qemu"`, `"verified_hypervisor":"clh"`, 1), false},
+		"actual vmm not vmm":   {strings.Replace(withVMM, `"requested_vmm":"qemu",`, `"requested_vmm":"qemu","actual_vmm":"clh",`, 1), false},
+		"actual vmm matches":   {strings.Replace(withVMM, `"requested_vmm":"qemu",`, `"requested_vmm":"qemu","actual_vmm":"qemu",`, 1), true},
 		"fenced with evidence": {strings.Replace(attemptJSON, `ATTEMPT_STATUS_ADMITTED`, `ATTEMPT_STATUS_FENCED_NEVER_ADMITTED`, 1), false},
 	} {
 		c := isoServer(t, map[string]func(http.ResponseWriter, string){
 			"POST /v1/cluster/placements/v2/isolated/resolve-or-fence": reply(200, `{"outcome":1,"attempt":`+tc.attempt+`}`)})
 		_, err := c.ResolveOrFenceIsolated(context.Background(), "m1", isoBinding())
 		if tc.ok != (err == nil) || (err != nil && !errors.Is(err, ErrIsolatedAnswer)) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// A member answer that names a field twice, or once in each spelling, is never decoded.
+func TestIsolatedCallsRefuseDuplicateKeys(t *testing.T) {
+	for name, body := range map[string]string{
+		"duplicate outcome": `{"outcome":1,"outcome":2,"attempt":` + attemptJSON + `}`,
+		"aliased attempt":   `{"outcome":1,"attempt":` + attemptJSON + `,"otherAttempts":[],"other_attempts":[]}`,
+		"nested duplicate":  `{"outcome":1,"attempt":` + strings.Replace(attemptJSON, `"job_state":"done"`, `"job_state":"failed","job_state":"done"`, 1) + `}`,
+		"nested alias":      `{"outcome":1,"attempt":` + strings.Replace(attemptJSON, `"job_state":"done"`, `"jobState":"failed","job_state":"done"`, 1) + `}`,
+	} {
+		c := isoServer(t, map[string]func(http.ResponseWriter, string){
+			"POST /v1/cluster/placements/v2/isolated/resolve-or-fence": reply(200, body)})
+		_, err := c.ResolveOrFenceIsolated(context.Background(), "m1", isoBinding())
+		if !errors.Is(err, ErrIsolatedAnswer) || !strings.Contains(err.Error(), "duplicate JSON key") {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

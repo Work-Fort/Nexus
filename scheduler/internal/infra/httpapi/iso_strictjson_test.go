@@ -101,6 +101,7 @@ func TestIsolatedAdmitRefusesAmbiguousDocuments(t *testing.T) {
 		"raw unknown nested field":  {body(with(`"steps":[{"surprise":1}]`)), 400, "unknown field"},
 		"raw undefined nested enum": {body(strings.Replace(good, `"profile":1`, `"profile":99`, 1)), 400, "99"},
 		"raw host network":          {body(strings.Replace(good, `"none"`, `"host"`, 1)), 400, "network"},
+		"raw null network":          {body(strings.Replace(good, `"none"`, `null`, 1)), 400, "network"},
 		"raw trailing data":         {body(good + `{}`), 400, "after the JSON value"},
 	} {
 		if code, out := post(c.body); code != c.code || !strings.Contains(out, c.want) {

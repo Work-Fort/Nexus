@@ -55,6 +55,9 @@ func (c *Client) isoCall(ctx context.Context, member, method, path string, req, 
 		}
 		return fmt.Errorf("%w: %s %s: status %d", ErrIsolatedAnswer, method, path, code)
 	}
+	if err := isowire.CheckUniqueKeys(b); err != nil {
+		return fmt.Errorf("%w: %v", ErrIsolatedAnswer, err)
+	}
 	if err := isoStrict.Unmarshal(b, out); err != nil {
 		return fmt.Errorf("%w: %v", ErrIsolatedAnswer, err)
 	}

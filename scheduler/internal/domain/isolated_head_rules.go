@@ -65,9 +65,9 @@ func IsolatedOutcomeConsistent(outcome string, a StoredIsolatedAttempt) bool {
 }
 
 // IsolatedAttemptCompleted reports whether an attempt record is an adoptable completion: an
-// admitted, done attempt with a sink receipt.
+// admitted, done, strictly valid attempt with a strictly valid sink receipt.
 func IsolatedAttemptCompleted(a StoredIsolatedAttempt) bool {
-	return a.Status == IsolatedAdmitted && strings.ToLower(a.JobState) == JobDone.String() && a.SinkReceipt != ""
+	return ValidateStoredIsolatedAttempt(a) == nil && a.Status == IsolatedAdmitted && strings.ToLower(a.JobState) == JobDone.String() && a.SinkReceipt != ""
 }
 
 // ErrIsolatedCompleted: the head job already completed; nothing more is dispatched.

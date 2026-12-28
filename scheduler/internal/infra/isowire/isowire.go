@@ -106,12 +106,20 @@ func CheckAttempt(a *nexusv1.StoredIsolatedAttempt) error {
 	default:
 		return invalid("status %s", a.GetStatus())
 	}
-	if a.GetFailedPreExecution() && (a.GetVerifiedHypervisor() != "" || a.SinkReceipt != nil) {
-		return invalid("failed before execution yet has a verified hypervisor or sink receipt")
+	state := strings.ToLower(a.GetJobState())
+	if a.GetFailedPreExecution() && (state != domain.JobFailed.String() || a.GetVerifiedHypervisor() != "" || a.SinkReceipt != nil) {
+		return invalid("failed before execution yet is not failed, has a verified hypervisor or a sink receipt")
 	}
-	done := strings.ToLower(a.GetJobState()) == domain.JobDone.String()
+	done := state == domain.JobDone.String()
+	if done && a.GetErrorCode() != "" {
+		return invalid("completed with error code %q", a.GetErrorCode())
+	}
 	if done && len(a.GetIsolationEvidence()) == 0 {
 		return invalid("completed without isolation evidence")
+	}
+	vmm := b.GetIsolation().GetRequiredVmm()
+	if done && vmm != "" && a.GetVerifiedHypervisor() != "" && a.GetVerifiedHypervisor() != vmm {
+		return invalid("completed on hypervisor %q, required %q", a.GetVerifiedHypervisor(), vmm)
 	}
 	for _, e := range a.GetIsolationEvidence() {
 		passed := e.GetVerificationResult() == nexusv1.IsolationVerificationResult_ISOLATION_VERIFICATION_RESULT_PASSED
@@ -124,6 +132,8 @@ func CheckAttempt(a *nexusv1.StoredIsolatedAttempt) error {
 			return invalid("failed before execution yet the evidence shows a sandbox ran")
 		case done && !passed:
 			return invalid("completed with isolation evidence that did not pass verification")
+		case done && vmm != "" && e.GetActualVmm() != "" && e.GetActualVmm() != vmm:
+			return invalid("completed on VMM %q, required %q", e.GetActualVmm(), vmm)
 		}
 	}
 	if rc := a.SinkReceipt; rc != nil && (rc.GetType() == "" || rc.GetRef() == "" || !hexSHA256(rc.GetDigest())) {

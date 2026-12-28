@@ -60,6 +60,8 @@ func TestValidateIsolatedBinding(t *testing.T) {
 		{name: "raw id", raw: func(string) string { return `{"id":"other","isolation":{"profile":1}}` }, want: "raw_job.id"},
 		{name: "host_shares", raw: with(`"host_shares":[]`), want: "raw_job.host_shares"},
 		{name: "network host", raw: with(`"network":"host"`), want: "raw_job.network"},
+		{name: "network null", raw: with(`"network":null`), want: "raw_job.network"},
+		{name: "network number", raw: with(`"network":0`), want: "raw_job.network"},
 		{name: "isolation mismatch", raw: good, edit: func(b *domain.IsolatedBinding) { b.Isolation.Profile = 2 }, want: "raw_job.isolation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
