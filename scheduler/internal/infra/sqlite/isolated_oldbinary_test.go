@@ -17,17 +17,27 @@ import (
 // oldBinaryCommit is the last release before isolated placement (migration 013).
 const oldBinaryCommit = "a3b5b22b"
 
+// skipOrFail skips when the old commit cannot be built locally, but fails in CI (CI set) or when
+// NEXUS_REQUIRE_OLD_BINARY=1, so the downgrade proof is never silently skipped where it must run.
+func skipOrFail(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("CI") != "" || os.Getenv("NEXUS_REQUIRE_OLD_BINARY") == "1" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
 // buildOldDriver exports oldBinaryCommit with git archive, drops the driver into that tree and
 // compiles it, so the downgrade runs that commit's real sqlite store and migrations.
 func buildOldDriver(t *testing.T) string {
 	t.Helper()
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
-		t.Skipf("not in a git checkout: %v", err)
+		skipOrFail(t, "not in a git checkout: %v", err)
 	}
 	repo := strings.TrimSpace(string(root))
 	if err := exec.Command("git", "-C", repo, "cat-file", "-e", oldBinaryCommit+"^{commit}").Run(); err != nil {
-		t.Skipf("commit %s not available (shallow checkout?): %v", oldBinaryCommit, err)
+		skipOrFail(t, "commit %s not available (shallow checkout?): %v", oldBinaryCommit, err)
 	}
 	src := filepath.Join(t.TempDir(), "old")
 	if err := os.MkdirAll(src, 0o755); err != nil {
@@ -108,6 +118,9 @@ func TestIsolatedDowngradeOldBinary(t *testing.T) {
 			JobDigest: domain.JobDigest(raw), Isolation: domain.IsolationReq{Profile: 1}}
 		if _, err := s.AdmitIsolated(ctx, b, raw, false, nil); err != nil {
 			t.Fatal(err)
+		}
+		if st == "done" {
+			RecordPassed(t, s, id)
 		}
 		if st != "pending" {
 			if err := s.FinishIsolated(ctx, id, st, "", false, domain.CleanupVerified); err != nil {
