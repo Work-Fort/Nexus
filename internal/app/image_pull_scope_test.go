@@ -55,3 +55,45 @@ func TestWarmCachePrivateImageNeedsCallerImageScope(t *testing.T) {
 		t.Fatalf("loopback: %v", err)
 	}
 }
+
+// Updating a stopped VM's image is checked like creating one: project B may
+// not swap project A's cached private image into its own VM, while its own
+// and public images stay allowed and a refused update changes nothing.
+func TestUpdateImagePrivateImageNeedsCallerImageScope(t *testing.T) {
+	e := newPolicyEnv(t, imagePullScopePolicy)
+	e.openGate()
+	e.svc.SetImagePullAuthorizer(privateRegistry("factory.example"))
+	as := func(who string) context.Context {
+		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})
+	}
+	imgA := "factory.example/proj-a/app@sha256:" + strings.Repeat("a", 64)
+
+	if _, err := e.svc.CreateVM(as("proj-a"), domain.CreateVMParams{Name: "a1", Image: imgA, Cores: 1}); err != nil {
+		t.Fatalf("project A first run: %v", err)
+	}
+	vmB, err := e.svc.CreateVM(as("proj-b"), domain.CreateVMParams{Name: "b1", Image: "docker.io/library/alpine:3", Cores: 1})
+	if err != nil {
+		t.Fatalf("project B create: %v", err)
+	}
+
+	_, err = e.svc.UpdateImage(as("proj-b"), vmB.ID, imgA)
+	wantForbidden(t, "project B updating to project A's cached image", err)
+	got, err := e.svc.GetVM(context.Background(), vmB.ID)
+	if err != nil {
+		t.Fatalf("get b1: %v", err)
+	}
+	if got.Image != "docker.io/library/alpine:3" {
+		t.Fatalf("refused update changed the image to %q", got.Image)
+	}
+
+	if _, err := e.svc.UpdateImage(as("proj-b"), vmB.ID, "factory.example/proj-b/app:v1"); err != nil {
+		t.Fatalf("project B own image: %v", err)
+	}
+	if _, err := e.svc.UpdateImage(as("proj-b"), vmB.ID, "docker.io/library/alpine:3.21"); err != nil {
+		t.Fatalf("project B public image: %v", err)
+	}
+	// The node's own (loopback) calls are not limited.
+	if _, err := e.svc.UpdateImage(e.loopback, vmB.ID, imgA); err != nil {
+		t.Fatalf("loopback: %v", err)
+	}
+}
