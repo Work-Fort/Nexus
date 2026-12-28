@@ -21,9 +21,6 @@ const oldBinaryCommit = "a3b5b22b"
 // compiles it, so the downgrade runs that commit's real sqlite store and migrations.
 func buildOldDriver(t *testing.T) string {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("compiles the old binary; skipped in -short")
-	}
 	root, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		t.Skipf("not in a git checkout: %v", err)
