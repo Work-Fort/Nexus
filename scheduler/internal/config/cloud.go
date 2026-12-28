@@ -67,8 +67,12 @@ func (c *Config) validateCloud() error {
 	if len(c.Cloud.Accounts) == 0 {
 		return nil
 	}
-	if c.Runner.StepLaunch != "container" {
-		return errors.New("config: cloud.accounts: a node with a cloud account requires runner.step_launch: container (no step may run as a host process beside cloud credentials)")
+	// A node that runs local workloads must start every step in a container, so no step
+	// runs as a host process beside the cloud credentials. A broker-only node
+	// (scheduler.local_workloads: false) refuses every local step, so its step_launch does
+	// not matter and it needs no container runtime.
+	if c.AllowsLocalWorkloads() && c.Runner.StepLaunch != "container" {
+		return errors.New("config: cloud.accounts: a node with a cloud account requires runner.step_launch: container (no step may run as a host process beside cloud credentials); a broker-only node sets scheduler.local_workloads: false instead")
 	}
 	for _, name := range c.CloudAccountNames() {
 		a := c.Cloud.Accounts[name]

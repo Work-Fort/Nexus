@@ -533,7 +533,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
 		runtimes = append(runtimes, ctrdAdapter)
 		imgMgr = images.NewContainerd(ctrdRT)
-	case cfg.Runner.ContainerSocket != "" || launch == "container":
+	case connectsContainerd(cfg, launch):
 		sock := cfg.Runner.ContainerSocket
 		if sock == "" {
 			sock = "/run/containerd/containerd.sock"
@@ -1815,4 +1815,12 @@ func authActiveFunc(cfg *config.Config, peerToken string, policyFn func() *auth.
 	return func() bool {
 		return static || (policyFn != nil && policyFn() != nil)
 	}
+}
+
+// connectsContainerd reports whether the daemon connects to containerd at start: only
+// when runner.container_socket is set or steps launch in containers (launch is the
+// resolved runner.step_launch). A broker-only node (scheduler.local_workloads: false)
+// with any other step_launch starts without containerd on the host.
+func connectsContainerd(cfg *config.Config, launch string) bool {
+	return cfg.Runner.ContainerSocket != "" || launch == "container"
 }
