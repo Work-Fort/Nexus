@@ -15,7 +15,6 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
 )
 
-
 // A cordoned or tainted node answers POST /v1/vms and POST
 // /v1/vms/{id}/start with 503 and says why.
 func TestNodeScheduleRefusalIs503(t *testing.T) {
