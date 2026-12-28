@@ -53,7 +53,8 @@ func liveEnv(t *testing.T) Roots {
 	if err := Preflight("/proc"); err != nil {
 		t.Fatalf("live preflight: %v", err)
 	}
-	return Roots{NetNS: t.TempDir()}
+	r, _ := confinedRoots(t)
+	return r
 }
 
 const probeTimeout = 500 * time.Millisecond

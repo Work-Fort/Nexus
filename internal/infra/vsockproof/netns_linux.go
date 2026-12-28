@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/helperroots"
 )
 
 // Child is a live local-mode child netns C with its Nexus listener.
@@ -23,6 +25,7 @@ type Child struct {
 	Port       uint32
 	Inode      uint64
 	Host       HostSnapshot // host root sysctls before creation
+	roots      Roots
 }
 
 // CreateOptions control CreateLocalChild.
@@ -54,14 +57,17 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(roots.netnsRoot(), 0o700); err != nil {
+	dirFd, name, err := roots.createMountPoint(path)
+	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDONLY, 0o600)
+	defer closeFd(dirFd)
+	mp, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, fmt.Errorf("vsockproof: create mount point: %w", err)
+		_ = unmountAndRemoveAt(dirFd, name)
+		return nil, fmt.Errorf("vsockproof: open mount point: %w", err)
 	}
-	_ = f.Close()
+	defer closeFd(mp)
 
 	type result struct {
 		c   *Child
@@ -71,16 +77,16 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 	go func() {
 		runtime.LockOSThread()
 		// Never unlock: the thread is in C and exits with the goroutine.
-		c, err := buildChild(path, opts)
+		c, err := buildChild(helperroots.FdPath(mp), opts)
 		ch <- result{c, err}
 	}()
 	res := <-ch
 	if res.err != nil {
-		_ = unmountAndRemove(path)
+		_ = unmountAndRemoveAt(dirFd, name)
 		return nil, res.err
 	}
 	c := res.c
-	c.Generation, c.Path, c.Host = generation, path, before
+	c.Generation, c.Path, c.Host, c.roots = generation, path, before, roots
 
 	after, err := SnapshotHost("/proc")
 	if err == nil {
@@ -93,14 +99,9 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 	return c, nil
 }
 
-func (r Roots) netnsRoot() string {
-	if r.NetNS == "" {
-		return DefaultNetNSRoot
-	}
-	return r.NetNS
-}
-
-func buildChild(path string, opts CreateOptions) (*Child, error) {
+// buildChild binds C onto target, a /proc/self/fd path of the confined
+// mount point opened through helperroots.
+func buildChild(target string, opts CreateOptions) (*Child, error) {
 	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
 		return nil, fmt.Errorf("vsockproof: unshare P: %w", err)
 	}
@@ -124,7 +125,7 @@ func buildChild(path string, opts CreateOptions) (*Child, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Mount("/proc/thread-self/ns/net", path, "none", unix.MS_BIND, ""); err != nil {
+	if err := unix.Mount("/proc/thread-self/ns/net", target, "none", unix.MS_BIND, ""); err != nil {
 		_ = ns.Close()
 		return nil, fmt.Errorf("vsockproof: bind mount C: %w", err)
 	}
@@ -185,7 +186,8 @@ func (c *Child) Close() error {
 		c.NS = nil
 	}
 	if c.Path != "" {
-		errs = append(errs, unmountAndRemove(c.Path))
+		errs = append(errs, c.roots.removeGeneration(c.Path))
+		c.Path = ""
 	}
 	return errors.Join(errs...)
 }
@@ -196,18 +198,7 @@ func (r Roots) Teardown(generation string) error {
 	if err != nil {
 		return err
 	}
-	return unmountAndRemove(p)
-}
-
-func unmountAndRemove(path string) error {
-	if err := unix.Unmount(path, unix.MNT_DETACH); err != nil &&
-		!errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("vsockproof: unmount %s: %w", path, err)
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return r.removeGeneration(p)
 }
 
 // InNetNS runs fn on a fresh locked thread joined to the namespace nsFD

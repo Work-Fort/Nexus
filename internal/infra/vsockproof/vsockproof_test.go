@@ -215,37 +215,66 @@ func TestScanFDsSelf(t *testing.T) {
 
 func TestTraceAnalysis(t *testing.T) {
 	good := `1200 socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0) = 5
+1200 clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD}, 88) = 1201
 1201 openat(AT_FDCWD, "/dev/vhost-vsock", O_RDWR|O_CLOEXEC) = 17
 [pid  1201] socket(AF_VSOCK, SOCK_STREAM|SOCK_CLOEXEC, 0) = 18
 1201 openat(AT_FDCWD, "/dev/kvm", O_RDWR) = -1 EACCES (Permission denied)
-1200 clone3({flags=CLONE_VM|CLONE_VFORK, exit_signal=SIGCHLD}, 88) = 1201
 `
-	ev, err := ParseTrace(strings.NewReader(good))
-	if err != nil {
-		t.Fatal(err)
+	in := func(log string) TraceInput {
+		ev, err := ParseTrace(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return TraceInput{Events: ev, RootNetNS: "net:[7]", ChildNetNS: "net:[7]"}
 	}
-	v := AnalyzeTrace(ev)
-	if err := v.Err(); err != nil || !v.OpenedInChild || len(v.VhostOpeners) != 1 || v.VhostOpeners[0] != 1201 || len(v.VsockSockets) != 1 {
+	v := AnalyzeTrace(in(good))
+	if err := v.Err(); err != nil || !v.OpenedInChild || v.RootPID != 1200 || len(v.VhostOpeners) != 1 || v.VhostOpeners[0] != 1201 || len(v.VsockSockets) != 1 {
 		t.Fatalf("verdict %+v err %v", v, err)
 	}
 	for name, extra := range map[string]string{
 		"setns":   "1201 setns(7, CLONE_NEWNET) = 0\n",
 		"setns0":  "1201 setns(7, 0) = 0\n",
 		"unshare": "1200 unshare(CLONE_NEWNET) = 0\n",
+		"resumed": "1201 unshare(CLONE_NEWNET <unfinished ...>\n1201 <... unshare resumed>) = 0\n",
+		"clone":   "1200 clone(child_stack=NULL, flags=CLONE_NEWNET|SIGCHLD) = 1300\n",
 	} {
-		ev, _ := ParseTrace(strings.NewReader(extra + good))
-		if AnalyzeTrace(ev).Err() == nil {
+		if AnalyzeTrace(in(good+extra)).Err() == nil {
 			t.Fatalf("%s: netns change not refused", name)
 		}
 	}
-	ev, _ = ParseTrace(strings.NewReader("1 openat(AT_FDCWD, \"/dev/null\", O_RDONLY) = 3\n"))
-	if AnalyzeTrace(ev).Err() == nil {
+	// Root started outside C.
+	bad := in(good)
+	bad.RootNetNS = "net:[1]"
+	if AnalyzeTrace(bad).Err() == nil {
+		t.Fatal("root outside C accepted")
+	}
+	// Root netns not recorded.
+	bad = in(good)
+	bad.RootNetNS = ""
+	if AnalyzeTrace(bad).Err() == nil {
+		t.Fatal("unrecorded root netns accepted")
+	}
+	// vhost open without an AF_VSOCK socket.
+	noSock := strings.Replace(good, "socket(AF_VSOCK", "socket(AF_UNIX", 1)
+	if AnalyzeTrace(in(noSock)).Err() == nil {
+		t.Fatal("trace without AF_VSOCK socket accepted")
+	}
+	// Opener outside the traced root's tree does not count.
+	orphan := "1200 socket(AF_UNIX, SOCK_STREAM, 0) = 5\n" +
+		"999 openat(AT_FDCWD, \"/dev/vhost-vsock\", O_RDWR) = 17\n999 socket(AF_VSOCK, SOCK_STREAM, 0) = 18\n"
+	if v := AnalyzeTrace(in(orphan)); v.Err() == nil || len(v.OutsideTree) != 2 {
+		t.Fatalf("opener outside tree accepted: %+v", v)
+	}
+	if AnalyzeTrace(in("1 openat(AT_FDCWD, \"/dev/null\", O_RDONLY) = 3\n")).Err() == nil {
 		t.Fatal("trace without vhost open accepted")
 	}
 }
 
 func TestRootsConfinement(t *testing.T) {
-	r := Roots{NetNS: t.TempDir()}
+	r, _ := confinedRoots(t)
+	if err := os.MkdirAll(r.NetNS, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, bad := range []string{"", "../x", "a/b", "A", ".hidden", strings.Repeat("a", 64)} {
 		if _, err := r.NSPath(bad); err == nil {
 			t.Fatalf("generation %q accepted", bad)
