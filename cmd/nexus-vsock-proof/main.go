@@ -20,7 +20,7 @@
 //	nexus-vsock-proof reconcile [--root DIR] [LIVE-GENERATION...]
 //
 // Live Kata proof: create C with `child`, then run the proof shim under
-// `exec-in-child --ns C -- strace -f -o LOG -e trace=openat,open,socket,setns,unshare,clone,clone3 <kata runtime-rs proof command>`,
+// `exec-in-child --ns C -- strace -f -y -o LOG -e trace=openat,open,socket,setns,unshare,clone,clone3 <kata runtime-rs proof command>`,
 // then `verify-trace LOG` (QEMU opened /dev/vhost-vsock with no netns
 // change, i.e. inside C) and `verify-proc` on the shim and QEMU pids.
 package main

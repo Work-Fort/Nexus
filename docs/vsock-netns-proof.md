@@ -47,7 +47,8 @@ before and after every run and fails if they changed.
   proof handler (`io.containerd.kata-vsock-proof.v2`), never as
   `io.containerd.kata.v2`. It verifies C (`ns_mode` local, `g2h_fallback` 0,
   no uplinks), joins C with `setns` and execs runtime-rs's
-  `containerd-shim-kata-v2`, optionally under `strace -D -f` tracing
+  `containerd-shim-kata-v2`, optionally under `strace -D -f -y` tracing (`-y` records each fd's
+  kernel target, e.g. `setns(19<net:[4026533245]>, CLONE_NEWNET) = 0`)
   `open,openat,openat2,socket,setns,unshare,clone,clone3`. For containerd's
   `shim start` under `--strace-log`, the shim's stdout goes to a local pipe:
   shim-wrap waits for `start` to exit (bounded by a timeout; under
@@ -63,11 +64,20 @@ before and after every run and fails if they changed.
   containerd/Kata/virtiofsd control sockets are filesystem Unix sockets, so
   they keep working from inside C.
 - **Kata/QEMU checks.** `verify-trace --ns C --log LOG [PID...]` requires
-  that the traced root started in C (recorded by `shim-wrap` in `LOG.netns`),
-  that a process in its clone tree opened `/dev/vhost-vsock` and created an
-  `AF_VSOCK` socket, and that no traced process called
-  `setns`/`unshare`/`clone` with `CLONE_NEWNET`; with PIDs it also runs the
-  inherited-fd check below. `verify-host` checks QEMU holds `kvm-vm` and at
+  that the traced root started in C (recorded by `shim-wrap` in `LOG.netns`).
+  It builds the full parent->child graph from the root (`clone`, `clone3`,
+  `fork`, `vfork` results in any line order, including `<unfinished ...>`
+  halves interleaved across threads; a call is ordered by its first half), so
+  every traced task must descend from the root and a task of unknown
+  ancestry fails closed. It tracks each task's netns in call order, inherited
+  at clone: every `/dev/vhost-vsock` open and every `AF_VSOCK` socket must be
+  made by a task proven to be in C. The only allowed `setns` is C -> C, by a
+  task already in C, with the `-y` target `net:[C]`; an unresolved target, a
+  foreign netns, or nstype 0 not targeting C refuses. virtiofsd's
+  self-sandbox (`unshare`/`clone` with `CLONE_NEWNET`, optionally
+  `CLONE_NEWPID`) marks that task and its descendants private: they must
+  never open `/dev/vhost-vsock`, create an `AF_VSOCK` socket or call a netns
+  `setns`. With PIDs it also runs the inherited-fd check below. `verify-host` checks QEMU holds `kvm-vm` and at
   least one `kvm-vcpu` fd, reports the guest kernel release and SHA-256 (not
   its host path), checks virtiofsd with its own sandboxing intact (see
   below), and checks captured
@@ -79,25 +89,74 @@ before and after every run and fails if they changed.
 - **virtiofsd (`VerifyVirtiofsExports`, also `verify-proc --virtiofsd-pid N
   --export DIR[:ro]`).** virtiofsd keeps its private netns and `pivot_root`
   sandbox. The check requires its netns to differ from the host root's, zero
-  `AF_VSOCK` fds (every socket fd must be a known unix/netlink socket), the
+  `AF_VSOCK` fds (every socket fd must be listed in a unix socket table: its
+  own netns's, C's, read inside C via `--ns`, where the shim made the
+  inherited vhost-user socket, or the host's; the CLI also duplicates each
+  socket with `pidfd_open` + `pidfd_getfd` and requires `SO_DOMAIN` ==
+  `AF_UNIX`; netlink, unknown and vsock sockets and `/dev/vhost-vsock` fds
+  refuse), the
   `--shared-dir`/`source=` set to equal the expected set, exactly one `/`
   mount whose filesystem root (mountinfo column 4, translated through
-  `/proc/1/mountinfo` to device + root, never a suffix match) is an expected
-  export (and `ro` where `:ro` is given), and every nested mount at or beneath
+  `/proc/1/mountinfo` to device + root, never a suffix match) is exactly one
+  expected export's host backing (for Kata's `.../sandboxes/<id>/ro`, the host
+  bind mount of `.../rw`), and `ro` where `:ro` is given, and every nested mount at or beneath
   an expected export (only `proc` on `/proc` is exempt). Any other export
   path, suffix spoof or writable mount outside the sandbox dir fails closed.
   Nested mounts of a different filesystem are refused unless listed with
-  `--nested-mount POINT=overlay:SNAPSHOTDIR` (repeatable, on `verify-proc` and
-  `verify-host`), which a real Kata sandbox needs for its container rootfs:
-  `--nested-mount /passthrough/<id>/rootfs=overlay:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots`.
+  `--nested-mount POINT=overlay:SNAPSHOTDIR:UPPERID:LOWERID[,LOWERID...]`
+  (repeatable, on `verify-proc` and `verify-host`), which a real Kata sandbox
+  needs for its container rootfs. The entry is bound to THIS task's exact
+  snapshot set, never to the shared `.../snapshots` parent:
+  `upperdir` must be `SNAPSHOTDIR/UPPERID/fs`, `workdir`
+  `SNAPSHOTDIR/UPPERID/work`, and the `lowerdir`s exactly
+  `SNAPSHOTDIR/<LOWERID>/fs` in the given order (top first). Any sibling
+  snapshot ID under the same directory, a missing, extra or reordered layer,
+  or a `datadir+` refuses. Take the IDs from containerd, not from virtiofsd's
+  own mountinfo (`ctr -n <ns> snapshots --snapshotter overlayfs mounts /x
+  <container-id>` prints the task's `upperdir`/`workdir`/`lowerdir`), e.g.
+  `--nested-mount /passthrough/<id>/rootfs=overlay:/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots:31:30,7`.
   `POINT` is the exact mount point inside virtiofsd's namespace, and each entry
-  must match exactly one mount there: an overlay whose `lowerdir`, `upperdir`
-  and `workdir` are all beneath `SNAPSHOTDIR`. A listed mount may be writable;
-  a listed but absent one refuses. Only `overlay` is accepted. Relative or
-  escaped layer paths (containerd uses relative `lowerdir`s when the option
-  string would exceed a page) refuse.
+  must match exactly one mount there. A listed mount may be writable; a listed
+  but absent one refuses. Only `overlay` is accepted. Relative or escaped
+  layer paths (containerd uses relative `lowerdir`s when the option string
+  would exceed a page) refuse.
 - **Fail closed.** A missing `child_ns_mode`, `ns_mode != local` or
   `g2h_fallback != 0` refuses.
+
+## Live rerun: cleanup and exit codes
+
+Run the verifiers so that cleanup always happens, every verifier's exit code
+reaches the caller (never `|| true`, never a pipeline whose last command
+hides the status), and the complete strace log is kept for review:
+
+```sh
+#!/bin/bash
+set -uo pipefail
+LOG=/var/lib/nexus-vsock-proof/run-$(date -u +%Y%m%dT%H%M%SZ)/strace.log
+mkdir -p "$(dirname "$LOG")"
+rc=0
+cleanup() {
+  # tear down the task/sandbox, then remove orphaned netns mounts
+  ctr -n "$NS" task kill -s KILL "$ID" 2>/dev/null
+  ctr -n "$NS" container rm "$ID" 2>/dev/null
+  nexus-vsock-proof reconcile || { [ "$rc" -ne 0 ] || rc=1; }
+  echo "strace log kept at $LOG (+ .netns, .stderr)" >&2
+  exit "$rc"
+}
+trap cleanup EXIT
+run() { "$@"; local r=$?; [ "$r" -eq 0 ] || { echo "FAILED rc=$r: $*" >&2; [ "$rc" -ne 0 ] || rc=$r; }; }
+
+run nexus-vsock-proof verify-trace --ns "$C" --log "$LOG" "$SHIM_PID" "$QEMU_PID"
+run nexus-vsock-proof verify-proc --ns "$C" --virtiofsd-pid "$VFS_PID" \
+  --export "$EXPORT:ro" --nested-mount "$NESTED" "$SHIM_PID" "$QEMU_PID"
+run nexus-vsock-proof verify-host --ns "$C" --qemu-pid "$QEMU_PID" \
+  --virtiofsd-pid "$VFS_PID" --export "$EXPORT:ro" --nested-mount "$NESTED" \
+  --guest-links links.txt --guest-routes routes.txt
+```
+
+Every verifier runs even after an earlier one fails, the first non-zero
+status is the script's exit status, and the strace log is never deleted or
+truncated by the harness.
 
 ## Running
 
