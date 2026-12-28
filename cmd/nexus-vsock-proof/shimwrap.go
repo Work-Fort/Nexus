@@ -5,15 +5,18 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -32,6 +35,14 @@ const (
 	shimNSDir = "/run/nexus/vsockproof/shim"
 
 	shimTraceSet = "trace=?open,openat,?openat2,socket,setns,unshare,clone,?clone3,?fork,?vfork"
+
+	// startAddressTimeout bounds the wait for a traced "start" to print its
+	// address.
+	startAddressTimeout = 30 * time.Second
+	// startDrainGrace bounds the wait for output still buffered in the pipe
+	// after the "start" process has exited.
+	startDrainGrace = 200 * time.Millisecond
+	startOutputMax  = 64 << 10
 )
 
 var shimIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,75}$`)
@@ -142,6 +153,165 @@ func shimQuery(args []string) bool {
 	return slices.Contains(args, "-info") || slices.Contains(args, "-v") || slices.Contains(args, "--version")
 }
 
+// shimAction returns the shim's action, its first positional argument, with
+// the flag syntax of Go's flag package ("" if there is none).
+func shimAction(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if len(a) < 2 || a[0] != '-' {
+			return a
+		}
+		switch strings.TrimLeft(a, "-") {
+		case "debug", "v", "info", "version": // boolean flags take no value
+		default:
+			if !strings.Contains(a, "=") {
+				i++
+			}
+		}
+	}
+	return ""
+}
+
+// startAddress finds the first line of out holding a socket address (or a
+// JSON bootstrap response carrying one). An unterminated last line counts
+// only if final is set.
+func startAddress(out []byte, final bool) string {
+	for len(out) > 0 {
+		line, rest, terminated := bytes.Cut(out, []byte("\n"))
+		if (terminated || final) && bytes.Contains(line, []byte("://")) {
+			return string(bytes.TrimSpace(line))
+		}
+		out = rest
+	}
+	return ""
+}
+
+// relayStartAddress reads the shim's "start" output from r until it holds an
+// address, then writes that address to w and closes w. It does not depend on
+// r reaching EOF, which never happens while a daemon holds the write end. The
+// Kata shim prints no newline, so the exit of the start process, reported
+// once on exited, also completes the address. The caller must close r to
+// release the reading goroutine.
+func relayStartAddress(r io.Reader, w io.WriteCloser, exited <-chan error, timeout time.Duration) (string, error) {
+	chunks := make(chan []byte)
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		defer close(chunks)
+		for {
+			buf := make([]byte, 4096)
+			n, err := r.Read(buf)
+			if n > 0 {
+				select {
+				case chunks <- buf[:n]:
+				case <-done:
+					return
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	var out []byte
+	var exitErr error
+	var drained <-chan time.Time
+	hasExited, eof := false, false
+	deadline := time.After(timeout)
+	addr := ""
+	for addr == "" {
+		select {
+		case b, ok := <-chunks:
+			if !ok {
+				chunks, eof = nil, true
+				break
+			}
+			out = append(out, b...)
+			if len(out) > startOutputMax {
+				return "", errors.New("shim-wrap: start printed too much without an address")
+			}
+			addr = startAddress(out, false)
+		case exitErr = <-exited:
+			exited, hasExited = nil, true
+			drained = time.After(startDrainGrace)
+		case <-drained:
+			eof = true
+		case <-deadline:
+			return "", fmt.Errorf("shim-wrap: no address from start within %s", timeout)
+		}
+		if addr == "" && hasExited && eof {
+			if exitErr != nil {
+				return "", fmt.Errorf("shim-wrap: start failed: %w (stdout %q)", exitErr, out)
+			}
+			if addr = startAddress(out, true); addr == "" {
+				return "", fmt.Errorf("shim-wrap: start exited without an address (stdout %q)", out)
+			}
+		}
+	}
+	if _, err := io.WriteString(w, addr); err != nil {
+		return "", err
+	}
+	return addr, w.Close()
+}
+
+// startAndRelay runs cmd in netns nsFD (nil = the caller's) in its own
+// session, with stdout on a pipe owned by this process, and relays the
+// address to w. On success the daemonized descendants are left running. The
+// caller sets cmd.Stderr; it must not be a pipe that the caller's parent
+// reads, or the daemon would hold that open too.
+func startAndRelay(nsFD *os.File, cmd *exec.Cmd, w io.WriteCloser, timeout time.Duration) error {
+	r, pw, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	cmd.Stdout = pw
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = vsockproof.InNetNS(nsFD, cmd.Start)
+	pw.Close()
+	if err != nil {
+		return err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	if _, err := relayStartAddress(r, w, exited, timeout); err != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // no usable shim; leave nothing behind
+		return err
+	}
+	return nil
+}
+
+// tracedStart is the "start" path under strace. containerd reads the shim's
+// combined stdout and stderr until EOF, and the detached tracer and daemon
+// keep whatever they inherit open, so they get neither of ours: stdout is
+// relayed and stderr goes to the file errLog.
+func tracedStart(nsFD *os.File, argv []string, errLog string) error {
+	ef, err := os.OpenFile(errLog, os.O_RDWR|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	defer ef.Close()
+	off, err := ef.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdin = os.Stdin // containerd passes runtime options here
+	cmd.Stderr = ef
+	if err := startAndRelay(nsFD, cmd, os.Stdout, startAddressTimeout); err != nil {
+		msg, _ := io.ReadAll(io.NewSectionReader(ef, off, 4096))
+		return fmt.Errorf("%w (stderr %q)", err, msg)
+	}
+	return nil
+}
+
 // writeRootNetNS records "0 net:[N]" for verify-trace, where N is read from
 // a thread that has joined nsFD and pid 0 means the first traced process
 // (strace's tracee, which starts in that netns).
@@ -180,7 +350,8 @@ func writeRootNetNS(nsFD *os.File, path string) error {
 // information queries and "delete" (cleanup only; boots no VM).
 //
 // With a strace log, strace runs with -D (detached tracer) so that the
-// "start" invocation can exit while the daemonized shim stays traced, and
+// "start" invocation can exit while the daemonized shim stays traced (its
+// output is relayed, see tracedStart; stderr goes to LOG.stderr), and
 // with -A so later invocations do not truncate the log. Use one log per
 // sandbox. LOG.netns records the traced root's netns for verify-trace.
 func shimWrap(args []string) error {
@@ -228,6 +399,9 @@ func shimWrap(args []string) error {
 			return err
 		}
 		argv = append([]string{"strace", "-D", "-f", "-A", "-o", cfg.Strace, "-e", shimTraceSet}, argv...)
+		if shimAction(cfg.Args) == "start" {
+			return tracedStart(f, argv, cfg.Strace+".stderr")
+		}
 	}
 	return vsockproof.ExecInNetNS(f, argv)
 }

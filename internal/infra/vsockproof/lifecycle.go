@@ -29,6 +29,10 @@ type Roots struct {
 	// (openat2 RESOLVE_BENEATH|RESOLVE_NO_SYMLINKS). nil loads
 	// helperroots.Load(helperroots.NetNS); tests pass helperroots.LoadWith.
 	Confine *helperroots.Roots
+	// Parent is the helperroots Storage allowlist used only to create a
+	// missing NetNS root (e.g. /run/nexus/netns beneath /run/nexus). nil
+	// loads helperroots.Load(helperroots.Storage).
+	Parent *helperroots.Roots
 }
 
 func (r Roots) netnsRoot() string {

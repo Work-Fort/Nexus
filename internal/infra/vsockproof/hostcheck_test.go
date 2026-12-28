@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -105,40 +106,118 @@ func TestGuestKernelIdentity(t *testing.T) {
 	}
 }
 
+// virtiofsFake describes a fake sandboxed virtiofsd and its host (pid 1).
+type virtiofsFake struct {
+	args             []string
+	mountinfo, netns string
+	hostMountinfo    string
+	hostUnix         string
+	fds              []string
+}
+
+func (f virtiofsFake) root(t *testing.T) string {
+	t.Helper()
+	files := map[string]string{"cmdline": nulArgs(f.args...)}
+	if f.mountinfo != "" {
+		files["mountinfo"] = f.mountinfo
+	}
+	root := fakePID(t, files, f.fds...)
+	for pid, ns := range map[string]string{"1": "net:[4026531840]", strconv.Itoa(hostPID): f.netns} {
+		dir := filepath.Join(root, pid, "ns")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(ns, filepath.Join(dir, "net")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "1", "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, v := range map[string]string{"mountinfo": f.hostMountinfo, "net/unix": f.hostUnix} {
+		if err := os.WriteFile(filepath.Join(root, "1", name), []byte(v), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
 func TestVerifyVirtiofsExports(t *testing.T) {
-	const dir = "/run/kata/sb/shared"
-	mounted := "30 1 0:5 / " + dir + " rw - tmpfs tmpfs rw\n"
-	pivoted := "30 1 0:5 /kata/sb/shared / rw - tmpfs tmpfs rw\n"
-	plain := "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
-	run := func(mountinfo string, args ...string) error {
-		root := fakePID(t, map[string]string{"cmdline": nulArgs(args...), "mountinfo": mountinfo})
-		_, err := VerifyVirtiofsExports(root, hostPID, []string{dir})
-		return err
+	const dir = "/run/kata/shared/sandboxes/abc/shared"
+	const sub = "/kata/shared/sandboxes/abc/shared" // dir within the /run tmpfs
+	line := func(dev, root, point, opts, fstype string) string {
+		return "30 1 " + dev + " " + root + " " + point + " " + opts + " shared:1 - " + fstype + " src rw\n"
 	}
-	for _, args := range [][]string{
-		{"virtiofsd", "--shared-dir", dir},
-		{"virtiofsd", "--shared-dir=" + dir + "/"},
-		{"virtiofsd", "-o", "cache=auto,source=" + dir},
+	rootMount := line("0:5", sub, "/", "rw,nosuid", "tmpfs")
+	procMount := line("0:20", "/", "/proc", "rw", "proc")
+	base := virtiofsFake{
+		args:          []string{"virtiofsd", "--shared-dir", dir},
+		mountinfo:     rootMount + procMount,
+		netns:         "net:[4026532999]",
+		hostMountinfo: line("8:1", "/", "/", "rw", "ext4") + line("0:5", "/", "/run", "rw", "tmpfs"),
+		hostUnix:      "Num RefCount Protocol Flags Type St Inode Path\n0000: 2 0 0 1 1 777 /x.sock\n",
+		fds:           []string{"socket:[777]", "/dev/null"},
+	}
+	verify := func(edit func(*virtiofsFake), expected ...string) (VirtiofsExports, error) {
+		f := base
+		if edit != nil {
+			edit(&f)
+		}
+		if expected == nil {
+			expected = []string{dir}
+		}
+		return VerifyVirtiofsExports(f.root(t), hostPID, expected)
+	}
+	mi := func(s string) func(*virtiofsFake) { return func(f *virtiofsFake) { f.mountinfo = s } }
+
+	got, err := verify(nil)
+	if err != nil || !got.PrivateNetNS || got.NetNS != base.netns || got.VsockFDs != 0 || len(got.Mounts) != 2 {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	for name, edit := range map[string]func(*virtiofsFake){
+		"--shared-dir=":   func(f *virtiofsFake) { f.args = []string{"virtiofsd", "--shared-dir=" + dir + "/"} },
+		"-o source":       func(f *virtiofsFake) { f.args = []string{"virtiofsd", "-o", "cache=auto,source=" + dir} },
+		"nested beneath":  mi(rootMount + line("0:5", sub+"/c1", "/c1", "rw", "tmpfs")),
+		"escaped nesting": mi(rootMount + line("0:5", sub+`/a\040b`, `/a\040b`, "rw", "tmpfs")),
 	} {
-		for _, mi := range []string{mounted, pivoted} {
-			if err := run(mi, args...); err != nil {
-				t.Errorf("%q: %v", args, err)
-			}
+		if _, err := verify(edit); err != nil {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for name, err := range map[string]error{
-		"wrong dir":    run(mounted, "virtiofsd", "--shared-dir", "/"),
-		"extra export": run(mounted, "virtiofsd", "--shared-dir", dir, "-o", "source=/etc"),
-		"no export":    run(mounted, "virtiofsd"),
-		"not mounted":  run(plain, "virtiofsd", "--shared-dir", dir),
+	roMount := line("0:5", sub, "/", "ro", "tmpfs")
+	if _, err := verify(mi(roMount), dir+":ro"); err != nil {
+		t.Errorf("read-only: %v", err)
+	}
+
+	for name, edit := range map[string]func(*virtiofsFake){
+		"wrong dir":              func(f *virtiofsFake) { f.args = []string{"virtiofsd", "--shared-dir", "/"} },
+		"extra export":           func(f *virtiofsFake) { f.args = append(slices.Clone(f.args), "-o", "source=/etc") },
+		"no export":              func(f *virtiofsFake) { f.args = []string{"virtiofsd"} },
+		"unexpected export path": mi(line("0:5", "/kata/shared/sandboxes/other/shared", "/", "rw", "tmpfs")),
+		"suffix spoofing":        mi(line("0:5", "/evil"+dir, "/", "rw", "tmpfs")),
+		"prefix spoofing":        mi(rootMount + line("0:5", sub+"-evil", "/c1", "rw", "tmpfs")),
+		"wrong device":           mi(line("8:1", sub, "/", "rw", "ext4")),
+		"unpivoted root":         mi(line("8:1", "/", "/", "rw", "ext4")),
+		"nested writable":        mi(rootMount + line("8:1", "/etc", "/etc", "rw", "ext4")),
+		"nested read-only":       mi(rootMount + line("8:1", "/etc", "/etc", "ro", "ext4")),
+		"dot-dot nesting":        mi(rootMount + line("0:5", sub+"/../x", "/c1", "rw", "tmpfs")),
+		"pseudo fs":              mi(rootMount + line("0:21", "/", "/sys", "rw", "sysfs")),
+		"stacked root":           mi(rootMount + rootMount),
+		"malformed line":         mi(rootMount + "junk\n"),
+		"missing mountinfo":      mi(""),
+		"host netns":             func(f *virtiofsFake) { f.netns = "net:[4026531840]" },
+		"bad netns link":         func(f *virtiofsFake) { f.netns = "junk" },
+		"vsock fd":               func(f *virtiofsFake) { f.fds = []string{"socket:[777]", "socket:[888]"} },
+		"vhost-vsock fd":         func(f *virtiofsFake) { f.fds = []string{VhostVsockDev} },
 	} {
-		if !errors.Is(err, ErrRefused) {
+		if _, err := verify(edit); !errors.Is(err, ErrRefused) {
 			t.Errorf("%s: got %v", name, err)
+		} else if strings.Contains(err.Error(), "sandboxes") {
+			t.Errorf("%s: host path leaked: %v", name, err)
 		}
 	}
-	root := fakePID(t, map[string]string{"cmdline": nulArgs("virtiofsd", "--shared-dir", dir)})
-	if _, err := VerifyVirtiofsExports(root, hostPID, []string{dir}); !errors.Is(err, ErrRefused) {
-		t.Errorf("missing mountinfo: got %v", err)
+	if _, err := verify(nil, dir+":ro"); !errors.Is(err, ErrRefused) {
+		t.Errorf("writable read-only export: got %v", err)
 	}
 }
 

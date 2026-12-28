@@ -96,3 +96,65 @@ func TestOrphansMissingRoot(t *testing.T) {
 		t.Fatalf("orphans %v %v", orph, err)
 	}
 }
+
+func loadRoots(t *testing.T, kind helperroots.Kind, system string) *helperroots.Roots {
+	t.Helper()
+	hr, err := helperroots.LoadWith(helperroots.Options{
+		Kind:           kind,
+		AllowlistPath:  filepath.Join(t.TempDir(), "no-allowlist"),
+		AllowlistOwner: uint32(os.Getuid()),
+		UID:            uint32(os.Getuid()),
+		Getenv:         func(string) string { return "" },
+		System:         []string{system},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hr
+}
+
+// A fresh boot has /run/nexus but no /run/nexus/netns: the NetNS root is
+// created beneath the allowed Storage root, then the nested proof root.
+func TestOpenRootDirCreatesMissingNetNSBase(t *testing.T) {
+	runNexus := filepath.Join(t.TempDir(), "run-nexus")
+	if err := os.Mkdir(runNexus, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(runNexus, "netns")
+	r := Roots{
+		NetNS:   filepath.Join(base, "vsockproof"),
+		Confine: loadRoots(t, helperroots.NetNS, base),
+		Parent:  loadRoots(t, helperroots.Storage, runNexus),
+	}
+	fd, err := r.openRootDir(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFd(fd)
+	for _, p := range []string{base, r.NetNS} {
+		st, err := os.Stat(p)
+		if err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v %v", p, st, err)
+		}
+	}
+}
+
+func TestOpenRootDirRefusesBaseOutsideParent(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "elsewhere", "netns")
+	if err := os.Mkdir(filepath.Join(dir, "elsewhere"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := Roots{
+		NetNS:   filepath.Join(base, "vsockproof"),
+		Confine: loadRoots(t, helperroots.NetNS, base),
+		Parent:  loadRoots(t, helperroots.Storage, filepath.Join(dir, "run-nexus")),
+	}
+	if fd, err := r.openRootDir(true); err == nil {
+		closeFd(fd)
+		t.Fatal("created a NetNS root outside the allowed parent")
+	}
+	if _, err := os.Stat(base); !os.IsNotExist(err) {
+		t.Fatalf("base created: %v", err)
+	}
+}

@@ -115,10 +115,15 @@ func child(args []string) error {
 	gen := fs.String("generation", "", "sandbox generation")
 	root := fs.String("root", vsockproof.DefaultNetNSRoot, "netns bind-mount root")
 	listen := fs.Bool("listen", false, "create the Nexus vsock listener (inference mode)")
+	control := fs.String("control", "", "parent's confined control socket path (instead of fd 3, which sudo's closefrom strips)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	sock := os.NewFile(3, "parent")
+	sock, err := openControl(*control)
+	if err != nil {
+		return err
+	}
+	defer sock.Close()
 	c, err := vsockproof.CreateLocalChild(vsockproof.Roots{NetNS: *root}, *gen, vsockproof.CreateOptions{Listen: *listen})
 	if err != nil {
 		return err
@@ -153,6 +158,7 @@ func child(args []string) error {
 func selftest(args []string) error {
 	fs := flag.NewFlagSet("selftest", flag.ContinueOnError)
 	mode := fs.String("mode", string(vsockproof.ModeInference), "offline or inference")
+	useFD := fs.Bool("control-fd", false, "pass the control channel as inherited fd 3 (needs sudo -C 4); default is a confined temporary Unix socket")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -168,19 +174,43 @@ func selftest(args []string) error {
 		return err
 	}
 
-	pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
-	if err != nil {
-		return err
+	argv := append([]string{}, helper...)
+	var (
+		mine *os.File
+		cmd  *exec.Cmd
+	)
+	if *useFD {
+		pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+		if err != nil {
+			return err
+		}
+		var theirs *os.File
+		mine, theirs = os.NewFile(uintptr(pair[0]), "mine"), os.NewFile(uintptr(pair[1]), "theirs")
+		cmd = helperCmd(argv, generation, *mode, "")
+		cmd.ExtraFiles = []*os.File{theirs}
+		defer theirs.Close()
+	} else {
+		ctl, err := listenControl()
+		if err != nil {
+			return err
+		}
+		defer ctl.Close()
+		cmd = helperCmd(argv, generation, *mode, ctl.Path)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		if err := cmd.Start(); err != nil {
+			return err
+		}
+		defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+		if mine, err = ctl.Accept(30 * time.Second); err != nil {
+			return err
+		}
+		defer mine.Close()
+		return selftestRun(mine, generation, *mode, hostBefore)
 	}
-	mine, theirs := os.NewFile(uintptr(pair[0]), "mine"), os.NewFile(uintptr(pair[1]), "theirs")
 	defer mine.Close()
-	argv := append(append([]string{}, helper...), "--generation", generation)
-	if vsockproof.Mode(*mode) == vsockproof.ModeInference {
-		argv = append(argv, "--listen")
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.ExtraFiles = []*os.File{theirs}
-	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -188,9 +218,27 @@ func selftest(args []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	theirs.Close()
+	cmd.ExtraFiles[0].Close()
 	defer func() { _ = stdin.Close(); _ = cmd.Wait() }()
+	return selftestRun(mine, generation, *mode, hostBefore)
+}
 
+func helperCmd(argv []string, generation, mode, control string) *exec.Cmd {
+	argv = append(argv, "--generation", generation)
+	if vsockproof.Mode(mode) == vsockproof.ModeInference {
+		argv = append(argv, "--listen")
+	}
+	if control != "" {
+		argv = append(argv, "--control", control)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stderr = os.Stderr
+	return cmd
+}
+
+// selftestRun receives C's fds over the control channel and runs the checks.
+func selftestRun(mine *os.File, generation, modeS string, hostBefore vsockproof.HostSnapshot) error {
+	mode := &modeS
 	msg, files, err := vsockproof.RecvFDs(mine, 2)
 	if err != nil {
 		return err
