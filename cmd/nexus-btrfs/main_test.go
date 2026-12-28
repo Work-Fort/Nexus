@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/internal/caps"
 	"github.com/Work-Fort/Nexus/internal/helperroots"
 )
 
@@ -99,7 +100,15 @@ func TestFindBtrfsIgnoresCallerControlledDirs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "btrfs"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := findBtrfs([]string{dir}); err == nil {
+	if _, err := caps.FindTrusted(filepath.Join(dir, "btrfs")); err == nil {
 		t.Error("a btrfs not owned by root: want refusal")
+	}
+}
+
+func TestBtrfsCandidatesAreSystemPaths(t *testing.T) {
+	for _, p := range btrfsCandidates {
+		if !filepath.IsAbs(p) || filepath.Base(p) != "btrfs" || !strings.Contains(caps.SafePath, filepath.Dir(p)) {
+			t.Errorf("candidate %q is not a btrfs in a system directory", p)
+		}
 	}
 }

@@ -227,10 +227,15 @@ for example `/var/lib/containerd/io.containerd.snapshotter.v1.btrfs`), needs
 its directory listed in `/etc/nexus/helper-roots`:
 
 ```bash
-sudo install -d -m 0755 /etc/nexus
+sudo install -d -m 0750 -o root -g nexus /etc/nexus
 echo /srv/nexus-drives | sudo tee -a /etc/nexus/helper-roots
-sudo chmod 0644 /etc/nexus/helper-roots
+sudo chown root:nexus /etc/nexus/helper-roots
+sudo chmod 0640 /etc/nexus/helper-roots
 ```
+
+`/etc/nexus/helper-roots` may also be `0644 root:root`; either way it must not
+be group- or world-writable. The modes match
+[docs/dedicated-account.md](docs/dedicated-account.md).
 
 **Upgrading** from a release that installed the helpers `0755`: the package
 upgrade (or a re-run of `install:local`) switches them to `root:nexus 0750`.

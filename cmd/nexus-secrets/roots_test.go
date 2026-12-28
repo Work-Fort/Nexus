@@ -97,3 +97,99 @@ func TestOpenNewTmpfsRefusesWhatWasNotMounted(t *testing.T) {
 		}
 	}
 }
+
+// stubMount makes mountCmd believe the tmpfs was mounted, handing it fakeRoot
+// (a plain directory standing in for the new tmpfs) as the verified root. It
+// returns a pointer to the fds unmountFd was called with.
+func stubMount(t *testing.T, fakeRoot string, remountErr error) *[]int {
+	t.Helper()
+	oldMount, oldOpen, oldRemount := mountTmpfs, openTmpfs, remountReadOnly
+	t.Cleanup(func() { mountTmpfs, openTmpfs, remountReadOnly = oldMount, oldOpen, oldRemount })
+	mountTmpfs = func(int, uintptr, string) error { return nil }
+	remountReadOnly = func(int, uintptr) error { return remountErr }
+	openTmpfs = func(int, string, *unix.Stat_t, uint32) (int, error) {
+		return unix.Open(fakeRoot, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	}
+	var got []int
+	unmountFd = func(fd int) error {
+		// The fd must still be open and name the verified tmpfs root, not
+		// whatever the target path names now.
+		var st, want unix.Stat_t
+		if err := unix.Fstat(fd, &st); err != nil {
+			t.Errorf("unmountFd got a closed fd: %v", err)
+		}
+		if err := unix.Stat(fakeRoot, &want); err != nil {
+			t.Fatal(err)
+		}
+		if st.Dev != want.Dev || st.Ino != want.Ino {
+			t.Errorf("unmountFd got fd naming dev=%d ino=%d, want the verified tmpfs root", st.Dev, st.Ino)
+		}
+		got = append(got, fd)
+		return nil
+	}
+	return &got
+}
+
+func TestMountPartialFailureUnmountsVerifiedFd(t *testing.T) {
+	const input = `{"files":[{"name":"a","content":"c2VjcmV0"}]}`
+	t.Run("write fails", func(t *testing.T) {
+		secrets, outside := setupRoots(t)
+		fakeRoot := t.TempDir()
+		// An existing file makes the O_EXCL create in writeFile fail.
+		if err := os.WriteFile(filepath.Join(fakeRoot, "a"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		calls := stubMount(t, fakeRoot, nil)
+		err := mountCmd(filepath.Join(secrets, "vm1"), false, strings.NewReader(input))
+		if err == nil {
+			t.Fatal("want write failure")
+		}
+		if len(*calls) != 1 {
+			t.Fatalf("unmountFd calls = %d, want 1", len(*calls))
+		}
+		assertUntouched(t, filepath.Join(secrets, "vm1"), filepath.Join(outside, "vm1"))
+	})
+	t.Run("after write fails", func(t *testing.T) {
+		secrets, outside := setupRoots(t)
+		fakeRoot := t.TempDir()
+		// As non-root the chown to root fails; as root the remount does.
+		calls := stubMount(t, fakeRoot, unix.EPERM)
+		err := mountCmd(filepath.Join(secrets, "vm1"), false, strings.NewReader(input))
+		if err == nil {
+			t.Fatal("want failure after writing")
+		}
+		if len(*calls) != 1 {
+			t.Fatalf("unmountFd calls = %d, want 1", len(*calls))
+		}
+		assertUntouched(t, filepath.Join(secrets, "vm1"), filepath.Join(outside, "vm1"))
+	})
+	t.Run("new tmpfs not verified", func(t *testing.T) {
+		secrets, _ := setupRoots(t)
+		calls := stubMount(t, t.TempDir(), nil)
+		openTmpfs = func(int, string, *unix.Stat_t, uint32) (int, error) {
+			return -1, os.ErrNotExist
+		}
+		if err := mountCmd(filepath.Join(secrets, "vm1"), false, strings.NewReader(input)); err == nil {
+			t.Fatal("want failure")
+		}
+		// Nothing verified, so nothing is unmounted (never by path).
+		if len(*calls) != 0 {
+			t.Fatalf("unmountFd calls = %d, want 0", len(*calls))
+		}
+	})
+}
+
+// assertUntouched checks the mount target and a directory outside the roots
+// were left empty: nothing was written through the path.
+func assertUntouched(t *testing.T, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		names, err := os.ReadDir(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(names) != 0 {
+			t.Errorf("%s: %d entries, want none", d, len(names))
+		}
+	}
+}

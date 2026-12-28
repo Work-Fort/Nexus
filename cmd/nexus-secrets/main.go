@@ -264,13 +264,13 @@ func mountCmd(dir string, allowSwap bool, stdin io.Reader) (err error) {
 	opts := fmt.Sprintf("size=%d,nr_inodes=%d,mode=0700,uid=%d,gid=%d", tmpfsSize, domain.MaxSecretFiles+8, uid, gid)
 	flags := uintptr(unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC)
 	err = mountNoSwap(func(opts string) error {
-		return unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts)
+		return mountTmpfs(fd, flags, opts)
 	}, opts, allowSwap, os.Stderr)
 	_ = unix.Close(fd)
 	if err != nil {
 		return fmt.Errorf("mount tmpfs on %s: %w", dir, err)
 	}
-	root, err := openNewTmpfs(parentFd, filepath.Base(dir), &parent, uid)
+	root, err := openTmpfs(parentFd, filepath.Base(dir), &parent, uid)
 	if err != nil {
 		// Nothing is written yet and the new tmpfs cannot be told apart from
 		// what the path names now, so nothing is unmounted by path: the
@@ -295,7 +295,7 @@ func mountCmd(dir string, allowSwap bool, stdin io.Reader) (err error) {
 	if err := unix.Fchown(root, 0, 0); err != nil {
 		return fmt.Errorf("chown %s: %w", dir, err)
 	}
-	err = unix.Mount("", fdPath(root), "", flags|unix.MS_REMOUNT|unix.MS_RDONLY, "")
+	err = remountReadOnly(root, flags)
 	if err != nil {
 		return fmt.Errorf("remount %s read-only: %w", dir, err)
 	}
@@ -303,7 +303,16 @@ func mountCmd(dir string, allowSwap bool, stdin io.Reader) (err error) {
 }
 
 // Replaced in tests, which cannot mount.
-var unmountFd = func(fd int) error { return unix.Unmount(fdPath(fd), unix.MNT_DETACH) }
+var (
+	unmountFd  = func(fd int) error { return unix.Unmount(fdPath(fd), unix.MNT_DETACH) }
+	mountTmpfs = func(fd int, flags uintptr, opts string) error {
+		return unix.Mount("tmpfs", fdPath(fd), "tmpfs", flags, opts)
+	}
+	remountReadOnly = func(fd int, flags uintptr) error {
+		return unix.Mount("", fdPath(fd), "", flags|unix.MS_REMOUNT|unix.MS_RDONLY, "")
+	}
+	openTmpfs = openNewTmpfs
+)
 
 // openNewTmpfs opens name in parentFd without following a symlink and checks
 // it is the root of a tmpfs owned by uid, mounted on parent's filesystem.
