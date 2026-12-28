@@ -16,6 +16,8 @@ import (
 // IsolatedHeadStore is the head's durable intent and cross-member generation history.
 type IsolatedHeadStore interface {
 	IsolatedHeadIntent(ctx context.Context, id string) (domain.IsolatedHeadIntent, error)
+	// IsolatedHeadJob returns the persisted (immutable) raw head job and its isolation.
+	IsolatedHeadJob(ctx context.Context, id string) ([]byte, domain.IsolationReq, error)
 	// CASIsolatedHeadIntent persists next only if the stored intent is still basedOn, and writes
 	// entries to the generation history in the same transaction.
 	CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, next domain.IsolatedHeadIntent, entries ...domain.IsolatedHistoryEntry) error
@@ -81,6 +83,16 @@ func (c *IsolatedHeadCoordinator) Dispatch(ctx context.Context, headJob, member 
 	if err := c.static(); err != nil {
 		return domain.IsolatedHeadIntent{}, err
 	}
+	// The head job is immutable: dispatch only the persisted bytes and isolation. A caller that
+	// supplies a different payload or profile (a changed retry) is refused before any send.
+	storedRaw, storedIso, err := c.store.IsolatedHeadJob(ctx, headJob)
+	if err != nil {
+		return domain.IsolatedHeadIntent{}, err
+	}
+	if (raw != nil && domain.JobDigest(raw) != domain.JobDigest(storedRaw)) || iso != storedIso {
+		return domain.IsolatedHeadIntent{}, domain.ErrIsolatedInputChanged
+	}
+	raw = storedRaw
 	caps, err := c.peers.Capabilities(ctx, member)
 	if err != nil {
 		return domain.IsolatedHeadIntent{}, fmt.Errorf("%w: %v", ErrIsolatedNoCapability, err)
@@ -227,7 +239,14 @@ func (c *IsolatedHeadCoordinator) fold(ctx context.Context, in domain.IsolatedHe
 	if err != nil {
 		return in, err
 	}
-	if err := ValidateOtherAttempts(hist, in.Binding, others); err != nil {
+	for _, e := range hist {
+		if e.Binding.Equal(a.Binding) {
+			if err := domain.IsolatedHistoryMonotonic(e.Resolved, a); err != nil {
+				return in, fmt.Errorf("%w: %v", ErrIsolatedAnswerRejected, err)
+			}
+		}
+	}
+	if err := ValidateOtherAttempts(hist, in.Binding, in.Target, others); err != nil {
 		return in, err
 	}
 	entries := []domain.IsolatedHistoryEntry{{Binding: *in.Binding, Outcome: outcome, Resolved: a}}
@@ -253,12 +272,16 @@ func (c *IsolatedHeadCoordinator) fold(ctx context.Context, in domain.IsolatedHe
 	return next, nil
 }
 
-// ValidateOtherAttempts: every entry must carry a complete binding equal to a binding the head
-// dispatched in this generation (never the current attempt itself), appear once, and be
-// internally consistent.
-func ValidateOtherAttempts(hist []domain.IsolatedHistoryEntry, current *domain.IsolatedBinding, others []domain.StoredIsolatedAttempt) error {
+// ValidateOtherAttempts: every entry must be owned by the answering member (a member only
+// speaks for its own ledger), carry a complete binding equal to a binding the head dispatched in
+// this generation (never the current attempt itself), appear once, be internally consistent,
+// and never regress what the head already recorded for that attempt.
+func ValidateOtherAttempts(hist []domain.IsolatedHistoryEntry, current *domain.IsolatedBinding, answeringMember string, others []domain.StoredIsolatedAttempt) error {
 	seen := map[uint32]bool{}
 	for _, o := range others {
+		if answeringMember == "" || o.Binding.Member != answeringMember {
+			return fmt.Errorf("%w: member %q reported attempt %d owned by %q", ErrIsolatedAnswerRejected, answeringMember, o.Binding.Attempt, o.Binding.Member)
+		}
 		if seen[o.Binding.Attempt] || (current != nil && o.Binding.Attempt == current.Attempt) {
 			return fmt.Errorf("%w: duplicate other attempt %d", ErrIsolatedAnswerRejected, o.Binding.Attempt)
 		}
@@ -267,6 +290,9 @@ func ValidateOtherAttempts(hist []domain.IsolatedHistoryEntry, current *domain.I
 		for _, e := range hist {
 			if e.Binding.Equal(o.Binding) {
 				known = true
+				if err := domain.IsolatedHistoryMonotonic(e.Resolved, &o); err != nil {
+					return fmt.Errorf("%w: %v", ErrIsolatedAnswerRejected, err)
+				}
 				break
 			}
 		}

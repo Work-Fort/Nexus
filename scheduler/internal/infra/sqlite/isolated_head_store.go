@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -71,4 +72,29 @@ func (s *Store) CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, n
 		}
 		return nil
 	})
+}
+
+// IsolatedHeadJob reads the persisted head job: its verbatim raw job and isolation requirement,
+// failing closed when the stored digest does not match the stored bytes or the isolation does
+// not decode. The head dispatches only these bytes (rewritten to the member job id).
+func (s *Store) IsolatedHeadJob(ctx context.Context, id string) ([]byte, domain.IsolationReq, error) {
+	var raw []byte
+	var digest, isoJSON string
+	var iso domain.IsolationReq
+	err := s.db.QueryRowContext(ctx, "SELECT raw_job, job_digest, isolation_json FROM isolated_jobs WHERE id = ?", id).Scan(&raw, &digest, &isoJSON)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, iso, fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
+	}
+	if err != nil {
+		return nil, iso, err
+	}
+	if domain.JobDigest(raw) != digest {
+		return nil, iso, fmt.Errorf("isolated job %s: stored digest does not match the stored raw job", id)
+	}
+	dec := json.NewDecoder(strings.NewReader(isoJSON))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&iso); err != nil {
+		return nil, iso, fmt.Errorf("isolated job %s: corrupt stored isolation: %w", id, err)
+	}
+	return raw, iso, nil
 }

@@ -156,10 +156,23 @@ func CheckIsolatedCAS(stored, basedOn IsolatedHeadIntent) error {
 	return nil
 }
 
-// RequireStaticHead refuses isolated placement and takeover unless the cluster role is static.
+// RequireStaticHead refuses isolated placement and takeover unless this node is the static head
+// (cluster.role == "head"). "auto" (elected head), "member", an empty role and any unknown role
+// are refused: only a single static authority may place isolated work in this slice.
 func RequireStaticHead(role string) error {
-	if role == "auto" {
+	switch role {
+	case ClusterHead:
+		return nil
+	case ClusterAuto:
 		return ErrIsolatedAutoHead
+	default:
+		return fmt.Errorf("%w (cluster role %q is not the static head)", ErrIsolatedNotStaticHead, role)
 	}
-	return nil
 }
+
+// ErrIsolatedNotStaticHead: this node is not the static head (member, empty or unknown role).
+var ErrIsolatedNotStaticHead = errors.New("isolated head: isolated placement requires the static head role")
+
+// ErrIsolatedInputChanged: a dispatch carried a job payload or isolation profile that differs
+// from the head job persisted at creation; the head job is immutable.
+var ErrIsolatedInputChanged = errors.New("isolated head: job payload or isolation differs from the persisted head job")
