@@ -1139,3 +1139,12 @@ func (r *Runtime) loadTask(ctx context.Context, id string) (client.Task, error) 
 	}
 	return task, nil
 }
+
+// Client returns the containerd client (isolated backend wiring).
+func (r *Runtime) Client() *client.Client { return r.client }
+
+// Namespace returns the containerd namespace.
+func (r *Runtime) Namespace() string { return r.namespace }
+
+// Snapshotter returns the snapshotter name.
+func (r *Runtime) Snapshotter() string { return r.snapshotter }

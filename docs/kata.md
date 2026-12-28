@@ -101,3 +101,201 @@ curl -X POST http://127.0.0.1:9600/v1/vms/<id>/exec \
   -d '{"cmd":["uname","-r"]}'
 # Should return Kata's guest kernel (e.g. 6.18.12), not the host kernel
 ```
+
+## Offline isolated executor (`ISOLATION_PROFILE_KATA_OFFLINE`)
+
+Isolated evaluation jobs run in an ephemeral Kata microVM with no network
+(`network: none`, loopback only in the guest), no guest data channel
+(`channel_mode = NONE`) and no shared host surface: host shares, host volumes,
+shared caches, device classes (`gpu`, `npu`, `rdma`, CDI), remote devices and
+persistent workspaces are refused. Only QEMU/KVM is accepted. Any other VMM is
+refused, and nothing ever falls back to `runc`, Podman or host steps.
+
+Isolated capability probing and advertisement stay off by default. They are an
+explicit opt-in.
+
+### Durable sequence
+
+Every step below is one `BEGIN IMMEDIATE` SQLite transaction on the isolated
+job record (`isolated_jobs`). Steps marked *(live)* happen on the host between
+transactions.
+
+1. **Claim (Gate 2):** `pending -> running`, only for an admitted attempt with
+   no cancel requested.
+2. **Sandbox generation:** a unique per-step `sandbox_generation`
+   (`^[a-z0-9][a-z0-9-]{0,62}$`) is persisted before any OS or containerd
+   resource is created for the step. A generation is never reused, in the
+   same job or any other.
+3. *(live)* **Sandbox:** a child network namespace with
+   `net.vsock.ns_mode = local` and `net.vsock.g2h_fallback = 0` (the host root
+   namespace is never changed). Kata starts in that namespace, and a pinned,
+   host-owned gate binary runs in the sandbox instead of the image entrypoint.
+   Only stdin, stdout and stderr cross the microVM boundary, so the gate
+   writes the guest's kernel, interfaces and routes to stdout as one framed,
+   size-bounded report, then waits for `RELEASE <token>` on stdin. EOF, a
+   broken pipe, a timeout or a malformed or wrong token make the gate exit
+   125 without running anything. Before running the workload the gate points
+   stdin at `/dev/null` and removes the token from the environment, so the
+   workload never sees either. The gate (`nexus-isolated-gate`) is a static
+   binary built alongside the daemon.
+4. *(live)* **Verification:** the containerd shim, a QEMU child process with
+   active KVM VM and vCPU descriptors, shim and VMM in the child namespace, no
+   foreign vsock descriptors, `virtiofsd` in a private namespace with a
+   read-only export, a guest with only loopback (IPv4 and IPv6 routes) and a
+   distinct guest kernel, and no guest data vsock listener.
+5. **Evidence:** the observed evidence is appended to the job's evidence. It is
+   append-only. Earlier steps' evidence is never dropped or changed, including
+   when the output receipt is recorded.
+6. **Release fence:** `workload_released = 1` commits only if the job is still
+   `running`, `PASSED` evidence for this generation is already persisted, the
+   generation is the live one, no cancel was requested, no final
+   success was committed and the live policy allows it. Only after this commit
+   does the host send the release token. From then on the attempt *may have
+   run* (`failed_pre_execution = false`), even if the token never arrived.
+7. **Final success intent:** the final step's outputs are archived to a durable
+   staging area outside the scratch root (`<state>/isolated-staged/<job>/<generation>.tar`,
+   written atomically and synced). Before they are uploaded, `final_succeeded = 1`
+   is recorded with a stable `sink_key` and the expected output digest (a
+   lowercase hex SHA-256). The commit needs the final step's own generation to be
+   the live, released sandbox with persisted `PASSED` evidence; once committed the
+   job can only finish `done`. A
+   committed final success beats a late cancel: the cancel is answered
+   `ALREADY_COMPLETED`.
+8. **Receipt and finish:** the verified output receipt (its digest must match
+   the committed digest) is recorded once and never replaced, then the job
+   finishes `done` and the staged archive is deleted.
+
+The step plan is checked before anything is launched: at least one step, and
+exactly the last step is final. Quarantine is checked inside the admission,
+claim, sandbox-begin and release transactions, independently of the caller's
+policy. A cancel for a running job interrupts its active execution at once,
+killing the sandbox even while it blocks on launch, report or wait.
+
+When verification or the fence fails, the workload is never released. The
+sandbox is torn down and verified, and the job finishes `failed` or
+`cancelled`.
+
+### Teardown verification and quarantine
+
+Teardown is verified independently, not trusted from "delete returned nil".
+All six checks must pass:
+
+1. the containerd task, container and snapshot return not-found;
+2. the shim, VMM and `virtiofsd` processes are gone (matched by start time);
+3. the child namespace's bind mount is unmounted and its path is absent;
+4. listeners are closed and grants revoked;
+5. the scratch directory is removed;
+6. the host root vsock sysctls are unchanged.
+
+Listener closure (check 4) is never inferred from closed stdio or a missing
+namespace path. After the task is deleted, and before the child namespace's
+handle is closed and its bind mount removed, teardown dumps the vsock sockets
+of the namespace: through the retained handle, or after a restart through the
+bind mount while it still exists. Only a dump that observed no sockets passes.
+Each generation also has a small durable state record outside the scratch root
+(`<state>/isolated-netns-state/<generation>.json`, written atomically and
+synced): `allocated` is written before the namespace is created, and
+`verified_closed` after a dump observed no sockets, before the namespace is
+removed. When a later teardown finds the namespace already gone, it passes only
+on a `verified_closed` record, or when no record, container, task or process of
+the generation exists (the namespace was never created). An `allocated` record
+with a missing path, or a sandbox without any record, fails closed.
+
+If any check fails, the job records `cleanup_status = failed`. A committed,
+receipted success still finishes `done`, so the head never reruns it. While any
+isolated job has a failed cleanup, or orphan cleanup failed at startup, the node
+is quarantined: isolated admission (Gate 1) and start (Gate 2) are refused and
+no isolated capability is advertised. Only a later independent verification
+lifts the quarantine. It moves `cleanup_status` from `failed` to `verified` and
+never touches the terminal state, evidence or receipt.
+
+A failed step-to-step teardown also quarantines the node and fails the job. A
+cancel while the workload runs kills it (listeners and streams are revoked
+first) and finishes the job `cancelled`. A failed upload tears the runtime
+resources down at once (keeping the staged archive) and leaves the job
+`running` with its final success intent committed; the next start finishes it.
+
+### Restart reconciliation
+
+The daemon reconciles offline isolated jobs before any worker starts or any
+isolated capability is advertised. A daemon without an isolated sandbox
+backend starts normally when there is nothing to reconcile. If any isolated
+job is left to reconcile, the daemon quarantines isolated work. Reconciliation
+covers:
+
+- a finished job with a failed cleanup gets teardown and verification again;
+- a `running` job with a committed final success finishes `done`: an already
+  recorded receipt is reused; otherwise the sink is asked for `(sink_key, digest)`,
+  and only on an authoritative absence is the staged archive rehashed against the
+  digest and uploaded again under the same key. A sink error keeps the job
+  `running` and the staged archive intact for the next start. When the
+  sandbox teardown is verified, a sink outage alone does not quarantine the
+  node; an unverified teardown does;
+- any other `running` job has an unknown outcome. It is torn down, verified and
+  finished `failed` with `daemon_restarted` (`failed_pre_execution = false`).
+  It is never reset to `pending`;
+- orphaned isolated containers, child namespace mounts and scratch directories
+  are removed. Any failure quarantines the node;
+- staged output archives are kept only for `running` jobs with a committed final
+  success. Interrupted temporary files and every other archive (abandoned before
+  commit, or left after `done`) are removed. A staging cleanup error quarantines
+  the node and is retried on the next start;
+- child namespace state records are kept only for `running` jobs (so a
+  `verified_closed` record still proves the closed namespace of a committed
+  success awaiting its upload) and for jobs whose cleanup failed. Interrupted
+  temporary files and every other record are removed. A cleanup error
+  quarantines the node and is retried on the next start.
+
+A persisted receipt is reused only when its digest equals the committed output
+digest; otherwise the job stays `running`, its staged archive is kept and the
+node is quarantined. A job begun by the executor never adopts evidence or a
+receipt already written by another writer.
+
+### Host backend
+
+The host backend creates, for each step, a fresh child network namespace `C`
+under `/run/nexus/netns/isolated/<sandbox_generation>`. It is made from a
+disposable parent with `child_ns_mode = local`; `net.vsock.ns_mode = local` is
+verified and `net.vsock.g2h_fallback = 0` is set and verified inside `C` only.
+The host root namespace is left at `{global, global, 1}`. The backend also
+creates a `0700` scratch directory per generation.
+
+The sandbox is started through the wrapped `io.containerd.kata-isolated.v2`
+runtime handler, which joins `C` before the shim starts. Containers carry the
+labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
+`nexus.step` and `nexus.sandbox_generation`. Each container gets no CNI
+network, no OCI hooks, `no_new_privileges` and two mounts: the pinned
+`nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate`, and
+the generation's output directory at `/out` (`nosuid,nodev,noexec`). The gate is
+the process argv. The image entrypoint is never used. The process environment is
+a minimal `PATH` plus the gate token; nothing is inherited from the image
+configuration.
+
+The gate writes its framed guest report (kernel, interfaces, IPv4 and IPv6
+routes) on stdout. It then waits on stdin for `RELEASE <token>`. EOF, a broken
+pipe, a timeout or a wrong token makes it exit `125` without running anything.
+
+The host verifies the shim executable from containerd's `shim.pid`, a QEMU VMM
+with active `kvm-vm` and `kvm-vcpu` descriptors, shim and VMM in `C`, no
+foreign vsock descriptors, `virtiofsd` in a private namespace with the expected
+split read-only exports, a loopback-only guest and no host listener in `C`.
+Only then is the evidence entry persisted and the release fence taken.
+
+After the final step, the output directory is archived as a deterministic tar
+(sorted names, zeroed times and owners). The SHA-256 of that archive is the
+committed digest. Teardown records the shim, VMM and `virtiofsd` start times
+during verification and checks them again afterwards.
+
+Teardown does not need the launching process's memory. After a restart, and for
+orphans, it derives the child namespace path from the generation, reads the
+shim's pid from containerd's `shim.pid` and records the shim and every
+descendant with its start time before deleting the task. It also scans every
+process for a command line still naming the container id or the namespace
+path, so a generation whose processes were never recorded (no task started, or
+the shim already gone) is still verified rather than assumed clean.
+
+The daemon wires this backend into startup reconciliation whenever the
+containerd runtime is available. It needs no Kata configuration for teardown
+and orphan cleanup. Launching refuses unless the handler's Kata configuration
+names QEMU. Uploads and upload reconciliation fail closed until an output sink
+is bound.
