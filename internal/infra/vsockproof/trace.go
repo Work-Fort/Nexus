@@ -123,14 +123,16 @@ const (
 )
 
 type taskState struct {
-	netns   string
-	private bool // in (or descended from) a private self-sandbox netns
-	inTree  bool
+	netns    string
+	private  bool // in (or descended from) a private self-sandbox netns
+	inTree   bool
+	cloneSeq int // Seq of the clone that created it (0: root or unknown)
 }
 
 type cloneRecord struct {
 	parent int
 	flags  string
+	seq    int
 }
 
 func isClone(sc string) bool {
@@ -170,7 +172,9 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 	events := slices.Clone(in.Events)
 	sort.SliceStable(events, func(i, j int) bool { return events[i].Seq < events[j].Seq })
 
-	parents := map[int]cloneRecord{}
+	// parents holds every clone that returned a pid, in call order; a pid
+	// can appear more than once if it was reused after an exit.
+	parents := map[int][]cloneRecord{}
 	for _, e := range events {
 		if !isClone(e.Syscall) {
 			continue
@@ -179,16 +183,21 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 		if err != nil || child <= 0 {
 			continue
 		}
-		if prev, dup := parents[child]; dup && prev.parent != e.PID {
-			v.Violations = append(v.Violations, fmt.Sprintf("pid %d has two parents (%d and %d)", child, prev.parent, e.PID))
-			continue
-		}
-		parents[child] = cloneRecord{parent: e.PID, flags: e.Args}
+		parents[child] = append(parents[child], cloneRecord{parent: e.PID, flags: e.Args, seq: e.Seq})
 	}
+	used := map[int]int{} // pid -> clone records consumed
 
 	tasks := map[int]*taskState{v.RootPID: {netns: in.RootNetNS, inTree: true}}
 	if in.RootNetNS == "" {
 		tasks[v.RootPID].netns = nsUnknown
+	}
+	inherit := func(pid int, rec cloneRecord, p *taskState) *taskState {
+		t := &taskState{netns: p.netns, private: p.private, inTree: p.inTree, cloneSeq: rec.seq}
+		if strings.Contains(rec.flags, "CLONE_NEWNET") {
+			t.netns, t.private = nsPrivate, true
+		}
+		tasks[pid] = t
+		return t
 	}
 	// state resolves a task lazily: a child seen before its parent's clone
 	// line inherits its parent's current state (the parent is inside the
@@ -198,19 +207,35 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 		if t, ok := tasks[pid]; ok {
 			return t
 		}
-		rec, ok := parents[pid]
-		if !ok || depth > len(parents)+1 {
+		recs := parents[pid]
+		if used[pid] >= len(recs) || depth > len(parents)+1 {
 			t := &taskState{netns: nsUnknown}
 			tasks[pid] = t
 			return t
 		}
-		p := state(rec.parent, depth+1)
-		t := &taskState{netns: p.netns, private: p.private, inTree: p.inTree}
-		if strings.Contains(rec.flags, "CLONE_NEWNET") {
-			t.netns, t.private = nsPrivate, true
+		rec := recs[used[pid]]
+		used[pid]++
+		return inherit(pid, rec, state(rec.parent, depth+1))
+	}
+	// cloned applies a clone in call order. If the child was already
+	// resolved from this same clone it is kept; otherwise (pid reuse) it is
+	// re-created from its parent's current state.
+	cloned := func(e TraceEvent, parent *taskState) {
+		child, err := strconv.Atoi(e.Result)
+		if err != nil || child <= 0 || child == v.RootPID {
+			return
 		}
-		tasks[pid] = t
-		return t
+		if t, ok := tasks[child]; ok && t.cloneSeq == e.Seq {
+			return
+		}
+		recs := parents[child]
+		for i, rec := range recs {
+			if rec.seq == e.Seq {
+				used[child] = i + 1
+				inherit(child, rec, parent)
+				return
+			}
+		}
 	}
 	refuse := func(e TraceEvent, why string) {
 		v.NetNSChanges = append(v.NetNSChanges, e)
@@ -228,6 +253,9 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 			continue
 		}
 		inC := !t.private && in.ChildNetNS != "" && t.netns == in.ChildNetNS
+		if isClone(e.Syscall) {
+			cloned(e, t)
+		}
 		switch e.Syscall {
 		case "open", "openat", "openat2":
 			if strings.Contains(e.Args, `"`+VhostVsockDev+`"`) || e.ResultPath == VhostVsockDev {

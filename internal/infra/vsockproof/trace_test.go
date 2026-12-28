@@ -84,3 +84,19 @@ func TestTraceNegativeFixtures(t *testing.T) {
 		t.Error("foreign round trip accepted")
 	}
 }
+
+func TestTracePIDReuse(t *testing.T) {
+	// 104 exits and its pid is reused by virtiofsd's private child; the
+	// reused pid is private, the first one was in C.
+	log := traceYGood + `100 clone(child_stack=NULL, flags=SIGCHLD) = 104
+104 socket(AF_VSOCK, SOCK_STREAM, 0) = 3<socket:[904]>
+110 clone(child_stack=NULL, flags=SIGCHLD) = 104
+104 socket(AF_UNIX, SOCK_STREAM, 0) = 3<socket:[905]>
+`
+	if v := analyze(t, log); v.Err() != nil || len(v.VsockSockets) != 2 {
+		t.Fatalf("reuse refused: %v (%+v)", v.Err(), v)
+	}
+	if analyze(t, log+"104 socket(AF_VSOCK, SOCK_STREAM, 0) = 4\n").Err() == nil {
+		t.Fatal("reused private pid's vsock socket accepted")
+	}
+}
