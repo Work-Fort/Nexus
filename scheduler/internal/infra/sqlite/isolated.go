@@ -160,9 +160,9 @@ func (s *Store) AdmitIsolated(ctx context.Context, b domain.IsolatedBinding, raw
 			switch {
 			case !r.b.Equal(b):
 				res.Outcome, res.Reason = domain.AdmitConflictMismatch, "a stored attempt differs from this binding"
-			if r.b.Head != b.Head {
-				res.Attempt = nil // never leak another head's attempt
-			}
+				if r.b.Head != b.Head {
+					res.Attempt = nil // never leak another head's attempt
+				}
 			case r.status == domain.IsolatedFencedNeverAdmitted:
 				res.Outcome, res.Reason = domain.AdmitFenced, "this attempt was fenced and is never admitted"
 			default:
