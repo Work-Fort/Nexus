@@ -78,10 +78,14 @@ func PlanIsolatedDispatch(in IsolatedHeadIntent, head, member string, digest str
 	return out, nil
 }
 
-// PlanIsolatedRequeue starts a new head generation; refused while the prior one is unresolved.
+// PlanIsolatedRequeue starts a new head generation; refused while the prior one is unresolved
+// or already completed (a completed job is never rerun).
 func PlanIsolatedRequeue(in IsolatedHeadIntent) (IsolatedHeadIntent, error) {
 	if in.Uncertain {
 		return in, ErrIsolatedUnresolved
+	}
+	if in.Completed {
+		return in, ErrIsolatedCompleted
 	}
 	out := in
 	out.HeadGeneration++

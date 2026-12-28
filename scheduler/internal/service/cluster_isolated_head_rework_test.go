@@ -204,3 +204,88 @@ func TestIsolatedHeadCASAndHistoryAtomic(t *testing.T) {
 		t.Fatalf("history: %+v", hist)
 	}
 }
+
+// CANCEL_REQUESTED keeps the attempt uncertain (it is still stopping): no dispatch, no requeue,
+// until a resolve sees it terminal with verified cleanup.
+func TestIsolatedHeadCancelRequestedStaysUncertain(t *testing.T) {
+	ctx := context.Background()
+	s, f, c, raw := headFixture(t, 3, "head")
+	f.admit = admitWith(domain.IsolatedAdmitted, domain.AdmitAdmitted)
+	if _, err := c.Dispatch(ctx, "hj", "a", raw, isoP1); err != nil {
+		t.Fatal(err)
+	}
+	f.cancel = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedCancelResult, error) {
+		return &domain.IsolatedCancelResult{Outcome: domain.CancelRequested,
+			Attempt: &domain.StoredIsolatedAttempt{Binding: b, Status: domain.IsolatedAdmitted, JobState: "running"}}, nil
+	}
+	in, err := c.Cancel(ctx, "hj")
+	if err != nil || !in.Uncertain || !in.CancelRequested {
+		t.Fatalf("%+v %v", in, err)
+	}
+	stored, _ := s.IsolatedHeadIntent(ctx, "hj")
+	if !stored.Uncertain {
+		t.Fatal("uncertainty not persisted after CANCEL_REQUESTED")
+	}
+	if _, err := c.Requeue(ctx, "hj"); !errors.Is(err, domain.ErrIsolatedUnresolved) {
+		t.Fatalf("requeue while stopping: %v", err)
+	}
+	if _, err := c.Dispatch(ctx, "hj", "b", raw, isoP1); err == nil || f.admits != 1 {
+		t.Fatalf("dispatch while stopping: %v admits=%d", err, f.admits)
+	}
+	// the member later reports the attempt cancelled with verified cleanup: settled
+	f.resolve = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedResolveResult, error) {
+		return &domain.IsolatedResolveResult{Outcome: domain.ResolveAdmittedTerminal, Attempt: &domain.StoredIsolatedAttempt{
+			Binding: b, Status: domain.IsolatedAdmitted, JobState: "cancelled", CleanupStatus: domain.CleanupVerified}}, nil
+	}
+	if in, err = c.Resolve(ctx, "hj"); err != nil || in.Uncertain {
+		t.Fatalf("resolve: %+v %v", in, err)
+	}
+	if _, err := c.Requeue(ctx, "hj"); err != nil {
+		t.Fatalf("requeue after settled cancel: %v", err)
+	}
+}
+
+// Requeue refuses live, stopping, completed and unverified-cleanup attempts anywhere in the
+// generation history, and allows only settled ones.
+func TestAuthorizeIsolatedRequeue(t *testing.T) {
+	b := func(n uint32) domain.IsolatedBinding {
+		return domain.IsolatedBinding{Head: "head", HeadJob: "hj", HeadGeneration: 1, Member: "a", Attempt: n,
+			MemberJobID: domain.IsolatedMemberJobID("head", "hj", 1, n)}
+	}
+	entry := func(outcome, state, cleanup string) domain.IsolatedHistoryEntry {
+		return domain.IsolatedHistoryEntry{Binding: b(1), Outcome: outcome, Resolved: &domain.StoredIsolatedAttempt{
+			Binding: b(1), Status: domain.IsolatedAdmitted, JobState: state, CleanupStatus: cleanup}}
+	}
+	fence := domain.IsolatedHistoryEntry{Binding: b(2), Outcome: string(domain.ResolveFencedNeverAdmitted),
+		Resolved: &domain.StoredIsolatedAttempt{Binding: b(2), Status: domain.IsolatedFencedNeverAdmitted}}
+	in := domain.IsolatedHeadIntent{HeadJob: "hj", HeadGeneration: 1}
+	for name, tc := range map[string]struct {
+		hist []domain.IsolatedHistoryEntry
+		in   domain.IsolatedHeadIntent
+		want error
+	}{
+		"unresolved":              {hist: []domain.IsolatedHistoryEntry{{Binding: b(1)}}, in: in, want: domain.ErrIsolatedUnresolved},
+		"uncertain intent":        {in: domain.IsolatedHeadIntent{HeadJob: "hj", Uncertain: true}, want: domain.ErrIsolatedUnresolved},
+		"completed intent":        {in: domain.IsolatedHeadIntent{HeadJob: "hj", Completed: true}, want: service.ErrIsolatedRequeueDenied},
+		"active":                  {hist: []domain.IsolatedHistoryEntry{entry(string(domain.ResolveAdmittedActive), "running", "")}, in: in, want: service.ErrIsolatedRequeueDenied},
+		"pending":                 {hist: []domain.IsolatedHistoryEntry{entry(string(domain.AdmitAdmitted), "pending", "")}, in: in, want: service.ErrIsolatedRequeueDenied},
+		"stopping":                {hist: []domain.IsolatedHistoryEntry{entry(string(domain.CancelRequested), "running", "")}, in: in, want: domain.ErrIsolatedUnresolved},
+		"stopping, state ended":   {hist: []domain.IsolatedHistoryEntry{entry(string(domain.CancelRequested), "cancelled", domain.CleanupVerified)}, in: in, want: domain.ErrIsolatedUnresolved},
+		"completed attempt":       {hist: []domain.IsolatedHistoryEntry{entry(string(domain.ResolveAdmittedCompleted), "done", domain.CleanupVerified)}, in: in, want: service.ErrIsolatedRequeueDenied},
+		"failed, cleanup pending": {hist: []domain.IsolatedHistoryEntry{entry(string(domain.ResolveAdmittedTerminal), "failed", domain.CleanupPending)}, in: in, want: service.ErrIsolatedRequeueDenied},
+		"cancelled, no cleanup":   {hist: []domain.IsolatedHistoryEntry{entry(string(domain.CancelAlreadyTerminal), "cancelled", "")}, in: in, want: service.ErrIsolatedRequeueDenied},
+		"failed, verified":        {hist: []domain.IsolatedHistoryEntry{entry(string(domain.ResolveAdmittedTerminal), "failed", domain.CleanupVerified), fence}, in: in},
+		"cancelled, verified":     {hist: []domain.IsolatedHistoryEntry{entry(string(domain.CancelAlreadyTerminal), "cancelled", domain.CleanupVerified)}, in: in},
+		"fenced only":             {hist: []domain.IsolatedHistoryEntry{fence}, in: in},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := service.AuthorizeIsolatedRequeue(tc.in, tc.hist)
+			if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if _, err := domain.PlanIsolatedRequeue(domain.IsolatedHeadIntent{Completed: true}); !errors.Is(err, domain.ErrIsolatedCompleted) {
+		t.Fatalf("plan requeue of a completed intent: %v", err)
+	}
+}

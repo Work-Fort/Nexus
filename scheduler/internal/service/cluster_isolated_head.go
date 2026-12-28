@@ -32,6 +32,9 @@ var (
 	// ErrIsolatedAnswerRejected: a typed answer failed the head's binding/consistency checks; the
 	// attempt stays uncertain.
 	ErrIsolatedAnswerRejected = errors.New("isolated head: member answer rejected; attempt stays uncertain")
+	// ErrIsolatedRequeueDenied: an attempt of the current generation is live, completed, or ended
+	// without verified cleanup; no new generation.
+	ErrIsolatedRequeueDenied = errors.New("isolated head: requeue not authorized by the generation history")
 )
 
 // IsolatedHeadCoordinator dispatches, resolves, cancels and requeues isolated head jobs.
@@ -182,7 +185,8 @@ func (c *IsolatedHeadCoordinator) Cancel(ctx context.Context, headJob string) (d
 	return c.fold(ctx, next, string(res.Outcome), res.Attempt, res.OtherAttempts)
 }
 
-// Requeue starts a new generation (CAS); refused while any attempt is unresolved.
+// Requeue starts a new generation (CAS); refused unless every attempt of the current generation
+// is conclusively settled (see AuthorizeIsolatedRequeue).
 func (c *IsolatedHeadCoordinator) Requeue(ctx context.Context, headJob string) (domain.IsolatedHeadIntent, error) {
 	if err := c.static(); err != nil {
 		return domain.IsolatedHeadIntent{}, err
@@ -195,10 +199,8 @@ func (c *IsolatedHeadCoordinator) Requeue(ctx context.Context, headJob string) (
 	if err != nil {
 		return in, err
 	}
-	for _, e := range hist {
-		if e.Resolved == nil {
-			return in, domain.ErrIsolatedUnresolved
-		}
+	if err := AuthorizeIsolatedRequeue(in, hist); err != nil {
+		return in, err
 	}
 	next, err := domain.PlanIsolatedRequeue(in)
 	if err != nil {
@@ -230,7 +232,9 @@ func (c *IsolatedHeadCoordinator) fold(ctx context.Context, in domain.IsolatedHe
 	}
 	entries := []domain.IsolatedHistoryEntry{{Binding: *in.Binding, Outcome: outcome, Resolved: a}}
 	next := in
-	next.Uncertain = false
+	// CANCEL_REQUESTED: the member accepted the cancel but the attempt is still stopping; its
+	// final outcome is unknown, so it stays uncertain until a later resolve sees it terminal.
+	next.Uncertain = outcome == string(domain.CancelRequested)
 	next.Version++
 	adopt := func(r domain.StoredIsolatedAttempt) {
 		if domain.IsolatedAttemptCompleted(r) && !next.Completed {
@@ -271,6 +275,45 @@ func ValidateOtherAttempts(hist []domain.IsolatedHistoryEntry, current *domain.I
 		}
 		if err := checkAttemptConsistent(o); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// AuthorizeIsolatedRequeue decides whether the head may start a new generation, over the whole
+// cross-member history of the current one. It refuses while the intent is uncertain or already
+// completed, and while any attempt is unresolved, stopping (its last answer was CANCEL_REQUESTED),
+// live (admitted and not terminal), completed (done: never rerun), or terminal without verified
+// cleanup. Fenced (never admitted) attempts never block a requeue.
+func AuthorizeIsolatedRequeue(in domain.IsolatedHeadIntent, hist []domain.IsolatedHistoryEntry) error {
+	if in.Uncertain {
+		return domain.ErrIsolatedUnresolved
+	}
+	if in.Completed {
+		return fmt.Errorf("%w: %v", ErrIsolatedRequeueDenied, domain.ErrIsolatedCompleted)
+	}
+	for _, e := range hist {
+		r := e.Resolved
+		if r == nil {
+			return domain.ErrIsolatedUnresolved
+		}
+		if r.Status == domain.IsolatedFencedNeverAdmitted {
+			continue
+		}
+		if r.Status != domain.IsolatedAdmitted {
+			return fmt.Errorf("%w: attempt %d on %s has unknown status %q", ErrIsolatedRequeueDenied, e.Binding.Attempt, e.Binding.Member, r.Status)
+		}
+		if e.Outcome == string(domain.CancelRequested) {
+			return fmt.Errorf("%w: attempt %d on %s is stopping (cancel requested, not yet terminal)", domain.ErrIsolatedUnresolved, e.Binding.Attempt, e.Binding.Member)
+		}
+		state := strings.ToLower(r.JobState)
+		switch {
+		case state == domain.JobDone.String():
+			return fmt.Errorf("%w: attempt %d on %s completed", ErrIsolatedRequeueDenied, e.Binding.Attempt, e.Binding.Member)
+		case !domain.IsolatedStateTerminal(state):
+			return fmt.Errorf("%w: attempt %d on %s is live (state %q)", ErrIsolatedRequeueDenied, e.Binding.Attempt, e.Binding.Member, r.JobState)
+		case r.CleanupStatus != domain.CleanupVerified:
+			return fmt.Errorf("%w: attempt %d on %s ended without verified cleanup (%q)", ErrIsolatedRequeueDenied, e.Binding.Attempt, e.Binding.Member, r.CleanupStatus)
 		}
 	}
 	return nil

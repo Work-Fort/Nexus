@@ -280,12 +280,16 @@ func TestIsolatedPlacementE2E(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !in.CancelRequested || in.Uncertain {
-			t.Fatalf("intent: %+v", in)
-		}
 		h := f.history(ctx, t, "job-1")
 		if len(h) != 1 || (h[0].Outcome != string(domain.CancelRequested) && h[0].Outcome != string(domain.CancelAlreadyTerminal)) {
 			t.Fatalf("head history: %+v", h)
+		}
+		// CANCEL_REQUESTED: still stopping, so the attempt stays uncertain
+		if !in.CancelRequested || in.Uncertain != (h[0].Outcome == string(domain.CancelRequested)) {
+			t.Fatalf("intent: %+v", in)
+		}
+		if _, err := f.coord.Requeue(ctx, "job-1"); err == nil {
+			t.Fatal("requeue allowed while the cancelled attempt has not settled with verified cleanup")
 		}
 		posts := f.posts()
 		if _, err := f.coord.Dispatch(ctx, "job-1", "member-a", raw, e2eIso); !errors.Is(err, service.ErrIsolatedDispatchDenied) {
