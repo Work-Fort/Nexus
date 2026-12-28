@@ -54,6 +54,45 @@ type TraceVerdict struct {
 	RootInChild    bool     `json:"root_in_child"`
 	OutsideTree    []int    `json:"outside_tree_pids,omitempty"`
 	Violations     []string `json:"violations,omitempty"`
+	// lineage is every task's final parent/tree/private state (latest
+	// incarnation of a reused pid).
+	lineage map[int]traceTask
+}
+
+type traceTask struct {
+	parent  int
+	inTree  bool
+	private bool
+}
+
+// InTracedTree reports whether pid is a task of the traced tree (the root
+// or a proven descendant of it).
+func (v TraceVerdict) InTracedTree(pid int) bool {
+	t, ok := v.lineage[pid]
+	return ok && t.inTree
+}
+
+// IsPrivate reports whether pid is in a private-netns subtree.
+func (v TraceVerdict) IsPrivate(pid int) bool { return v.lineage[pid].private }
+
+// DescendsFrom reports whether child is a strict descendant of ancestor in
+// the traced parent graph.
+func (v TraceVerdict) DescendsFrom(child, ancestor int) bool {
+	if !v.InTracedTree(child) || !v.InTracedTree(ancestor) || child == ancestor {
+		return false
+	}
+	p := child
+	for range len(v.lineage) + 1 {
+		t, ok := v.lineage[p]
+		if !ok || t.parent == 0 {
+			return false
+		}
+		if t.parent == ancestor {
+			return true
+		}
+		p = t.parent
+	}
+	return false
 }
 
 // stracePIDNS matches the optional --decode-pids=pidns translation of a
@@ -148,6 +187,7 @@ type taskState struct {
 	private  bool // in (or descended from) a private self-sandbox netns
 	inTree   bool
 	cloneSeq int // Seq of the clone that created it (0: root or unknown)
+	parent   int // traced parent pid (0: root or unknown)
 }
 
 type cloneRecord struct {
@@ -326,7 +366,7 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 		tasks[v.RootPID].netns = nsUnknown
 	}
 	inherit := func(pid int, rec cloneRecord, p *taskState) *taskState {
-		t := &taskState{netns: p.netns, private: p.private, inTree: p.inTree, cloneSeq: rec.seq}
+		t := &taskState{netns: p.netns, private: p.private, inTree: p.inTree, cloneSeq: rec.seq, parent: rec.parent}
 		if strings.Contains(rec.flags, "CLONE_NEWNET") {
 			t.netns, t.private = nsPrivate, true
 		}
@@ -487,7 +527,9 @@ func AnalyzeTrace(in TraceInput) TraceVerdict {
 			v.Violations = append(v.Violations, fmt.Sprintf("pid %d setns by path %s, but the path was changed: %s", e.PID, in.ChildNetNSPath, tamper[0]))
 		}
 	}
+	v.lineage = make(map[int]traceTask, len(tasks))
 	for pid, t := range tasks {
+		v.lineage[pid] = traceTask{parent: t.parent, inTree: t.inTree, private: t.private}
 		if t.private && t.inTree {
 			v.PrivateTasks = append(v.PrivateTasks, pid)
 		}

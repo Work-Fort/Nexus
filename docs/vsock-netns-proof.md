@@ -97,7 +97,16 @@ before and after every run and fails if they changed.
   self-sandbox (`unshare`/`clone` with `CLONE_NEWNET`, optionally
   `CLONE_NEWPID`) marks that task and its descendants private: they must
   never open `/dev/vhost-vsock`, create an `AF_VSOCK` socket or call a netns
-  `setns`. With PIDs it also runs the inherited-fd check below. `verify-host` checks QEMU holds `kvm-vm` and at
+  `setns`. Every positional PID must be a non-private task of the traced
+  tree: a pid absent from the trace (strace itself, or any valid but
+  unrelated live process) refuses. With `--shim-pid-file` (or `--shim-pid`),
+  `--qemu-pid` and `--virtiofsd-pid`, the shim pid is verified live
+  (`VerifyShimProcess`: `shim.pid` content, exact `/proc/<pid>/exe`
+  `--shim-exe`, default `/opt/kata/runtime-rs/bin/containerd-shim-kata-v2`,
+  and QEMU's and virtiofsd's live `PPid` chains reach it within 8 hops) and
+  in the trace (a non-private traced task with QEMU a non-private traced
+  descendant and virtiofsd a traced descendant). Then the inherited-fd check
+  below runs on the positional PIDs plus the shim and QEMU. `verify-host` checks QEMU holds `kvm-vm` and at
   least one `kvm-vcpu` fd, reports the guest kernel release and SHA-256 (not
   its host path), checks virtiofsd with its own sandboxing intact (see
   below), and checks captured
@@ -107,7 +116,7 @@ before and after every run and fails if they changed.
   global fd), and that C has 0 vsock listeners (offline) or exactly the Nexus
   listener (inference).
 - **virtiofsd (`VerifyVirtiofsExports`, also `verify-proc --virtiofsd-pid N
-  --export DIR[:ro]`).** virtiofsd keeps its private netns and `pivot_root`
+  --export DIR[=BACKING][:ro]`).** virtiofsd keeps its private netns and `pivot_root`
   sandbox. The check requires its netns to differ from the host root's, zero
   `AF_VSOCK` fds (every socket fd must be listed in a unix socket table: its
   own netns's, C's, read inside C via `--ns`, where the shim made the
@@ -118,9 +127,22 @@ before and after every run and fails if they changed.
   `--shared-dir`/`source=` set to equal the expected set, exactly one `/`
   mount whose filesystem root (mountinfo column 4, translated through
   `/proc/1/mountinfo` to device + root, never a suffix match) is exactly one
-  expected export's host backing (for Kata's `.../sandboxes/<id>/ro`, the host
-  bind mount of `.../rw`), and `ro` where `:ro` is given, and every nested mount at or beneath
-  an expected export (only `proc` on `/proc` is exempt). Any other export
+  expected export's `BACKING`, and `ro` where `:ro` is given, and every nested mount at or beneath
+  an expected export's backing (only `proc` on `/proc` is exempt).
+  `DIR` is what virtiofsd names; `BACKING` (default `DIR`) is resolved on the
+  trusted `/proc/1/mountinfo` and must not be the root of a host mount. Kata
+  `runtime-rs` unshares a private mount namespace in the shim
+  (`unshare(CLONE_NEWNS)`, `/` made `MS_REC|MS_SLAVE`) and bind-mounts
+  `.../sandboxes/<id>/rw` onto `.../ro` read-only there, so that bind mount
+  exists only in `/proc/<SHIM_PID>/mountinfo`. Pass
+  `--export .../sandboxes/<id>/ro=.../sandboxes/<id>/rw:ro` with
+  `--shim-pid-file` (or `--export-ns-pid`, cross-checked with it): the
+  verified shim pid's mount namespace must resolve every `DIR` to exactly its
+  `BACKING`'s device + root on `/proc/1/mountinfo`, mounted `ro` for `:ro`.
+  A split export without a verified export namespace pid refuses, as do a
+  sibling sandbox's backing, a writable bind, or any other filesystem (such as
+  host `/etc`) at `DIR` in the shim's namespace. `verify-proc` also runs the
+  C netns and inherited-fd checks on that same verified shim pid. Any other export
   path, suffix spoof or writable mount outside the sandbox dir fails closed.
   Nested mounts of a different filesystem are refused unless listed with
   `--nested-mount POINT=overlay:SNAPSHOTDIR:UPPERID:LOWERID[,LOWERID...]`
@@ -166,11 +188,31 @@ cleanup() {
 trap cleanup EXIT
 run() { "$@"; local r=$?; [ "$r" -eq 0 ] || { echo "FAILED rc=$r: $*" >&2; [ "$rc" -ne 0 ] || rc=$r; }; }
 
-run nexus-vsock-proof verify-trace --ns "$C" --log "$LOG" "$SHIM_PID" "$QEMU_PID"
-run nexus-vsock-proof verify-proc --ns "$C" --virtiofsd-pid "$VFS_PID" \
-  --export "$EXPORT:ro" --nested-mount "$NESTED" "$SHIM_PID" "$QEMU_PID"
-run nexus-vsock-proof verify-host --ns "$C" --qemu-pid "$QEMU_PID" \
-  --virtiofsd-pid "$VFS_PID" --export "$EXPORT:ro" --nested-mount "$NESTED" \
+# The shim pid comes from containerd's shim.pid, never pgrep (strace's own
+# pid is not the shim). EXPORT is virtiofsd's --shared-dir (.../ro), BACKING
+# the host directory bound onto it in the shim's mount namespace (.../rw).
+SHIM_PID_FILE=/run/containerd/io.containerd.runtime.v2.task/$NS/$ID/shim.pid
+SHIM_PID=$(cat "$SHIM_PID_FILE")
+EXPORT=/run/kata-containers/shared/sandboxes/$SANDBOX_ID/ro
+BACKING=/run/kata-containers/shared/sandboxes/$SANDBOX_ID/rw
+SHIM=(--shim-pid-file "$SHIM_PID_FILE" --virtiofsd-pid "$VFS_PID")
+
+# Transcript for review: identities, parentage, namespaces and mounts.
+{
+  for p in "$SHIM_PID" "$QEMU_PID" "$VFS_PID"; do
+    echo "== pid $p exe=$(readlink /proc/$p/exe) $(grep PPid: /proc/$p/status)" \
+      "net=$(readlink /proc/$p/ns/net) mnt=$(readlink /proc/$p/ns/mnt)"
+  done
+  echo "== shim export bind mount"; grep -F " $EXPORT " "/proc/$SHIM_PID/mountinfo"
+  echo "== virtiofsd mountinfo"; cat "/proc/$VFS_PID/mountinfo"
+} > "$(dirname "$LOG")/pids-mounts.txt" 2>&1
+
+run nexus-vsock-proof verify-trace --ns "$C" --log "$LOG" "${SHIM[@]}" \
+  --qemu-pid "$QEMU_PID" "$SHIM_PID" "$QEMU_PID"
+run nexus-vsock-proof verify-proc --ns "$C" "${SHIM[@]}" --qemu-pid "$QEMU_PID" \
+  --export "$EXPORT=$BACKING:ro" --nested-mount "$NESTED" "$SHIM_PID" "$QEMU_PID"
+run nexus-vsock-proof verify-host --ns "$C" --qemu-pid "$QEMU_PID" "${SHIM[@]}" \
+  --export "$EXPORT=$BACKING:ro" --nested-mount "$NESTED" \
   --guest-links links.txt --guest-routes routes.txt
 ```
 

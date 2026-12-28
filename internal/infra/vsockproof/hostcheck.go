@@ -233,6 +233,90 @@ type VirtiofsOptions struct {
 	// (pidfd_open + pidfd_getfd + SO_DOMAIN, see PidfdSocketDomain). Every
 	// socket fd must then report AF_UNIX; an error refuses.
 	SocketDomain func(pid, fd int) (int, error)
+	// ExportNSPID is the verified shim pid (VerifyShimProcess) whose mount
+	// namespace holds the export directories. Kata runtime-rs unshares a
+	// private mount namespace and bind-mounts .../sandboxes/<id>/rw onto
+	// .../ro there, so that bind mount is not in /proc/1/mountinfo. When
+	// set, every export's DIR in /proc/<ExportNSPID>/mountinfo must resolve
+	// to the same (device, root) as its BACKING on /proc/1/mountinfo, and be
+	// read-only for ":ro" exports. Required when any export is split.
+	ExportNSPID int
+}
+
+// ExportSpec is one expected virtiofsd export: DIR[=BACKING][:ro]. Dir is
+// what virtiofsd names (--shared-dir / source=); Backing is the host
+// directory whose (device, root) on the trusted /proc/1/mountinfo must back
+// it. Backing defaults to Dir.
+type ExportSpec struct {
+	Dir      string
+	Backing  string
+	ReadOnly bool
+}
+
+// Split reports whether the export has a separate host backing.
+func (e ExportSpec) Split() bool { return e.Backing != e.Dir }
+
+func cleanNonRootAbs(p string) bool {
+	return p != "" && filepath.IsAbs(p) && filepath.Clean(p) == p && p != "/"
+}
+
+// ParseExportSpec parses DIR[=BACKING][:ro]. DIR and BACKING must be clean
+// absolute paths other than the root; an empty BACKING after "=" is refused.
+func ParseExportSpec(s string) (ExportSpec, error) {
+	rest, ro := strings.CutSuffix(s, readOnlySuffix)
+	dir, backing, split := strings.Cut(rest, "=")
+	if !split {
+		backing = dir
+	}
+	if !cleanNonRootAbs(dir) || !cleanNonRootAbs(backing) || strings.Contains(backing, "=") {
+		return ExportSpec{}, fmt.Errorf("%w: export must be DIR[=BACKING][:ro] with clean absolute paths other than the root", ErrRefused)
+	}
+	return ExportSpec{Dir: dir, Backing: backing, ReadOnly: ro}, nil
+}
+
+func parseExportSpecs(expected []string) ([]ExportSpec, error) {
+	specs := make([]ExportSpec, 0, len(expected))
+	seen := map[string]bool{}
+	for _, s := range expected {
+		e, err := ParseExportSpec(s)
+		if err != nil {
+			return nil, err
+		}
+		if seen[e.Dir] {
+			return nil, fmt.Errorf("%w: expected export listed twice", ErrRefused)
+		}
+		seen[e.Dir] = true
+		specs = append(specs, e)
+	}
+	return specs, nil
+}
+
+// verifyExportNamespace requires every export's Dir, resolved in the mount
+// namespace of nsPID, to be exactly its Backing's (device, root) on the
+// trusted /proc/1/mountinfo, and read-only for ":ro" exports.
+func verifyExportNamespace(procRoot string, nsPID int, specs []ExportSpec) error {
+	host, err := readMountinfo(procRoot, 1)
+	if err != nil {
+		return err
+	}
+	nsMounts, err := readMountinfo(procRoot, nsPID)
+	if err != nil {
+		return err
+	}
+	for _, e := range specs {
+		dev, root, _, ok := subtreeOf(host, e.Backing)
+		if !ok || root == "/" {
+			return fmt.Errorf("%w: an export backing is not a subtree of a host mount", ErrRefused)
+		}
+		nsDev, nsRoot, m, ok := subtreeOf(nsMounts, e.Dir)
+		if !ok || nsDev != dev || nsRoot != root {
+			return fmt.Errorf("%w: pid %d mount namespace does not back an export with its expected host backing", ErrRefused, nsPID)
+		}
+		if e.ReadOnly && !m.ro {
+			return fmt.Errorf("%w: pid %d mount namespace has a writable mount of a read-only export", ErrRefused, nsPID)
+		}
+	}
+	return nil
 }
 
 // VerifyVirtiofsExports requires a sandboxed virtiofsd process to
@@ -274,19 +358,18 @@ func VerifyVirtiofsExportsWith(procRoot string, pid int, expected []string, opts
 	if len(out.Exports) == 0 {
 		return out, fmt.Errorf("%w: pid %d names no shared directory", ErrRefused, pid)
 	}
-	readOnly := map[string]bool{}
-	want := make([]string, 0, len(expected))
-	for _, e := range expected {
-		dir, ro := strings.CutSuffix(e, readOnlySuffix)
-		dir = filepath.Clean(dir)
-		if !filepath.IsAbs(dir) || dir == "/" {
-			return out, fmt.Errorf("%w: expected export must be an absolute directory other than the root", ErrRefused)
+	specs, err := parseExportSpecs(expected)
+	if err != nil {
+		return out, err
+	}
+	want := make([]string, 0, len(specs))
+	for _, e := range specs {
+		want = append(want, e.Dir)
+		if e.Split() && opts.ExportNSPID <= 0 {
+			return out, fmt.Errorf("%w: an export with a separate host backing needs a verified export namespace pid", ErrRefused)
 		}
-		readOnly[dir] = readOnly[dir] || ro
-		want = append(want, dir)
 	}
 	slices.Sort(want)
-	want = slices.Compact(want)
 	if !slices.Equal(out.Exports, want) {
 		return out, fmt.Errorf("%w: pid %d virtiofs exports differ from expected (got %d, want %d)", ErrRefused, pid, len(out.Exports), len(want))
 	}
@@ -317,7 +400,12 @@ func VerifyVirtiofsExportsWith(procRoot string, pid int, expected []string, opts
 		return out, fmt.Errorf("%w: pid %d holds a vsock or unidentified socket fd (sockets=%d vhost=%t)", ErrRefused, pid, out.VsockFDs, HasVhostVsock(fds))
 	}
 
-	out.Mounts, out.RootExport, err = verifyExportMounts(procRoot, pid, out.Exports, readOnly, allow)
+	if opts.ExportNSPID > 0 {
+		if err := verifyExportNamespace(procRoot, opts.ExportNSPID, specs); err != nil {
+			return out, err
+		}
+	}
+	out.Mounts, out.RootExport, err = verifyExportMounts(procRoot, pid, specs, allow)
 	return out, err
 }
 
@@ -419,6 +507,12 @@ func pathWithin(p, dir string) bool {
 // hostSubtree translates a host directory into the device and filesystem
 // relative root that mountinfo reports for a bind mount of it.
 func hostSubtree(host []mountEntry, dir string) (dev, root string, ok bool) {
+	dev, root, _, ok = subtreeOf(host, dir)
+	return dev, root, ok
+}
+
+// subtreeOf is hostSubtree that also returns the covering mount entry.
+func subtreeOf(host []mountEntry, dir string) (dev, root string, m mountEntry, ok bool) {
 	var best mountEntry
 	for _, m := range host {
 		// Later entries win ties: they are stacked on top.
@@ -427,13 +521,13 @@ func hostSubtree(host []mountEntry, dir string) (dev, root string, ok bool) {
 		}
 	}
 	if best.point == "" {
-		return "", "", false
+		return "", "", best, false
 	}
 	rel, err := filepath.Rel(best.point, dir)
 	if err != nil {
-		return "", "", false
+		return "", "", best, false
 	}
-	return best.dev, filepath.Join(best.root, rel), true
+	return best.dev, filepath.Join(best.root, rel), best, true
 }
 
 // overlayExact reports whether the overlay super options name exactly this
@@ -490,10 +584,10 @@ func overlayExact(superOpts string, n ExpectedNestedMount) bool {
 // and returns the mount points.
 //
 // virtiofsd's "/" must be exactly one export's host backing: the device and
-// filesystem root that /proc/1/mountinfo gives for that export directory
-// (for Kata's read-only .../sandboxes/<id>/ro, the host bind mount of
-// .../rw), which is returned.
-func verifyExportMounts(procRoot string, pid int, exports []string, readOnly map[string]bool, nested map[string]ExpectedNestedMount) (points []string, rootExport string, err error) {
+// filesystem root that the trusted /proc/1/mountinfo gives for its Backing
+// (for Kata's read-only .../sandboxes/<id>/ro, .../rw), whose Dir is
+// returned.
+func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested map[string]ExpectedNestedMount) (points []string, rootExport string, err error) {
 	host, err := readMountinfo(procRoot, 1)
 	if err != nil {
 		return nil, "", err
@@ -502,14 +596,17 @@ func verifyExportMounts(procRoot string, pid int, exports []string, readOnly map
 	if err != nil {
 		return nil, "", err
 	}
-	type subtree struct{ dev, root, dir string }
+	type subtree struct {
+		dev, root, dir string
+		ro             bool
+	}
 	want := make([]subtree, 0, len(exports))
-	for _, dir := range exports {
-		dev, root, ok := hostSubtree(host, dir)
+	for _, e := range exports {
+		dev, root, ok := hostSubtree(host, e.Backing)
 		if !ok || root == "/" {
 			return nil, "", fmt.Errorf("%w: an expected export is not a subtree of a host mount", ErrRefused)
 		}
-		want = append(want, subtree{dev, root, dir})
+		want = append(want, subtree{dev, root, e.Dir, e.ReadOnly})
 	}
 
 	mounted := map[string]bool{}
@@ -542,7 +639,7 @@ func verifyExportMounts(procRoot string, pid int, exports []string, readOnly map
 			if !exact && (isRoot || m.dev != w.dev || !pathWithin(m.root, w.root)) {
 				continue
 			}
-			if readOnly[w.dir] && !m.ro {
+			if w.ro && !m.ro {
 				return points, "", fmt.Errorf("%w: pid %d has a writable mount of a read-only export", ErrRefused, pid)
 			}
 			allowed = true
@@ -685,4 +782,103 @@ func loopbackTableRoute(line string) bool {
 		return i+1 < len(f) && f[i+1] == "lo"
 	}
 	return strings.HasPrefix(f[1], "127.")
+}
+
+// ShimProcessOptions identifies the live Kata shim process.
+type ShimProcessOptions struct {
+	ShimPID     int    // expected shim pid (e.g. --export-ns-pid); 0: from ShimPIDFile
+	ShimPIDFile string // containerd's .../<ns>/<id>/shim.pid
+	ExpectedExe string // exact /proc/<pid>/exe target; "" skips the check
+	ChildPIDs   []int  // live pids (QEMU, virtiofsd) that must descend from the shim
+}
+
+// maxShimHops bounds the PPid walk from a child to the shim (virtiofsd's
+// sandboxed child is two hops away).
+const maxShimHops = 8
+
+// VerifyShimProcess resolves and verifies the live shim pid: the pid file
+// (if set) must name the same pid as ShimPID (if set), the pid must be > 1,
+// its executable must be exactly ExpectedExe (refusing strace or any other
+// binary), and every child pid's live PPid chain must reach it within
+// maxShimHops without passing PID 1 or looping.
+func VerifyShimProcess(procRoot string, opts ShimProcessOptions) (int, error) {
+	pid := opts.ShimPID
+	if opts.ShimPIDFile != "" {
+		b, err := os.ReadFile(opts.ShimPIDFile)
+		if err != nil {
+			return 0, fmt.Errorf("%w: read shim pid file: %w", ErrRefused, stripPath(err))
+		}
+		filePID, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			return 0, fmt.Errorf("%w: shim pid file does not hold a pid", ErrRefused)
+		}
+		if pid != 0 && pid != filePID {
+			return 0, fmt.Errorf("%w: shim pid %d differs from shim pid file's %d", ErrRefused, pid, filePID)
+		}
+		pid = filePID
+	}
+	if pid <= 1 {
+		return 0, fmt.Errorf("%w: no valid shim pid", ErrRefused)
+	}
+	if opts.ExpectedExe != "" {
+		exe, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(pid), "exe"))
+		if err != nil {
+			return 0, fmt.Errorf("%w: read exe of shim pid %d: %w", ErrRefused, pid, stripPath(err))
+		}
+		if exe != opts.ExpectedExe {
+			return 0, fmt.Errorf("%w: pid %d is not the shim (exe %s)", ErrRefused, pid, exe)
+		}
+	}
+	for _, c := range opts.ChildPIDs {
+		ok, err := descendsLive(procRoot, c, pid)
+		if err != nil {
+			return 0, err
+		}
+		if !ok {
+			return 0, fmt.Errorf("%w: pid %d does not descend from shim pid %d", ErrRefused, c, pid)
+		}
+	}
+	return pid, nil
+}
+
+// descendsLive walks PPid from child upward and reports whether it reaches
+// ancestor.
+func descendsLive(procRoot string, child, ancestor int) (bool, error) {
+	if child <= 1 || child == ancestor {
+		return false, nil
+	}
+	seen := map[int]bool{child: true}
+	p := child
+	for range maxShimHops {
+		pp, err := readPPid(procRoot, p)
+		if err != nil {
+			return false, err
+		}
+		if pp == ancestor {
+			return true, nil
+		}
+		if pp <= 1 || seen[pp] {
+			return false, nil
+		}
+		seen[pp] = true
+		p = pp
+	}
+	return false, nil
+}
+
+func readPPid(procRoot string, pid int) (int, error) {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, fmt.Errorf("%w: read status of pid %d: %w", ErrRefused, pid, stripPath(err))
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "PPid:"); ok {
+			n, err := strconv.Atoi(strings.TrimSpace(v))
+			if err != nil {
+				break
+			}
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: pid %d status has no PPid", ErrRefused, pid)
 }
