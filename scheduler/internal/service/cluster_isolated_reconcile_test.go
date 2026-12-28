@@ -261,3 +261,32 @@ func TestReconcileIsolatedNetNSStateKeepSet(t *testing.T) {
 		t.Fatal("advertised after netns state cleanup failed")
 	}
 }
+
+// Startup reconciliation durably revokes every inference channel grant left active by the
+// prior daemon lifetime, before any row is reconciled.
+func TestReconcileIsolatedRevokesStaleChannelGrants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	be, ex := reconEnv(t)
+	b := reconClaim(t, be, ex, "r1", true)
+	gs, ok := be.store.(domain.ChannelGrantStore)
+	if !ok {
+		t.Fatal("store is not a channel grant store")
+	}
+	g := domain.ChannelGrant{SandboxGeneration: "g-r1", MemberJobID: b.MemberJobID, Attempt: int(b.Attempt),
+		Endpoint: "local", Route: "/v1/chat/completions", Models: []string{"m1"}, MaxTokens: 10,
+		RequestBudget: 1, TokenBudget: 10, MaxConcurrency: 1}
+	if err := gs.CreateChannelGrant(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gs.CheckChannelGrant(ctx, b.MemberJobID, "g-r1", int(b.Attempt), true); err != nil {
+		t.Fatalf("grant before restart: %v", err)
+	}
+	if err := be.svc.ReconcileIsolated(ctx, &fakeOps{teardownOK: true, uploads: map[string]string{}}); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	got, err := gs.CheckChannelGrant(ctx, b.MemberJobID, "g-r1", int(b.Attempt), false)
+	if !errors.Is(err, domain.ErrChannelGrantRevoked) || got.State != domain.ChannelGrantRevoked || got.Reason != "daemon restart" {
+		t.Fatalf("stale grant survived restart: %+v %v", got, err)
+	}
+}
