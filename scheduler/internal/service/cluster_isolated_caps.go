@@ -8,8 +8,8 @@ import (
 
 // IsolatedCapabilities answers a head's capability discovery: this machine's name and its
 // verified isolated capabilities. The peer must be authenticated and the head static
-// (cluster.role auto fails closed). No isolated runtime is wired yet, so the verified list is
-// empty: a head never places an isolated job here.
+// (cluster.role auto fails closed). Without an advertiser (no isolated runtime wired) the list
+// is empty: a head never places an isolated job here.
 func (s *Service) IsolatedCapabilities(ctx context.Context, peer string) (string, []domain.IsolatedCapability, error) {
 	if err := s.requireAllJobs(ctx, "answer isolated capability discovery"); err != nil {
 		return "", nil, err
@@ -24,5 +24,16 @@ func (s *Service) IsolatedCapabilities(ctx context.Context, peer string) (string
 	if peer == "" {
 		return "", nil, domain.ErrIsolatedHeadMismatch
 	}
-	return s.cfg.MachineName, []domain.IsolatedCapability{}, nil
+	caps := []domain.IsolatedCapability{}
+	if s.isoAdvertise != nil {
+		caps = append(caps, s.isoAdvertise(ctx)...)
+	}
+	return s.cfg.MachineName, caps, nil
 }
+
+// IsolatedCapabilityAdvertiser lists this machine's verified isolated capabilities for
+// discovery. Nil (the default, no isolated runtime wired): none are advertised.
+type IsolatedCapabilityAdvertiser func(ctx context.Context) []domain.IsolatedCapability
+
+// SetIsolatedCapabilityAdvertiser wires capability discovery (composition root, tests).
+func (s *Service) SetIsolatedCapabilityAdvertiser(a IsolatedCapabilityAdvertiser) { s.isoAdvertise = a }

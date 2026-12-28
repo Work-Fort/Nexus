@@ -58,4 +58,7 @@ func TestIsolatedLegacyAmbiguityAllByID(t *testing.T) {
 	if js, err := s.ListPlacedBy(ctx, "head-a"); err != nil || len(js) != 0 {
 		t.Errorf("ListPlacedBy = %d jobs, %v; want 0", len(js), err)
 	}
+	if js, total, err := s.ListJobs(ctx, domain.JobFilter{}); err != nil || len(js) != 0 || total != 0 {
+		t.Errorf("ListJobs = %d jobs (total %d), %v; want 0", len(js), total, err)
+	}
 }

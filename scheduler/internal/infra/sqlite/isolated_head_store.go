@@ -46,8 +46,10 @@ func (s *Store) IsolatedHeadIntent(ctx context.Context, id string) (domain.Isola
 
 // CASIsolatedHeadIntent persists next only when the stored intent still has basedOn's
 // generation and version (WHERE id = ? AND head_generation = ? AND version = ?); the caller
-// sends nothing over the network unless this succeeds.
-func (s *Store) CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, next domain.IsolatedHeadIntent) error {
+// sends nothing over the network unless this succeeds. The history entries are written in the
+// same transaction, so the intent and the generation history never disagree: either both the
+// CAS and every entry land, or none does.
+func (s *Store) CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, next domain.IsolatedHeadIntent, entries ...domain.IsolatedHistoryEntry) error {
 	return s.immediate(ctx, func(c *sql.Conn) error {
 		r, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET cluster_run_json = ?, head_generation = ?, version = ?, replay_safe = ?,
 		  cancel_requested = ?, updated_at = ? WHERE id = ? AND head_generation = ? AND version = ?`,
@@ -58,6 +60,14 @@ func (s *Store) CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, n
 		}
 		if n, _ := r.RowsAffected(); n != 1 {
 			return domain.ErrIsolatedCASConflict
+		}
+		for _, e := range entries {
+			if e.Binding.HeadJob != id {
+				return fmt.Errorf("isolated head %s: history entry for %s: %w", id, e.Binding.HeadJob, domain.ErrIsolatedCASConflict)
+			}
+			if err := recordHistory(ctx, c, e); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

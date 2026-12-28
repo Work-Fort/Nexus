@@ -11,14 +11,18 @@ import (
 
 // RecordIsolatedHistory upserts one attempt of a head job's generation history.
 func (s *Store) RecordIsolatedHistory(ctx context.Context, e domain.IsolatedHistoryEntry) error {
-	return s.immediate(ctx, func(c *sql.Conn) error {
+	return s.immediate(ctx, func(c *sql.Conn) error { return recordHistory(ctx, c, e) })
+}
+
+func recordHistory(ctx context.Context, c *sql.Conn, e domain.IsolatedHistoryEntry) error {
+	{
 		_, err := c.ExecContext(ctx, `INSERT INTO isolated_head_history (head_job, head_generation, attempt, member, entry_json, updated_at)
 		  VALUES (?,?,?,?,?,?) ON CONFLICT (head_job, head_generation, attempt) DO UPDATE SET member = excluded.member,
 		  entry_json = excluded.entry_json, updated_at = excluded.updated_at`,
 			e.Binding.HeadJob, e.Binding.HeadGeneration, e.Binding.Attempt, e.Binding.Member, mustJSON(e),
 			time.Now().UTC().Format(time.RFC3339Nano))
 		return err
-	})
+	}
 }
 
 // IsolatedHistory lists a generation's attempts across all members, by attempt.

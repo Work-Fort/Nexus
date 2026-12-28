@@ -378,7 +378,7 @@ func ReplacementAllowed(outcome string, a *StoredIsolatedAttempt, others []Store
 // cleanup and proof of no side effects.
 func isolatedReplaceableFailure(a StoredIsolatedAttempt) bool {
 	return strings.ToLower(a.JobState) == JobFailed.String() && a.CleanupStatus == CleanupVerified &&
-		(a.FailedPreExecution || a.ReplaySafe)
+		(a.FailedPreExecution || a.ReplaySafe) && IsolatedRetryableErrorCode(a.ErrorCode)
 }
 
 // IsolatedAttemptConsistent rejects contradictory attempt records: a fence carrying any

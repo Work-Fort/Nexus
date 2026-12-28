@@ -22,6 +22,7 @@ type fakeIsoPeers struct {
 	admits   int
 	cancels  int
 	beforeAd func()
+	raws     [][]byte
 }
 
 func (f *fakeIsoPeers) Capabilities(_ context.Context, m string) ([]domain.IsolatedCapability, error) {
@@ -31,9 +32,10 @@ func (f *fakeIsoPeers) Capabilities(_ context.Context, m string) ([]domain.Isola
 	return f.caps[m], nil
 }
 
-func (f *fakeIsoPeers) AdmitIsolated(_ context.Context, m string, b domain.IsolatedBinding, _ []byte) (*domain.IsolatedAdmitResult, error) {
+func (f *fakeIsoPeers) AdmitIsolated(_ context.Context, m string, b domain.IsolatedBinding, raw []byte) (*domain.IsolatedAdmitResult, error) {
 	f.mu.Lock()
 	f.admits++
+	f.raws = append(f.raws, append([]byte(nil), raw...))
 	f.mu.Unlock()
 	if f.beforeAd != nil {
 		f.beforeAd()
@@ -66,9 +68,12 @@ func headFixture(t *testing.T, retries int, role string) (service.IsolatedHeadSt
 	if err := s.CreateIsolatedHeadJob(context.Background(), "hj", raw, isoP1, in); err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeIsoPeers{caps: map[string][]domain.IsolatedCapability{"a": {{Profile: 1}}, "b": {{Profile: 1}}}}
+	f := &fakeIsoPeers{caps: map[string][]domain.IsolatedCapability{"a": {offlineCap}, "b": {offlineCap}}}
 	return s, f, service.NewIsolatedHeadCoordinator(s, f, "head", func() string { return role }), raw
 }
+
+var offlineCap = domain.IsolatedCapability{Profile: domain.IsolationProfileKataOffline, Token: "isolation.v1.kata_offline",
+	VMM: "qemu", VsockNetnsVerified: true}
 
 func admitWith(status domain.IsolatedAttemptStatus, outcome domain.AdmitIsolatedOutcome) func(string, domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
 	return func(_ string, b domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
@@ -126,8 +131,9 @@ func TestIsolatedHeadBudgetSurvivesFenceOnOtherMember(t *testing.T) {
 	ctx := context.Background()
 	s, f, c, raw := headFixture(t, 0, "head")
 	f.admit = func(_ string, b domain.IsolatedBinding) (*domain.IsolatedAdmitResult, error) {
-		return &domain.IsolatedAdmitResult{Outcome: domain.AdmitAdmitted, Attempt: &domain.StoredIsolatedAttempt{
-			Binding: b, Status: domain.IsolatedAdmitted, JobState: "failed", FailedPreExecution: true, CleanupStatus: domain.CleanupVerified}}, nil
+		return &domain.IsolatedAdmitResult{Outcome: domain.AdmitAlreadyAdmitted, Attempt: &domain.StoredIsolatedAttempt{
+			Binding: b, Status: domain.IsolatedAdmitted, JobState: "failed", FailedPreExecution: true, CleanupStatus: domain.CleanupVerified,
+			ErrorCode: domain.CodeIsolationUnavailable}}, nil
 	}
 	if _, err := c.Dispatch(ctx, "hj", "a", raw, isoP1); err != nil {
 		t.Fatal(err)

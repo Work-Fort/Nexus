@@ -23,6 +23,11 @@ type IsolatedHeadIntent struct {
 	ReplaySafe      bool // head intent only; never taken from a member's answer
 	RetriesLeft     int
 	Binding         *IsolatedBinding // the binding of the current attempt (stored before dispatch)
+	// Completed: an attempt of this generation completed (done, with a sink receipt) and the
+	// head adopted it against its own stored binding; nothing more is dispatched.
+	Completed        bool   `json:",omitempty"`
+	CompletedAttempt uint32 `json:",omitempty"`
+	SinkReceipt      string `json:",omitempty"`
 }
 
 // Head decision errors.
@@ -58,6 +63,9 @@ func PlanIsolatedDispatch(in IsolatedHeadIntent, head, member string, digest str
 	if in.CancelRequested {
 		return in, fmt.Errorf("isolated head: %s is cancelled", in.HeadJob)
 	}
+	if in.Completed {
+		return in, ErrIsolatedCompleted
+	}
 	out := in
 	out.Attempt++
 	out.Target = member
@@ -81,6 +89,7 @@ func PlanIsolatedRequeue(in IsolatedHeadIntent) (IsolatedHeadIntent, error) {
 	out.Target = ""
 	out.Binding = nil
 	out.CancelRequested = false
+	out.Completed, out.CompletedAttempt, out.SinkReceipt = false, 0, ""
 	out.Version++
 	return out, nil
 }

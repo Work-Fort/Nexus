@@ -47,7 +47,7 @@ func TestIsolatedHeadDecisions(t *testing.T) {
 	}
 	// replay_safe comes from the head's intent, never the member's echo
 	term := &domain.StoredIsolatedAttempt{Binding: *d2.Binding, Status: domain.IsolatedAdmitted, JobState: "failed",
-		CleanupStatus: domain.CleanupVerified, ReplaySafe: true}
+		CleanupStatus: domain.CleanupVerified, ReplaySafe: true, ErrorCode: domain.CodeIsolationUnavailable}
 	if _, replace := domain.ApplyIsolatedResolution(d2, domain.AnswerConclusive, string(domain.ResolveAdmittedTerminal), term, nil); replace {
 		t.Fatal("a member-echoed replay_safe permitted a replacement")
 	}

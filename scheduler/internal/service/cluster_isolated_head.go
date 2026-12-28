@@ -16,7 +16,9 @@ import (
 // IsolatedHeadStore is the head's durable intent and cross-member generation history.
 type IsolatedHeadStore interface {
 	IsolatedHeadIntent(ctx context.Context, id string) (domain.IsolatedHeadIntent, error)
-	CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, next domain.IsolatedHeadIntent) error
+	// CASIsolatedHeadIntent persists next only if the stored intent is still basedOn, and writes
+	// entries to the generation history in the same transaction.
+	CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, next domain.IsolatedHeadIntent, entries ...domain.IsolatedHistoryEntry) error
 	RecordIsolatedHistory(ctx context.Context, e domain.IsolatedHistoryEntry) error
 	IsolatedHistory(ctx context.Context, headJob string, gen uint64) ([]domain.IsolatedHistoryEntry, error)
 }
@@ -69,8 +71,9 @@ func (c *IsolatedHeadCoordinator) static() error {
 }
 
 // Dispatch places the next attempt of headJob's current generation on member: capability
-// discovery, authorization against the whole generation history, CAS of the intent, history
-// write, then (only then) the Admit call.
+// discovery (every field of the advertised capability), authorization against the whole
+// generation history, the raw job rewritten to the attempt's member job id, then one
+// transaction that CASes the intent and records the binding, and only then the Admit call.
 func (c *IsolatedHeadCoordinator) Dispatch(ctx context.Context, headJob, member string, raw []byte, iso domain.IsolationReq) (domain.IsolatedHeadIntent, error) {
 	if err := c.static(); err != nil {
 		return domain.IsolatedHeadIntent{}, err
@@ -79,7 +82,7 @@ func (c *IsolatedHeadCoordinator) Dispatch(ctx context.Context, headJob, member 
 	if err != nil {
 		return domain.IsolatedHeadIntent{}, fmt.Errorf("%w: %v", ErrIsolatedNoCapability, err)
 	}
-	if !capabilityCovers(caps, iso) {
+	if !domain.IsolatedCapabilitiesCover(caps, iso) {
 		return domain.IsolatedHeadIntent{}, ErrIsolatedNoCapability
 	}
 	in, err := c.store.IsolatedHeadIntent(ctx, headJob)
@@ -93,28 +96,30 @@ func (c *IsolatedHeadCoordinator) Dispatch(ctx context.Context, headJob, member 
 	if err := AuthorizeIsolatedDispatch(in, hist); err != nil {
 		return in, err
 	}
-	next, err := domain.PlanIsolatedDispatch(in, c.head, member, domain.JobDigest(raw), iso)
+	memberID := domain.IsolatedMemberJobID(c.head, headJob, in.HeadGeneration, in.Attempt+1)
+	memberRaw, err := domain.IsolatedMemberRaw(raw, memberID)
 	if err != nil {
 		return in, err
 	}
-	if err := c.store.CASIsolatedHeadIntent(ctx, headJob, in, next); err != nil {
+	next, err := domain.PlanIsolatedDispatch(in, c.head, member, domain.JobDigest(memberRaw), iso)
+	if err != nil {
 		return in, err
 	}
-	b := *next.Binding
-	if err := c.store.RecordIsolatedHistory(ctx, domain.IsolatedHistoryEntry{Binding: b}); err != nil {
-		return next, err // intent says uncertain; nothing was sent
+	if next.Binding.MemberJobID != memberID {
+		return in, fmt.Errorf("isolated head: planned member job id %s, rewrote %s", next.Binding.MemberJobID, memberID)
 	}
-	res, err := c.peers.AdmitIsolated(ctx, member, b, raw)
+	b := *next.Binding
+	if err := c.store.CASIsolatedHeadIntent(ctx, headJob, in, next, domain.IsolatedHistoryEntry{Binding: b}); err != nil {
+		return in, err // nothing was sent
+	}
+	res, err := c.peers.AdmitIsolated(ctx, member, b, memberRaw)
 	if err != nil {
 		return next, err // ambiguous: stays uncertain
 	}
-	conclusive := false
 	switch res.Outcome {
 	case domain.AdmitAdmitted, domain.AdmitAlreadyAdmitted, domain.AdmitFenced,
 		domain.AdmitRefusedCapacity, domain.AdmitRefusedCapability:
-		conclusive = true
-	}
-	if !conclusive {
+	default: // CONFLICT_* and unknown outcomes say nothing conclusive about this attempt
 		return next, fmt.Errorf("%w: admit outcome %s", ErrIsolatedAnswerRejected, res.Outcome)
 	}
 	return c.fold(ctx, next, string(res.Outcome), res.Attempt, res.OtherAttempts)
@@ -133,13 +138,19 @@ func (c *IsolatedHeadCoordinator) Resolve(ctx context.Context, headJob string) (
 	if err != nil {
 		return in, err
 	}
-	if res.Outcome == domain.ResolveMismatch || res.Outcome == "" {
+	switch res.Outcome {
+	case domain.ResolveFencedNeverAdmitted, domain.ResolveAdmittedActive, domain.ResolveAdmittedCompleted, domain.ResolveAdmittedTerminal:
+	default:
 		return in, fmt.Errorf("%w: resolve outcome %q", ErrIsolatedAnswerRejected, res.Outcome)
 	}
 	return c.fold(ctx, in, string(res.Outcome), res.Attempt, res.OtherAttempts)
 }
 
-// Cancel records the operator cancel (CAS) before sending a binding-verified cancel.
+// Cancel records the operator cancel (CAS) before sending a binding-verified cancel, then folds
+// the member's typed answer into the intent like any other conclusive answer: FENCED_NEVER_ADMITTED
+// resolves the attempt as never run, ALREADY_COMPLETED adopts the completion (with its receipt),
+// ALREADY_TERMINAL and CANCEL_REQUESTED record the admitted attempt. MISMATCH, an unknown
+// outcome, or an attempt that contradicts the outcome changes nothing.
 func (c *IsolatedHeadCoordinator) Cancel(ctx context.Context, headJob string) (domain.IsolatedHeadIntent, error) {
 	if err := c.static(); err != nil {
 		return domain.IsolatedHeadIntent{}, err
@@ -149,10 +160,12 @@ func (c *IsolatedHeadCoordinator) Cancel(ctx context.Context, headJob string) (d
 		return in, err
 	}
 	next := in
-	next.CancelRequested = true
-	next.Version++
-	if err := c.store.CASIsolatedHeadIntent(ctx, headJob, in, next); err != nil {
-		return in, err
+	if !in.CancelRequested {
+		next.CancelRequested = true
+		next.Version++
+		if err := c.store.CASIsolatedHeadIntent(ctx, headJob, in, next); err != nil {
+			return in, err
+		}
 	}
 	if next.Binding == nil {
 		return next, nil
@@ -161,13 +174,12 @@ func (c *IsolatedHeadCoordinator) Cancel(ctx context.Context, headJob string) (d
 	if err != nil {
 		return next, err
 	}
-	if res.Outcome == domain.CancelMismatch || res.Attempt == nil || !res.Attempt.Binding.Equal(*next.Binding) {
+	switch res.Outcome {
+	case domain.CancelRequested, domain.CancelAlreadyTerminal, domain.CancelAlreadyCompleted, domain.CancelFencedNeverAdmitted:
+	default:
 		return next, fmt.Errorf("%w: cancel outcome %q", ErrIsolatedAnswerRejected, res.Outcome)
 	}
-	if err := c.recordOthers(ctx, next, res.OtherAttempts); err != nil {
-		return next, err
-	}
-	return next, c.store.RecordIsolatedHistory(ctx, domain.IsolatedHistoryEntry{Binding: *next.Binding, Outcome: string(res.Outcome), Resolved: res.Attempt})
+	return c.fold(ctx, next, string(res.Outcome), res.Attempt, res.OtherAttempts)
 }
 
 // Requeue starts a new generation (CAS); refused while any attempt is unresolved.
@@ -195,8 +207,10 @@ func (c *IsolatedHeadCoordinator) Requeue(ctx context.Context, headJob string) (
 	return next, c.store.CASIsolatedHeadIntent(ctx, headJob, in, next)
 }
 
-// fold validates a typed answer for the current attempt against the stored binding and history,
-// records it, and clears uncertainty by CAS. Any check failure leaves the attempt uncertain.
+// fold validates a typed answer for the current attempt against the stored binding, the
+// outcome and the history, then in ONE transaction CASes the intent (uncertainty cleared,
+// completion adopted) and records the attempt and every validated other attempt. Any check
+// failure leaves the attempt uncertain and writes nothing.
 func (c *IsolatedHeadCoordinator) fold(ctx context.Context, in domain.IsolatedHeadIntent, outcome string, a *domain.StoredIsolatedAttempt, others []domain.StoredIsolatedAttempt) (domain.IsolatedHeadIntent, error) {
 	if in.Binding == nil || a == nil || !a.Binding.Equal(*in.Binding) {
 		return in, fmt.Errorf("%w: attempt does not match the stored binding", ErrIsolatedAnswerRejected)
@@ -204,38 +218,35 @@ func (c *IsolatedHeadCoordinator) fold(ctx context.Context, in domain.IsolatedHe
 	if err := checkAttemptConsistent(*a); err != nil {
 		return in, err
 	}
-	if err := c.recordOthers(ctx, in, others); err != nil {
+	if !domain.IsolatedOutcomeConsistent(outcome, *a) {
+		return in, fmt.Errorf("%w: outcome %s contradicts attempt %d (status %s, state %q)", ErrIsolatedAnswerRejected, outcome, a.Binding.Attempt, a.Status, a.JobState)
+	}
+	hist, err := c.store.IsolatedHistory(ctx, in.HeadJob, in.HeadGeneration)
+	if err != nil {
 		return in, err
 	}
-	if err := c.store.RecordIsolatedHistory(ctx, domain.IsolatedHistoryEntry{Binding: *in.Binding, Outcome: outcome, Resolved: a}); err != nil {
+	if err := ValidateOtherAttempts(hist, in.Binding, others); err != nil {
 		return in, err
 	}
+	entries := []domain.IsolatedHistoryEntry{{Binding: *in.Binding, Outcome: outcome, Resolved: a}}
 	next := in
 	next.Uncertain = false
 	next.Version++
-	if err := c.store.CASIsolatedHeadIntent(ctx, in.HeadJob, in, next); err != nil {
+	adopt := func(r domain.StoredIsolatedAttempt) {
+		if domain.IsolatedAttemptCompleted(r) && !next.Completed {
+			next.Completed, next.CompletedAttempt, next.SinkReceipt = true, r.Binding.Attempt, r.SinkReceipt
+		}
+	}
+	adopt(*a)
+	for i := range others {
+		o := others[i]
+		entries = append(entries, domain.IsolatedHistoryEntry{Binding: o.Binding, Outcome: "reported", Resolved: &o})
+		adopt(o)
+	}
+	if err := c.store.CASIsolatedHeadIntent(ctx, in.HeadJob, in, next, entries...); err != nil {
 		return in, err
 	}
 	return next, nil
-}
-
-// recordOthers checks every other_attempts entry against the head's stored history of this
-// generation (exact binding, no duplicates, consistent status) before adopting any of them.
-func (c *IsolatedHeadCoordinator) recordOthers(ctx context.Context, in domain.IsolatedHeadIntent, others []domain.StoredIsolatedAttempt) error {
-	hist, err := c.store.IsolatedHistory(ctx, in.HeadJob, in.HeadGeneration)
-	if err != nil {
-		return err
-	}
-	if err := ValidateOtherAttempts(hist, in.Binding, others); err != nil {
-		return err
-	}
-	for i := range others {
-		o := others[i]
-		if err := c.store.RecordIsolatedHistory(ctx, domain.IsolatedHistoryEntry{Binding: o.Binding, Outcome: "reported", Resolved: &o}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // ValidateOtherAttempts: every entry must carry a complete binding equal to a binding the head
@@ -295,6 +306,9 @@ func AuthorizeIsolatedDispatch(in domain.IsolatedHeadIntent, hist []domain.Isola
 	if in.Uncertain {
 		return domain.ErrIsolatedUnresolved
 	}
+	if in.Completed {
+		return fmt.Errorf("%w: %v", ErrIsolatedDispatchDenied, domain.ErrIsolatedCompleted)
+	}
 	failures := 0
 	for _, e := range hist {
 		r := e.Resolved
@@ -309,6 +323,9 @@ func AuthorizeIsolatedDispatch(in domain.IsolatedHeadIntent, hist []domain.Isola
 			if r.CleanupStatus != domain.CleanupVerified || !(r.FailedPreExecution || in.ReplaySafe) {
 				return fmt.Errorf("%w: attempt %d on %s is not provably side-effect free", ErrIsolatedDispatchDenied, e.Binding.Attempt, e.Binding.Member)
 			}
+			if !domain.IsolatedRetryableErrorCode(r.ErrorCode) {
+				return fmt.Errorf("%w: attempt %d on %s failed with error code %q, which the head does not retry", ErrIsolatedDispatchDenied, e.Binding.Attempt, e.Binding.Member, r.ErrorCode)
+			}
 			failures++
 		case domain.JobCancelled.String():
 			return fmt.Errorf("%w: attempt %d on %s was cancelled", ErrIsolatedDispatchDenied, e.Binding.Attempt, e.Binding.Member)
@@ -320,13 +337,4 @@ func AuthorizeIsolatedDispatch(in domain.IsolatedHeadIntent, hist []domain.Isola
 		return fmt.Errorf("%w: retry budget exhausted (%d failures, %d retries)", ErrIsolatedDispatchDenied, failures, in.RetriesLeft)
 	}
 	return nil
-}
-
-func capabilityCovers(caps []domain.IsolatedCapability, iso domain.IsolationReq) bool {
-	for _, c := range caps {
-		if c.Profile == iso.Profile && (iso.RequiredVMM == "" || iso.RequiredVMM == c.VMM) {
-			return true
-		}
-	}
-	return false
 }

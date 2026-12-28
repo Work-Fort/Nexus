@@ -294,7 +294,8 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 			args = append(args, l.Key)
 		}
 	}
-	cond := strings.Join(where, " AND ")
+	// rows whose id isolated storage also holds are ambiguous (a downgrade collision): never list them
+	cond := strings.Join(where, " AND ") + notIsolated
 	var total int
 	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM jobs WHERE "+cond, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count jobs: %w", err)

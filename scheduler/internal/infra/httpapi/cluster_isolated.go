@@ -233,7 +233,8 @@ func (c *clusterAPI) isoCapabilities(rw http.ResponseWriter, r *http.Request) {
 	out := &nexusv1.ListIsolatedCapabilitiesResponse{Machine: machine, Capabilities: []*nexusv1.IsolatedCapability{}}
 	for _, cp := range caps {
 		out.Capabilities = append(out.Capabilities, &nexusv1.IsolatedCapability{
-			Profile: nexusv1.IsolationProfile(cp.Profile), Hypervisor: cp.VMM})
+			Profile: nexusv1.IsolationProfile(cp.Profile), CapabilityToken: cp.Token, Hypervisor: cp.VMM,
+			VsockNetnsVerified: cp.VsockNetnsVerified, InferenceEndpoints: cp.InferenceEndpoints})
 	}
 	writeIso(rw, out)
 }

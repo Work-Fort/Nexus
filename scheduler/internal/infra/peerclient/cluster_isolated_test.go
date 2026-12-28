@@ -39,10 +39,14 @@ const capsPath = "GET /v1/cluster/placements/v2/isolated/capabilities"
 
 func TestIsolatedCapabilities(t *testing.T) {
 	ctx := context.Background()
-	c := isoServer(t, map[string]func(http.ResponseWriter, string){capsPath: reply(200, `{"machine":"m1","capabilities":[{"profile":"ISOLATION_PROFILE_KATA_OFFLINE","hypervisor":"qemu"}]}`)})
+	c := isoServer(t, map[string]func(http.ResponseWriter, string){capsPath: reply(200, `{"machine":"m1","capabilities":[{"profile":"ISOLATION_PROFILE_KATA_INFERENCE","capabilityToken":"isolation.v1.kata_inference","hypervisor":"qemu","vsockNetnsVerified":true,"inferenceEndpoints":["llm"]}]}`)})
 	caps, err := c.Capabilities(ctx, "m1")
-	if err != nil || len(caps) != 1 || caps[0].Profile != 1 || caps[0].VMM != "qemu" {
+	if err != nil || len(caps) != 1 || caps[0].Profile != 2 || caps[0].VMM != "qemu" || caps[0].Token != "isolation.v1.kata_inference" ||
+		!caps[0].VsockNetnsVerified || len(caps[0].InferenceEndpoints) != 1 || caps[0].InferenceEndpoints[0] != "llm" {
 		t.Fatalf("caps = %+v, %v", caps, err)
+	}
+	if !domain.IsolatedCapabilitiesCover(caps, domain.IsolationReq{Profile: 2, InferenceEndpoint: "llm"}) {
+		t.Fatal("decoded capability does not cover its own requirement")
 	}
 	for name, h := range map[string]func(http.ResponseWriter, string){
 		"wrong machine": reply(200, `{"machine":"m2","capabilities":[]}`),

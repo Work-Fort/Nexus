@@ -71,7 +71,9 @@ func (c *Client) Capabilities(ctx context.Context, member string) ([]domain.Isol
 		if cp.GetProfile() == nexusv1.IsolationProfile_ISOLATION_PROFILE_UNSPECIFIED {
 			return nil, fmt.Errorf("%w: a capability with an UNSPECIFIED profile", ErrIsolatedAnswer)
 		}
-		out = append(out, domain.IsolatedCapability{Profile: int32(cp.GetProfile()), VMM: cp.GetHypervisor()})
+		out = append(out, domain.IsolatedCapability{Profile: int32(cp.GetProfile()), Token: cp.GetCapabilityToken(),
+			VMM: cp.GetHypervisor(), VsockNetnsVerified: cp.GetVsockNetnsVerified(),
+			InferenceEndpoints: append([]string(nil), cp.GetInferenceEndpoints()...)})
 	}
 	return out, nil
 }

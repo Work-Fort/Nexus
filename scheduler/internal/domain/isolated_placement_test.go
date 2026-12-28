@@ -101,8 +101,10 @@ func TestRawJobHasIsolation(t *testing.T) {
 
 func TestIsolatedReplacementAllowed(t *testing.T) {
 	terminal := string(domain.ResolveAdmittedTerminal)
-	verified := domain.StoredIsolatedAttempt{Status: domain.IsolatedAdmitted, JobState: "failed", CleanupStatus: domain.CleanupVerified}
-	pre, safe, unknown := verified, verified, verified
+	verified := domain.StoredIsolatedAttempt{Status: domain.IsolatedAdmitted, JobState: "failed", CleanupStatus: domain.CleanupVerified,
+		ErrorCode: domain.CodeIsolationUnavailable}
+	pre, safe, unknown, otherCode := verified, verified, verified, verified
+	otherCode.FailedPreExecution, otherCode.ErrorCode = true, "exit_nonzero"
 	pre.FailedPreExecution = true
 	safe.ReplaySafe = true
 	unknown.CleanupStatus, unknown.FailedPreExecution, unknown.ReplaySafe = domain.CleanupUnknown, true, true
@@ -118,6 +120,7 @@ func TestIsolatedReplacementAllowed(t *testing.T) {
 		{"cancel requested", pre, true, true, false},
 		{"no retries", pre, false, false, false},
 		{"cleanup unknown", unknown, true, false, false},
+		{"error code the head does not retry", otherCode, true, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := domain.ReplacementAllowed(terminal, &tc.a, nil, tc.retries, tc.cancel); got != tc.want {
