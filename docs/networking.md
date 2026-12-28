@@ -42,7 +42,8 @@ running as root:
 3. `nexus-cni-exec` reads `argv[0]` to determine the real plugin name
 4. It raises `CAP_NET_ADMIN` + `CAP_SYS_ADMIN` as ambient capabilities
 5. It execs the real plugin from `/opt/cni/bin` (configurable via
-   `NEXUS_CNI_REAL_BIN_DIR`)
+   `NEXUS_CNI_REAL_BIN_DIR`). The plugin and every directory above it must be
+   root-owned and not writable by group or others, or it is refused.
 
 ### Why libcni instead of go-cni
 

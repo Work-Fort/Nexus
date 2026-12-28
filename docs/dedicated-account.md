@@ -34,8 +34,13 @@ logs the daemon creates are owner-only. Transient units the daemon starts with
 daemon's unit settings, so Nexus sets `--property=UMask=0077` on each of them.
 The secret store root and the Raft state directory are created `0700`.
 
-No helper carries `cap_dac_override` or `cap_dac_read_search`, so none can read
-files its caller couldn't read.
+No helper carries `cap_dac_override` or `cap_dac_read_search`. Helpers that
+run another program with raised capabilities only run root-owned binaries from
+directories no unprivileged user can write: `nexus-btrfs` runs `btrfs` from
+`/usr/bin`, `/usr/sbin`, `/bin` or `/sbin` with a fixed `PATH`, and
+`nexus-cni-exec` runs a CNI plugin only when the plugin and every directory
+above it are root-owned and not group- or world-writable (this also applies to
+a custom CNI bin directory). Neither honours the caller's `PATH`.
 
 ## Configuration lookup
 
