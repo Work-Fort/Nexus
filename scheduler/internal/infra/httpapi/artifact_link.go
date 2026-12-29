@@ -25,6 +25,11 @@ func RegisterArtifactLinkOrigin(mux *http.ServeMux, svc *service.Service) {
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Robots-Tag", "noindex")
+		// The viewer fetches the bytes from the holding node itself: a daemon never relays them.
+		if r.Header.Get(viaHeader) != "" {
+			linkProblem(w, http.StatusForbidden, "artifact links are served only to the viewer directly, never through a peer")
+			return
+		}
 		token := r.PathValue("token")
 		if token == "" || strings.Contains(token, "/") {
 			linkProblem(w, http.StatusNotFound, "not found")

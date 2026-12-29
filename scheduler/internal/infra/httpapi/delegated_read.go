@@ -7,6 +7,7 @@ import (
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -126,7 +127,7 @@ func registerDelegatedReadRoutes(api huma.API, svc *service.Service) {
 			if err != nil {
 				return nil, delegatedErr(err)
 			}
-			b, err := protojson.Marshal(&nexusv1.DelegatedJobArtifactLinkResponse{Name: l.Name, Sha256: l.SHA256, Bytes: l.Bytes, Url: l.URL,
+			b, err := wire.Marshal(&nexusv1.DelegatedJobArtifactLinkResponse{Name: l.Name, Sha256: l.SHA256, Bytes: l.Bytes, Url: l.URL,
 				ExpiresAt: timestamppb.New(l.ExpiresAt)})
 			if err != nil {
 				return nil, err

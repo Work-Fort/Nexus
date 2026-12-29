@@ -19,6 +19,10 @@ import (
 	"testing"
 	"time"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+	"google.golang.org/protobuf/encoding/protojson"
+
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
@@ -101,7 +105,7 @@ func (n *linkNode) update(t *testing.T, f func(*domain.Job)) {
 
 type linkAnswer struct {
 	Name, SHA256, Bytes, URL string
-	ExpiresAt                string `json:"expiresAt"`
+	ExpiresAt                string `json:"expires_at"`
 }
 
 func (n *linkNode) link(t *testing.T, attempt int, name string) linkAnswer {
@@ -109,6 +113,20 @@ func (n *linkNode) link(t *testing.T, attempt int, name string) linkAnswer {
 	code, body := n.do("service-flow", "POST", "/v1/delegated/jobs/pa/artifact", delegatedBody(agent, "agt_lead", opArtifact, projA, "pa", attempt, `,"name":"`+name+`"`))
 	if code != 200 {
 		t.Fatalf("link: %d %s", code, body)
+	}
+	// the answer is the Proto message in its canonical snake_case wire form
+	if !strings.Contains(body, `"expires_at"`) || strings.Contains(body, `"expiresAt"`) {
+		t.Fatalf("link answer not in the canonical wire form: %s", body)
+	}
+	var m nexusv1.DelegatedJobArtifactLinkResponse
+	if err := wire.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("link answer does not decode as the Proto message: %v %s", err, body)
+	}
+	if err := (protojson.UnmarshalOptions{}).Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("link answer does not decode strictly: %v %s", err, body)
+	}
+	if m.GetName() != name || m.GetUrl() == "" || m.GetExpiresAt() == nil || m.GetSha256() == "" {
+		t.Fatalf("incomplete Proto link answer: %s", body)
 	}
 	var l linkAnswer
 	if err := json.Unmarshal([]byte(body), &l); err != nil {
@@ -209,6 +227,27 @@ func TestArtifactLinkRemoteStorageNode(t *testing.T) {
 	u, _ := url.Parse(l.URL)
 	if code, _, body := download(t, head.srv.URL+u.Path); code != 403 || body == "artifact bytes v1" {
 		t.Errorf("storage link on the head: %d %q", code, body)
+	}
+}
+
+// A daemon never relays artifact bytes: the origin refuses a request another daemon forwarded,
+// even with a valid link.
+func TestArtifactLinkRefusesForwarded(t *testing.T) {
+	n := newLinkNode(t, "")
+	l := n.link(t, 1, "bin/app")
+	req, _ := http.NewRequest(http.MethodGet, l.URL, nil)
+	req.Header.Set("X-Nexus-Via", "head")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || strings.Contains(string(b), "artifact bytes") {
+		t.Errorf("forwarded download: %d %q", resp.StatusCode, b)
+	}
+	if code, _, body := download(t, l.URL); code != 200 || body != "artifact bytes v1" {
+		t.Errorf("direct download after the refusal: %d %q", code, body)
 	}
 }
 

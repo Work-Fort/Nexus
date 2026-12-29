@@ -108,6 +108,22 @@ func TestPeerProxyWritesWhenAllowed(t *testing.T) {
 	}
 }
 
+// A head never relays artifact bytes: the signed download route of a peer is not forwarded.
+func TestPeerProxyDoesNotForwardArtifactLinks(t *testing.T) {
+	front, seen := proxyFixture(t, true)
+	n := len(*seen)
+	for _, m := range []string{"GET", "HEAD"} {
+		for _, path := range []string{"/v1/peers/periph/v1/artifact-links/tok", "/v1/peers/periph/v1/artifact-links/v1.a.b"} {
+			if code, _ := get(t, m, front.URL+path, nil); code != 403 {
+				t.Errorf("%s %s: %d, want 403", m, path, code)
+			}
+		}
+	}
+	if len(*seen) != n {
+		t.Errorf("an artifact-link request reached the peer: %v", (*seen)[n:])
+	}
+}
+
 func TestPeerProxyDoesNotForwardTwice(t *testing.T) {
 	front, seen := proxyFixture(t, true)
 	n := len(*seen)

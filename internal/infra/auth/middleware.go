@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"path"
 	"strings"
 )
 
@@ -43,6 +44,17 @@ func (cfg MiddlewareConfig) effectivePolicy() *PolicyEngine {
 	return cfg.Policy
 }
 
+// isArtifactLinkDownload reports whether r is a GET or HEAD of exactly one clean token
+// segment under ArtifactLinkPathPrefix: only that route skips authentication, never a
+// path that merely starts with the prefix (a dot segment or a deeper path), nor another method.
+func isArtifactLinkDownload(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, ArtifactLinkPathPrefix)
+	return ok && rest != "" && rest != "." && rest != ".." && !strings.Contains(rest, "/") && path.Clean(r.URL.Path) == r.URL.Path
+}
+
 // Middleware wraps next with mTLS/API-key/OIDC/loopback authentication and HuJSON policy enforcement.
 // When OIDC == nil, !MTLS.Enabled, !RequireAuth, and no Policy/PolicyProvider is configured:
 // requests without nxk_ bearer keys pass through directly, while nxk_ keys are validated when sent.
@@ -56,7 +68,7 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		// A signed artifact link is its own credential: the origin checks the token.
-		if matchPaths(exempt, r.URL.Path) || strings.HasPrefix(r.URL.Path, ArtifactLinkPathPrefix) {
+		if matchPaths(exempt, r.URL.Path) || isArtifactLinkDownload(r) {
 			next.ServeHTTP(rw, r)
 			return
 		}
