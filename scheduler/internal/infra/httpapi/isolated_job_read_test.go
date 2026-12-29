@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -26,10 +27,15 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
 
+// isoTestStore is what the isolated read tests need of the store: raw rows to seed.
+type isoTestStore interface {
+	DB() *sql.DB
+}
+
 type isoReadAPI struct {
 	t     *testing.T
 	srv   *httptest.Server
-	store *sqlite.Store
+	store isoTestStore
 }
 
 // newIsoReadAPI serves the API with a policy; the caller is the header As, authenticated by the
