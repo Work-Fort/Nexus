@@ -19,7 +19,7 @@ import (
 // against the job and the file's digest, and never logs the token. Without a configured
 // signed-link backend it answers 503.
 func RegisterArtifactLinkOrigin(mux *http.ServeMux, svc *service.Service) {
-	mux.HandleFunc("GET "+domain.ArtifactLinkPathPrefix+"{token}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/artifact-links/{token}", func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Cache-Control", "no-store")
 		h.Set("Referrer-Policy", "no-referrer")

@@ -2016,8 +2016,24 @@ and the MCP job tools.
   (Proto `delegated_job_read.proto`) let a service holding `job:delegated_read`
   read a job for a person or agent, with the same rules as a direct read for that
   viewer. The context must match the stored job's project and current attempt.
-  `/artifact` authorizes the viewer and then answers 503 until a signed-link
-  delivery backend exists; it never sends artifact bytes.
+  `/artifact` authorizes the viewer and then answers a short-lived signed link
+  straight to the node that holds the job (it never sends artifact bytes). The
+  link is `GET <origin>/v1/artifact-links/<token>` on that node; the token is the
+  only credential and binds the origin, the job and its attempt, the artifact's
+  name, SHA-256 digest and size, and the expiry. Before serving, the node checks
+  all of them against the job and hashes the file on disk, so a replaced, retried
+  or removed artifact never makes an issued link serve anything else. Links and
+  tokens are never logged or stored. Configure it per node (bootstrap only):
+
+  ```yaml
+  builds:
+    artifact_links:
+      origin: https://node-a.example:8377   # viewer-reachable; never taken from a request
+      key_file: /etc/nexus/artifact-link.key  # >= 32 bytes, the same on every node
+      ttl_seconds: 300                        # 60 to 3600
+  ```
+
+  Without `artifact_links` the route answers a typed 503 and gives no link.
 - **Explicit-only grants:** `job:delegated_read`, `job:assert_project`,
   `job:submit:project:*`, `job:read:project:*` and `job:read:team:*` are granted
   only by name, never by `*` or `node:admin`. Like `job:read_all`, only the

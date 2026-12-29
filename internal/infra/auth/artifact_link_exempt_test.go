@@ -17,8 +17,8 @@ func TestArtifactLinkRouteSkipsAuthentication(t *testing.T) {
 		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
 	for path, want := range map[string]int{
 		auth.ArtifactLinkPathPrefix + "v1.abc.def": http.StatusTeapot,
-		"/v1/jobs":                                 http.StatusUnauthorized,
-		"/v1/artifact-links":                       http.StatusUnauthorized,
+		"/v1/jobs":           http.StatusUnauthorized,
+		"/v1/artifact-links": http.StatusUnauthorized,
 	} {
 		rr := httptest.NewRecorder()
 		r := httptest.NewRequest(http.MethodGet, path, nil)

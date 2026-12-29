@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
 
@@ -406,3 +409,14 @@ func TestArtifactLinkOriginNotFromRequest(t *testing.T) {
 }
 
 func decodeB64(s string) ([]byte, error) { return base64.RawURLEncoding.DecodeString(s) }
+
+// The request log never has a link's token.
+func TestArtifactLinkTokenNotLogged(t *testing.T) {
+	var buf strings.Builder
+	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	h := httpapi.WithMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}), log)
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", domain.ArtifactLinkPathPrefix+"v1.secret-payload.secret-sig", nil))
+	if strings.Contains(buf.String(), "secret") || !strings.Contains(buf.String(), "[redacted]") {
+		t.Errorf("logged: %s", buf.String())
+	}
+}
