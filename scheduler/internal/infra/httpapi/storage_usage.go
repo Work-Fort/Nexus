@@ -23,9 +23,6 @@ import (
 // StorageUsagePath is the read-only storage usage route every WorkFort service serves.
 const StorageUsagePath = "/v1/storage/usage"
 
-// StorageUsageCapability is the capability /ui/health advertises for the storage usage route.
-const StorageUsageCapability = "workfort.common.v1.StorageUsage"
-
 const (
 	storageDefaultPageSize = 100
 	storageMaxPageSize     = 500

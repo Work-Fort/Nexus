@@ -34,8 +34,8 @@ func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
 		// The shared Access UI discovers the workfort.policy.v1 API here. Nexus keeps no
 		// Policy tab of its own; structured drafts stay refused (see draftRaw), so the shared
 		// UI edits Nexus through the HuJSON document.
-		Capabilities:        []string{SharedPolicyCapability, StorageUsageCapability},
-		CapabilityBasePaths: map[string]string{SharedPolicyCapability: SharedPolicyPath, StorageUsageCapability: StorageUsagePath},
+		Capabilities:        []string{SharedPolicyCapability},
+		CapabilityBasePaths: map[string]string{SharedPolicyCapability: SharedPolicyPath},
 	}
 	if version != "" {
 		m.Version = proto.String(version)
