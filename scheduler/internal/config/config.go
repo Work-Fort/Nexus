@@ -358,7 +358,8 @@ type Config struct {
 	Enabled bool `koanf:"enabled"`
 	// HiveDirectoryURL: Hive's API root, read for the team and principal directories that
 	// decide who oversees a job's project (project Leads, team-scoped reads, project
-	// binding at submit). The daemon's client certificate is presented when mTLS is on.
+	// binding at submit). The authz block's service identity (cert_file, key_file, ca_file,
+	// token_file) is presented when configured, else the daemon's client certificate.
 	// Empty: no directory, and every path that needs it refuses.
 	HiveDirectoryURL string `koanf:"hive_directory_url" json:"hive_directory_url,omitempty"`
 	// DeniedHostPaths is the file's top-level denied_host_paths (bootstrap only, never stored in

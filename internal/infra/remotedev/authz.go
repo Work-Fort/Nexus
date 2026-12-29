@@ -6,9 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -76,33 +74,9 @@ func NewHiveAuthz(cfg HiveAuthzConfig) (*HiveAuthz, error) {
 }
 
 func authzTLS(cfg HiveAuthzConfig) (*tls.Config, error) {
-	cert, key, ca := strings.TrimSpace(cfg.CertFile), strings.TrimSpace(cfg.KeyFile), strings.TrimSpace(cfg.CAFile)
-	if cert == "" && key == "" && ca == "" {
-		return nil, nil
-	}
-	if (cert == "") != (key == "") {
-		return nil, errors.New("authz: cert_file and key_file must be given together")
-	}
-	out := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cert != "" {
-		// Reloaded from disk when renewed, so a long-running daemon never presents an
-		// expired client certificate.
-		src, err := auth.NewClientCertSource(cert, key)
-		if err != nil {
-			return nil, fmt.Errorf("authz: load client certificate: %w", err)
-		}
-		out.GetClientCertificate = src.GetClientCertificate
-	}
-	if ca != "" {
-		pem, err := os.ReadFile(ca)
-		if err != nil {
-			return nil, fmt.Errorf("authz: read CA certificate: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("authz: CA file holds no certificate")
-		}
-		out.RootCAs = pool
+	out, err := auth.ServiceClientTLS(cfg.CAFile, cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("authz: %w", err)
 	}
 	return out, nil
 }

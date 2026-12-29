@@ -2004,7 +2004,11 @@ and the MCP job tools.
   or slug>` for the team that owns the project now. Leads and owning teams come
   from a fresh reading of Hive's directories (`hive_directory_url`, revalidated
   with `If-None-Match` on every decision); when Hive can't be read these paths
-  refuse. An agent oversees only with an explicit active access state in Hive;
+  refuse. Nexus reads them as its Hive service identity: the `authz` block's
+  `cert_file`/`key_file` (reloaded when renewed), `ca_file` and `token_file`
+  (sent as `Authorization: Bearer`, read on every request) when configured,
+  else the daemon's own client certificate. Setting `authz.hive_url` alone does
+  not turn the directory on; `hive_directory_url` does. An agent oversees only with an explicit active access state in Hive;
   quarantined principals read nothing through oversight. All of it is read only.
 - **Project of a job:** `hive_project_id` on `POST /v1/jobs` binds the job to a
   Hive project. The caller needs `job:submit:project:<hive_project_id>`, or, for
