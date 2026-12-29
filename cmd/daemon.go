@@ -154,6 +154,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
 			RemoteDevices:   vmRT.remoteDevices,
+			DriveStorage:    vmRT.svc.DriveStorageUsage,
 			AttemptPreparer: attemptPrep,
 			ImagePull:       vmRT.svc.ImagePullAuthorizer(),
 			ExtraMetrics: []prometheus.Collector{

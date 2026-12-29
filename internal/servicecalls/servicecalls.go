@@ -102,6 +102,7 @@ var Typed = map[string]Route{
 	"POST /v1/delegated/jobs/{id}/artifact": {Callers: []string{flow}, Request: "workfort.nexus.v1.DelegatedJobArtifactLinkRequest", Response: "workfort.nexus.v1.DelegatedJobArtifactLinkResponse", Writer: WriterWire},
 	"POST /v1/admin/webhooks/{id}/replay":   {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
 	"GET /ui/health":                        {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
+	"GET /v1/storage/usage":                 {Callers: []string{scope}, Response: "workfort.common.v1.StorageUsage", Writer: WriterWire},
 	"GET /v1/commands":                      {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
 	"GET /v1/commands/cluster":              {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
 	"GET /v1/commands/completions/jobs":     {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandCompletionsResponse", Writer: WriterWire},
