@@ -86,3 +86,22 @@ func TestSetVMOwnerRefusesUnboundProtectedDrive(t *testing.T) {
 		t.Fatalf("err = %v, want ErrForbidden", err)
 	}
 }
+
+// A credential-protected drive bound to no VM is refused, even attached
+// read-only to this VM alone: only a binding to this exact VM is kept.
+func TestSetVMOwnerRefusesProtectedDriveWithoutBinding(t *testing.T) {
+	e := newPolicyEnv(t, ownerPolicy)
+	e.openGate()
+	ctx := context.Background()
+	seedOwnedVM(t, e, "web", "agent-a", domain.VMStateStopped, 1)
+	seedDrive(t, e, "secrets", "agent-a", "web", true)
+	if err := e.store.UpdateDriveCredentialCustody(ctx, "secrets", true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.SetVMOwner(e.admin, "web", "agent-b", "agent-a"); !errors.Is(err, domain.ErrForbidden) {
+		t.Fatalf("err = %v, want ErrForbidden", err)
+	}
+	if storedOwner(t, e, "web") != "agent-a" {
+		t.Fatal("owner changed despite an unbound protected drive")
+	}
+}
