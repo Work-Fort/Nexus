@@ -92,10 +92,11 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 	if err != nil {
 		return nil, fmt.Errorf("image %s: %w", s.Image, err)
 	}
-	var config string
-	if cfg, cerr := img.Config(ctx); cerr == nil {
-		config = cfg.Digest.String()
+	cfg, err := img.Config(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("image %s config: %w", s.Image, err)
 	}
+	config := cfg.Digest.String()
 	resolved, err := resolveImageDigest(ctx, c.Client.ContentStore(), s.Image, img.Target(), img.Platform(), config)
 	if err != nil {
 		return nil, err
