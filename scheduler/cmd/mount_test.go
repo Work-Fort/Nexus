@@ -65,6 +65,19 @@ func TestMountedCommandsKeepTheirOwnHook(t *testing.T) {
 	if _, err := os.Stat(status); err != nil {
 		t.Errorf("step-exec left no status: %v", err)
 	}
+	argvFile := filepath.Join(dir, "argv.json")
+	if err := os.WriteFile(argvFile, []byte(`["true"]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("--config", bad, "step-exec", "--status", status, "--argv-file", argvFile); err != nil {
+		t.Errorf("step-exec --argv-file: %v", err)
+	}
+	if _, err := os.Stat(argvFile); !os.IsNotExist(err) {
+		t.Errorf("step-exec left the argv file: %v", err)
+	}
+	if _, err := run("--config", bad, "step-exec", "--status", status); err == nil {
+		t.Error("step-exec without a command is no error")
+	}
 	if _, err := run("--config", bad, "config", "check"); err == nil || errors.Is(err, errHostHook) || !strings.Contains(err.Error(), "under scheduler:") {
 		t.Errorf("config check on a file with a top-level scheduler key: %v", err)
 	}

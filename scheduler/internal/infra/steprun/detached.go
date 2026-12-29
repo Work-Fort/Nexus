@@ -109,21 +109,27 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 	if err := os.WriteFile(envPath, b, 0o600); err != nil {
 		return nil, err
 	}
-	sup := []string{d.Exe, "step-exec", "--status", c.StatusPath, "--log", c.LogPath, "--dir", c.Dir, "--env-file", envPath,
-		"--max-seconds", strconv.Itoa(c.MaxSeconds)}
-	if d.Systemd && hasMemoryMax(c.Properties) {
-		sup = append(sup, "--memory-events", "cgroup")
+	// The command goes through a private file too, never the unit's command line: systemd
+	// expands $VAR and ${VAR} in ExecStart (blanking a script's own shell expansions), and a
+	// long inline script would make the command line too long.
+	argvPath := c.StatusPath + ".argv"
+	if b, err = json.Marshal(c.Argv); err != nil {
+		return nil, err
 	}
-	sup = append(sup, "--")
-	sup = append(sup, c.Argv...)
+	if err := os.WriteFile(argvPath, b, 0o600); err != nil {
+		return nil, err
+	}
+	sup := supervisorArgs(d.Exe, c, envPath, argvPath, d.Systemd && hasMemoryMax(c.Properties))
 	h := domain.StepHandle{Status: c.StatusPath}
 	if d.Systemd {
 		h.Unit = c.Name + ".service"
 		run, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		_ = exec.CommandContext(run, "systemctl", "--user", "reset-failed", h.Unit).Run() // a left-over of the same name
-		args := stepUnitArgs(h.Unit, c, sup)
+		args := stepUnitArgs(h.Unit, c, escapeDollars(sup))
 		if out, err := exec.CommandContext(run, "systemd-run", args...).CombinedOutput(); err != nil {
+			_ = os.Remove(argvPath)
+			_ = os.Remove(envPath)
 			return nil, fmt.Errorf("systemd-run: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 		if out, err := exec.CommandContext(run, "systemctl", "--user", "show", "-p", "MainPID", "--value", h.Unit).Output(); err == nil {
@@ -133,6 +139,8 @@ func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.Step
 		cmd := exec.Command(sup[0], sup[1:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		if err := cmd.Start(); err != nil {
+			_ = os.Remove(argvPath)
+			_ = os.Remove(envPath)
 			return nil, err
 		}
 		h.PID = cmd.Process.Pid
@@ -320,6 +328,42 @@ func (d *Detached) KillOrphan(ctx context.Context, pid int, marker string) bool 
 	return Runner{}.KillOrphan(ctx, pid, marker)
 }
 
+// supervisorArgs is the "step-exec" command line of a step. It carries no part of the
+// step's own command: that is in argvPath.
+func supervisorArgs(exe string, c domain.StepCommand, envPath, argvPath string, memEvents bool) []string {
+	sup := []string{exe, "step-exec", "--status", c.StatusPath, "--log", c.LogPath, "--dir", c.Dir, "--env-file", envPath,
+		"--argv-file", argvPath, "--max-seconds", strconv.Itoa(c.MaxSeconds)}
+	if memEvents {
+		sup = append(sup, "--memory-events", "cgroup")
+	}
+	return sup
+}
+
+// escapeDollars doubles every "$" so that systemd's environment expansion of ExecStart
+// gives the arguments back as they were (the supervisor's paths, which the step's name and
+// working directory are part of).
+func escapeDollars(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		out[i] = strings.ReplaceAll(a, "$", "$$")
+	}
+	return out
+}
+
+// readArgv reads (and removes) the JSON command file the daemon left for the supervisor.
+func readArgv(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var argv []string
+	if err := json.Unmarshal(b, &argv); err != nil {
+		return nil, fmt.Errorf("step-exec: argv file: %w", err)
+	}
+	_ = os.Remove(path)
+	return argv, nil
+}
+
 // Supervise is the "step-exec" command: run argv with its output in logPath, wait for it,
 // and leave its exit code in statusPath (written to a temporary name, then renamed). It
 // survives SIGTERM and SIGINT itself: whoever stops the step signals the whole group, the
@@ -327,7 +371,23 @@ func (d *Detached) KillOrphan(ctx context.Context, pid int, marker string) bool 
 //
 // memEvents names a cgroup memory.events file ("cgroup": the supervisor's own control
 // group's); when given, a kill for memory counted there while the command ran is recorded.
-func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, memEvents string, argv []string) error {
+//
+// argvFile names a JSON file holding the command (a list of strings), read and removed
+// before the command starts; without it, argv is the command.
+func Supervise(statusPath, logPath, dir, envFile, argvFile string, maxSeconds int, memEvents string, argv []string) error {
+	if argvFile != "" {
+		if len(argv) != 0 {
+			return errors.New("step-exec: a command is given both in an argv file and on the command line")
+		}
+		a, err := readArgv(argvFile)
+		if err != nil {
+			if statusPath != "" {
+				_ = writeStatus(statusPath, Status{Exit: -1})
+			}
+			return err
+		}
+		argv = a
+	}
 	if len(argv) == 0 || statusPath == "" {
 		return errors.New("step-exec: a status path and a command are needed")
 	}
@@ -339,15 +399,7 @@ func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, memEven
 		for range sig { //nolint:revive // drained: the supervisor outlives the signal to record the exit code
 		}
 	}()
-	write := func(st Status) error {
-		st.Finished = time.Now().UTC()
-		b, _ := json.Marshal(st)
-		tmp := statusPath + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o600); err != nil {
-			return err
-		}
-		return os.Rename(tmp, statusPath)
-	}
+	write := func(st Status) error { return writeStatus(statusPath, st) }
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = dir
 	if envFile != "" {
@@ -416,6 +468,17 @@ func Supervise(statusPath, logPath, dir, envFile string, maxSeconds int, memEven
 	}
 	oom := memEvents != "" && oomKills(memEvents) > oomBefore
 	return write(Status{Exit: code, Timeout: timedOut, OOMKill: oom})
+}
+
+// writeStatus leaves st in statusPath (written to a temporary name, then renamed).
+func writeStatus(statusPath string, st Status) error {
+	st.Finished = time.Now().UTC()
+	b, _ := json.Marshal(st)
+	tmp := statusPath + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, statusPath)
 }
 
 // stepUnitArgs is the systemd-run argument list of a step's transient user unit. UMask=0077
