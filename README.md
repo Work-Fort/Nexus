@@ -1017,11 +1017,26 @@ When it is checked:
     entry (never the host path), and starts the VM.
   - `enforce` refuses the start with `"code": "share_not_permitted"`. The VM
     stays stopped until the share is detached or the grant is restored.
+    Enforce also checks the owner when shares are set: create, import (with
+    or without `start=true`) and `PUT`/`PATCH` shares refuse, before anything
+    is stored, mounted or looked at on the host, a VM whose resulting
+    restricted entries its owner isn't granted, whoever the caller is (an
+    admin creating a VM for another owner included). It fails closed: a
+    restricted entry is refused for a VM without an owner (created or
+    imported from the local host, for example), an owner that is a pattern
+    (`*` or a `group:` name) rather than a subject, an owner nobody granted,
+    and every owner while no policy with `nexus` rules is in force.
+    Unrestricted and `auto_attach` shares are never refused. A stopped VM
+    holding refused entries can always be cleaned up: a `PUT`/`PATCH` that
+    removes every refused entry succeeds (it adds nothing, so it needs no
+    `host-share:attach`) and the VM starts again; a change that keeps one of
+    them is refused and changes nothing.
 - Owners, at start and on migration, are checked by name: the owner's subject
   and the policy `groups` that list it. Groups that only came from the owner's
   credential (an OIDC `groups` claim, certificate groups) aren't known then, so
-  grants meant to survive restarts should name subjects or policy groups. A VM
-  without an owner is exempt.
+  grants meant to survive restarts should name subjects or policy groups. Under
+  `warn` a VM without an owner is exempt; under `enforce` it may only have
+  unrestricted shares.
 - A running VM keeps its mounts until it stops; revoking a grant unmounts
   nothing. Stop the VM to take a share away at once.
 

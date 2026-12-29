@@ -23,11 +23,12 @@ const revokedSharePolicy = `{
 
 // newStartCheckEnv is newRestrictedShareEnv under mode, with a VM alice
 // created with accounts/a and an owner-less VM with accounts/b (created from
-// the local host). Both are stopped.
+// the local host, before mode is set: enforce refuses to create it). Both are
+// stopped.
 func newStartCheckEnv(t *testing.T, mode domain.HostShareStartCheckMode) (e shareEnv, owned, ownerless *domain.VM) {
 	t.Helper()
 	e = newRestrictedShareEnv(t)
-	app.WithHostShareStartCheck(mode)(e.svc)
+	defer app.WithHostShareStartCheck(mode)(e.svc)
 	owned, err := e.svc.CreateVM(as("alice"), domain.CreateVMParams{Name: "owned", Shares: []string{"accounts/a", "tools"}})
 	if err != nil {
 		t.Fatal(err)
@@ -95,9 +96,15 @@ func TestHostShareStartCheckEnforce(t *testing.T) {
 		t.Errorf("state after restore = %s, want stopped", got.State)
 	}
 
-	// An owner-less VM is exempt.
+	// An owner-less VM is not exempt: nobody holds the grant for it.
+	e.wantNotPermitted(t, e.svc.StartVM(ctx, ownerless.ID), "accounts/b")
+	// Removing the share, even by a caller without host-share:attach, makes
+	// it start.
+	if _, err := e.svc.UpdateShares(as("bob"), ownerless.ID, nil); err != nil {
+		t.Fatalf("owner-less cleanup: %v", err)
+	}
 	if err := e.svc.StartVM(ctx, ownerless.ID); err != nil {
-		t.Errorf("owner-less start: %v", err)
+		t.Errorf("owner-less start after cleanup: %v", err)
 	}
 
 	// Detaching the entry, or restoring the grant, makes it start again.

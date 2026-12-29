@@ -998,6 +998,11 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := s.checkShareAttach(s.callerShareAccess(ctx), params.Shares); err != nil {
 		return nil, err
 	}
+	// The VM's owner must be allowed the restricted shares it gets, whoever
+	// creates it (enforce only).
+	if err := s.checkResultingOwnerShares(vm.Owner, params.Shares); err != nil {
+		return nil, err
+	}
 	shareNames, shareMounts, err := s.resolveHostShareMounts(params.Shares)
 	if err != nil {
 		return nil, err
@@ -2462,6 +2467,12 @@ func (s *VMService) changeShares(ctx context.Context, ref string, change func(cu
 	}
 	requested := change(vm.Shares)
 	if err := s.checkShareAttach(s.callerShareAccess(ctx), addedShares(vm.Shares, requested)); err != nil {
+		return nil, err
+	}
+	// The shares the VM ends up with must all be allowed to its owner
+	// (enforce only). Removing every refused share passes, so a stopped VM
+	// whose owner lost a grant, or that has no owner, can always be cleaned up.
+	if err := s.checkResultingOwnerShares(vm.Owner, requested); err != nil {
 		return nil, err
 	}
 	names, _, err := s.resolveHostShareMounts(requested)
@@ -4199,20 +4210,18 @@ func checkHostShareNesting(shares []domain.HostShare) error {
 // nested read-only shares, and a share's host_path may have gone away. Only a
 // host_path that does not exist is an error; other stat failures are logged.
 func (s *VMService) checkVMHostShares(vm *domain.VM) error {
+	// Under enforce, refuse before any work is done or the host is looked at.
+	// Under warn the refused entries are logged once, by hostShareMountsForVM,
+	// which every start and rebuild goes through.
+	if err := s.checkResultingOwnerShares(vm.Owner, vm.Shares); err != nil {
+		return err
+	}
 	shares, err := s.hostSharesForVM(vm)
 	if err != nil {
 		return err
 	}
 	if err := checkHostShareNesting(shares); err != nil {
 		return err
-	}
-	// Under enforce, refuse before any work is done. Under warn the refused
-	// entries are logged once, by hostShareMountsForVM, which every start and
-	// rebuild goes through.
-	if s.hostShareStartCheck() == domain.HostShareStartCheckEnforce {
-		if err := s.checkOwnerShares(vm); err != nil {
-			return err
-		}
 	}
 	for _, sh := range shares {
 		if err := domain.CheckDeniedHostPath(sh.HostPath, s.config.DeniedHostPaths); err != nil {
@@ -4235,11 +4244,11 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 // restart and container rebuild goes through it, so it also re-checks the
 // restricted entries against the VM's owner (checkOwnerShares).
 func (s *VMService) hostShareMountsForVM(vm *domain.VM) ([]domain.Mount, error) {
-	shares, err := s.hostSharesForVM(vm)
-	if err != nil {
+	if err := s.checkOwnerShares(vm); err != nil {
 		return nil, err
 	}
-	if err := s.checkOwnerShares(vm); err != nil {
+	shares, err := s.hostSharesForVM(vm)
+	if err != nil {
 		return nil, err
 	}
 	var mounts []domain.Mount

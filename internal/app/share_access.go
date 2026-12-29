@@ -77,26 +77,53 @@ func (s *VMService) hostShareStartCheck() domain.HostShareStartCheckMode {
 
 // checkOwnerShares re-checks vm's restricted host share entries against its
 // owner, by name, with the policy in force now: a grant may have been revoked
-// since the share was attached. A VM without an owner is exempt. Under warn it
-// logs one warning per refused entry (never the host path) and returns nil;
-// under enforce it refuses with ErrShareNotPermitted.
+// since the share was attached. It looks only at the configured allowlist,
+// never at the host. Unrestricted entries are never refused.
+//
+// Under warn a VM without an owner is exempt, refused entries are logged one
+// warning each (never the host path) and nil is returned. Under enforce it
+// fails closed and refuses with ErrShareNotPermitted when a restricted entry
+// isn't covered: a missing owner, an owner that is a pattern ("*", "group:...")
+// rather than a subject, an owner without a covering host-share:attach grant,
+// and every owner when no policy or no nexus rule is in force.
 func (s *VMService) checkOwnerShares(vm *domain.VM) error {
-	if vm == nil || strings.TrimSpace(vm.Owner) == "" || len(vm.Shares) == 0 {
+	if vm == nil || len(vm.Shares) == 0 {
 		return nil
 	}
-	refused := s.refusedShares(s.currentPolicy().HostShareAccessForOwner(vm.Owner), vm.Shares)
-	if len(refused) == 0 {
-		return nil
-	}
+	owner := strings.TrimSpace(vm.Owner)
 	if s.hostShareStartCheck() == domain.HostShareStartCheckEnforce {
-		return fmt.Errorf("host share %q is restricted and the VM's owner %q no longer has the %s permission for it; detach it or restore the grant: %w",
-			refused[0], vm.Owner, domain.CapHostShareAttach, domain.ErrShareNotPermitted)
+		refused := s.refusedShares(s.currentPolicy().HostShareAccessForOwnerEnforced(owner), vm.Shares)
+		if len(refused) == 0 {
+			return nil
+		}
+		if owner == "" {
+			return fmt.Errorf("host share %q is restricted and the VM has no owner to hold the %s permission for it; detach it: %w",
+				refused[0], domain.CapHostShareAttach, domain.ErrShareNotPermitted)
+		}
+		return fmt.Errorf("host share %q is restricted and the VM's owner %q does not have the %s permission for it; detach it or grant it: %w",
+			refused[0], owner, domain.CapHostShareAttach, domain.ErrShareNotPermitted)
 	}
+	if owner == "" {
+		return nil
+	}
+	refused := s.refusedShares(s.currentPolicy().HostShareAccessForOwner(owner), vm.Shares)
 	for _, entry := range refused {
 		log.Warn("VM owner is not granted a restricted host share it has; refused under host-share-start-check: enforce",
-			"vm", vm.ID, "name", vm.Name, "owner", vm.Owner, "share", entry)
+			"vm", vm.ID, "name", vm.Name, "owner", owner, "share", entry)
 	}
 	return nil
+}
+
+// checkResultingOwnerShares refuses, under host-share-start-check: enforce,
+// shares that a VM owned by owner would end up with but owner may not have
+// (see checkOwnerShares). Create, import and a change of shares call it
+// before anything looks at the host, is persisted or is mounted. Under warn it
+// does nothing: the start of the VM warns.
+func (s *VMService) checkResultingOwnerShares(owner string, shares []string) error {
+	if s.hostShareStartCheck() != domain.HostShareStartCheckEnforce {
+		return nil
+	}
+	return s.checkOwnerShares(&domain.VM{Owner: owner, Shares: shares})
 }
 
 // addedShares returns the entries of requested that current lacks: those a

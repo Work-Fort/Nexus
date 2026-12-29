@@ -338,7 +338,11 @@ restricted entry against the VM's **owner**:
   claim, certificate groups) aren't known at start time. Grants meant to
   survive restarts should name subjects or policy groups. Documented as such.
 - VMs with no owner (created over loopback, or before ownership existed) are
-  exempt.
+  exempt under `warn`. Under `enforce` the check fails closed: a missing owner,
+  a pattern owner (`*`, `group:...`) and an unresolvable policy (none, or no
+  `nexus` rules) refuse every restricted entry, and create, import and share
+  changes check the resulting entries against the owner before anything is
+  stored or mounted.
 - New setting `host-share-start-check: warn | enforce`, default `warn`, the
   same rollout as the existing `vm-root-check` setting. `warn` logs and starts.
   `enforce` refuses to start, like a share the config no longer permits:

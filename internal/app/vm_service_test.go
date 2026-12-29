@@ -26,6 +26,8 @@ import (
 type mockStore struct {
 	mu  sync.RWMutex
 	vms map[string]*domain.VM
+	// shareUpdates counts UpdateShares calls.
+	shareUpdates int
 }
 
 func newMockStore() *mockStore {
@@ -361,6 +363,7 @@ func (m *mockStore) UpdateShares(_ context.Context, id string, shares []string) 
 	if !ok {
 		return domain.ErrNotFound
 	}
+	m.shareUpdates++
 	vm.Shares = slices.Clone(shares)
 	return nil
 }
