@@ -509,6 +509,9 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/keyed/drives" || strings.HasPrefix(reqPath, "/v1/keyed/drives/"):
 		return []string{"drive:create"}, false
+	case method == http.MethodPut && strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/owner"):
+		// Reassigning a VM's owner is for operators only.
+		return []string{"node:admin"}, false
 	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):
@@ -522,9 +525,6 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	case reqPath == "/v1/drive-snapshot-schedules" || strings.HasPrefix(reqPath, "/v1/drive-snapshot-schedules/"):
 		// Changing snapshot schedules is for snapshot admins only.
 		return []string{CapDriveSnapshotAdmin, "node:admin"}, false
-	case method == http.MethodPut && strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/owner") && strings.Count(reqPath, "/") == 4:
-		// Reassigning a VM's owner is for operators only.
-		return []string{"node:admin"}, false
 	case method == http.MethodPut && strings.HasPrefix(reqPath, "/v1/drives/") && strings.HasSuffix(reqPath, "/snapshot-space"):
 		// A drive's snapshot space is for snapshot admins only. Drive names
 		// hold no slash, so the suffix is the action.
