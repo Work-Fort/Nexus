@@ -28,6 +28,10 @@ type MiddlewareConfig struct {
 	DevicePeers DevicePeerConfig
 }
 
+// ArtifactLinkPathPrefix is the signed artifact download route (a token follows), which
+// never takes other authentication.
+const ArtifactLinkPathPrefix = "/v1/artifact-links/"
+
 var defaultExemptPaths = []string{"/healthz", "/v1/health", "/v1/health/leader", "/ui/", "/ui/*"}
 
 func (cfg MiddlewareConfig) effectivePolicy() *PolicyEngine {
@@ -51,7 +55,8 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 		exempt = defaultExemptPaths
 	}
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if matchPaths(exempt, r.URL.Path) {
+		// A signed artifact link is its own credential: the origin checks the token.
+		if matchPaths(exempt, r.URL.Path) || strings.HasPrefix(r.URL.Path, ArtifactLinkPathPrefix) {
 			next.ServeHTTP(rw, r)
 			return
 		}

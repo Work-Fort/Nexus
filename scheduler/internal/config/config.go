@@ -1324,6 +1324,63 @@ type BuildsConfig struct {
 	AllowedVolumes   []AllowedVolumeConfig `koanf:"allowed_volumes" json:"-"`
 	DefaultIsolation string                `koanf:"default_isolation" json:"-"`
 	DefaultRuntime   string                `koanf:"default_runtime" json:"-"`
+	// ArtifactLinks (bootstrap-only): the signed-link delivery backend of delegated artifact
+	// links. Absent: POST /v1/delegated/jobs/{id}/artifact answers 503.
+	ArtifactLinks *ArtifactLinksConfig `koanf:"artifact_links" json:"-"`
+}
+
+// ArtifactLinksConfig is builds.artifact_links: Origin is this node's viewer-reachable base URL
+// (scheme://host[:port][/prefix]) whose GET /v1/artifact-links/{token} reaches this daemon (or
+// a proxy in front of it that passes only that route); links are built from it and never from
+// a request's Host or forwarded headers. KeyFile holds the signing key (at least 32 bytes),
+// the same on every node that serves a job's artifacts. TTLSeconds is a link's lifetime (60 to
+// 3600, default 300).
+type ArtifactLinksConfig struct {
+	Origin     string `koanf:"origin" json:"-"`
+	KeyFile    string `koanf:"key_file" json:"-"`
+	TTLSeconds int    `koanf:"ttl_seconds" json:"-"`
+}
+
+// TTL is the links' lifetime.
+func (a *ArtifactLinksConfig) TTL() time.Duration {
+	if a == nil || a.TTLSeconds == 0 {
+		return 5 * time.Minute
+	}
+	return time.Duration(a.TTLSeconds) * time.Second
+}
+
+// NormalizedOrigin is Origin without a trailing slash.
+func (a *ArtifactLinksConfig) NormalizedOrigin() string {
+	return strings.TrimRight(strings.TrimSpace(a.Origin), "/")
+}
+
+// LoadKey reads the signing key from KeyFile (one trailing newline is not part of it).
+func (a *ArtifactLinksConfig) LoadKey() ([]byte, error) {
+	b, err := os.ReadFile(Expand(a.KeyFile))
+	if err != nil {
+		return nil, fmt.Errorf("config: builds.artifact_links.key_file: %w", err)
+	}
+	b = []byte(strings.TrimSuffix(strings.TrimSuffix(string(b), "\n"), "\r"))
+	if len(b) < 32 {
+		return nil, errors.New("config: builds.artifact_links.key_file: the key must be at least 32 bytes")
+	}
+	return b, nil
+}
+
+func (a *ArtifactLinksConfig) validate() error {
+	if a == nil {
+		return nil
+	}
+	u, err := url.Parse(a.NormalizedOrigin())
+	switch {
+	case err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "":
+		return errors.New("config: builds.artifact_links.origin: an absolute http(s) URL with a host and no query, user or fragment")
+	case strings.TrimSpace(a.KeyFile) == "":
+		return errors.New("config: builds.artifact_links.key_file: required (a file with a key of at least 32 bytes)")
+	case a.TTLSeconds != 0 && (a.TTLSeconds < 60 || a.TTLSeconds > 3600):
+		return errors.New("config: builds.artifact_links.ttl_seconds: 60 to 3600 (default 300)")
+	}
+	return nil
 }
 
 // CombineBundleTLSConfig is builds.combine_bundle_tls: the client certificate the web-bundle
@@ -1584,6 +1641,9 @@ func (c *Config) validateBuilds() error {
 		}
 	}
 	if err := c.validateAllowedVolumes(); err != nil {
+		return err
+	}
+	if err := b.ArtifactLinks.validate(); err != nil {
 		return err
 	}
 	set := c.BuildSettings()
