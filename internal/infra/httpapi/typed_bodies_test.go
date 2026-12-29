@@ -219,6 +219,11 @@ var schedulerRequests = map[string]bool{
 	"POST /v1/cluster/placements/v2/isolated/cancel":           true,
 	"GET /v1/cluster/placements/v2/isolated/capabilities":      true,
 	"POST /v1/jobs": true,
+	// delegated job reads (scheduler/internal/infra/httpapi/delegated_read.go; the bodies are
+	// decoded with the generated types, delegated_read_test.go runs Proto's vectors)
+	"POST /v1/delegated/jobs/{id}/read":     true,
+	"POST /v1/delegated/jobs/{id}/log":      true,
+	"POST /v1/delegated/jobs/{id}/artifact": true,
 	// shared policy API (scheduler/internal/infra/httpapi/shared_policy.go)
 	"PUT /v1/policy/shared":           true,
 	"POST /v1/policy/shared/validate": true,
