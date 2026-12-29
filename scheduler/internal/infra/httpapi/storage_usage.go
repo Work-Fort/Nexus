@@ -12,7 +12,7 @@ import (
 	"time"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
-	"google.golang.org/protobuf/encoding/protojson"
+	"github.com/Work-Fort/Proto/wire"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -136,7 +136,7 @@ func storageUsageHandler(usage StorageUsageFunc, pager *storagePager) http.Handl
 		if end < len(buckets) {
 			msg.NextPageToken = pager.issue(caller, kind, int64(end))
 		}
-		body, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(msg)
+		body, err := wire.Marshal(msg)
 		if err != nil {
 			problem(w, http.StatusInternalServerError, "internal error", "the answer could not be encoded")
 			return
