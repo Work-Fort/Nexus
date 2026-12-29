@@ -1947,7 +1947,8 @@ only for the caller's own build jobs with the listed
 | Cancel, pause, resume, requeue | jobs the caller owns that use a listed profile; a requeued job gets at most priority 0 |
 | Change the priority, move | no |
 | Create, change, delete or sync bundles | no |
-| Read jobs and bundles | as without a `job_scope` |
+| Read jobs | only the jobs the caller submitted, as without a `job_scope` (see [Reading jobs](#reading-jobs)) |
+| Read bundles | as without a `job_scope` |
 
 Anything else is refused with 403 and the reason, over HTTP and MCP alike.
 `nexus build` sends `$USER` as the owner, so pass the identity with `--owner`.
@@ -1971,8 +1972,7 @@ What it does not cover:
 
 - Callers without a `job_scope` can write any owner. If one submits a job with a
   listed profile under a limited identity's name, that identity can control it.
-- Every identity that matches a rule can read jobs, and their logs and files where
-  the daemon serves them.
+- Reads: see [Reading jobs](#reading-jobs).
 - `/mcp` needs `node:admin` or an `acls` rule. Such a rule also opens the MCP tools
   that change the queue and the configuration, which `job_scope` doesn't limit.
 - Build commands run on the host as the daemon's user unless the profile puts them
@@ -1981,6 +1981,32 @@ What it does not cover:
 
 > **Upgrading:** versions without `job_scope` refuse to load a policy that has it.
 > Upgrade every host before adding it to a shared policy file.
+
+### Reading jobs
+
+When a policy is in force, an ordinary job is read only by the identity that
+submitted it and by callers that read every job. Reads are the job's detail, its
+entry in `GET /v1/jobs` (lists and totals count only the jobs the caller may
+read), its render, step logs and followed logs, files, engine log, artifacts,
+and the MCP job tools.
+
+- **Submitter:** the daemon records the authenticated caller of `POST /v1/jobs`
+  as the job's `submitted_by` (`oidc:<subject>` for a person, the subject for an
+  agent or peer). It never comes from the job document, and a requeue keeps it.
+  The `owner` grants no reads, nor does `build:submit`: a service that submits
+  jobs for others (and names them as the owner) reads them as itself.
+- **Reading every job:** `node:admin`, and `job:read_all`, which reads every job
+  but controls none.
+- **Jobs without a submitter:** jobs submitted without authentication (local host,
+  no policy) and jobs stored before `submitted_by` was recorded. When a policy is
+  in force only callers that read every job read them.
+- **Control answers:** a caller allowed to cancel, pause, resume, requeue or move
+  a job it may not read gets only the job's id, attempt and state back.
+- **Peers:** `/v1/peers/{name}/v1/jobs/...` is forwarded only for callers that read
+  every job, as the peer takes the read as this daemon's own. A head's own placed
+  jobs are read on the head: their output reads are checked against the head's
+  job and then fetched from the member. Cluster peers read every job of a member.
+- **Without a policy** every caller reads every job, as before.
 
 ### Limiting image imports
 
