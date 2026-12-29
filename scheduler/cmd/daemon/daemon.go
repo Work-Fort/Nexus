@@ -144,6 +144,10 @@ type Options struct {
 	// and re-applies it when missing (an nft flush); it reports whether it
 	// re-applied. On a broker the daemon calls it every MetadataBlockCheckInterval.
 	MetadataBlockEnsure func(ctx context.Context) (bool, error)
+	// HiveClient is this node's Hive service identity (the authz block's ca_file,
+	// cert_file, key_file and token_file), presented when reading Hive's directories
+	// (hive_directory_url). Empty TLS files: the daemon's own client TLS is used.
+	HiveClient hivedir.Credentials
 }
 
 // MetadataBlockCheckInterval is how often a cloud broker checks the live table
@@ -826,12 +830,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		svc.SetArtifactLinks(&service.ArtifactLinkConfig{Origin: cfg.Builds.ArtifactLinks.NormalizedOrigin(), Key: key, TTL: cfg.Builds.ArtifactLinks.TTL()})
 	}
 	if u := strings.TrimSpace(cfg.HiveDirectoryURL); u != "" {
-		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.ResponseHeaderTimeout = 10 * time.Second
-		if cliTLS != nil {
-			tr.TLSClientConfig = cliTLS.Clone()
+		// Hive admits this node's service identity (the authz credentials), not its
+		// server or peer certificate; without authz credentials the daemon's client TLS is used.
+		hc, err := hivedir.NewClient(opts.HiveClient, cliTLS)
+		if err != nil {
+			return err
 		}
-		svc.SetProjectDirectory(&hivedir.Directory{BaseURL: u, HTTP: &http.Client{Transport: tr, Timeout: 15 * time.Second}})
+		svc.SetProjectDirectory(&hivedir.Directory{BaseURL: u, HTTP: hc})
 	}
 	// a delegated read for a person names the exact OIDC issuer and subject ("sub"); with
 	// another subject claim the identities differ, so no person is read for

@@ -24,6 +24,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/hivedir"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
@@ -435,6 +436,9 @@ func (c *CLI) CheckDaemon() error {
 
 // DaemonOptions mirrors daemon.Options for callers mounting unified routes/MCP tools.
 type DaemonOptions = daemon.Options
+
+// HiveClientCredentials are the Hive service identity files DaemonOptions.HiveClient takes.
+type HiveClientCredentials = hivedir.Credentials
 
 // RunDaemon runs the scheduler until ctx ends or it is asked to stop (nexus daemon stop): then
 // it returns nil.

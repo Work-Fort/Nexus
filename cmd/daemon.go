@@ -212,6 +212,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			// Startup reconciliation of offline isolated jobs runs against the real host backend;
 			// isolated capability advertisement and probing stay off.
 			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir),
+			HiveClient:         hiveClientCredentials(),
 		}
 		if he := vmRT.firewall; he != nil {
 			// already installed by setupVMRuntime on a broker; the scheduler applies it
@@ -248,6 +249,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		OnConsensusReady: func(nodeID string, _ *consensus.RaftNode) {
 			brokerSelf.Store(nodeID)
 		},
+		HiveClient: hiveClientCredentials(),
 	})
 	if errors.Is(err, schedcmd.ErrRestartRequested) {
 		return reexecSelf()
@@ -835,6 +837,13 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	h.runtime = runtime
 	ok = true
 	return h, nil
+}
+
+// hiveClientCredentials is this node's Hive service identity from the authz block, which
+// the scheduler presents when reading Hive's directories.
+func hiveClientCredentials() schedcmd.HiveClientCredentials {
+	ac := config.GetAuthzConfig()
+	return schedcmd.HiveClientCredentials{CAFile: ac.CAFile, CertFile: ac.CertFile, KeyFile: ac.KeyFile, TokenFile: ac.TokenFile}
 }
 
 // newRemoteDeviceManager builds the remote device bridge, with the external
