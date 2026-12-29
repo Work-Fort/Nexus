@@ -735,3 +735,9 @@ func (e *PolicyEngine) GrantsAnyCapability(p Principal, caps ...string) bool {
 	}
 	return false
 }
+
+// CapJobReadAll grants read-only access to every ordinary job on this node: details, list
+// entries, renders, logs, files and artifacts, whoever submitted them. It gives no submit,
+// cancel, requeue or other job control. Without it (or node:admin) a caller reads only the
+// jobs it submitted itself when a policy is in force.
+const CapJobReadAll = "job:read_all"

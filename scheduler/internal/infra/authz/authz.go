@@ -38,6 +38,11 @@ func (c callerPolicy) GrantsAnyCapability(p rootdomain.Principal, caps ...string
 	return c.e.GrantsAnyCapability(p, caps...)
 }
 
+func (c callerPolicy) ReadsAllJobs(p rootdomain.Principal) bool {
+	// open without a policy or without nexus rules, closed to device peers
+	return c.e.GrantsAnyCapability(p, auth.CapNodeAdmin, auth.CapJobReadAll)
+}
+
 func (c callerPolicy) MayActFor(caller rootdomain.Principal, requested string) bool {
 	return auth.MayActFor(c.e, caller, requested)
 }

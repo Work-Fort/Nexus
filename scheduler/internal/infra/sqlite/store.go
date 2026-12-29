@@ -130,7 +130,7 @@ func NewID(prefix string) string { return fmt.Sprintf("%s_%s", prefix, uuid.New(
 
 const queueOrder = "priority DESC, position ASC, (server_key = ?) DESC, submitted_at ASC, id ASC"
 
-const jobColumns = "id, owner, priority, position, attempt, retry_of, state, server_key, error, cancel_requested, submitted_at, started_at, finished_at, spec, run"
+const jobColumns = "id, owner, submitted_by, priority, position, attempt, retry_of, state, server_key, error, cancel_requested, submitted_at, started_at, finished_at, spec, run"
 
 func nanos(t *time.Time) any {
 	if t == nil {
@@ -167,7 +167,7 @@ func scanJob(row scanner) (*domain.Job, error) {
 	var submitted int64
 	var started, finished sql.NullInt64
 	var spec, run string
-	if err := row.Scan(&j.ID, &j.Owner, &j.Priority, &j.Position, &j.Attempt, &j.RetryOf, &state, &j.ServerKey, &j.Error, &cancel, &submitted, &started, &finished, &spec, &run); err != nil {
+	if err := row.Scan(&j.ID, &j.Owner, &j.SubmittedBy, &j.Priority, &j.Position, &j.Attempt, &j.RetryOf, &state, &j.ServerKey, &j.Error, &cancel, &submitted, &started, &finished, &spec, &run); err != nil {
 		return nil, err
 	}
 	j.State, j.CancelRequested, j.SubmittedAt = domain.JobState(state), cancel != 0, time.Unix(0, submitted).UTC()
@@ -226,8 +226,8 @@ func (s *Store) CreateJob(ctx context.Context, j *domain.Job) error {
 		return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
 	}
 	_, err = tx.ExecContext(ctx,
-		"INSERT INTO jobs (id, owner, priority, attempt, retry_of, state, server_key, submitted_at, spec, run, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		j.ID, j.Owner, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run), j.Spec.LaneName())
+		"INSERT INTO jobs (id, owner, submitted_by, priority, attempt, retry_of, state, server_key, submitted_at, spec, run, lane) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		j.ID, j.Owner, j.SubmittedBy, j.Priority, j.Attempt, j.RetryOf, int(domain.JobPending), j.ServerKey, j.SubmittedAt.UnixNano(), string(spec), string(run), j.Spec.LaneName())
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE") || strings.Contains(err.Error(), "PRIMARY KEY") {
 			return fmt.Errorf("create job %s: %w", j.ID, domain.ErrAlreadyExists)
@@ -280,6 +280,10 @@ func (s *Store) ListJobs(ctx context.Context, f domain.JobFilter) ([]*domain.Job
 	if f.Owner != "" {
 		where = append(where, "owner = ?")
 		args = append(args, f.Owner)
+	}
+	if f.SubmittedBy != "" {
+		where = append(where, "submitted_by = ?")
+		args = append(args, f.SubmittedBy)
 	}
 	if f.Lane != "" {
 		where = append(where, "lane = ?")

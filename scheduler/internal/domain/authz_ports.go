@@ -16,6 +16,9 @@ type CallerPolicy interface {
 	GrantsAnyCapability(p rootdomain.Principal, caps ...string) bool
 	// MayActFor reports whether caller may name requested as the principal of a request.
 	MayActFor(caller rootdomain.Principal, requested string) bool
+	// ReadsAllJobs reports whether p may read every job, whoever submitted it (node:admin or
+	// job:read_all); true when there is no policy.
+	ReadsAllJobs(p rootdomain.Principal) bool
 }
 
 // JobAccess is what a caller may do with jobs and bundles.

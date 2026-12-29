@@ -851,7 +851,7 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err := s.mayActFor(ctx, spec.Principal); err != nil {
 		return nil, err
 	}
-	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, SubmittedBy: submitterOf(ctx), Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
 	leased, err := s.attachRemoteDevices(ctx, job)
 	if err != nil {
@@ -963,6 +963,9 @@ func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayRead(ctx, job); err != nil {
+		return nil, err
+	}
 	if job.Spec.Server.Engine != "" {
 		return s.renderEngine(job.Spec.Server, job.ID)
 	}
@@ -1009,6 +1012,13 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 		return nil, 0, err
 	}
 	f.InstalledKey = key
+	// a caller who reads only its own jobs lists only those, so counts and pages match
+	if identity, all := s.jobReader(ctx); !all {
+		if identity == "" {
+			return []*domain.Job{}, 0, nil
+		}
+		f.SubmittedBy = identity
+	}
 	jobs, total, err := s.store.ListJobs(ctx, f)
 	s.runner.res.annotate(jobs...)
 	s.runner.annotateStart(jobs...)
@@ -1030,6 +1040,9 @@ func (s *Service) Resources(ctx context.Context) []domain.ResourceStatus {
 func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	job, err := s.store.GetJob(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mayRead(ctx, job); err != nil {
 		return nil, err
 	}
 	spans, err := s.store.ListSpans(ctx, id)
@@ -1488,6 +1501,7 @@ type JobSummary struct {
 	Priority    int               `json:"priority"`
 	Attempt     int               `json:"attempt"`
 	RetryOf     string            `json:"retry_of,omitempty"`
+	SubmittedBy string            `json:"submitted_by,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
@@ -1551,7 +1565,7 @@ type ClusterBrief struct {
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
+	s := JobSummary{ID: j.ID, Owner: j.Owner, SubmittedBy: j.SubmittedBy, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.Kind = j.Spec.Kind

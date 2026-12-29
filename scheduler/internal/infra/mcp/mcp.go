@@ -128,7 +128,7 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		if _, err := svc.Cancel(ctx, id); err != nil {
 			return result(nil, err)
 		}
-		return result(svc.Get(ctx, id))
+		return result(svc.ControlledDetail(ctx, id))
 	})
 
 	s.AddTool(mcp.NewTool("job_pause",
@@ -164,7 +164,7 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		if _, err := svc.Reprioritize(ctx, id, int(prio)); err != nil {
 			return result(nil, err)
 		}
-		return result(svc.Get(ctx, id))
+		return result(svc.ControlledDetail(ctx, id))
 	})
 
 	s.AddTool(mcp.NewTool("job_move",
@@ -177,7 +177,7 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		if _, err := svc.Move(ctx, id, req.GetString("to", ""), req.GetString("ref", "")); err != nil {
 			return result(nil, err)
 		}
-		return result(svc.Get(ctx, id))
+		return result(svc.ControlledDetail(ctx, id))
 	})
 
 	s.AddTool(mcp.NewTool("job_requeue",
@@ -188,7 +188,7 @@ func NewHandlerWithExtras(svc *service.Service, version string, extras ...func(*
 		if err != nil {
 			return result(nil, err)
 		}
-		return result(svc.Get(ctx, job.ID))
+		return result(svc.ControlledDetail(ctx, job.ID))
 	})
 
 	s.AddTool(mcp.NewTool("queue_order",

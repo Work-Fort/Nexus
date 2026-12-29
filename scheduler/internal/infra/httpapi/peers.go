@@ -167,6 +167,10 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, "forbidden", "a forwarded request cannot carry the original caller, so only node:admin may read an isolated job through a peer")
 		return
 	}
+	if p.refusesJobRead(r, rest) {
+		problem(w, http.StatusForbidden, "forbidden", "a peer's jobs are read through this daemon only with node:admin or job:read_all (the peer would take the read as this daemon's own); read your own jobs on the host they are on, or through the job on its head")
+		return
+	}
 	if p.refusesJobWrite(r, rest) {
 		problem(w, http.StatusForbidden, "forbidden", "your build:submit permission is limited by a job_scope, so a request that changes jobs or bundles must be sent to the host it is for")
 		return
@@ -217,6 +221,32 @@ func (p *peerProxy) refusesJobWrite(r *http.Request, rest string) bool {
 		}
 	}
 	return false
+}
+
+// refusesJobRead reports whether r reads a peer's jobs for a caller who may not read every job:
+// the peer would take the read as this daemon's own and not limit it to the caller's jobs. The
+// output reads of a head's placed job that ClusterReads checked against the head's job pass.
+func (p *peerProxy) refusesJobRead(r *http.Request, rest string) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || p.policy == nil || clusterReadChecked(r.Context()) {
+		return false
+	}
+	to := path.Clean("/"+rest) + "/"
+	if !strings.HasPrefix(to, "/v1/jobs/") {
+		return false
+	}
+	caller, ok := domain.CallerFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	return !p.policy().GrantsAnyCapability(caller, auth.CapNodeAdmin, auth.CapJobReadAll)
+}
+
+type clusterReadKey struct{}
+
+// clusterReadChecked reports whether ClusterReads checked the caller's read of the job.
+func clusterReadChecked(ctx context.Context) bool {
+	ok, _ := ctx.Value(clusterReadKey{}).(bool)
+	return ok
 }
 
 type vmPassKey struct{}

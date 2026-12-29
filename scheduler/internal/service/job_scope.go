@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -101,4 +103,78 @@ func scopeSpec(a domain.JobAccess, spec *domain.JobSpec) error {
 		return forbidden("priority: your build:submit permission is limited by a job_scope, so it must be 0 or lower")
 	}
 	return nil
+}
+
+// Who may read an ordinary job (its details, list entry, render, logs, files, engine log and
+// artifacts): the authenticated identity that submitted it, and a caller that reads every job
+// (node:admin or job:read_all). The free-form owner and build:submit grant no reads. Calls
+// without an authenticated caller (the daemon's own, loopback, no authentication) and cluster
+// peers read every job: a head forwards a client's job read only after it checked it here.
+
+// jobReader is the identity the caller may read the jobs of, or all when it reads every job.
+func (s *Service) jobReader(ctx context.Context) (identity string, all bool) {
+	p, ok := rootdomain.CallerFromContext(ctx)
+	if !ok || s.authPolicy == nil {
+		return "", true
+	}
+	if isClusterPeer(p) || s.authPolicy().ReadsAllJobs(p) {
+		return "", true
+	}
+	return p.Identity(), false
+}
+
+// isClusterPeer reports whether p is a node of the cluster by its mTLS node certificate.
+func isClusterPeer(p rootdomain.Principal) bool {
+	return p.AuthMethod == "mtls" && slices.Contains(p.Groups, rootdomain.GroupClusterPeers)
+}
+
+// submitterOf is the identity recorded as a job's submitter: the authenticated caller.
+func submitterOf(ctx context.Context) string {
+	if p, ok := rootdomain.CallerFromContext(ctx); ok {
+		return p.Identity()
+	}
+	return ""
+}
+
+// mayRead refuses a caller the job unless it submitted it or reads every job. A job without a
+// recorded submitter (one stored before it was recorded) is read by those who read every job.
+func (s *Service) mayRead(ctx context.Context, job *domain.Job) error {
+	identity, all := s.jobReader(ctx)
+	if all || (identity != "" && job.SubmittedBy == identity) {
+		return nil
+	}
+	return forbidden("you may read only the jobs you submitted (reading other jobs needs node:admin or job:read_all)")
+}
+
+// mayReadID is mayRead for a job known by its id. A caller who reads every job is not
+// refused a job that does not exist here, so the read says what it always said.
+func (s *Service) mayReadID(ctx context.Context, id string) error {
+	if _, all := s.jobReader(ctx); all {
+		return nil
+	}
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.mayRead(ctx, job)
+}
+
+// MayReadJob is mayReadID for the HTTP layer (the cluster reads a head forwards to a member).
+func (s *Service) MayReadJob(ctx context.Context, id string) error { return s.mayReadID(ctx, id) }
+
+// ControlledDetail is the answer to a job control (cancel, pause, resume, priority, move,
+// requeue) the caller was allowed: the job's detail when the caller may read it, else only
+// its id, attempt and state. Controlling a job is not a right to read it.
+func (s *Service) ControlledDetail(ctx context.Context, id string) (*JobDetail, error) {
+	d, err := s.Get(ctx, id)
+	var refused *domain.ForbiddenError
+	if !errors.As(err, &refused) {
+		return d, err
+	}
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &JobDetail{Job: &domain.Job{ID: job.ID, Attempt: job.Attempt, RetryOf: job.RetryOf, State: job.State,
+		CancelRequested: job.CancelRequested}, Spans: []domain.Span{}}, nil
 }

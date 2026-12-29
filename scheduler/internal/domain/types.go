@@ -360,12 +360,18 @@ type Notify struct {
 
 // Job is a submitted job with its state and what the runner recorded.
 type Job struct {
-	ID              string     `json:"id"`
-	Owner           string     `json:"owner"`
-	Priority        int        `json:"priority"`
-	Position        int        `json:"position"` // order within a priority level; 0 until the job is moved
-	Attempt         int        `json:"attempt"`  // 1, or more for a requeued job
-	RetryOf         string     `json:"retry_of,omitempty"`
+	ID       string `json:"id"`
+	Owner    string `json:"owner"`
+	Priority int    `json:"priority"`
+	Position int    `json:"position"` // order within a priority level; 0 until the job is moved
+	Attempt  int    `json:"attempt"`  // 1, or more for a requeued job
+	RetryOf  string `json:"retry_of,omitempty"`
+	// SubmittedBy is the authenticated identity that submitted the job (Principal.Identity:
+	// "oidc:<subject>" for a person, the subject for an agent or peer), recorded by the daemon
+	// and never taken from the job document. Empty for a job submitted without authentication
+	// and for jobs stored before it was recorded: only admins may read those when a policy is
+	// in force. Requeues keep it.
+	SubmittedBy     string     `json:"submitted_by,omitempty"`
 	State           JobState   `json:"state"`
 	ServerKey       string     `json:"server_key"`
 	Error           string     `json:"error,omitempty"`
@@ -629,6 +635,9 @@ type Notification struct {
 type JobFilter struct {
 	States []JobState
 	Owner  string
+	// SubmittedBy restricts the jobs to those this authenticated identity submitted (set by
+	// the service for a caller who may read only its own jobs, so counts and pages match).
+	SubmittedBy string
 	// Lane restricts the jobs to one lane ("main" or "background"); empty is every lane.
 	Lane string
 	// Labels: only the jobs that match every selector.

@@ -122,6 +122,9 @@ func (s *Service) stepLogPath(ctx context.Context, jobID, step string) (rel stri
 	if err != nil {
 		return "", false, err
 	}
+	if err := s.mayRead(ctx, job); err != nil {
+		return "", false, err
+	}
 	steps := job.Run.Steps
 	pick := -1
 	for i := range steps {
@@ -186,6 +189,10 @@ func (s *Service) JobFiles(ctx context.Context, jobID, rel string) (*OutputListi
 	if err := s.requireOutputs(); err != nil {
 		return nil, err
 	}
+	if err := s.mayReadID(ctx, jobID); err != nil {
+		s.auditRefused(jobID, "list", rel, err)
+		return nil, err
+	}
 	e, err := s.outputs.Stat(ctx, jobID, rel)
 	if err != nil {
 		s.auditRefused(jobID, "list", rel, err)
@@ -221,6 +228,10 @@ func (s *Service) JobFile(ctx context.Context, jobID, rel string, req OutputRequ
 	}
 	q, err := s.outputQuery(req)
 	if err != nil {
+		return domain.OutputRead{}, err
+	}
+	if err := s.mayReadID(ctx, jobID); err != nil {
+		s.auditRefused(jobID, "file", rel, err)
 		return domain.OutputRead{}, err
 	}
 	res, err := s.outputs.Read(ctx, jobID, rel, q)
@@ -349,6 +360,9 @@ func (s *Service) EngineLog(ctx context.Context, jobID string, tail int) (*Engin
 	}
 	job, err := s.store.GetJob(ctx, jobID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mayRead(ctx, job); err != nil {
 		return nil, err
 	}
 	ms, err := loadMachineState(ctx, s.store)

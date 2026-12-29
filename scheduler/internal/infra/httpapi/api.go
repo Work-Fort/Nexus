@@ -249,6 +249,16 @@ type listOutput struct {
 	}
 }
 
+// controlledDetail is the answer to a job control: the job's detail for a caller who may read
+// it, else only its id and state (see Service.ControlledDetail).
+func controlledDetail(ctx context.Context, svc *service.Service, id string) (*jobOutput, error) {
+	d, err := svc.ControlledDetail(ctx, id)
+	if err != nil {
+		return nil, mapDomainErr(err)
+	}
+	return &jobOutput{Body: d}, nil
+}
+
 func detail(ctx context.Context, svc *service.Service, id string) (*jobOutput, error) {
 	d, err := svc.Get(ctx, id)
 	if err != nil {
@@ -358,7 +368,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if _, err := svc.Cancel(ctx, in.ID); err != nil {
 				return nil, mapDomainErr(err)
 			}
-			return detail(ctx, svc, in.ID)
+			return controlledDetail(ctx, svc, in.ID)
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/pause", OperationID: "pause-job",
@@ -400,7 +410,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if _, err := svc.Reprioritize(ctx, in.ID, in.Body.Priority); err != nil {
 				return nil, mapDomainErr(err)
 			}
-			return detail(ctx, svc, in.ID)
+			return controlledDetail(ctx, svc, in.ID)
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/move", OperationID: "move-job",
@@ -415,7 +425,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if _, err := svc.Move(ctx, in.ID, in.Body.To, in.Body.Ref); err != nil {
 				return nil, mapDomainErr(err)
 			}
-			return detail(ctx, svc, in.ID)
+			return controlledDetail(ctx, svc, in.ID)
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs/{id}/requeue", OperationID: "requeue-job",
@@ -425,7 +435,7 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 			if err != nil {
 				return nil, mapDomainErr(err)
 			}
-			return detail(ctx, svc, job.ID)
+			return controlledDetail(ctx, svc, job.ID)
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/job-format", OperationID: "get-job-format",
