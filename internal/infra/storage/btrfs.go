@@ -356,6 +356,22 @@ func (s *BtrfsStorage) MeasureVolumeUsage(_ context.Context, name string) (uint6
 	return used, nil
 }
 
+// quotaInconsistent reports whether a filesystem's qgroup numbers are marked
+// inconsistent; replaceable in tests.
+var quotaInconsistent = btrfs.QuotaInconsistent
+
+// QuotaInconsistent reports whether the kernel marked the drives filesystem's
+// qgroup numbers inconsistent (a quota rescan is needed before they can be
+// trusted). When quotas are off the error matches domain.ErrQuotaNotEnabled
+// (and btrfs.ErrQuotaNotEnabled).
+func (s *BtrfsStorage) QuotaInconsistent(_ context.Context) (bool, error) {
+	bad, err := quotaInconsistent(s.basePath)
+	if errors.Is(err, btrfs.ErrQuotaNotEnabled) {
+		return false, fmt.Errorf("%w: %w", domain.ErrQuotaNotEnabled, err)
+	}
+	return bad, err
+}
+
 // SyncVolumes commits the drives filesystem (syncfs), so that volumes just
 // received, renamed or deleted survive a power cut.
 func (s *BtrfsStorage) SyncVolumes(context.Context) error {

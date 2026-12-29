@@ -256,3 +256,36 @@ func ioctlPath(path string, req uintptr, arg unsafe.Pointer) (uintptr, error) {
 	}
 	return r, nil
 }
+
+// QuotaInconsistent reports whether the kernel marked the qgroup numbers of
+// the filesystem holding path inconsistent (sysfs qgroups/inconsistent): until
+// a quota rescan finishes, qgroup readings can't be trusted (a subvolume may
+// read 0 bytes). Read from sysfs without capabilities. It returns
+// ErrQuotaNotEnabled when quotas are off; a kernel without the inconsistent
+// file reports consistent numbers.
+func QuotaInconsistent(path string) (bool, error) {
+	fsid, err := GetFSID(path)
+	if err != nil {
+		return false, err
+	}
+	return quotaInconsistentDir(filepath.Join(sysfsBase, fsid, "qgroups"))
+}
+
+// quotaInconsistentDir reads the inconsistent flag from a sysfs qgroups
+// directory.
+func quotaInconsistentDir(dir string) (bool, error) {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return false, ErrQuotaNotEnabled
+		}
+		return false, fmt.Errorf("btrfs: stat qgroups dir: %w", err)
+	}
+	v, err := readSysfsUint64(filepath.Join(dir, "inconsistent"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil // an older kernel without the flag
+		}
+		return false, fmt.Errorf("btrfs: read qgroups inconsistent: %w", err)
+	}
+	return v != 0, nil
+}

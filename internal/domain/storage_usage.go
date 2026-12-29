@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 package domain
 
+import "errors"
+
+// ErrQuotaNotEnabled: the storage backend's quotas (such as btrfs qgroups) are
+// off, so there are no quota readings to check.
+var ErrQuotaNotEnabled = errors.New("storage quotas not enabled")
+
 // DriveStorageReading is one measurement of the VM service's drives and drive
 // snapshots for storage usage (GET /v1/storage/usage). Bytes are measured on
 // disk, never a drive's requested size.
@@ -12,6 +18,10 @@ type DriveStorageReading struct {
 	Unmeasured bool
 	// Unavailable: a measurement or the drive store failed.
 	Unavailable bool
+	// Stale: the backend's usage numbers are known to be out of date (btrfs
+	// qgroups marked inconsistent until a quota rescan), so drives measured
+	// from them are left out rather than reported with untrusted bytes.
+	Stale bool
 }
 
 // DriveStorageEntry is one drive (with its snapshots, when they share its

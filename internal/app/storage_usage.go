@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"github.com/charmbracelet/log"
 
@@ -13,6 +14,13 @@ import (
 // cheap reading (such as a btrfs qgroup) over walking the volume's files.
 type volumeUsageMeasurer interface {
 	MeasureVolumeUsage(ctx context.Context, name string) (uint64, error)
+}
+
+// quotaConsistencyChecker reports whether the storage backend's quota numbers
+// (such as btrfs qgroups) are marked inconsistent and can't be trusted until a
+// rescan. It returns domain.ErrQuotaNotEnabled when quotas are off.
+type quotaConsistencyChecker interface {
+	QuotaInconsistent(ctx context.Context) (bool, error)
 }
 
 // DriveStorageUsage measures this node's drives and their snapshots on disk for
@@ -42,6 +50,22 @@ func (s *VMService) DriveStorageUsage(ctx context.Context) (domain.DriveStorageR
 	} else if vu, ok := s.storage.(volumeUsager); ok {
 		measure = vu.VolumeUsage
 	}
+	// Inconsistent qgroups read 0 (or old numbers) for affected drives: every
+	// qgroup-derived reading is untrusted until a quota rescan, and so is every
+	// reading when the check itself fails.
+	untrusted := false
+	if qc, ok := s.storage.(quotaConsistencyChecker); ok {
+		bad, err := qc.QuotaInconsistent(ctx)
+		switch {
+		case err == nil && bad:
+			log.Warn("storage usage: btrfs qgroups are inconsistent; run btrfs quota rescan to measure drives")
+			out.Stale, untrusted = true, true
+		case err == nil, errors.Is(err, domain.ErrQuotaNotEnabled):
+		default:
+			log.Warn("storage usage: check qgroup consistency", "err", err)
+			out.Unavailable, untrusted = true, true
+		}
+	}
 	for _, d := range drives {
 		if s.checkLocalNode("", d.NodeID) != nil {
 			out.Unmeasured = true // another node holds it
@@ -52,6 +76,8 @@ func (s *VMService) DriveStorageUsage(ctx context.Context) (domain.DriveStorageR
 		case d.EffectiveTier() != domain.DriveTierHot:
 			out.Unmeasured = true // a cold stream's size isn't measured
 			continue
+		case untrusted:
+			continue // left out, never reported with untrusted bytes
 		case d.SnapshotQgroup != "" && hasGroups:
 			u, err := sp.SnapshotUsage(ctx, d.SnapshotQgroup)
 			if err != nil {

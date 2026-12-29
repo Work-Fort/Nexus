@@ -123,3 +123,54 @@ func TestDriveStorageUsageMeasuresVolumes(t *testing.T) {
 		t.Fatalf("all measured: %+v", r)
 	}
 }
+
+// quotaCheckingStorage is measuringStorage with a qgroup consistency check.
+type quotaCheckingStorage struct {
+	*measuringStorage
+	inconsistent bool
+	err          error
+}
+
+func (s *quotaCheckingStorage) QuotaInconsistent(context.Context) (bool, error) {
+	return s.inconsistent, s.err
+}
+
+// Inconsistent qgroups mark the reading stale and leave every measured drive
+// out (never 0 bytes); quotas off measure as usual; a failed check is
+// unavailable; consistent qgroups measure as usual.
+func TestDriveStorageUsageInconsistentQgroups(t *testing.T) {
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	fs := &quotaCheckingStorage{measuringStorage: &measuringStorage{fakeStorage: newFakeStorage(),
+		measured: map[string]uint64{"a": 0, "b": 5 << 30}, failing: map[string]error{}}}
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{}, app.WithStorage(store, fs))
+	ctx := context.Background()
+	for _, name := range []string{"a", "b"} {
+		d := &domain.Drive{ID: "id-" + name, Name: name, Owner: "me", SizeBytes: 8 << 30,
+			MountPath: "/mnt/" + name, CreatedAt: snapClockStart}
+		if err := store.CreateDrive(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		fs.volumes[name] = true
+	}
+
+	fs.inconsistent = true
+	if r, _ := svc.DriveStorageUsage(ctx); !r.Stale || r.Unavailable || len(r.Drives) != 0 {
+		t.Fatalf("inconsistent: %+v", r)
+	}
+	fs.inconsistent, fs.err = false, fmt.Errorf("btrfs: %w", domain.ErrQuotaNotEnabled)
+	if r, _ := svc.DriveStorageUsage(ctx); r.Stale || r.Unavailable || len(r.Drives) != 2 {
+		t.Fatalf("quotas off: %+v", r)
+	}
+	fs.err = errors.New("read sysfs: boom")
+	if r, _ := svc.DriveStorageUsage(ctx); r.Stale || !r.Unavailable || len(r.Drives) != 0 {
+		t.Fatalf("check failed: %+v", r)
+	}
+	fs.err = nil
+	if r, _ := svc.DriveStorageUsage(ctx); r.Stale || r.Unavailable || len(r.Drives) != 2 {
+		t.Fatalf("consistent: %+v", r)
+	}
+}

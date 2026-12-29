@@ -90,7 +90,7 @@ func (s *Service) storageInventory(ctx context.Context) (domain.StorageInventory
 			break
 		}
 	}
-	var unmeasured, failed bool
+	var unmeasured, failed, stale bool
 	var reclaim int64
 	if s.driveStorage != nil {
 		r, err := s.driveStorage(ctx)
@@ -98,7 +98,7 @@ func (s *Service) storageInventory(ctx context.Context) (domain.StorageInventory
 		case err != nil:
 			failed = true
 		default:
-			unmeasured, failed = r.Unmeasured, r.Unavailable
+			unmeasured, failed, stale = r.Unmeasured, r.Unavailable, r.Stale
 			for _, d := range r.Drives {
 				drives[d.ID] = d
 				inv.Buckets = append(inv.Buckets, domain.StorageBucketRef{Kind: StorageBucketKindDrive, ID: d.ID, Name: d.Name, Estimates: true})
@@ -119,6 +119,10 @@ func (s *Service) storageInventory(ctx context.Context) (domain.StorageInventory
 	switch {
 	case failed:
 		inv.Incomplete, inv.IncompleteReason = true, domain.StorageIncompleteStorageUnavailable
+	case stale:
+		// The drive numbers are out of date (and left out): stale wins over the
+		// not-measured parts so it is seen even with VMs or cluster peers.
+		inv.Incomplete, inv.IncompleteReason = true, domain.StorageIncompleteStale
 	case unmeasured:
 		inv.Incomplete, inv.IncompleteReason = true, domain.StorageIncompleteNotMeasured
 	default:

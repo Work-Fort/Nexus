@@ -231,6 +231,20 @@ func TestStorageUsageDrives(t *testing.T) {
 	if u, _ := e.svc.StorageUsage(as("root")); !u.Incomplete || u.IncompleteReason != domain.StorageIncompleteStorageUnavailable {
 		t.Fatalf("unavailable: %+v", u)
 	}
+	// Inconsistent qgroups: stale, also over a not-measured part and a node with
+	// cluster peers; storage unavailable still wins over stale.
+	reading.Unavailable, reading.Stale, reading.Unmeasured = false, true, true
+	e.svc.SetStorageUnmeasured(true)
+	if u, _ := e.svc.StorageUsage(as("root")); !u.Incomplete || u.IncompleteReason != domain.StorageIncompleteStale ||
+		u.FortTotals.PendingGCBytes != nil || u.FortTotals.EstimatedReclaimableBytes != nil {
+		t.Fatalf("stale: %+v %+v", u, u.FortTotals)
+	}
+	e.svc.SetStorageUnmeasured(false)
+	reading.Unavailable = true
+	if u, _ := e.svc.StorageUsage(as("root")); u.IncompleteReason != domain.StorageIncompleteStorageUnavailable {
+		t.Fatalf("unavailable over stale: %+v", u)
+	}
+	reading.Stale, reading.Unmeasured = false, false
 	reading.Unavailable, derr = false, errors.New("boom")
 	if u, _ := e.svc.StorageUsage(as("root")); !u.Incomplete || u.IncompleteReason != domain.StorageIncompleteStorageUnavailable || u.FortTotals.PendingGCBytes != nil {
 		t.Fatalf("failed: %+v", u)
