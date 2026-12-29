@@ -92,7 +92,7 @@ func newRestart(t *testing.T, shim bool) *restartEnv {
 	}
 	// an unrelated process naming a different generation must not match
 	writeProc(t, proc, 77, 1, 5, "qemu\x00-name\x00sandbox-"+ContainerID("g-10")+"\x00")
-	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir()}
+	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir(), digest: testImageDigest}
 	ns := &dirNetNS{root: t.TempDir()}
 	nsPath, _ := ns.Path(gen)
 	if err := os.WriteFile(nsPath, nil, 0o600); err != nil {

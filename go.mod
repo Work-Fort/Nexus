@@ -3,7 +3,7 @@ module github.com/Work-Fort/Nexus
 go 1.27.0
 
 require (
-	github.com/Work-Fort/Proto v0.128.0
+	github.com/Work-Fort/Proto v0.131.1-0.20261229001840-4aa3e47a098d
 	github.com/Work-Fort/Scope/go/frontend v0.1.0
 	github.com/aws/aws-sdk-go-v2 v1.51.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2

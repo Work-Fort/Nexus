@@ -39,6 +39,7 @@ type ctrTask struct {
 	stdin  io.WriteCloser
 	stdout io.Reader
 	pidf   string
+	digest string
 
 	pipes     []io.Closer // both ends of stdin and stdout
 	closeOnce sync.Once
@@ -63,6 +64,9 @@ func closeAll(cs []io.Closer) error {
 func (t *ctrTask) Stdin() io.WriteCloser { return t.stdin }
 func (t *ctrTask) Stdout() io.Reader     { return t.stdout }
 func (t *ctrTask) ShimPIDFile() string   { return t.pidf }
+
+// ResolvedImageDigest is the host-verified platform-specific manifest digest the task runs.
+func (t *ctrTask) ResolvedImageDigest() string { return t.digest }
 func (t *ctrTask) Kill(ctx context.Context) error {
 	err := t.task.Kill(ctx, syscall.SIGKILL)
 	if errdefs.IsNotFound(err) {
@@ -87,6 +91,14 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 	img, err := c.Client.GetImage(ctx, s.Image)
 	if err != nil {
 		return nil, fmt.Errorf("image %s: %w", s.Image, err)
+	}
+	var config string
+	if cfg, cerr := img.Config(ctx); cerr == nil {
+		config = cfg.Digest.String()
+	}
+	resolved, err := resolveImageDigest(ctx, c.Client.ContentStore(), s.Image, img.Target(), img.Platform(), config)
+	if err != nil {
+		return nil, err
 	}
 	ctr, err := c.Client.NewContainer(ctx, s.ID,
 		containerd.WithImage(img),
@@ -138,7 +150,7 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 	if err := task.Start(ctx); err != nil {
 		return fail(task, err)
 	}
-	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR, pidf: c.ShimPIDFile(s.ID),
+	return &ctrTask{task: task, status: status, stdin: inW, stdout: outR, pidf: c.ShimPIDFile(s.ID), digest: resolved,
 		pipes: []io.Closer{inW, inR, outW, outR}}, nil
 }
 

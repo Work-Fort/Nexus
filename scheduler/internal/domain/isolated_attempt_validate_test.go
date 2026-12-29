@@ -16,7 +16,7 @@ func evidenceOf(b domain.IsolatedBinding, extra string) string {
 }
 
 // observed is the observed execution passed evidence must carry (attempt 1, offline profile).
-const observed = `,"attempt":1,"step":"build","sandbox_generation":"sbx-1","configured_runtime":"kata","actual_runtime":"kata",` +
+const observed = `,"attempt":1,"step":"build","sandbox_generation":"sbx-1","configured_runtime":"kata","actual_runtime":"kata","resolved_image_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",` +
 	`"actual_vmm":"qemu","kvm_vm_active":true,"kvm_vcpu_active":true,"guest_interfaces":{"values":["lo"]},` +
 	`"guest_routes":{"values":["127.0.0.0/8 dev lo"]},"channel_mode":"ISOLATION_CHANNEL_MODE_NONE"`
 
@@ -49,13 +49,17 @@ func TestValidateStoredIsolatedAttempt(t *testing.T) {
 		"done": {done, true},
 		"done camel evidence": {with(done, func(a *domain.StoredIsolatedAttempt) {
 			a.IsolationEvidence = `[{"jobId":"iso-x.p1","attempt":"1","step":"s","sandboxGeneration":"g","requestedProfile":1,` +
-				`"actualRuntime":"kata","actualVmm":"qemu","kvmVmActive":true,"kvmVcpuActive":true,"guestInterfaces":{},` +
+				`"actualRuntime":"kata","resolvedImageDigest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actualVmm":"qemu","kvmVmActive":true,"kvmVcpuActive":true,"guestInterfaces":{},` +
 				`"guestRoutes":{"values":["local 127.0.0.1 dev lo table local"]},"channelMode":1,"verificationResult":1}]`
 		}), true},
 		"bare passed": {with(done, func(a *domain.StoredIsolatedAttempt) {
 			a.IsolationEvidence = evidenceOf(b, `,"attempt":1,"verification_result":1`)
 		}), false},
 		"wrong attempt":          {with(done, rep(`"attempt":1`, `"attempt":2`)), false},
+		"no image digest":        {with(done, rep(`"resolved_image_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",`, ``)), false},
+		"image tag not digest":   {with(done, rep(`"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`, `"registry.example/app:latest"`)), false},
+		"image digest uppercase": {with(done, rep(`sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, `sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA`)), false},
+		"image digest short":     {with(done, rep(`sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, `sha256:aa`)), false},
 		"no step":                {with(done, rep(`"step":"build",`, ``)), false},
 		"no sandbox generation":  {with(done, rep(`"sandbox_generation":"sbx-1",`, ``)), false},
 		"no actual runtime":      {with(done, rep(`"actual_runtime":"kata",`, ``)), false},

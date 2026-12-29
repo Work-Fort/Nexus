@@ -50,7 +50,7 @@ func (l cidLn) Accept() (net.Conn, error) {
 
 func inferenceEvidence(b domain.IsolatedBinding, gen, endpoint string) string {
 	return fmt.Sprintf(`[{"job_id":%q,"attempt":%d,"step":"build","sandbox_generation":%q,"requested_profile":%d,`+
-		`"actual_runtime":"kata","actual_vmm":%q,"kvm_vm_active":true,"kvm_vcpu_active":true,`+
+		`"actual_runtime":"kata","resolved_image_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","actual_vmm":%q,"kvm_vm_active":true,"kvm_vcpu_active":true,`+
 		`"guest_interfaces":{"values":["lo"]},"guest_routes":{"values":[]},`+
 		`"channel_mode":"ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT","enforced_inference_endpoint":%q,`+
 		`"verification_result":"ISOLATION_VERIFICATION_RESULT_PASSED"}]`,
