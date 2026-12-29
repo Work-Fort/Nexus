@@ -106,7 +106,7 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 	now := time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC)
 	f := 0.5
 	settle := 5
-	j := &domain.Job{ID: "j", Owner: "o", Priority: 1, Position: 2, Attempt: 2, RetryOf: "j0", State: domain.JobDone,
+	j := &domain.Job{ID: "j", Owner: "o", HiveProjectID: "prj_1", Priority: 1, Position: 2, Attempt: 2, RetryOf: "j0", State: domain.JobDone,
 		ServerKey: "baseline", Error: "e", CancelRequested: true, SubmittedAt: now, StartedAt: &now, FinishedAt: &now,
 		WaitingFor: "memory", WaitingSince: &now, StartWait: &domain.StartWait{Since: now, Error: "x"}, Hold: "h",
 		Dependencies: []domain.Dependency{{ID: "a", State: domain.JobDone, Latest: "a2"}}, DependencyWait: "w",
@@ -125,7 +125,7 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 			Place:      &domain.PlaceSpec{Selector: "s", Lane: "main", Tolerations: []domain.Toleration{{Key: "k"}}, Doc: json.RawMessage(`{"owner":"o"}`)},
 			PlacedBy:   &domain.PlacedBy{Head: "h", Job: "j"}, DeviceClasses: []rootdomain.DeviceClass{"gpu"}, Capabilities: []string{"vcan"},
 			Tolerations: []domain.Toleration{{Key: "k", Operator: "Equal", Value: "v", Effect: "NoSchedule"}},
-			ClusterJob:  true, ClusterMachines: 2, Principal: "agent-1",
+			ClusterJob:  true, ClusterMachines: 2, Principal: "agent-1", HiveProjectID: "prj_1",
 			RemoteDevices: []rootdomain.RemoteDeviceSelector{{Kind: "adb", Owner: "o", Serial: "s"}}},
 		Run: domain.RunRecord{Build: &domain.BuildRun{Workspace: "w", Commit: "c", ArtifactBytes: 12}, Restarted: true, Steps: []domain.StepResult{{}}},
 	}
@@ -152,7 +152,7 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 			t.Errorf("Job.spec.%s not set from today's answer", fd.Name())
 		}
 	}
-	if m.GetResolvedSourceCommit() != "c" || m.GetSinkReceipt().GetDigest() != "d" || m.GetSpec().GetBuild().GetMemoryGib() != 4 || m.GetSpec().GetOutputSink().GetOutputNames()[0] != "out" {
+	if m.GetHiveProjectId() != "prj_1" || m.GetSpec().GetHiveProjectId() != "prj_1" || m.GetResolvedSourceCommit() != "c" || m.GetSinkReceipt().GetDigest() != "d" || m.GetSpec().GetBuild().GetMemoryGib() != 4 || m.GetSpec().GetOutputSink().GetOutputNames()[0] != "out" {
 		t.Errorf("decoded job: %v", m)
 	}
 }

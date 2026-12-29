@@ -85,7 +85,7 @@ func TestJobReadSubmitterScoped(t *testing.T) {
 		}
 		return ids, out.Total
 	}
-	if ids, total := list("service-flow"); total != 1 || len(ids) != 1 || ids[0] != "flow1=service-flow" {
+	if ids, total := list("service-flow"); total != 1 || len(ids) != 1 || ids[0] != "flow1=apikey:service-flow" {
 		t.Errorf("Flow's list: %v (total %d)", ids, total)
 	}
 	if ids, total := list("alice"); total != 0 || len(ids) != 0 {
@@ -111,7 +111,7 @@ func TestJobReadSubmitterScoped(t *testing.T) {
 		SubmittedBy string `json:"submitted_by"`
 	}
 	_ = json.Unmarshal([]byte(body), &re)
-	if re.SubmittedBy != "service-flow" {
+	if re.SubmittedBy != "apikey:service-flow" {
 		t.Errorf("requeued job's submitter: %q", re.SubmittedBy)
 	}
 	if code, body := a.do("service-flow", "GET", "/v1/jobs/"+re.ID, ""); code != 200 {

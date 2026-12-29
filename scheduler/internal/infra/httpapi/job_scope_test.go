@@ -32,6 +32,7 @@ type scopeAPI struct {
 	t     *testing.T
 	srv   *httptest.Server
 	store domain.Store
+	svc   *service.Service
 }
 
 func newScopeAPI(t *testing.T) *scopeAPI {
@@ -87,7 +88,7 @@ func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
 		mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 	}))
 	t.Cleanup(func() { srv.Close(); _ = store.Close() })
-	return &scopeAPI{t: t, srv: srv, store: store}
+	return &scopeAPI{t: t, srv: srv, store: store, svc: svc}
 }
 
 func (a *scopeAPI) do(as, method, path, body string) (int, string) {

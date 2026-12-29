@@ -105,8 +105,10 @@ func TestPeerProxyRefusesIsolatedReadsForNonAdmin(t *testing.T) {
 		{"full", "GET", "/v1/jobs/iso-abc.p1/steps/s/log", 403},
 		{"full", "GET", "/v1/jobs/iso-abc.p1/artifacts", 403},
 		{"full", "GET", "/v1/jobs/x/../iso-abc.p1", 403},
-		{"full", "GET", "/v1/jobs", 200},
-		{"full", "GET", "/v1/jobs/plain", 200},
+		// ordinary jobs too: the peer can't tell whose they are (refusesJobRead)
+		{"full", "GET", "/v1/jobs", 403},
+		{"full", "GET", "/v1/jobs/plain", 403},
+		{"admin", "GET", "/v1/jobs/plain", 200},
 		{"admin", "GET", "/v1/jobs/iso-abc.p1", 200},
 	} {
 		acted = nil
