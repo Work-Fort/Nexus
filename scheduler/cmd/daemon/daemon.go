@@ -53,6 +53,7 @@ import (
 	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
 	gpunone "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/none"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gufo"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/hivedir"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/images"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
@@ -816,6 +817,19 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	linkSvc.Store(svc)
 	// build profile writes by build:profile holders are bounded by the bootstrap builds block
 	svc.SetBuildsBootstrap(cfg.Builds)
+	if u := strings.TrimSpace(cfg.HiveDirectoryURL); u != "" {
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.ResponseHeaderTimeout = 10 * time.Second
+		if cliTLS != nil {
+			tr.TLSClientConfig = cliTLS.Clone()
+		}
+		svc.SetProjectDirectory(&hivedir.Directory{BaseURL: u, HTTP: &http.Client{Transport: tr, Timeout: 15 * time.Second}})
+	}
+	// a delegated read for a person names the exact OIDC issuer and subject ("sub"); with
+	// another subject claim the identities differ, so no person is read for
+	if cfg.Auth != nil && cfg.Auth.OIDC != nil && cfg.Auth.OIDC.Enabled && (cfg.Auth.OIDC.SubjectClaim == "" || cfg.Auth.OIDC.SubjectClaim == "sub") {
+		svc.SetOIDCIssuer(strings.TrimSpace(cfg.Auth.OIDC.IssuerURL))
+	}
 	// KATA_INFERENCE is admitted and started only within the bootstrap endpoint ceilings
 	svc.SetInferenceCeilings(cfg.Isolated.InferenceEndpoints)
 	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
