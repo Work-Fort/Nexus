@@ -43,6 +43,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerOutputRoutes(api, svc)
 	registerDelegatedReadRoutes(api, svc)
 	registerArtifactRoutes(api, svc)
+	RegisterArtifactLinkOrigin(mux, svc)
 	registerCommandRoutes(mux, svc)
 	return api
 }
@@ -691,6 +692,15 @@ func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// loggedPath is path as it may be logged: a signed artifact link's token is a credential and
+// is never logged.
+func loggedPath(p string) string {
+	if strings.HasPrefix(p, domain.ArtifactLinkPathPrefix) {
+		return domain.ArtifactLinkPathPrefix + "[redacted]"
+	}
+	return p
+}
+
 // WithMiddleware wraps the mux with panic recovery and request logging. Bodies are never
 // logged.
 func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
@@ -705,11 +715,11 @@ func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 					// connection, so the client sees an incomplete response.
 					panic(rec)
 				}
-				log.Error("handler panic", "path", r.URL.Path)
+				log.Error("handler panic", "path", loggedPath(r.URL.Path))
 				http.Error(w, `{"title":"internal error"}`, http.StatusInternalServerError)
 				return
 			}
-			log.Debug("request", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
+			log.Debug("request", "method", r.Method, "path", loggedPath(r.URL.Path), "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}()
 		gzipJSON(next).ServeHTTP(sw, r)
 	})

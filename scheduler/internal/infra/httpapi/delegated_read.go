@@ -7,8 +7,10 @@ import (
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
 	"github.com/danielgtaylor/huma/v2"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -112,8 +114,8 @@ func registerDelegatedReadRoutes(api huma.API, svc *service.Service) {
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/delegated/jobs/{id}/artifact", OperationID: "delegated-artifact-link",
-		Summary: "A signed link to a job's artifact for a viewer (needs job:delegated_read by name). The viewer is authorized first; without a signed-link delivery backend the answer is 503", MaxBodyBytes: 64 << 10, SkipValidateBody: true},
-		func(ctx context.Context, in *delegatedInput) (*struct{}, error) {
+		Summary: "A short-lived signed link to one artifact of a job for a viewer (needs job:delegated_read by name), straight to this node's viewer-reachable artifact origin (builds.artifact_links). The viewer is authorized first; without a configured origin the answer is 503. The bytes are never streamed here", MaxBodyBytes: 64 << 10, SkipValidateBody: true},
+		func(ctx context.Context, in *delegatedInput) (*huma.StreamResponse, error) {
 			if in.Via != "" {
 				return nil, viaRefused()
 			}
@@ -121,6 +123,22 @@ func registerDelegatedReadRoutes(api huma.API, svc *service.Service) {
 			if err := strictJSON.Unmarshal(in.RawBody, &req); err != nil {
 				return nil, badBody(err)
 			}
-			return nil, delegatedErr(svc.DelegatedArtifact(ctx, in.ID, DelegatedContextFromProto(req.GetContext()), req.GetName()))
+			l, err := svc.DelegatedArtifact(ctx, in.ID, DelegatedContextFromProto(req.GetContext()), req.GetName())
+			if err != nil {
+				return nil, delegatedErr(err)
+			}
+			b, err := wire.Marshal(&nexusv1.DelegatedJobArtifactLinkResponse{Name: l.Name, Sha256: l.SHA256, Bytes: l.Bytes, Url: l.URL,
+				ExpiresAt: timestamppb.New(l.ExpiresAt)})
+			if err != nil {
+				return nil, err
+			}
+			// The URL is a credential: never cached, never sent on as a referrer.
+			return &huma.StreamResponse{Body: func(hc huma.Context) {
+				hc.SetHeader("Content-Type", "application/json")
+				hc.SetHeader("Cache-Control", "no-store")
+				hc.SetHeader("Referrer-Policy", "no-referrer")
+				hc.SetHeader("X-Content-Type-Options", "nosniff")
+				_, _ = hc.BodyWriter().Write(b)
+			}}, nil
 		})
 }

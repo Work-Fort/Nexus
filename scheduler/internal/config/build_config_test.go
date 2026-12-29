@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -207,5 +208,51 @@ func TestBuildsImageRuntimeNeedsContainerSteps(t *testing.T) {
 	err := validCfg(load(t, withRuntime("firecracker"))).Validate("config.yaml")
 	if err == nil || !strings.Contains(err.Error(), "builds.profiles.rust-release.runtime") || !strings.Contains(err.Error(), `"firecracker"`) {
 		t.Errorf("unknown runtime: %v", err)
+	}
+}
+
+// builds.artifact_links: an absolute http(s) origin, a key file, and a bounded TTL.
+func TestBuildsArtifactLinks(t *testing.T) {
+	ok := "quiet_lanes: [main]\n  artifact_links: {origin: \"https://node-a.example:8378/\", key_file: /etc/nexus/link.key, ttl_seconds: 120}"
+	c := validCfg(load(t, strings.Replace(buildDoc, "quiet_lanes: [main]", ok, 1)))
+	if err := c.Validate("config.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	a := c.Builds.ArtifactLinks
+	if a.NormalizedOrigin() != "https://node-a.example:8378" || a.TTL().Seconds() != 120 {
+		t.Errorf("artifact links: %+v", a)
+	}
+	if (&ArtifactLinksConfig{}).TTL().Seconds() != 300 {
+		t.Error("default TTL")
+	}
+	for name, c := range map[string]struct{ block, want string }{
+		"relative origin": {`{origin: "/links", key_file: /k}`, "artifact_links.origin"},
+		"other scheme":    {`{origin: "ftp://a.example", key_file: /k}`, "artifact_links.origin"},
+		"query":           {`{origin: "https://a.example/?x=1", key_file: /k}`, "artifact_links.origin"},
+		"user":            {`{origin: "https://u:p@a.example", key_file: /k}`, "artifact_links.origin"},
+		"no key":          {`{origin: "https://a.example"}`, "artifact_links.key_file"},
+		"ttl":             {`{origin: "https://a.example", key_file: /k, ttl_seconds: 7200}`, "artifact_links.ttl_seconds"},
+	} {
+		doc := strings.Replace(buildDoc, "quiet_lanes: [main]", "quiet_lanes: [main]\n  artifact_links: "+c.block, 1)
+		if err := validCfg(load(t, doc)).Validate("config.yaml"); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestArtifactLinksLoadKey(t *testing.T) {
+	dir := t.TempDir()
+	p := dir + "/k"
+	if err := os.WriteFile(p, []byte(strings.Repeat("s", 32)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if k, err := (&ArtifactLinksConfig{KeyFile: p}).LoadKey(); err != nil || len(k) != 32 {
+		t.Errorf("key: %d %v", len(k), err)
+	}
+	if err := os.WriteFile(p, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&ArtifactLinksConfig{KeyFile: p}).LoadKey(); err == nil {
+		t.Error("a short key loads")
 	}
 }

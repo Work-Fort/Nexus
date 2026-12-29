@@ -396,6 +396,8 @@ type Service struct {
 	projectDir domain.ProjectDirectory
 	// oidcIssuer is the issuer of people authenticated by OIDC (delegated reads for a person).
 	oidcIssuer string
+	// artifactLinks signs and serves delegated artifact links (nil: none, the route is 503).
+	artifactLinks *ArtifactLinkConfig
 
 	policyMu        sync.Mutex
 	policyStore     domain.PolicyStore

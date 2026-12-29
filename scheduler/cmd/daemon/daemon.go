@@ -817,6 +817,14 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	linkSvc.Store(svc)
 	// build profile writes by build:profile holders are bounded by the bootstrap builds block
 	svc.SetBuildsBootstrap(cfg.Builds)
+	// delegated artifact links: signed for, and served from, this node's configured origin
+	if cfg.Builds != nil && cfg.Builds.ArtifactLinks != nil {
+		key, err := cfg.Builds.ArtifactLinks.LoadKey()
+		if err != nil {
+			return err
+		}
+		svc.SetArtifactLinks(&service.ArtifactLinkConfig{Origin: cfg.Builds.ArtifactLinks.NormalizedOrigin(), Key: key, TTL: cfg.Builds.ArtifactLinks.TTL()})
+	}
 	if u := strings.TrimSpace(cfg.HiveDirectoryURL); u != "" {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.ResponseHeaderTimeout = 10 * time.Second

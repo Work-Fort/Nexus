@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -121,13 +120,14 @@ func (s *Service) DelegatedReadLog(ctx context.Context, id string, c *domain.Del
 	return s.StepLog(vctx, id, step, OutputRequest{Tail: int(tail)})
 }
 
-// DelegatedArtifact is the delegated artifact route: authorized first, then unavailable.
-func (s *Service) DelegatedArtifact(ctx context.Context, id string, c *domain.DelegatedReadContext, name string) error {
+// DelegatedArtifact is the delegated artifact route: authorized first, then a signed link
+// straight to this node's storage (unavailable without a configured backend).
+func (s *Service) DelegatedArtifact(ctx context.Context, id string, c *domain.DelegatedReadContext, name string) (*ArtifactLink, error) {
 	vctx, err := s.AuthorizeDelegatedRead(ctx, domain.DelegatedRouteArtifact, id, c, "", 0, name)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return s.DelegatedArtifactLink(vctx)
+	return s.DelegatedArtifactLink(vctx, name)
 }
 
 func denied() error {
@@ -167,13 +167,4 @@ func (s *Service) delegatedViewerOf(ctx context.Context, c *domain.DelegatedRead
 		v.admin = pol.GrantsAnyCapability(v.principal, capNodeAdmin)
 	}
 	return v, snap, nil
-}
-
-// DelegatedArtifactLink answers the artifact route for an authorized viewer: no signed-link
-// delivery backend exists yet, so it is unavailable. Artifact bytes are never proxied here.
-func (s *Service) DelegatedArtifactLink(ctx context.Context) error {
-	if _, ok := delegatedViewer(ctx); !ok {
-		return errors.New("delegated artifact link without an authorized viewer")
-	}
-	return domain.ErrArtifactLinkUnavailable
 }

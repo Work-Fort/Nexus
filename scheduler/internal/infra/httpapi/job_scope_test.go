@@ -20,6 +20,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	mcpapi "github.com/Work-Fort/Nexus/scheduler/internal/infra/mcp"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
@@ -47,6 +48,13 @@ func newScopeAPI(t *testing.T) *scopeAPI {
 
 func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
 	t.Helper()
+	return newScopeAPIOutputs(t, rawPolicy, "")
+}
+
+// newScopeAPIOutputs is newScopeAPIPolicy with the job results under outputsRoot ("": none),
+// and the signed artifact link route reached without authentication, as auth.Middleware does.
+func newScopeAPIOutputs(t *testing.T, rawPolicy, outputsRoot string) *scopeAPI {
+	t.Helper()
 	pe, err := auth.ParsePolicy([]byte(rawPolicy))
 	if err != nil {
 		t.Fatal(err)
@@ -69,14 +77,21 @@ func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
 	pol.Builds = &domain.BuildSettings{WorkspaceRoot: t.TempDir(), Slots: 1, Profiles: map[string]*domain.BuildProfile{
 		"app": testkit.BuildProfile("/srv/git/demo.git", 8), "other": testkit.BuildProfile("/srv/git/demo.git", 8)}}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800, ResultsRoot: dir, IdlePoll: time.Second},
-		service.Deps{Store: store, Machine: mach, Log: log, AuthPolicy: authz.Provider(policy), Bundles: bundles.New(t.TempDir(), 0),
-			Workspaces: &workspace.Root{Dir: pol.Builds.WorkspaceRoot, IsRAMFunc: func(string) (bool, error) { return true, nil }}})
+	deps := service.Deps{Store: store, Machine: mach, Log: log, AuthPolicy: authz.Provider(policy), Bundles: bundles.New(t.TempDir(), 0),
+		Workspaces: &workspace.Root{Dir: pol.Builds.WorkspaceRoot, IsRAMFunc: func(string) (bool, error) { return true, nil }}}
+	if outputsRoot != "" {
+		deps.Outputs = results.Outputs{Root: outputsRoot}
+	}
+	svc, _ := service.New(service.Config{Policy: pol, BaselineSHA: sha, BaselineSlots: 4, BaselineNCtx: 204800, ResultsRoot: dir, IdlePoll: time.Second}, deps)
 	mux := http.NewServeMux()
 	httpapi.Register(mux, svc, store, "test")
 	httpapi.RegisterBundles(mux, svc)
 	mux.Handle("/mcp", mcpapi.NewHandler(svc, "test"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, auth.ArtifactLinkPathPrefix) {
+			mux.ServeHTTP(w, r)
+			return
+		}
 		p := auth.Principal{Subject: r.Header.Get("As"), AuthMethod: "apikey"}
 		if p.Subject == "" {
 			p = auth.Principal{Subject: "loopback", AuthMethod: "loopback"}
