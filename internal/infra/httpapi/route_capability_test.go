@@ -29,6 +29,7 @@ var routeCapabilities = map[string][]string{
 	"GET /v1/vms/{id}/console":                   {"vm:exec"},
 	"GET /v1/vms/{id}/endpoints/{name}/metrics":  {"node:admin", "vm:metrics"},
 	"GET /v1/sd/prometheus":                      {"node:admin", "vm:metrics"},
+	"GET /v1/commands/completions/vms":           {read},
 	"PUT /v1/vms/{id}/env":                       {"vm:launch"},
 	"PATCH /v1/vms/{id}/env":                     {"vm:launch"},
 	"PUT /v1/vms/{id}/shares":                    {"vm:launch"},
@@ -210,7 +211,7 @@ func wantScoped(pattern string, caps []string) []string {
 	if pattern == "GET /v1/vms/{id}/logs" {
 		return []string{"vm:exec", "vm:launch"} // open to any rule, but only for VMs of these
 	}
-	if pattern == "GET /v1/sd/prometheus" {
+	if pattern == "GET /v1/sd/prometheus" || pattern == "GET /v1/commands/completions/vms" {
 		return nil // not a VM route, so no vm_scope applies
 	}
 	var out []string

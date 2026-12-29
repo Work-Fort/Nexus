@@ -1001,6 +1001,9 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	mux.HandleFunc("GET /v1/sd/prometheus", handlePrometheusSD(svc))
 	mux.HandleFunc("GET /v1/vms/{id}/endpoints/{name}/metrics", handleVMEndpointMetrics(svc))
 
+	// The /vm slash command's completions (the command manifest is the scheduler's).
+	mux.HandleFunc("GET "+VMCompletionsPath, handleVMCompletions(svc))
+
 	// Health endpoint uses raw HandleFunc — huma doesn't support conditional
 	// status codes (200/218/503) from a single operation.
 	mux.HandleFunc("GET /health", handleHealth(health))
@@ -1022,6 +1025,7 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
 	mux.Handle("/v1/vms", vmListAggregateMiddleware(vmHandler, svc, fwd))
 	mux.Handle("/v1/vms/", vmRefHandler)
+	mux.Handle("GET "+VMCompletionsPath, vmHandler)
 	mux.Handle("POST /v1/vms/{id}/stop", withoutDeadlines(vmRefHandler))
 	// Export, import and migrate run as long as their archives take, also
 	// when forwarded to the VM's node.

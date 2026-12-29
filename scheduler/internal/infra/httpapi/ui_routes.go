@@ -14,6 +14,9 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// ServiceIcon is the symbolic icon key /ui/health advertises for Nexus.
+const ServiceIcon = "server"
+
 // uiManifest is the answer of /ui/health: a workfort.common.v1.ServiceManifest. version and
 // ui_hash are set only when known.
 func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
@@ -22,6 +25,8 @@ func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
 		Label:   "Nexus",
 		Route:   "/nexus",
 		Display: "menu",
+		// Symbolic key of Scope's closed icon registry, never markup or a URL.
+		Icon:    ServiceIcon,
 		WsPaths: []string{"/v1/vms/{id}/console"},
 		Status:  proto.String(status),
 		// commands_path: the declarative slash-command manifest (see commands.go).

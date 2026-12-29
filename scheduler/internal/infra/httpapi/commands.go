@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
@@ -12,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/completions"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
@@ -20,9 +22,19 @@ import (
 // advertises as commands_path.
 const CommandsPath = "/v1/commands"
 
+// The completion endpoints of /job and /vm (SlashCommand.completions_endpoint).
+const (
+	JobCompletionsPath = "/v1/commands/completions/jobs"
+	VMCompletionsPath  = "/v1/commands/completions/vms"
+)
+
+// jobCompletionScan is how many of the newest jobs the viewer may read a query searches;
+// an exact id is found beyond them too.
+const jobCompletionScan = 500
+
 // commandManifest is the answer of CommandsPath: a workfort.common.v1.SlashCommandManifest.
-// It declares only names that do not collide with the shell's built-in commands (job and
-// vm keep their live autocomplete). Shareable is written explicitly, because an absent
+// /job and /vm complete their argument at JobCompletionsPath and VMCompletionsPath, which
+// answer only what the viewer may see. Shareable is written explicitly, because an absent
 // value means true.
 func commandManifest() *commonv1.SlashCommandManifest {
 	return &commonv1.SlashCommandManifest{
@@ -48,6 +60,34 @@ func commandManifest() *commonv1.SlashCommandManifest {
 					Route: "/machines",
 				},
 			},
+			{
+				Name:                "job",
+				Description:         "Open a Nexus job",
+				Usage:               "/job <id>",
+				ArgPlaceholder:      "job",
+				RequiresArg:         true,
+				Shareable:           proto.Bool(false),
+				CompletionsEndpoint: proto.String(JobCompletionsPath),
+				Action: &commonv1.SlashCommandAction{
+					Kind:       "navigate",
+					Route:      "/jobs/{arg}",
+					EmptyRoute: "/jobs",
+				},
+			},
+			{
+				Name:                "vm",
+				Description:         "Open a Nexus microVM",
+				Usage:               "/vm <name>",
+				ArgPlaceholder:      "vm",
+				RequiresArg:         true,
+				Shareable:           proto.Bool(false),
+				CompletionsEndpoint: proto.String(VMCompletionsPath),
+				Action: &commonv1.SlashCommandAction{
+					Kind:       "navigate",
+					Route:      "/vms/{arg}",
+					EmptyRoute: "/vms",
+				},
+			},
 		},
 	}
 }
@@ -64,6 +104,53 @@ func registerCommandRoutes(mux *http.ServeMux, svc *service.Service) {
 			Shareable: proto.Bool(true),
 		})
 	})
+	mux.HandleFunc("GET "+JobCompletionsPath, func(w http.ResponseWriter, r *http.Request) {
+		q, err := completions.Parse(r)
+		if err != nil {
+			completions.BadRequest(w, err)
+			return
+		}
+		completions.Write(w, jobCompletions(r.Context(), svc, q))
+	})
+}
+
+// jobCompletions suggests the ordinary jobs the viewer may read (the service's read scope:
+// the submitter, readers of every job and project oversight). Isolated jobs live apart and
+// are never suggested.
+func jobCompletions(ctx context.Context, svc *service.Service, q completions.Query) []*commonv1.SlashCommandCompletion {
+	if svc == nil {
+		return nil
+	}
+	var cands []completions.Candidate
+	if q.Q != "" {
+		// the exact id first, also when it is older than the scanned jobs; Get refuses a job
+		// the viewer may not read
+		if d, err := svc.Get(ctx, q.Q); err == nil && d != nil && d.Job != nil {
+			cands = append(cands, jobCandidate(d.Job))
+		}
+	}
+	jobs, _, err := svc.List(ctx, domain.JobFilter{Limit: jobCompletionScan})
+	if err == nil {
+		for _, j := range jobs {
+			cands = append(cands, jobCandidate(j))
+		}
+	}
+	return completions.Rank(q.Q, cands, q.Limit)
+}
+
+func jobCandidate(j *domain.Job) completions.Candidate {
+	state := j.State.String()
+	return completions.Candidate{
+		Keys: []string{j.ID},
+		Item: &commonv1.SlashCommandCompletion{
+			Id:       j.ID,
+			Label:    completions.Clean(j.ID, 120),
+			Subtitle: completions.Clean(j.Owner, 120),
+			Badge:    state,
+			Tone:     completions.Tone(state),
+			Route:    "/jobs/" + url.PathEscape(j.ID),
+		},
+	}
 }
 
 func writeCommandJSON(w http.ResponseWriter, cacheControl string, m proto.Message) {
