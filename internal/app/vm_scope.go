@@ -228,3 +228,21 @@ func (s *VMService) visibleVM(ctx context.Context, vm *domain.VM, err error) (*d
 	}
 	return s.visible(ctx, vm), nil
 }
+
+// ReadableVMs returns the VMs matching filter that the caller may see by name: those inside
+// its vm_scope for a capability that uses VMs, as a forwarded VM read is checked. Slash-command
+// completions list only these.
+func (s *VMService) ReadableVMs(ctx context.Context, filter domain.VMFilter) ([]*domain.VM, error) {
+	vms, err := s.ListVMs(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	access := s.actionAccess(ctx, capVMLaunch, capVMExec, "vm:read", "device:use", capDeviceAttach, "node:admin")
+	out := vms[:0]
+	for _, vm := range vms {
+		if vm != nil && access.Allows(vm.Owner, vm.Tags) {
+			out = append(out, vm)
+		}
+	}
+	return out, nil
+}

@@ -104,6 +104,8 @@ var Typed = map[string]Route{
 	"GET /ui/health":                        {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
 	"GET /v1/commands":                      {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
 	"GET /v1/commands/cluster":              {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
+	"GET /v1/commands/completions/jobs":     {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandCompletionsResponse", Writer: WriterWire},
+	"GET /v1/commands/completions/vms":      {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandCompletionsResponse", Writer: WriterWire},
 	// Remote devices (Scope's "Lend to…"). The handlers decode and encode the
 	// generated types themselves (plain mux routes, not huma operations).
 	"GET /v1/remote-devices":               {Callers: []string{scope}, Response: "workfort.nexus.v1.RemoteDeviceList", Writer: WriterWire},

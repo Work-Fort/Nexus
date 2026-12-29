@@ -15,6 +15,9 @@ import (
 	"testing"
 	"time"
 
+	commonv1 "github.com/Work-Fort/Proto/gen/go/workfort/common/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -105,7 +108,7 @@ func TestCommandsManifestIsAValidV1Manifest(t *testing.T) {
 			t.Errorf("command name %q", name)
 		}
 		switch name {
-		case "job", "vm", "help", "me", "status":
+		case "help", "me", "status":
 			t.Errorf("manifest declares reserved command %q", name)
 		}
 		for _, key := range []string{"kind", "endpoint", "route", "body"} {
@@ -122,6 +125,10 @@ func TestCommandsManifestIsAValidV1Manifest(t *testing.T) {
 			if p, ok := action[key].(string); ok && (!strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.Contains(p, "..") || strings.Contains(p, "://")) {
 				t.Errorf("%s %s %q is not a safe relative path", name, key, p)
 			}
+		}
+		if p, ok := c["completions_endpoint"].(string); ok && (!strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") ||
+			strings.ContainsAny(p, "?#\\%") || strings.Contains(p, "..") || strings.Contains(p, "{arg}") || strings.Contains(p, "://")) {
+			t.Errorf("%s completions_endpoint %q is not a safe service-relative path", name, p)
 		}
 		if _, ok := c["shareable"].(bool); !ok {
 			t.Errorf("%s: shareable is not written explicitly", name)
@@ -141,6 +148,22 @@ func TestCommandsManifestIsAValidV1Manifest(t *testing.T) {
 		mc["description"] != "Open Nexus machines and hardware overview" ||
 		len(mcAction) != 2 || mcAction["kind"] != "navigate" || mcAction["route"] != "/machines" {
 		t.Errorf("machines: %v", mc)
+	}
+	for name, ep := range map[string]string{"job": "/v1/commands/completions/jobs", "vm": "/v1/commands/completions/vms"} {
+		c := byName[name]
+		a, _ := c["action"].(map[string]any)
+		if c["completions_endpoint"] != ep || c["requires_arg"] != true || c["shareable"] != false ||
+			a["kind"] != "navigate" || !strings.HasSuffix(a["route"].(string), "/{arg}") {
+			t.Errorf("%s: %v", name, c)
+		}
+	}
+	// strict Proto round-trip
+	var pm commonv1.SlashCommandManifest
+	if err := wire.Unmarshal(body, &pm); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := wire.Marshal(&pm); err != nil || string(again) != strings.TrimSpace(string(body)) {
+		t.Fatalf("manifest does not round-trip: %s vs %s (%v)", again, body, err)
 	}
 }
 
