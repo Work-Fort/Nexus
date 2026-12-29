@@ -16,10 +16,6 @@ github.com/Work-Fort/Proto v0.132.0 h1:4oNFuzcEfqnHK1DXRNeX/nXvtF99N2gfsj3LyVqlz
 github.com/Work-Fort/Proto v0.132.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/Work-Fort/Proto v0.134.0 h1:PGIXhs2ZlATDdRWfdDFlmErZoQTJZsiN8nuW3Ckt0UI=
 github.com/Work-Fort/Proto v0.134.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
-github.com/Work-Fort/Proto v0.135.0 h1:ztrJ4Ecsdq4bCSYniWY25CWvWkVT3rk/UXWp9CvyfG4=
-github.com/Work-Fort/Proto v0.135.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
-github.com/Work-Fort/Proto v0.135.1-0.20261229014920-56ccb2751faf h1:dJQA8xSzD76sZWqqYsfndMAiC+syiy32xUODjSX+oOQ=
-github.com/Work-Fort/Proto v0.135.1-0.20261229014920-56ccb2751faf/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/Work-Fort/Scope/go/frontend v0.1.0 h1:+XLGSEnt0HsYlkIraoMYQA0mIlatqn/Q1WBTC+i3zAo=
 github.com/Work-Fort/Scope/go/frontend v0.1.0/go.mod h1:Z2f8KJqtnKZaNKhSDs+WKvEjJR041gDC9g6qNofbQzI=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=

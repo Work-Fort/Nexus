@@ -59,7 +59,6 @@ var Typed = map[string]Route{
 	"POST /v1/vms/{id}/start":     {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StartVmRequest"},
 	"POST /v1/vms/{id}/stop":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StopVmRequest"},
 	"POST /v1/vms/{id}/exec":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.ExecVmRequest", Response: "workfort.nexus.v1.ExecVmResponse", Writer: WriterHandBuilt},
-	"PUT /v1/vms/{id}/owner":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.SetVmOwnerRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PUT /v1/vms/{id}/image":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.SetVmImageRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PATCH /v1/vms/{id}/env":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmEnvRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PATCH /v1/vms/{id}/shares":   {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmSharesRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
@@ -150,7 +149,11 @@ var Typed = map[string]Route{
 // Gaps are routes other services call that have no Proto type yet, with the
 // item that adds it. Remove an entry when its type lands and the route moves
 // to Typed.
-var Gaps = map[string]string{}
+var Gaps = map[string]string{
+	// workfort.nexus.v1.SetVmOwnerRequest is in Proto (wi_d74b3a5d), past the
+	// pinned version; it moves to Typed with the next Proto bump.
+	"PUT /v1/vms/{id}/owner": "wi_d74b3a5d",
+}
 
 // Reasons a route needs no Proto type.
 const (
