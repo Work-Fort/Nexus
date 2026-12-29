@@ -106,11 +106,13 @@ type fakeTask struct {
 	killed bool
 	out    string // file the "workload" writes to /out on Wait
 	outDir string
+	digest string // resolved image digest; "" fails verification
 }
 
-func (t *fakeTask) Stdin() io.WriteCloser { return nopCloser{t.stdin} }
-func (t *fakeTask) Stdout() io.Reader     { return t.stdout }
-func (t *fakeTask) ShimPIDFile() string   { return "/run/containerd/x/shim.pid" }
+func (t *fakeTask) Stdin() io.WriteCloser       { return nopCloser{t.stdin} }
+func (t *fakeTask) Stdout() io.Reader           { return t.stdout }
+func (t *fakeTask) ShimPIDFile() string         { return "/run/containerd/x/shim.pid" }
+func (t *fakeTask) ResolvedImageDigest() string { return t.digest }
 func (t *fakeTask) Kill(context.Context) error {
 	t.killed = true
 	return nil
@@ -136,6 +138,7 @@ type fakeRuntime struct {
 	isolated  []IsolatedContainer
 	taskDir   string
 	onDelete  func(id string)
+	digest    string
 }
 
 func (r *fakeRuntime) ShimPIDFile(id string) string {
@@ -149,7 +152,7 @@ func (r *fakeRuntime) Start(_ context.Context, s TaskSpec) (Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &fakeTask{stdin: &bytes.Buffer{}, stdout: strings.NewReader(framed), code: r.code, out: "hello", outDir: s.OutputHostDir}
+	t := &fakeTask{stdin: &bytes.Buffer{}, stdout: strings.NewReader(framed), code: r.code, digest: r.digest, out: "hello", outDir: s.OutputHostDir}
 	r.specs = append(r.specs, s)
 	r.tasks = append(r.tasks, t)
 	return t, nil
@@ -188,7 +191,7 @@ func (v *fakeVerifier) VerifyContainerGone(ctx context.Context, t isolatedteardo
 
 func newTest(t *testing.T, vmm string, verify func(isolatedverify.Expect) (isolatedverify.Result, error)) (*Launcher, *fakeRuntime, *fakeNetNS) {
 	t.Helper()
-	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir()}
+	rt := &fakeRuntime{report: guestReport, taskDir: t.TempDir(), digest: testImageDigest}
 	ns := &fakeNetNS{}
 	l, err := New(Config{
 		NetNS: ns, Runtime: rt, ScratchRoot: t.TempDir(), StagedRoot: t.TempDir(), GateHostPath: "/usr/lib/nexus/nexus-isolated-gate",
@@ -406,3 +409,5 @@ func TestCleanOrphans(t *testing.T) {
 		t.Fatal("unverified orphan teardown not reported")
 	}
 }
+
+const testImageDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"

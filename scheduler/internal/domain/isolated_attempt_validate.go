@@ -55,6 +55,7 @@ var isoEvidenceFields = map[string]isoFieldKind{
 	"verification_result": isoEnumResult, "verification_detail": isoString,
 	"cleanup_status": isoEnumCleanup, "cleanup_at": isoString, "cleanup_detail": isoString,
 	"enforced_inference_endpoint": isoString, "channel_detail": isoString,
+	"resolved_image_digest": isoString,
 }
 
 // isoJSONName is the lowerCamelCase JSON name of a proto field name.
@@ -93,6 +94,9 @@ type IsolationEvidenceFacts struct {
 	Result            int64
 	Channel           int64
 	EnforcedEndpoint  string
+	// ResolvedImageDigest is the host-verified platform-specific OCI manifest digest the sandbox
+	// was started from ("sha256:" + 64 lowercase hex); empty means unknown.
+	ResolvedImageDigest string
 	// GuestInterfaces/GuestRoutes are nil when the field is absent (or null).
 	GuestInterfaces *[]string
 	GuestRoutes     *[]string
@@ -193,6 +197,8 @@ func parseIsolationEvidence(raw string) ([]IsolationEvidenceFacts, error) {
 					ev.ActualVMM = s
 				case "enforced_inference_endpoint":
 					ev.EnforcedEndpoint = s
+				case "resolved_image_digest":
+					ev.ResolvedImageDigest = s
 				}
 			case isoBool:
 				var b bool
@@ -437,6 +443,8 @@ func checkObserved(b IsolatedBinding, verifiedHypervisor string, e IsolationEvid
 		return errors.New("no step")
 	case e.SandboxGeneration == "":
 		return errors.New("no sandbox generation")
+	case !ValidOCIDigest(e.ResolvedImageDigest):
+		return fmt.Errorf("resolved image digest %q is not a host-verified sha256 manifest digest", e.ResolvedImageDigest)
 	case e.ActualRuntime == "":
 		return errors.New("no observed runtime")
 	case e.ConfiguredRuntime != "" && e.ActualRuntime != e.ConfiguredRuntime:

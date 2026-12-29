@@ -163,6 +163,10 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusForbidden, "read-only", "this daemon's peer proxy is read-only (set peers.allow_write to change a peer from here)")
 		return
 	}
+	if p.refusesIsolatedRead(r, rest) {
+		problem(w, http.StatusForbidden, "forbidden", "a forwarded request cannot carry the original caller, so only node:admin may read an isolated job through a peer")
+		return
+	}
 	if p.refusesJobWrite(r, rest) {
 		problem(w, http.StatusForbidden, "forbidden", "your build:submit permission is limited by a job_scope, so a request that changes jobs or bundles must be sent to the host it is for")
 		return
@@ -176,6 +180,24 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 	// timeout: lift it for the forwarded answer.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), vmPassKey{}, pass)))
+}
+
+// refusesIsolatedRead reports whether r reads an isolated job for a caller without node:admin:
+// the peer sees only this daemon's cluster-peer certificate, which never carries the original
+// caller, so the read is refused here, before proxying.
+func (p *peerProxy) refusesIsolatedRead(r *http.Request, rest string) bool {
+	if p.policy == nil {
+		return false
+	}
+	if !strings.HasPrefix(path.Clean("/"+rest), "/v1/jobs/iso-") {
+		return false
+	}
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	admin, _ := p.policy().CheckCapability(principal, auth.CapNodeAdmin)
+	return !admin
 }
 
 // refusesJobWrite reports whether a job_scope keeps r from being forwarded: the peer would take

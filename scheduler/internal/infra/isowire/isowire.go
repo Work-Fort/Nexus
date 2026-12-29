@@ -143,7 +143,8 @@ func EvidenceFacts(e *nexusv1.IsolationEvidence) domain.IsolationEvidenceFacts {
 		ConfiguredVMM: e.GetConfiguredVmm(), ActualRuntime: e.GetActualRuntime(), ActualVMM: e.GetActualVmm(),
 		KVMVMActive: e.GetKvmVmActive(), KVMVCPUActive: e.GetKvmVcpuActive(),
 		Result: int64(e.GetVerificationResult()), Channel: int64(e.GetChannelMode()),
-		EnforcedEndpoint: e.GetEnforcedInferenceEndpoint(),
+		EnforcedEndpoint:    e.GetEnforcedInferenceEndpoint(),
+		ResolvedImageDigest: e.GetResolvedImageDigest(),
 	}
 	if e.GuestInterfaces != nil {
 		v := append([]string{}, e.GuestInterfaces.GetValues()...)

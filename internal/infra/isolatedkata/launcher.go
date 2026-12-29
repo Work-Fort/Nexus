@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
@@ -105,6 +106,9 @@ type Task interface {
 	Stdin() io.WriteCloser
 	Stdout() io.Reader
 	ShimPIDFile() string
+	// ResolvedImageDigest is the host-verified platform-specific OCI manifest digest the task
+	// was started from ("sha256:<64 hex>"); "" when unknown, which fails verification.
+	ResolvedImageDigest() string
 	Wait(ctx context.Context) (exitCode int, err error)
 	Kill(ctx context.Context) error
 	// Close closes both ends of the stdin and stdout pipes; it is idempotent.
@@ -406,6 +410,7 @@ type Evidence struct {
 	GuestRoutes        *strValue `json:"guest_routes,omitempty"`
 	ChannelMode        string    `json:"channel_mode"`
 	EnforcedEndpoint   string    `json:"enforced_inference_endpoint,omitempty"`
+	ResolvedImage      string    `json:"resolved_image_digest,omitempty"`
 	VerificationResult string    `json:"verification_result"`
 }
 
@@ -428,6 +433,14 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 		ChannelMode: channelNone, VerificationResult: resultFailed,
 	}
 	res, verr := s.verify(ctx)
+	if verr == nil {
+		// Unknown or malformed digest fails closed: it can never qualify the attempt.
+		if d := s.task.ResolvedImageDigest(); domain.ValidOCIDigest(d) {
+			ev.ResolvedImage = d
+		} else {
+			verr = fmt.Errorf("%w: sandbox reports %q", domain.ErrImageDigestUnverified, d)
+		}
+	}
 	if verr == nil && s.inferencePort() != 0 {
 		// Bound here, before the caller can commit the release fence.
 		if verr = s.bindLiveTarget(res.GuestCID, res.VMMPID); verr == nil {

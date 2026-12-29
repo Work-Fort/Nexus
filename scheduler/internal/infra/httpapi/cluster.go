@@ -110,7 +110,9 @@ var clusterReadRE = regexp.MustCompile(`^/v1/jobs/([^/]+)/((?:artifacts|steps|fi
 func ClusterReads(next http.Handler, svc *service.Service) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			if m := clusterReadRE.FindStringSubmatch(r.URL.Path); m != nil {
+			// An isolated job's reads never leave through the peer proxy: they stay here, behind
+			// the isolated read boundary, whatever the job's id looks like.
+			if m := clusterReadRE.FindStringSubmatch(r.URL.Path); m != nil && !svc.HasIsolatedJob(r.Context(), m[1]) {
 				if member, job, ok := svc.PlacedOn(r.Context(), m[1]); ok {
 					to := "/v1/peers/" + url.PathEscape(member) + "/v1/jobs/" + url.PathEscape(job) + "/" + m[2]
 					if r.URL.RawQuery != "" {

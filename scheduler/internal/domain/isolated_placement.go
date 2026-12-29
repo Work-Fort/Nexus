@@ -447,3 +447,28 @@ var ErrIsolatedInvalidTransition = errors.New("isolated job: invalid state trans
 
 // ErrIsolationUnavailable: Gate 2 found the isolated capability gone; the job failed closed.
 var ErrIsolationUnavailable = errors.New("isolated job: isolation unavailable before execution; failed closed")
+
+// IsolatedJobSnapshot is everything GET /v1/jobs/{id} serves about one isolated job, read in one
+// transaction so the attempt, its outcome, its sink receipt and the evidence of every attempt of
+// the same head generation can never come from different moments.
+type IsolatedJobSnapshot struct {
+	ID            string
+	Raw           []byte
+	Isolation     IsolationReq
+	State         string
+	Error         string
+	CleanupStatus string
+	Attempt       uint32
+	SubmittedBy   string
+	SinkReceipt   string // the current attempt's receipt (opaque JSON), empty when none
+	// Evidence holds each attempt's stored evidence (a JSON array), oldest attempt first; the
+	// entries carry their own (job_id, attempt, step, sandbox_generation) binding.
+	Evidence []string
+}
+
+// IsolatedJobReader reads isolated job snapshots (the SQLite store implements it).
+type IsolatedJobReader interface {
+	// IsolatedJobSnapshot is ErrNotFound when no isolated job has the id, ErrIsolatedAmbiguous
+	// when a legacy job holds it too.
+	IsolatedJobSnapshot(ctx context.Context, id string) (*IsolatedJobSnapshot, error)
+}

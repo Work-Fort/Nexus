@@ -168,9 +168,10 @@ type e2eTask struct {
 	pid    string
 }
 
-func (t *e2eTask) Stdin() io.WriteCloser { return e2eNop{t.stdin} }
-func (t *e2eTask) Stdout() io.Reader     { return t.stdout }
-func (t *e2eTask) ShimPIDFile() string   { return t.pid }
+func (t *e2eTask) Stdin() io.WriteCloser       { return e2eNop{t.stdin} }
+func (t *e2eTask) Stdout() io.Reader           { return t.stdout }
+func (t *e2eTask) ShimPIDFile() string         { return t.pid }
+func (t *e2eTask) ResolvedImageDigest() string { return "sha256:" + strings.Repeat("a", 64) }
 func (t *e2eTask) Kill(context.Context) error {
 	return nil
 }

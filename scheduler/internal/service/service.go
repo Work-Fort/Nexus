@@ -330,6 +330,8 @@ type Service struct {
 	isoHead *IsolatedHeadCoordinator
 	// isoLedger is the isolated placement attempt ledger (nil: the store has none).
 	isoLedger domain.IsolatedLedger
+	// isoReader reads isolated job snapshots (nil: the store has none).
+	isoReader domain.IsolatedJobReader
 
 	cfg     Config
 	store   domain.Store
@@ -417,6 +419,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	changes := newChanges()
 	ledger, _ := d.Store.(domain.JobEventLedger)    // before the wrappers, which do not carry it
 	isoLedger, _ := d.Store.(domain.IsolatedLedger) // before the wrappers, too
+	isoReader, _ := d.Store.(domain.IsolatedJobReader)
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
 	events := &jobEvents{sink: d.Events, ledger: ledger, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
@@ -467,7 +470,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	for name, u := range d.PeerURLs {
 		peerURLs[name] = strings.TrimRight(u, "/")
 	}
-	s := &Service{isoLedger: isoLedger,
+	s := &Service{isoLedger: isoLedger, isoReader: isoReader,
 		cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes,
 		log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier,
 		outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d),
@@ -514,6 +517,8 @@ type JobDetail struct {
 	// LeaseFor: for a lease a peer holds on this machine's lane, the machine and the job it is
 	// for (the holder, split), so that the head's job can be found on the head.
 	LeaseFor *LeaseFor `json:"lease_for,omitempty"`
+	// ResolvedSourceCommit: the commit a build job's fetch resolved (Proto Job.resolved_source_commit).
+	ResolvedSourceCommit string `json:"resolved_source_commit,omitempty"`
 	// SinkReceipt: the output sink's receipt (Proto workfort.nexus.v1.OutputSinkReceipt), once
 	// the job ended done after uploading its outputs.
 	SinkReceipt *domain.OutputSinkReceipt `json:"sink_receipt,omitempty"`
@@ -1043,6 +1048,9 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	s.runner.annotateHold(job)
 	s.annotateDeps(ctx, job)
 	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job), SinkReceipt: receipt}
+	if job.Run.Build != nil {
+		d.ResolvedSourceCommit = job.Run.Build.Commit
+	}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
 		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())

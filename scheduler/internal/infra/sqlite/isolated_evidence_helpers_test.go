@@ -27,6 +27,7 @@ func EvidenceJSON(t *testing.T, jobID string, result nexusv1.IsolationVerificati
 		}
 		e.Attempt, e.Step, e.SandboxGeneration = int32(attempt), "build", "sbx-1"
 		e.ConfiguredRuntime, e.ActualRuntime = "kata", "kata"
+		e.ResolvedImageDigest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 		e.ConfiguredVmm, e.ActualVmm = Hypervisor, Hypervisor
 		e.KvmVmActive, e.KvmVcpuActive = proto.Bool(true), proto.Bool(true)
 		e.GuestInterfaces = &nexusv1.ObservedStringList{Values: []string{"lo"}}
