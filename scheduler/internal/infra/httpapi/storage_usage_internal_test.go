@@ -137,3 +137,23 @@ func TestStorageUsageHandlerIncomplete(t *testing.T) {
 		t.Fatalf("error: %d", w.Code)
 	}
 }
+
+// A request a peer proxy forwarded carries X-Nexus-Via: it is refused, never answered with
+// the forwarding node's (cluster peer) authority.
+func TestStorageUsageHandlerRefusesVia(t *testing.T) {
+	called := false
+	h := storageUsageHandler(func(context.Context) (domain.StorageUsageView, error) {
+		called = true
+		return storageFixture(), nil
+	}, newStoragePager())
+	r := httptest.NewRequest(http.MethodGet, StorageUsagePath, nil)
+	r.Header.Set(viaHeader, "head")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || called {
+		t.Fatalf("via request: %d (usage read: %v)", w.Code, called)
+	}
+	if cc := w.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("Cache-Control %q", cc)
+	}
+}

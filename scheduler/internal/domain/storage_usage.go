@@ -27,12 +27,17 @@ type StorageBucketRef struct {
 	Kind string
 	ID   string
 	Name string
+	// Estimates: the bucket's kind has a cleanup estimate (a drive can be
+	// deleted); without one the bucket's reclaimable count is unknown, never 0.
+	Estimates bool
 }
 
 // StorageObject is one distinct stored object and the buckets that refer to it.
 type StorageObject struct {
 	Bytes   int64
 	Buckets []string // bucket keys (StorageBucketKey)
+	// Reclaimable: a cleanup candidate (an unattached, unprotected drive).
+	Reclaimable bool
 }
 
 // StorageInventory is everything the service stores, as one reading.
@@ -139,7 +144,7 @@ func ComputeStorageUsage(inv StorageInventory, c StorageCaller) StorageUsageView
 		if seen {
 			visible += o.Bytes
 		}
-		if len(o.Buckets) == 1 {
+		if o.Reclaimable && len(o.Buckets) == 1 {
 			sole[o.Buckets[0]] += o.Bytes
 		}
 	}
@@ -165,7 +170,7 @@ func ComputeStorageUsage(inv StorageInventory, c StorageCaller) StorageUsageView
 		row := StorageBucketView{StorageBucketRef: b}
 		if !inv.Unread {
 			row.LiveBytes = i64(live[k])
-			if cleanable[k] {
+			if cleanable[k] && b.Estimates {
 				row.EstimatedReclaimableBytes = i64(sole[k])
 			}
 		}

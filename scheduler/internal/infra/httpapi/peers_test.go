@@ -168,3 +168,20 @@ func TestPeerProxyForwardOutlastsWriteTimeout(t *testing.T) {
 		t.Fatalf("the forward did not outlast the write timeout (%v): the test proves nothing", time.Since(began))
 	}
 }
+
+// Storage usage is never read through a peer: the peer would see this daemon's node
+// certificate (Fort-wide totals and every private bucket), not the original caller.
+func TestPeerProxyDoesNotForwardStorageUsage(t *testing.T) {
+	front, seen := proxyFixture(t, false)
+	n := len(*seen)
+	for _, m := range []string{"GET", "HEAD"} {
+		for _, path := range []string{"/v1/peers/periph/v1/storage/usage", "/v1/peers/periph/v1/storage/usage?bucket_kind=drive"} {
+			if code, _ := get(t, m, front.URL+path, nil); code != 403 {
+				t.Errorf("%s %s: %d, want 403", m, path, code)
+			}
+		}
+	}
+	if len(*seen) != n {
+		t.Errorf("a storage usage request reached the peer: %v", (*seen)[n:])
+	}
+}

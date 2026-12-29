@@ -83,10 +83,10 @@ func TestStorageUsageContractViews(t *testing.T) {
 			kindOf := map[string]string{}
 			for _, b := range st.Buckets {
 				kindOf[b.ID] = b.Kind
-				inv.Buckets = append(inv.Buckets, domain.StorageBucketRef{Kind: b.Kind, ID: b.ID, Name: b.Name})
+				inv.Buckets = append(inv.Buckets, domain.StorageBucketRef{Kind: b.Kind, ID: b.ID, Name: b.Name, Estimates: true})
 			}
 			for _, o := range st.Objects {
-				obj := domain.StorageObject{Bytes: o.Bytes}
+				obj := domain.StorageObject{Bytes: o.Bytes, Reclaimable: true}
 				for _, id := range o.Buckets {
 					obj.Buckets = append(obj.Buckets, domain.StorageBucketKey(kindOf[id], id))
 				}
@@ -134,13 +134,13 @@ func TestStorageUsageContractViews(t *testing.T) {
 // authority whether or not a hidden bucket refers to the same object.
 func TestStorageUsageReclaimableNoOracle(t *testing.T) {
 	mk := func(hiddenRef bool) domain.StorageInventory {
-		a, b := domain.StorageBucketKey("artifact", "a"), domain.StorageBucketKey("artifact", "b")
-		o := domain.StorageObject{Bytes: 10, Buckets: []string{a}}
+		a, b := domain.StorageBucketKey("drive", "a"), domain.StorageBucketKey("drive", "b")
+		o := domain.StorageObject{Bytes: 10, Buckets: []string{a}, Reclaimable: true}
 		if hiddenRef {
 			o.Buckets = append(o.Buckets, b)
 		}
 		return domain.StorageInventory{
-			Buckets: []domain.StorageBucketRef{{Kind: "artifact", ID: "a"}, {Kind: "artifact", ID: "b"}},
+			Buckets: []domain.StorageBucketRef{{Kind: "drive", ID: "a", Estimates: true}, {Kind: "drive", ID: "b", Estimates: true}},
 			Objects: []domain.StorageObject{o},
 		}
 	}
@@ -188,5 +188,20 @@ func TestStorageUsageIncompleteNeverZero(t *testing.T) {
 	complete := domain.ComputeStorageUsage(domain.StorageInventory{}, domain.StorageCaller{ReadTotals: true, MayRead: all})
 	if complete.IncompleteReason != domain.StorageIncompleteUnspecified || complete.FortTotals == nil || *complete.FortTotals.LiveBytes != 0 {
 		t.Fatalf("known zero: %+v", complete)
+	}
+}
+
+// A bucket kind without a cleanup estimate (job artifacts) never reports a
+// reclaimable count, even to a caller with full authority.
+func TestStorageUsageNoEstimateIsUnknown(t *testing.T) {
+	k := domain.StorageBucketKey("artifact", "a")
+	inv := domain.StorageInventory{
+		Buckets: []domain.StorageBucketRef{{Kind: "artifact", ID: "a"}},
+		Objects: []domain.StorageObject{{Bytes: 5, Buckets: []string{k}}},
+	}
+	all := func(domain.StorageBucketRef) bool { return true }
+	got := domain.ComputeStorageUsage(inv, domain.StorageCaller{ReadTotals: true, SeeReferenceEffects: true, MayRead: all, MayClean: all})
+	if got.Buckets[0].EstimatedReclaimableBytes != nil {
+		t.Fatalf("active artifacts reported reclaimable: %v", *got.Buckets[0].EstimatedReclaimableBytes)
 	}
 }

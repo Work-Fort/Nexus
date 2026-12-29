@@ -154,8 +154,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
 			RemoteDevices: vmRT.remoteDevices,
-			// VM drives and snapshots have no storage usage accounting yet.
-			StorageUnmeasured: true,
+			DriveStorage:      vmRT.svc.DriveStorageUsage,
 			AttemptPreparer:   attemptPrep,
 			ImagePull:         vmRT.svc.ImagePullAuthorizer(),
 			ExtraMetrics: []prometheus.Collector{

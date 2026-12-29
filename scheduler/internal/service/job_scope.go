@@ -284,12 +284,17 @@ func (s *Service) readScope(ctx context.Context, v jobViewer) (*domain.JobReadSc
 	if !s.gate(v, snap) {
 		return none, nil
 	}
-	if v.all {
-		return nil, nil
+	return s.readScopeWith(v, snap), nil
+}
+
+// readScopeWith is readScope for a viewer that passed the gate with directory reading snap.
+func (s *Service) readScopeWith(v jobViewer, snap *domain.DirectorySnapshot) *domain.JobReadScope {
+	if v.trusted || v.all {
+		return nil
 	}
 	scope := &domain.JobReadScope{SubmittedBy: v.canonical}
 	if !v.usable(snap) {
-		return scope, nil
+		return scope
 	}
 	ids := make([]string, 0, len(snap.Projects))
 	for id := range snap.Projects {
@@ -299,7 +304,7 @@ func (s *Service) readScope(ctx context.Context, v jobViewer) (*domain.JobReadSc
 	}
 	sort.Strings(ids)
 	scope.HiveProjectIDs = ids
-	return scope, nil
+	return scope
 }
 
 // mayRead refuses the caller the job unless it may read it.

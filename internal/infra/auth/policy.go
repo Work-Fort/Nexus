@@ -443,7 +443,7 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	// storage usage (workfort.common.v1.StorageUsage): a read for any caller with a nexus
 	// rule; the handler filters buckets by job read access and gives Fort-wide totals only
 	// to node:admin
-	if method == http.MethodGet && reqPath == "/v1/storage/usage" {
+	if (method == http.MethodGet || method == http.MethodHead) && reqPath == "/v1/storage/usage" {
 		return nil, true
 	}
 	// routine node operations: node:operate, without node:admin's configuration powers

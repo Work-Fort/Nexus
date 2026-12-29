@@ -93,6 +93,11 @@ func RegisterStorageUsage(mux *http.ServeMux, usage StorageUsageFunc) {
 func storageUsageHandler(usage StorageUsageFunc, pager *storagePager) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
+		if r.Header.Get(viaHeader) != "" {
+			// A peer proxy forwards with its node certificate, never the original caller.
+			problem(w, http.StatusForbidden, "not forwarded", "storage usage is read on each node directly, never through a peer")
+			return
+		}
 		q := r.URL.Query()
 		kind := q.Get("bucket_kind")
 		size := storageDefaultPageSize

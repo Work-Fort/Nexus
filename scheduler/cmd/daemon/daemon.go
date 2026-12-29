@@ -84,9 +84,9 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 // workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
 	ExtraRoutes func(*http.ServeMux)
-	// StorageUnmeasured: this daemon also stores what GET /v1/storage/usage doesn't count yet
-	// (the VM service's drives), so storage usage answers are incomplete (NOT_MEASURED).
-	StorageUnmeasured bool
+	// DriveStorage measures the VM service's drives and drive snapshots for GET
+	// /v1/storage/usage (nil: no VM service in this daemon).
+	DriveStorage func(ctx context.Context) (rootdomain.DriveStorageReading, error)
 	ExtraMCPTools     []func(*mcpserver.MCPServer)
 	ExtraMetrics      []prometheus.Collector // served on /metrics with the daemon's own
 	OnConsensusReady  func(nodeID string, rn *consensus.RaftNode)
@@ -904,7 +904,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 
 	mux := http.NewServeMux()
-	svc.SetStorageUnmeasured(opts.StorageUnmeasured)
+	svc.SetDriveStorage(opts.DriveStorage)
+	// Other nodes' storage is not aggregated here: one node's counts are never a Fort total.
+	svc.SetStorageUnmeasured(len(cfg.Peers.List) > 0 || len(cfg.Cluster.Members) > 0 || len(cfg.Cluster.Consensus.Peers) > 0)
 	httpapi.Register(mux, svc, store, version)
 	httpapi.RegisterAuthInfo(mux, policyFn)
 	var goCacheHandler http.Handler
