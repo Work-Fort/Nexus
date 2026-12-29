@@ -855,3 +855,40 @@ func TestStoreVMContainerUser(t *testing.T) {
 	}
 	check("image updated")
 }
+
+func TestStoreSetOwnerIf(t *testing.T) {
+	s := openTestStore(t)
+	ctx := context.Background()
+	for _, vm := range []*domain.VM{
+		{ID: "stopped", Name: "stopped", Owner: "alice", State: domain.VMStateStopped},
+		{ID: "running", Name: "running", Owner: "alice", State: domain.VMStateRunning},
+		{ID: "unowned", Name: "unowned", State: domain.VMStateStopped},
+	} {
+		vm.Image, vm.Runtime, vm.CreatedAt = "img", "r", time.Now().UTC()
+		vm.RestartPolicy, vm.RestartStrategy = domain.RestartPolicyNone, domain.RestartStrategyBackoff
+		if err := s.Create(ctx, vm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		id, expected, owner string
+		want                bool
+	}{
+		{"stopped", "carol", "bob", false}, // stale
+		{"running", "alice", "bob", false}, // running
+		{"unowned", "", "bob", true},
+		{"stopped", "alice", "bob", true},
+		{"stopped", "alice", "dave", false}, // already changed
+	} {
+		ok, err := s.SetOwnerIf(ctx, tc.id, tc.expected, tc.owner)
+		if err != nil || ok != tc.want {
+			t.Errorf("%s %q->%q: ok=%v err=%v, want %v", tc.id, tc.expected, tc.owner, ok, err, tc.want)
+		}
+	}
+	for id, want := range map[string]string{"stopped": "bob", "running": "alice", "unowned": "bob"} {
+		vm, err := s.Get(ctx, id)
+		if err != nil || vm.Owner != want {
+			t.Errorf("%s owner = %v (%v), want %q", id, vm, err, want)
+		}
+	}
+}

@@ -132,6 +132,24 @@ func (c *Client) StageDriveHot(ctx context.Context, ref string) (*Drive, error) 
 // SetDriveOwner assigns a drive's owner and replaces its tags. Only an
 // operator may: a rule granting "*" or node:admin, the local host or a
 // cluster peer.
+// SetVMOwner hands a stopped VM to owner (PUT /v1/vms/{id}/owner). expected
+// is the VM's current owner, "" for none; it is always sent.
+func (c *Client) SetVMOwner(ctx context.Context, ref, owner, expected string) (*VM, error) {
+	body := struct {
+		Owner         string `json:"owner"`
+		ExpectedOwner string `json:"expected_owner"`
+	}{owner, expected}
+	resp, err := c.put(ctx, "/v1/vms/"+url.PathEscape(ref)+"/owner", body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
 func (c *Client) SetDriveOwner(ctx context.Context, ref, owner string, tags []string) (*Drive, error) {
 	body := struct {
 		Owner string   `json:"owner"`

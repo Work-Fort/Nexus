@@ -133,7 +133,7 @@ func newQuotaEnv(t *testing.T, maxVMs int) quotaEnv {
 }
 
 // newPolicyEnv is newQuotaEnv with policy as the node's policy.
-func newPolicyEnv(t *testing.T, policy string) quotaEnv {
+func newPolicyEnv(t *testing.T, policy string, opts ...func(*app.VMService)) quotaEnv {
 	t.Helper()
 	pe, err := auth.ParsePolicy([]byte(policy))
 	if err != nil {
@@ -149,8 +149,8 @@ func newPolicyEnv(t *testing.T, policy string) quotaEnv {
 	rt := newMockRuntime()
 	volumes := &volumeLog{}
 	svc := app.NewVMService(store, slowRuntime{rt, g}, &cni.NoopNetwork{},
-		app.WithStorage(store, slowStorage{gate: g, log: volumes}),
-		app.WithSnapshotStore(store), app.WithDeviceStore(store))
+		append([]func(*app.VMService){app.WithStorage(store, slowStorage{gate: g, log: volumes}),
+			app.WithSnapshotStore(store), app.WithDeviceStore(store)}, opts...)...)
 	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	as := func(subject, method string) context.Context {
 		return auth.WithPrincipal(context.Background(), auth.Principal{Subject: subject, AuthMethod: method})

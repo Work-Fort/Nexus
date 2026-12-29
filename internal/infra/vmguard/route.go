@@ -163,6 +163,12 @@ func ParseRoute(method, path string) Route {
 		r.kind, r.caps = routeAction, []string{"vm:launch"}
 	case method == http.MethodDelete:
 		r.kind, r.caps = routeAction, []string{"vm:delete"}
+	case is("owner") && method == http.MethodPut:
+		// Reassigning a VM's owner is for operators only. Forwarding must
+		// never lend the caller this host's peer identity: a caller without
+		// node:admin over every VM is refused here.
+		r.kind, r.caps = routeRemote, []string{auth.CapNodeAdmin}
+		return r
 	case is("tags"):
 		r.kind, r.caps = routeTags, []string{"vm:launch"}
 	case is("health-check"):

@@ -58,6 +58,7 @@ var routeCapabilities = map[string][]string{
 	// Runs one fixed command in the VM to read root's shell, never the caller's.
 	"POST /v1/vms/{id}/sync-shell": {"vm:launch"},
 	"PUT /v1/vms/{id}/tags":        {"vm:launch"},
+	"PUT /v1/vms/{id}/owner":       {"node:admin"},
 
 	"GET /v1/drives":        {read},
 	"POST /v1/drives":       {"drive:create"},

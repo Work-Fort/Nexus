@@ -509,6 +509,9 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/keyed/drives" || strings.HasPrefix(reqPath, "/v1/keyed/drives/"):
 		return []string{"drive:create"}, false
+	case method == http.MethodPut && strings.HasPrefix(reqPath, "/v1/vms/") && strings.HasSuffix(reqPath, "/owner"):
+		// Reassigning a VM's owner is for operators only.
+		return []string{"node:admin"}, false
 	case method == http.MethodDelete && (strings.HasPrefix(reqPath, "/v1/vms/") || reqPath == "/v1/vms"):
 		return []string{"vm:delete"}, false
 	case reqPath == "/v1/vms" || strings.HasPrefix(reqPath, "/v1/vms/"):
