@@ -311,6 +311,8 @@ func (t *transitions) fireLocked(ctx context.Context, id string, trigger domain.
 // Service is the job service. Every front end goes through it, so the same validation
 // applies to REST, MCP and CLI input.
 type Service struct {
+	// storageUnmeasured: part of what this daemon stores is not counted (storage usage is incomplete).
+	storageUnmeasured atomic.Bool
 	// attempts holds the prepared job attempts of jobs with remote_devices;
 	// attemptPrep prepares them (nil: no per-attempt network isolation).
 	attempts    *jobAttempts

@@ -440,6 +440,12 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if reqPath == "/v1/admin/webhooks" || strings.HasPrefix(reqPath, "/v1/admin/webhooks/") {
 		return []string{"node:admin"}, false
 	}
+	// storage usage (workfort.common.v1.StorageUsage): a read for any caller with a nexus
+	// rule; the handler filters buckets by job read access and gives Fort-wide totals only
+	// to node:admin
+	if method == http.MethodGet && reqPath == "/v1/storage/usage" {
+		return nil, true
+	}
 	// routine node operations: node:operate, without node:admin's configuration powers
 	if method == http.MethodPost && isNodeOperateRoute(reqPath) {
 		caps := []string{CapNodeOperate, CapNodeAdmin}

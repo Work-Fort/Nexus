@@ -43,6 +43,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	registerOutputRoutes(api, svc)
 	registerDelegatedReadRoutes(api, svc)
 	registerArtifactRoutes(api, svc)
+	RegisterStorageUsage(mux, svc.StorageUsage)
 	RegisterArtifactLinkOrigin(mux, svc)
 	registerCommandRoutes(mux, svc)
 	return api

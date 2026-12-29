@@ -83,11 +83,14 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 // Options lets an embedding binary mount extra HTTP routes, MCP tools, consensus hooks,
 // workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
-	ExtraRoutes      func(*http.ServeMux)
-	ExtraMCPTools    []func(*mcpserver.MCPServer)
-	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
-	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
-	WorkloadEvictor  rootdomain.WorkloadEvictor
+	ExtraRoutes func(*http.ServeMux)
+	// StorageUnmeasured: this daemon also stores what GET /v1/storage/usage doesn't count yet
+	// (the VM service's drives), so storage usage answers are incomplete (NOT_MEASURED).
+	StorageUnmeasured bool
+	ExtraMCPTools     []func(*mcpserver.MCPServer)
+	ExtraMetrics      []prometheus.Collector // served on /metrics with the daemon's own
+	OnConsensusReady  func(nodeID string, rn *consensus.RaftNode)
+	WorkloadEvictor   rootdomain.WorkloadEvictor
 	// ImagePull classifies possibly private images: a VM request forwarded to
 	// a peer may name one only within the caller's image_scope.
 	ImagePull rootdomain.ImagePullAuthorizer
@@ -901,6 +904,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 
 	mux := http.NewServeMux()
+	svc.SetStorageUnmeasured(opts.StorageUnmeasured)
 	httpapi.Register(mux, svc, store, version)
 	httpapi.RegisterAuthInfo(mux, policyFn)
 	var goCacheHandler http.Handler

@@ -153,9 +153,11 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, devicePeerView,
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
-			RemoteDevices:   vmRT.remoteDevices,
-			AttemptPreparer: attemptPrep,
-			ImagePull:       vmRT.svc.ImagePullAuthorizer(),
+			RemoteDevices: vmRT.remoteDevices,
+			// VM drives and snapshots have no storage usage accounting yet.
+			StorageUnmeasured: true,
+			AttemptPreparer:   attemptPrep,
+			ImagePull:         vmRT.svc.ImagePullAuthorizer(),
 			ExtraMetrics: []prometheus.Collector{
 				vmmetrics.New(vmRT.svc, vmmetrics.WithHostMemory(vmRT.hostMem)),
 				vmmetrics.NewSnapshotSpace(vmRT.svc),
