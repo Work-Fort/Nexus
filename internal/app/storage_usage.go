@@ -9,6 +9,12 @@ import (
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
+// volumeUsageMeasurer measures a volume for read-only reporting, preferring a
+// cheap reading (such as a btrfs qgroup) over walking the volume's files.
+type volumeUsageMeasurer interface {
+	MeasureVolumeUsage(ctx context.Context, name string) (uint64, error)
+}
+
 // DriveStorageUsage measures this node's drives and their snapshots on disk for
 // storage usage, with the caller's drive read rules applied per drive. Anything
 // it cannot measure marks the reading unmeasured or unavailable, never 0.
@@ -30,7 +36,12 @@ func (s *VMService) DriveStorageUsage(ctx context.Context) (domain.DriveStorageR
 	}
 	access := s.driveAccess(ctx, driveReadCaps...)
 	sp, hasGroups := s.snapshotSpaceStorage()
-	vu, hasUsage := s.storage.(volumeUsager)
+	var measure func(context.Context, string) (uint64, error)
+	if m, ok := s.storage.(volumeUsageMeasurer); ok {
+		measure = m.MeasureVolumeUsage
+	} else if vu, ok := s.storage.(volumeUsager); ok {
+		measure = vu.VolumeUsage
+	}
 	for _, d := range drives {
 		if s.checkLocalNode("", d.NodeID) != nil {
 			out.Unmeasured = true // another node holds it
@@ -49,8 +60,8 @@ func (s *VMService) DriveStorageUsage(ctx context.Context) (domain.DriveStorageR
 				continue
 			}
 			used = u.UsedBytes
-		case hasUsage:
-			n, err := vu.VolumeUsage(ctx, d.Name)
+		case measure != nil:
+			n, err := measure(ctx, d.Name)
 			if err != nil {
 				log.Warn("storage usage: measure the drive", "drive", d.Name, "err", err)
 				out.Unavailable = true

@@ -3,9 +3,15 @@ package app_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"os"
 	"testing"
 
+	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/cni"
+	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
 )
 
 // Drive storage usage is measured on disk (the snapshot group's exclusive bytes, never
@@ -58,5 +64,62 @@ func TestDriveStorageUsageMeasured(t *testing.T) {
 	delete(sp.groups, "1/id-theirs")
 	if r, _ := e.svc.DriveStorageUsage(asCaller("root")); !r.Unavailable || len(r.Drives) != 1 {
 		t.Fatalf("failed measurement: %+v", r)
+	}
+}
+
+// measuringStorage has both the receive-style VolumeUsage and the read-only
+// MeasureVolumeUsage; storage usage must use the latter.
+type measuringStorage struct {
+	*fakeStorage
+	measured map[string]uint64
+	failing  map[string]error
+}
+
+func (s *measuringStorage) VolumeUsage(context.Context, string) (uint64, error) {
+	return 0, errors.New("VolumeUsage must not be used for storage usage")
+}
+
+func (s *measuringStorage) MeasureVolumeUsage(_ context.Context, name string) (uint64, error) {
+	if err := s.failing[name]; err != nil {
+		return 0, err
+	}
+	return s.measured[name], nil
+}
+
+// A drive without a snapshot group is measured with MeasureVolumeUsage; a
+// failed measurement (such as an unreadable directory with quotas off) marks
+// the reading unavailable and leaves the drive out, never counted as 0.
+func TestDriveStorageUsageMeasuresVolumes(t *testing.T) {
+	store, err := sqlite.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	fs := &measuringStorage{fakeStorage: newFakeStorage(),
+		measured: map[string]uint64{"pg": 9000}, failing: map[string]error{}}
+	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{}, app.WithStorage(store, fs))
+	ctx := context.Background()
+	for _, name := range []string{"pg", "locked"} {
+		d := &domain.Drive{ID: "id-" + name, Name: name, Owner: "me", SizeBytes: 1 << 30,
+			MountPath: "/mnt/" + name, CreatedAt: snapClockStart}
+		if err := store.CreateDrive(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+		fs.volumes[name] = true
+	}
+	fs.failing["locked"] = fmt.Errorf("usage of volume locked: %w", os.ErrPermission)
+
+	r, err := svc.DriveStorageUsage(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Unavailable || len(r.Drives) != 1 || r.Drives[0].Name != "pg" || r.Drives[0].Bytes != 9000 {
+		t.Fatalf("reading: %+v", r)
+	}
+
+	delete(fs.failing, "locked")
+	fs.measured["locked"] = 4096
+	if r, _ := svc.DriveStorageUsage(ctx); r.Unavailable || len(r.Drives) != 2 {
+		t.Fatalf("all measured: %+v", r)
 	}
 }
