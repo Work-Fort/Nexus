@@ -208,7 +208,7 @@ func (s *Service) projectReadable(v jobViewer, id string, snap *domain.Directory
 	if !ok {
 		return false
 	}
-	if v.agentID != "" && slices.Contains(proj.LeadAgentIDs, v.agentID) {
+	if v.agentID != "" && snap.ActiveAgents[v.agentID] && slices.Contains(proj.LeadAgentIDs, v.agentID) {
 		return true
 	}
 	if slices.Contains(s.grantedScopes(v, domain.CapJobReadProjectPrefix), id) {

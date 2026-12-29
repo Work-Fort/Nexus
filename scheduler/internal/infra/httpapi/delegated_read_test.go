@@ -218,7 +218,11 @@ func TestDelegatedReadRoutes(t *testing.T) {
 		t.Errorf("Lead's artifact: %d %s; want a typed 503 without a link", code, body)
 	}
 	// a quarantined viewer, and an unreachable directory, are refused
-	dir.set(func(s *domain.DirectorySnapshot) { s.Unusable["agt_lead"] = true })
+	dir.set(func(s *domain.DirectorySnapshot) { delete(s.ActiveAgents, "agt_lead") })
+	if code, _ := read("service-flow", lead); code != 403 {
+		t.Errorf("Lead without an active access state: %d", code)
+	}
+	dir.set(func(s *domain.DirectorySnapshot) { s.ActiveAgents["agt_lead"] = true; s.Unusable["agt_lead"] = true })
 	if code, _ := read("service-flow", lead); code != 403 {
 		t.Errorf("quarantined Lead: %d", code)
 	}

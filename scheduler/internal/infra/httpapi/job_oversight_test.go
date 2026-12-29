@@ -40,6 +40,10 @@ func (d *fakeDirectory) Snapshot(context.Context) (*domain.DirectorySnapshot, er
 	for k, v := range d.snap.Unusable {
 		c.Unusable[k] = v
 	}
+	c.ActiveAgents = map[string]bool{}
+	for k, v := range d.snap.ActiveAgents {
+		c.ActiveAgents[k] = v
+	}
 	return &c, nil
 }
 
@@ -72,7 +76,8 @@ func newOversightAPI(t *testing.T) (*scopeAPI, *fakeDirectory) {
 			projA: {ID: projA, TeamID: "team-a", TeamSlug: "alpha", LeadAgentIDs: []string{"lead-agent", "agt_lead"}},
 			projB: {ID: projB, TeamID: "team-b"},
 		},
-		Unusable: map[string]bool{"apikey:quarantined": true, "quarantined": true},
+		Unusable:     map[string]bool{"apikey:quarantined": true, "quarantined": true},
+		ActiveAgents: map[string]bool{"lead-agent": true, "agt_lead": true, "agt_peer": true},
 	}}
 	a.svc.SetProjectDirectory(dir)
 	a.svc.SetOIDCIssuer(issuer)

@@ -106,7 +106,7 @@ func (s *Service) delegatedViewerOf(ctx context.Context, c *domain.DelegatedRead
 	if snap == nil {
 		return v, domain.ErrDirectoryUnavailable
 	}
-	if !v.usable(snap) {
+	if !v.usable(snap) || (c.ActingKind == domain.ActingAgent && !snap.ActiveAgents[v.agentID]) {
 		return v, denied()
 	}
 	if s.authPolicy == nil || s.authPolicy().ReadsAllJobs(v.principal) {

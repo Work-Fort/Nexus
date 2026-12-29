@@ -29,6 +29,9 @@ type DirectorySnapshot struct {
 	// Unusable lists the canonical identities and agent IDs whose access Hive has
 	// quarantined or that are otherwise unavailable: they read nothing through oversight.
 	Unusable map[string]bool
+	// ActiveAgents are the agents Hive lists with an explicit active access state. An agent
+	// acts as a Lead, or as a delegated viewer, only when it is here: a missing agent denies.
+	ActiveAgents map[string]bool
 }
 
 // ProjectDirectory reads Hive's team directory. Every call is fresh: an adapter revalidates
