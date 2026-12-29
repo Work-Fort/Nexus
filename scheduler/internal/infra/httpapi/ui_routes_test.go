@@ -199,7 +199,8 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	if manifest.GetName() != "nexus" || manifest.GetLabel() != "Nexus" || manifest.GetRoute() != "/nexus" || manifest.GetDisplay() != "menu" ||
 		len(manifest.GetWsPaths()) != 1 || manifest.GetWsPaths()[0] != "/v1/vms/{id}/console" ||
 		manifest.GetVersion() != "v0.30.6" || manifest.GetUiHash() != wantHash || manifest.GetStatus() != "ok" ||
-		manifest.GetCommandsPath() != "/v1/commands" || !strings.Contains(body, `"commands_path":"/v1/commands"`) {
+		manifest.GetCommandsPath() != "/v1/commands" || !strings.Contains(body, `"commands_path":"/v1/commands"`) ||
+		manifest.GetIcon() != "server" || !strings.Contains(body, `"icon":"server"`) {
 		t.Fatalf("unexpected /ui/health manifest: %v (want ui_hash=%q)", &manifest, wantHash)
 	}
 	if caps := manifest.GetCapabilities(); len(caps) != 1 || caps[0] != "workfort.policy.v1" ||
