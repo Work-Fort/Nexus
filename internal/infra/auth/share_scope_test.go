@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 func TestShareScopeRejectedAtLoad(t *testing.T) {
@@ -197,5 +199,58 @@ func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
 		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
 			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
 		}
+	}
+}
+
+// Under host-share-start-check: enforce an owner is checked fail-closed: no
+// owner, a pattern owner and an unresolvable policy grant nothing.
+func TestHostShareAccessForOwnerEnforced(t *testing.T) {
+	t.Parallel()
+	pe := mustPolicy(t, sharePolicy)
+	for _, c := range []struct {
+		owner, entry string
+		want         bool
+	}{
+		{"alice", "accounts/team-a", true},
+		{"alice", "models/llm/big", true},
+		{"alice", "accounts/team-b", false},
+		{"olga", "anything", true},
+		{"admin", "anything", true},
+		{"stranger", "accounts", false},
+		{"ghost", "accounts", false},
+		{"", "accounts", false},
+		{"  ", "accounts", false},
+		{"*", "accounts", false},
+		{" * ", "accounts", false},
+		{"group:team-a", "accounts/team-a", false},
+		{"group:admins", "anything", false},
+	} {
+		got := pe.HostShareAccessForOwnerEnforced(c.owner)
+		if got.Allows(c.entry) != c.want {
+			t.Errorf("owner %q attaching %q = %v, want %v", c.owner, c.entry, !c.want, c.want)
+		}
+		if !c.want && got.All() {
+			t.Errorf("owner %q: All() = true", c.owner)
+		}
+	}
+
+	var none *PolicyEngine
+	aclOnly := mustPolicy(t, `{"acls": [{"action": "allow", "src": ["*"], "methods": ["*"], "paths": ["/*"]}]}`)
+	for name, e := range map[string]*PolicyEngine{"no policy": none, "no nexus rules": aclOnly} {
+		for _, owner := range []string{"alice", "admin", ""} {
+			if a := e.HostShareAccessForOwnerEnforced(owner); a.All() || a.Allows("accounts") {
+				t.Errorf("%s: owner %q gets restricted shares", name, owner)
+			}
+		}
+		// The warn-mode lookup keeps its exemption.
+		if !e.HostShareAccessForOwner("alice").All() {
+			t.Errorf("%s: HostShareAccessForOwner changed", name)
+		}
+	}
+	if a := AsAppPolicy(nil).HostShareAccessForOwnerEnforced("alice"); a.All() || a.Allows("accounts") {
+		t.Error("nil app policy grants restricted shares")
+	}
+	if a := domain.AppPolicy(domain.OpenPolicy{}).HostShareAccessForOwnerEnforced("alice"); a.All() || a.Allows("accounts") {
+		t.Error("open policy grants restricted shares under enforce")
 	}
 }

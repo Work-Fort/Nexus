@@ -236,10 +236,15 @@ it attach it, plus `*`, `node:admin`, the local host and cluster peers. `share_s
 - Create, `PUT`/`PATCH` shares and import check the entries they **add**; a refusal is 403 with
   `"code": "share_not_permitted"`, never naming the host path. Removing a share needs no grant. A migration is checked
   on the destination against the VM's owner.
-- **Start check:** every start re-checks restricted entries against the VM's owner (subject and policy groups only;
-  owner-less VMs are exempt). The daemon setting `host-share-start-check` is `warn` (default: log and start) or
-  `enforce` (refuse with `share_not_permitted`; the VM stays stopped until the share is detached or the grant restored).
-  A running VM keeps its mounts.
+- **Start check:** every start and rebuild re-checks restricted entries against the VM's owner (subject and policy
+  groups only). The daemon setting `host-share-start-check` is `warn` (default: log and start; owner-less VMs are
+  exempt) or `enforce` (refuse with `share_not_permitted`; the VM stays stopped until the share is detached or the
+  grant restored). A running VM keeps its mounts.
+- **Under `enforce`** create, import and `PUT`/`PATCH` shares also check the resulting restricted entries against the
+  VM's owner, whoever the caller is, and refuse before anything is stored or mounted. It fails closed: no owner, an
+  owner that is `*` or a `group:` name, an ungranted owner, or no policy with `nexus` rules refuses every restricted
+  entry; unrestricted and `auto_attach` shares always pass. To clean up a stopped VM holding refused entries, remove
+  all of them with `PUT`/`PATCH` (no `host-share:attach` needed); a change that keeps one is refused.
 
 Roll out in this order: grant every consumer `host-share:attach` (with a `share_scope`) first, then mark the share
 `restricted`, then run with `host-share-start-check: warn` and clear the warnings, then switch to `enforce`.

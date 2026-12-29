@@ -138,6 +138,26 @@ func (e *PolicyEngine) HostShareAccessForOwner(owner string) HostShareAccess {
 	return e.hostShareAccess(e.expandIdentities(Principal{Subject: owner}))
 }
 
+// HostShareAccessForOwnerEnforced is HostShareAccessForOwner for
+// host-share-start-check: enforce, and fails closed instead of exempting: a
+// missing owner, an owner that is not a subject but a pattern ("*" or a
+// "group:" name, which would otherwise match wildcard or group rules), and
+// every owner when no policy or no nexus rule is in force get no restricted
+// share. A known owner gets what HostShareAccessForOwner gives it.
+func (e *PolicyEngine) HostShareAccessForOwnerEnforced(owner string) HostShareAccess {
+	owner = strings.TrimSpace(owner)
+	if e == nil || len(e.nexusRules) == 0 || !ownerIsSubject(owner) {
+		return HostShareAccess{}
+	}
+	return e.hostShareAccess(e.expandIdentities(Principal{Subject: owner}))
+}
+
+// ownerIsSubject reports whether owner can name a subject: it is not empty and
+// not a principal pattern ("*" or a "group:" name).
+func ownerIsSubject(owner string) bool {
+	return owner != "" && owner != "*" && !strings.HasPrefix(owner, "group:")
+}
+
 func (e *PolicyEngine) hostShareAccess(identities map[string]bool) HostShareAccess {
 	var a HostShareAccess
 	for _, rule := range e.nexusRules {

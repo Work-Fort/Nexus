@@ -61,6 +61,10 @@ func (a appPolicy) HostShareAccessForOwner(owner string) domain.HostShareAccess 
 	return a.PolicyEngine.HostShareAccessForOwner(owner)
 }
 
+func (a appPolicy) HostShareAccessForOwnerEnforced(owner string) domain.HostShareAccess {
+	return a.PolicyEngine.HostShareAccessForOwnerEnforced(owner)
+}
+
 func (a appPolicy) VMSecretAccess(p Principal) domain.VMAccess {
 	return a.PolicyEngine.VMSecretAccess(p)
 }

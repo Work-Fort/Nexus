@@ -55,6 +55,12 @@ type AppPolicy interface {
 
 	HostShareAccess(p Principal) HostShareAccess
 	HostShareAccessForOwner(owner string) HostShareAccess
+	// HostShareAccessForOwnerEnforced is HostShareAccessForOwner for
+	// host-share-start-check: enforce. It fails closed: a missing owner, an
+	// owner that is a pattern ("*", "group:...") rather than a subject, and
+	// every owner when no policy or no nexus rule is in force get no
+	// restricted share.
+	HostShareAccessForOwnerEnforced(owner string) HostShareAccess
 
 	VMSecretAccess(p Principal) VMAccess
 	VMActionAccess(p Principal, caps ...string) VMAccess
@@ -93,6 +99,11 @@ type openShares struct{}
 func (openShares) All() bool          { return true }
 func (openShares) Allows(string) bool { return true }
 
+type noShares struct{}
+
+func (noShares) All() bool          { return false }
+func (noShares) Allows(string) bool { return false }
+
 // Bound implements AppPolicy.
 func (OpenPolicy) Bound() bool { return false }
 
@@ -129,6 +140,10 @@ func (OpenPolicy) HostShareAccess(Principal) HostShareAccess { return openShares
 
 // HostShareAccessForOwner implements AppPolicy.
 func (OpenPolicy) HostShareAccessForOwner(string) HostShareAccess { return openShares{} }
+
+// HostShareAccessForOwnerEnforced implements AppPolicy. Without a policy no
+// owner's grants can be resolved, so no restricted share is allowed.
+func (OpenPolicy) HostShareAccessForOwnerEnforced(string) HostShareAccess { return noShares{} }
 
 // VMSecretAccess implements AppPolicy.
 func (OpenPolicy) VMSecretAccess(Principal) VMAccess { return openAccess{all: true} }
