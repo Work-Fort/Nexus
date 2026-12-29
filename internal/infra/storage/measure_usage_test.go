@@ -110,3 +110,21 @@ func TestReceiveLimitCheckStillWalks(t *testing.T) {
 		t.Fatalf("checkUsage = %v, want over the limit", err)
 	}
 }
+
+// QuotaInconsistent reads the drives filesystem's flag; quotas off match the
+// domain's ErrQuotaNotEnabled.
+func TestBtrfsQuotaInconsistent(t *testing.T) {
+	orig := quotaInconsistent
+	t.Cleanup(func() { quotaInconsistent = orig })
+	dir := t.TempDir()
+	var asked string
+	quotaInconsistent = func(p string) (bool, error) { asked = p; return true, nil }
+	s := &BtrfsStorage{basePath: dir}
+	if bad, err := s.QuotaInconsistent(context.Background()); err != nil || !bad || asked != dir {
+		t.Fatalf("inconsistent: %v, %v from %q", bad, err, asked)
+	}
+	quotaInconsistent = func(string) (bool, error) { return false, btrfs.ErrQuotaNotEnabled }
+	if _, err := s.QuotaInconsistent(context.Background()); !errors.Is(err, domain.ErrQuotaNotEnabled) || !errors.Is(err, btrfs.ErrQuotaNotEnabled) {
+		t.Fatalf("quotas off: %v", err)
+	}
+}
