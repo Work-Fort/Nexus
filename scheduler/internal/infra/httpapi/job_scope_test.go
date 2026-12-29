@@ -32,16 +32,22 @@ type scopeAPI struct {
 	t     *testing.T
 	srv   *httptest.Server
 	store domain.Store
+	svc   *service.Service
 }
 
 func newScopeAPI(t *testing.T) *scopeAPI {
 	t.Helper()
-	pe, err := auth.ParsePolicy([]byte(`{
+	return newScopeAPIPolicy(t, `{
 		"acls": [{"action": "allow", "src": ["*"], "methods": ["*"], "paths": ["/mcp"]}],
 		"nexus": [
 			{"principals": ["worker", "spaced name"], "capabilities": ["build:submit"], "job_scope": {"build_profiles": ["app"]}},
 			{"principals": ["ops"], "capabilities": ["build:submit"]}
-		]}`))
+		]}`)
+}
+
+func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
+	t.Helper()
+	pe, err := auth.ParsePolicy([]byte(rawPolicy))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +81,9 @@ func newScopeAPI(t *testing.T) *scopeAPI {
 		if p.Subject == "" {
 			p = auth.Principal{Subject: "loopback", AuthMethod: "loopback"}
 		}
+		if g := r.Header.Get("Groups"); g != "" {
+			p.AuthMethod, p.Groups = "mtls", strings.Split(g, ",")
+		}
 		if ok, why := pe.Evaluate(p, r.Method, r.URL.Path); !ok {
 			http.Error(w, why, http.StatusUnauthorized) // not 403, which the scope answers
 			return
@@ -82,12 +91,21 @@ func newScopeAPI(t *testing.T) *scopeAPI {
 		mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 	}))
 	t.Cleanup(func() { srv.Close(); _ = store.Close() })
-	return &scopeAPI{t: t, srv: srv, store: store}
+	return &scopeAPI{t: t, srv: srv, store: store, svc: svc}
 }
 
 func (a *scopeAPI) do(as, method, path, body string) (int, string) {
 	a.t.Helper()
+	return a.doWith(as, method, path, body, nil)
+}
+
+// doWith is do with extra request headers ("Groups" makes the caller an mTLS principal in them).
+func (a *scopeAPI) doWith(as, method, path, body string, headers map[string]string) (int, string) {
+	a.t.Helper()
 	req, _ := http.NewRequest(method, a.srv.URL+path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	req.Header.Set("As", as)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -259,16 +277,18 @@ func TestJobScopeControl(t *testing.T) {
 	if failed, text := a.tool("worker", "job_cancel", map[string]any{"id": "own2"}); failed {
 		t.Errorf("job_cancel of an own job: %s", text)
 	}
-	if code, body := a.do("worker", "POST", "/v1/jobs/own/requeue", ""); code != 201 || !strings.Contains(body, `"owner":"worker"`) {
+	// the jobs here were submitted without authentication: controlling one is no right to read
+	// it, so the answer holds only its id and state
+	if code, body := a.do("worker", "POST", "/v1/jobs/own/requeue", ""); code != 201 || !strings.Contains(body, `"retry_of":"own"`) || strings.Contains(body, `"owner":"worker"`) {
 		t.Errorf("requeue an own job: %d %s", code, body)
 	}
 	a.state("own2", domain.JobPaused)
 	if code, body := a.do("worker", "POST", "/v1/jobs/own2/resume", ""); code != 200 {
 		t.Errorf("resume an own job: %d %s", code, body)
 	}
-	// reads are not limited, nor is anyone without a job_scope
-	if code, body := a.do("worker", "GET", "/v1/jobs/foreign", ""); code != 200 {
-		t.Errorf("read: %d %s", code, body)
+	// a job_scope does not open other submitters' jobs to reading (nor does the owner)
+	if code, body := a.do("worker", "GET", "/v1/jobs/foreign", ""); code != 403 {
+		t.Errorf("read another submitter's job: %d %s", code, body)
 	}
 	if code, body := a.do("ops", "POST", "/v1/jobs/unlisted/cancel", ""); code != 200 {
 		t.Errorf("cancel by an unlimited caller: %d %s", code, body)

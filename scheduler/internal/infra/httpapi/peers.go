@@ -155,8 +155,8 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rest := r.PathValue("rest")
-	if !strings.HasPrefix(rest, "v1/") || strings.HasPrefix(rest, "v1/peers") || strings.HasPrefix(rest, "v1/daemon") || strings.HasPrefix(rest, "v1/admin") || strings.Contains(rest, "..") {
-		problem(w, http.StatusForbidden, "not forwarded", "only the peer's /v1/ API is forwarded, and not its daemon, admin, or peers routes")
+	if !strings.HasPrefix(rest, "v1/") || strings.HasPrefix(rest, "v1/peers") || strings.HasPrefix(rest, "v1/daemon") || strings.HasPrefix(rest, "v1/admin") || strings.HasPrefix(rest, "v1/delegated") || strings.Contains(rest, "..") {
+		problem(w, http.StatusForbidden, "not forwarded", "only the peer's /v1/ API is forwarded, and not its daemon, admin, delegated, or peers routes")
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !p.allowWrite {
@@ -165,6 +165,10 @@ func (p *peerProxy) forward(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.refusesIsolatedRead(r, rest) {
 		problem(w, http.StatusForbidden, "forbidden", "a forwarded request cannot carry the original caller, so only node:admin may read an isolated job through a peer")
+		return
+	}
+	if p.refusesJobRead(r, rest) {
+		problem(w, http.StatusForbidden, "forbidden", "a peer's jobs are read through this daemon only with node:admin or job:read_all (the peer would take the read as this daemon's own); read your own jobs on the host they are on, or through the job on its head")
 		return
 	}
 	if p.refusesJobWrite(r, rest) {
@@ -217,6 +221,32 @@ func (p *peerProxy) refusesJobWrite(r *http.Request, rest string) bool {
 		}
 	}
 	return false
+}
+
+// refusesJobRead reports whether r reads a peer's jobs for a caller who may not read every job:
+// the peer would take the read as this daemon's own and not limit it to the caller's jobs. The
+// output reads of a head's placed job that ClusterReads checked against the head's job pass.
+func (p *peerProxy) refusesJobRead(r *http.Request, rest string) bool {
+	if (r.Method != http.MethodGet && r.Method != http.MethodHead) || p.policy == nil || clusterReadChecked(r.Context()) {
+		return false
+	}
+	to := path.Clean("/"+rest) + "/"
+	if !strings.HasPrefix(to, "/v1/jobs/") {
+		return false
+	}
+	caller, ok := domain.CallerFromContext(r.Context())
+	if !ok {
+		return false
+	}
+	return !p.policy().GrantsAnyCapability(caller, auth.CapNodeAdmin, auth.CapJobReadAll)
+}
+
+type clusterReadKey struct{}
+
+// clusterReadChecked reports whether ClusterReads checked the caller's read of the job.
+func clusterReadChecked(ctx context.Context) bool {
+	ok, _ := ctx.Value(clusterReadKey{}).(bool)
+	return ok
 }
 
 type vmPassKey struct{}

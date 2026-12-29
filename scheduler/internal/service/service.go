@@ -391,6 +391,11 @@ type Service struct {
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() domain.CallerPolicy
+	// projectDir is Hive's team directory, for project Leads, team-scoped reads and the
+	// projects jobs are bound to (nil: none; those paths fail closed).
+	projectDir domain.ProjectDirectory
+	// oidcIssuer is the issuer of people authenticated by OIDC (delegated reads for a person).
+	oidcIssuer string
 
 	policyMu        sync.Mutex
 	policyStore     domain.PolicyStore
@@ -851,7 +856,10 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err := s.mayActFor(ctx, spec.Principal); err != nil {
 		return nil, err
 	}
-	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
+	if err := s.mayBindProject(ctx, spec.HiveProjectID); err != nil {
+		return nil, err
+	}
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, SubmittedBy: submitterOf(ctx), HiveProjectID: spec.HiveProjectID, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
 	leased, err := s.attachRemoteDevices(ctx, job)
 	if err != nil {
@@ -963,6 +971,9 @@ func (s *Service) RenderJob(ctx context.Context, id string) (*RenderResult, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayRead(ctx, job); err != nil {
+		return nil, err
+	}
 	if job.Spec.Server.Engine != "" {
 		return s.renderEngine(job.Spec.Server, job.ID)
 	}
@@ -1009,6 +1020,18 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 		return nil, 0, err
 	}
 	f.InstalledKey = key
+	// a caller who doesn't read every job lists only the jobs it may read, so counts and pages
+	// match (the directory is read once for the whole listing)
+	scope, err := s.readScope(ctx, s.viewerOf(ctx))
+	if err != nil {
+		return nil, 0, err
+	}
+	if scope != nil {
+		if scope.SubmittedBy == "" && len(scope.HiveProjectIDs) == 0 {
+			return []*domain.Job{}, 0, nil
+		}
+		f.ReadScope = scope
+	}
 	jobs, total, err := s.store.ListJobs(ctx, f)
 	s.runner.res.annotate(jobs...)
 	s.runner.annotateStart(jobs...)
@@ -1030,6 +1053,9 @@ func (s *Service) Resources(ctx context.Context) []domain.ResourceStatus {
 func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	job, err := s.store.GetJob(ctx, id)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.mayRead(ctx, job); err != nil {
 		return nil, err
 	}
 	spans, err := s.store.ListSpans(ctx, id)
@@ -1488,6 +1514,7 @@ type JobSummary struct {
 	Priority    int               `json:"priority"`
 	Attempt     int               `json:"attempt"`
 	RetryOf     string            `json:"retry_of,omitempty"`
+	SubmittedBy string            `json:"submitted_by,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
 	State       domain.JobState   `json:"state"`
 	Error       string            `json:"error,omitempty"`
@@ -1551,7 +1578,7 @@ type ClusterBrief struct {
 
 // Summarize builds the short form of a job.
 func Summarize(j *domain.Job) JobSummary {
-	s := JobSummary{ID: j.ID, Owner: j.Owner, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
+	s := JobSummary{ID: j.ID, Owner: j.Owner, SubmittedBy: j.SubmittedBy, Priority: j.Priority, Attempt: j.Attempt, RetryOf: j.RetryOf, State: j.State, Error: j.Error, ErrorDetail: j.Run.ErrorDetail, EngineStop: j.Run.EngineStop, Server: "variant", ServerSpec: j.Spec.Server,
 		ServerKey: j.ServerKey, Steps: len(j.Spec.Steps), SubmittedAt: j.SubmittedAt, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt}
 	s.ServedModels = j.Run.ServedModels
 	s.Kind = j.Spec.Kind

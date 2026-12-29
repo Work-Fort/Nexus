@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -114,11 +115,22 @@ func ClusterReads(next http.Handler, svc *service.Service) http.Handler {
 			// the isolated read boundary, whatever the job's id looks like.
 			if m := clusterReadRE.FindStringSubmatch(r.URL.Path); m != nil && !svc.HasIsolatedJob(r.Context(), m[1]) {
 				if member, job, ok := svc.PlacedOn(r.Context(), m[1]); ok {
-					to := "/v1/peers/" + url.PathEscape(member) + "/v1/jobs/" + url.PathEscape(job) + "/" + m[2]
-					if r.URL.RawQuery != "" {
-						to += "?" + r.URL.RawQuery
+					// the caller's right to read the head's job decides, not the member's
+					// view of this daemon (the peer proxy reads as this daemon)
+					if err := svc.MayReadJob(r.Context(), m[1]); err != nil {
+						var forbidden *domain.ForbiddenError
+						if errors.As(err, &forbidden) {
+							problem(rw, http.StatusForbidden, "forbidden", forbidden.Reason)
+						} else {
+							problem(rw, http.StatusInternalServerError, "the job could not be read", err.Error())
+						}
+						return
 					}
-					http.Redirect(rw, r, to, http.StatusTemporaryRedirect)
+					fwd := r.Clone(context.WithValue(r.Context(), clusterReadKey{}, true))
+					fwd.URL.Path = "/v1/peers/" + member + "/v1/jobs/" + job + "/" + m[2]
+					fwd.URL.RawPath = "/v1/peers/" + url.PathEscape(member) + "/v1/jobs/" + url.PathEscape(job) + "/" + m[2]
+					fwd.RequestURI = ""
+					next.ServeHTTP(rw, fwd)
 					return
 				}
 			}

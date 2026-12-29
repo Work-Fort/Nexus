@@ -219,6 +219,11 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, caller []strin
 			return fmt.Errorf("rules granting %s changed: %w", c, ErrDelegatedPolicyChange)
 		}
 	}
+	for _, prefix := range protectedCapabilityPrefixes {
+		if a, b := rulesGrantingPrefix(oldDoc, prefix), rulesGrantingPrefix(newDoc, prefix); strings.Join(a, "\n") != strings.Join(b, "\n") {
+			return fmt.Errorf("rules granting %s* changed: %w", prefix, ErrDelegatedPolicyChange)
+		}
+	}
 
 	protected := map[string]bool{}
 	for _, r := range oldDoc.Nexus {
@@ -301,6 +306,28 @@ var protectedCapabilities = []string{
 	CapDeviceUse,
 	CapDeviceDelegate,
 	CapDeviceAttach,
+	CapJobReadAll,
+	CapJobDelegatedRead,
+	CapJobAssertProject,
+}
+
+// protectedCapabilityPrefixes are families of scoped capabilities (one per project or team)
+// that only the super-admin tier may grant or widen, like protectedCapabilities.
+var protectedCapabilityPrefixes = []string{CapJobSubmitProjectPrefix, CapJobReadProjectPrefix, CapJobReadTeamPrefix}
+
+// rulesGrantingPrefix returns the canonical rules granting a capability starting with prefix.
+func rulesGrantingPrefix(doc PolicyDocument, prefix string) []string {
+	var out []string
+	for _, r := range doc.Nexus {
+		for _, c := range r.Capabilities {
+			if strings.HasPrefix(strings.TrimSpace(c), prefix) {
+				out = append(out, canonicalJSON(r))
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // grantsCapability reports whether rule grants capability c by name.

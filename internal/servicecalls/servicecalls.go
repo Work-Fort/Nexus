@@ -90,13 +90,19 @@ var Typed = map[string]Route{
 	"GET /v1/peers":  {Callers: []string{hive}, Response: "workfort.nexus.v1.ListPeersResponse", Writer: WriterHandBuilt},
 	// Jobs (Flow). The answer is today's hand-built job document; Flow reads
 	// it by hand (#nexus#1899). A test decodes it into workfort.nexus.v1.Job.
-	"POST /v1/jobs":                       {Callers: []string{flow}, Request: "workfort.nexus.v1.SubmitJobRequest", Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
-	"GET /v1/jobs/{id}":                   {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
-	"POST /v1/jobs/{id}/cancel":           {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
-	"POST /v1/admin/webhooks/{id}/replay": {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
-	"GET /ui/health":                      {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
-	"GET /v1/commands":                    {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
-	"GET /v1/commands/cluster":            {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
+	"POST /v1/jobs":             {Callers: []string{flow}, Request: "workfort.nexus.v1.SubmitJobRequest", Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	"GET /v1/jobs/{id}":         {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	"POST /v1/jobs/{id}/cancel": {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	// Delegated job reads (Flow, delegated_job_read.proto): the bodies are decoded with the
+	// generated types; the answers are the direct routes' (the log is text/plain, the artifact
+	// link answers 503 until a signed-link backend exists).
+	"POST /v1/delegated/jobs/{id}/read":     {Callers: []string{flow}, Request: "workfort.nexus.v1.DelegatedJobReadRequest", Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	"POST /v1/delegated/jobs/{id}/log":      {Callers: []string{flow}, Request: "workfort.nexus.v1.DelegatedJobLogRequest", Writer: WriterNone},
+	"POST /v1/delegated/jobs/{id}/artifact": {Callers: []string{flow}, Request: "workfort.nexus.v1.DelegatedJobArtifactLinkRequest", Response: "workfort.nexus.v1.DelegatedJobArtifactLinkResponse", Writer: WriterWire},
+	"POST /v1/admin/webhooks/{id}/replay":   {Callers: []string{flow}, Response: "workfort.nexus.v1.ReplayWebhookResponse", Writer: WriterHandBuilt},
+	"GET /ui/health":                        {Callers: []string{pylon, scope}, Response: "workfort.common.v1.ServiceManifest", Writer: WriterWire},
+	"GET /v1/commands":                      {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandManifest", Writer: WriterWire},
+	"GET /v1/commands/cluster":              {Callers: []string{scope}, Response: "workfort.common.v1.SlashCommandAnswer", Writer: WriterWire},
 	// Remote devices (Scope's "Lend to…"). The handlers decode and encode the
 	// generated types themselves (plain mux routes, not huma operations).
 	"GET /v1/remote-devices":               {Callers: []string{scope}, Response: "workfort.nexus.v1.RemoteDeviceList", Writer: WriterWire},

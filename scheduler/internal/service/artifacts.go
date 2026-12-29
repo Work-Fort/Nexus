@@ -41,6 +41,9 @@ func (s *Service) Artifacts(ctx context.Context, id string) (*ArtifactList, erro
 	if err != nil {
 		return nil, err
 	}
+	if err := s.mayRead(ctx, job); err != nil {
+		return nil, err
+	}
 	if !job.Spec.IsBuild() {
 		return nil, domain.ErrNotABuild
 	}
@@ -63,6 +66,9 @@ func (s *Service) OpenArtifact(ctx context.Context, id, name string) (io.ReadClo
 	}
 	job, err := s.store.GetJob(ctx, id)
 	if err != nil {
+		return nil, domain.Artifact{}, err
+	}
+	if err := s.mayRead(ctx, job); err != nil {
 		return nil, domain.Artifact{}, err
 	}
 	if !job.Spec.IsBuild() {

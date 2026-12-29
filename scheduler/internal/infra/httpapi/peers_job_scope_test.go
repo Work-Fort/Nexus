@@ -16,7 +16,9 @@ func TestPeerProxyRefusesScopedJobWrites(t *testing.T) {
 		"acls": [{"action": "allow", "src": ["*"], "methods": ["*"], "paths": ["/*"]}],
 		"nexus": [
 			{"principals": ["scoped"], "capabilities": ["build:submit"], "job_scope": {"build_profiles": ["app"]}},
-			{"principals": ["full"], "capabilities": ["build:submit"]}
+			{"principals": ["full"], "capabilities": ["build:submit"]},
+			{"principals": ["admin"], "capabilities": ["node:admin"]},
+			{"principals": ["auditor"], "capabilities": ["job:read_all"]}
 		]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +51,11 @@ func TestPeerProxyRefusesScopedJobWrites(t *testing.T) {
 		{"scoped", "POST", "/v1/cluster/placements", 403},
 		{"scoped", "POST", "/v1/cluster/placed/x/cancel", 403},
 		{"scoped", "POST", "/v1/worker/leases", 403},
-		{"scoped", "GET", "/v1/jobs", 200},
+		{"scoped", "GET", "/v1/jobs", 403}, // the peer would list every job as this daemon's
+		{"scoped", "GET", "/v1/jobs/x/steps/1/log", 403},
+		{"full", "GET", "/v1/jobs/x", 403}, // build:submit grants no reads of others' jobs
+		{"admin", "GET", "/v1/jobs/x/artifacts", 200},
+		{"auditor", "GET", "/v1/jobs", 200},
 		{"scoped", "GET", "/v1/bundles/b", 200},
 		{"scoped", "POST", "/v1/queue/pause", 200}, // not what build:submit covers
 		{"full", "POST", "/v1/jobs", 200},
@@ -58,7 +64,7 @@ func TestPeerProxyRefusesScopedJobWrites(t *testing.T) {
 	} {
 		acted = nil
 		code, body := get(t, c.method, front.URL+"/v1/peers/p"+c.path, map[string]string{"As": c.as})
-		if code != c.want || (len(acted) > 0) != (c.want == 200) || (c.want == 403 && !strings.Contains(body, "job_scope")) {
+		if code != c.want || (len(acted) > 0) != (c.want == 200) || (c.want == 403 && !strings.Contains(body, "job_scope") && !strings.Contains(body, "job:read_all")) {
 			t.Errorf("%s %s %s: %d %s, peer did %q; want %d", c.as, c.method, c.path, code, body, acted, c.want)
 		}
 	}
@@ -99,9 +105,15 @@ func TestPeerProxyRefusesIsolatedReadsForNonAdmin(t *testing.T) {
 		{"full", "GET", "/v1/jobs/iso-abc.p1/steps/s/log", 403},
 		{"full", "GET", "/v1/jobs/iso-abc.p1/artifacts", 403},
 		{"full", "GET", "/v1/jobs/x/../iso-abc.p1", 403},
-		{"full", "GET", "/v1/jobs", 200},
-		{"full", "GET", "/v1/jobs/plain", 200},
+		// ordinary jobs too: the peer can't tell whose they are (refusesJobRead)
+		{"full", "GET", "/v1/jobs", 403},
+		{"full", "GET", "/v1/jobs/plain", 403},
+		{"admin", "GET", "/v1/jobs/plain", 200},
 		{"admin", "GET", "/v1/jobs/iso-abc.p1", 200},
+		// delegated reads are never forwarded, also not for node:admin
+		{"admin", "POST", "/v1/delegated/jobs/j1/read", 403},
+		{"admin", "POST", "/v1/delegated/jobs/j1/log", 403},
+		{"full", "POST", "/v1/delegated/jobs/j1/artifact", 403},
 	} {
 		acted = nil
 		code, _ := get(t, c.method, front.URL+"/v1/peers/p"+c.path, map[string]string{"As": c.as})

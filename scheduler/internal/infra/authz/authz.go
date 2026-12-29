@@ -38,6 +38,11 @@ func (c callerPolicy) GrantsAnyCapability(p rootdomain.Principal, caps ...string
 	return c.e.GrantsAnyCapability(p, caps...)
 }
 
+func (c callerPolicy) ReadsAllJobs(p rootdomain.Principal) bool {
+	// open without a policy or without nexus rules, closed to device peers
+	return c.e.GrantsAnyCapability(p, auth.CapNodeAdmin, auth.CapJobReadAll)
+}
+
 func (c callerPolicy) MayActFor(caller rootdomain.Principal, requested string) bool {
 	return auth.MayActFor(c.e, caller, requested)
 }
@@ -69,3 +74,11 @@ func (Rules) CheckDelegatedChange(oldRaw, newRaw []byte, bootstrap, caller []str
 
 // Digest is auth.PolicySHA256.
 func (Rules) Digest(raw []byte) string { return auth.PolicySHA256(raw) }
+
+func (c callerPolicy) GrantsExplicit(p rootdomain.Principal, capability string) bool {
+	return c.e.GrantsExplicitCapability(p, capability)
+}
+
+func (c callerPolicy) ExplicitWithPrefix(p rootdomain.Principal, prefix string) []string {
+	return c.e.ExplicitCapabilitiesWithPrefix(p, prefix)
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 
@@ -468,6 +469,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys", CapPolicyAdmin, CapPolicyDelegate}, false
 	}
+	// delegated job reads: job:delegated_read (the handler requires it by name, so "*" and
+	// node:admin don't imply it)
+	if reqPath == "/v1/delegated" || strings.HasPrefix(reqPath, "/v1/delegated/") {
+		return []string{CapJobDelegatedRead}, false
+	}
 	// vmRest is "{id}" or "{id}/{action}". Actions are matched by suffix, not by
 	// segment, because reqPath is decoded and a VM name may contain a slash. The
 	// method is matched too, so a VM or snapshot named after an action is not
@@ -734,4 +740,79 @@ func (e *PolicyEngine) GrantsAnyCapability(p Principal, caps ...string) bool {
 		}
 	}
 	return false
+}
+
+// CapJobReadAll grants read-only access to every ordinary job on this node: details, list
+// entries, renders, logs, files and artifacts, whoever submitted them. It gives no submit,
+// cancel, requeue or other job control. Without it (or node:admin) a caller reads only the
+// jobs it submitted itself when a policy is in force.
+const CapJobReadAll = "job:read_all"
+
+// Job read scopes and project binding (README, "Who reads a job"). Every one of these is
+// explicit-only: a rule grants it only by its exact name, never through "*" or node:admin.
+const (
+	// CapJobDelegatedRead lets a trusted service (for example service-flow) read a job for a
+	// viewer through POST /v1/delegated/jobs/{id}/{read,log,artifact}.
+	CapJobDelegatedRead = "job:delegated_read"
+	// CapJobAssertProject lets a trusted service bind a job it submits for others to any Hive
+	// project that exists (SubmitJobRequest.hive_project_id).
+	CapJobAssertProject = "job:assert_project"
+	// CapJobSubmitProjectPrefix + "<hive_project_id>" lets a caller bind the jobs it submits
+	// to that project. A caller holding one is project-bound: it must name a project.
+	CapJobSubmitProjectPrefix = "job:submit:project:"
+	// CapJobReadProjectPrefix + "<hive_project_id>" reads (only reads) the project's jobs.
+	CapJobReadProjectPrefix = "job:read:project:"
+	// CapJobReadTeamPrefix + "<team id or slug>" reads (only reads) the jobs of the projects
+	// that team owns now, as Hive's team directory says.
+	CapJobReadTeamPrefix = "job:read:team:"
+)
+
+// explicitOnlyCapability reports whether c is granted only by its exact name.
+func explicitOnlyCapability(c string) bool {
+	return c == CapJobDelegatedRead || c == CapJobAssertProject || strings.HasPrefix(c, CapJobSubmitProjectPrefix) ||
+		strings.HasPrefix(c, CapJobReadProjectPrefix) || strings.HasPrefix(c, CapJobReadTeamPrefix)
+}
+
+// GrantsExplicitCapability reports whether a nexus rule grants p capability c by its exact
+// name ("*" does not count). True without a policy or without a "nexus" section (capabilities
+// don't apply) and for the loopback principal; false for device and token peers.
+func (e *PolicyEngine) GrantsExplicitCapability(p Principal, c string) bool {
+	if p.AuthMethod == AuthMethodDevicePeer || p.AuthMethod == "peer_token" {
+		return false
+	}
+	if e == nil || len(e.nexusRules) == 0 {
+		return true
+	}
+	if p.AuthMethod == "loopback" && p.Subject == "loopback" {
+		return true
+	}
+	want := strings.TrimSpace(c)
+	identities := e.expandIdentities(p)
+	for _, rule := range e.nexusRules {
+		if matchSrc(rule.Principals, identities) && grantsCapability(rule, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExplicitCapabilitiesWithPrefix lists the explicit-only capabilities starting with prefix
+// that nexus rules grant p by name. Nil without a policy or nexus rules.
+func (e *PolicyEngine) ExplicitCapabilitiesWithPrefix(p Principal, prefix string) []string {
+	if e == nil || len(e.nexusRules) == 0 || p.AuthMethod == AuthMethodDevicePeer {
+		return nil
+	}
+	identities := e.expandIdentities(p)
+	var out []string
+	for _, rule := range e.nexusRules {
+		if !matchSrc(rule.Principals, identities) {
+			continue
+		}
+		for _, c := range rule.Capabilities {
+			if c = strings.TrimSpace(c); strings.HasPrefix(c, prefix) && explicitOnlyCapability(c) && !slices.Contains(out, c) {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

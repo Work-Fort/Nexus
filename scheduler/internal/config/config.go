@@ -356,6 +356,11 @@ type Config struct {
 	// Enabled: "nexus daemon" runs the scheduler. Off by default: an empty section is not a
 	// configuration the scheduler can run with (server.base_url and others are required).
 	Enabled bool `koanf:"enabled"`
+	// HiveDirectoryURL: Hive's API root, read for the team and principal directories that
+	// decide who oversees a job's project (project Leads, team-scoped reads, project
+	// binding at submit). The daemon's client certificate is presented when mTLS is on.
+	// Empty: no directory, and every path that needs it refuses.
+	HiveDirectoryURL string `koanf:"hive_directory_url" json:"hive_directory_url,omitempty"`
 	// DeniedHostPaths is the file's top-level denied_host_paths (bootstrap only, never stored in
 	// the database or changed over the API): host folders no build volume may equal, lie under,
 	// or be an ancestor of.
