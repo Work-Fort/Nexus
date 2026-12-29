@@ -266,3 +266,40 @@ func TestIsolatedJobGetRedactsForNonAdmin(t *testing.T) {
 		}
 	}
 }
+
+// Isolated jobs live outside the legacy jobs table: a mixed GET /v1/jobs list and its total never
+// show or count them, for any caller; the legacy sub-reads of an isolated id find nothing.
+func TestIsolatedJobsStayOutOfLegacyReads(t *testing.T) {
+	a := newIsoReadAPI(t)
+	id := a.seedAttempt(1, "done", "[]", "", "apikey:alice")
+	for _, as := range []string{"alice", "bob", "admin"} {
+		req, _ := http.NewRequest("GET", a.srv.URL+"/v1/jobs", nil)
+		req.Header.Set("As", as)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		var out struct {
+			Jobs  []map[string]any `json:"jobs"`
+			Total int              `json:"total"`
+		}
+		if err := json.Unmarshal(b, &out); err != nil || out.Total != 0 || len(out.Jobs) != 0 || strings.Contains(string(b), id) {
+			t.Errorf("list as %s = %d %s (%v)", as, resp.StatusCode, b, err)
+		}
+	}
+	for _, sub := range []string{"/render", "/artifacts", "/steps/s/log", "/files", "/engine-log"} {
+		req, _ := http.NewRequest("GET", a.srv.URL+"/v1/jobs/"+id+sub, nil)
+		req.Header.Set("As", "bob")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode < 400 || resp.StatusCode >= 500 {
+			t.Errorf("GET %s as bob = %d %s, want a 4xx", sub, resp.StatusCode, b)
+		}
+	}
+}
