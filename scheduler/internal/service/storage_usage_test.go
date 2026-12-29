@@ -85,7 +85,9 @@ type storageDir struct {
 	err  error
 }
 
-func (d *storageDir) Snapshot(context.Context) (*domain.DirectorySnapshot, error) { return d.snap, d.err }
+func (d *storageDir) Snapshot(context.Context) (*domain.DirectorySnapshot, error) {
+	return d.snap, d.err
+}
 
 func storageProjectJob(t *testing.T, e *env, id, by, project string, bytes int64) {
 	t.Helper()

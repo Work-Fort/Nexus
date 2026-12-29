@@ -86,11 +86,11 @@ type Options struct {
 	ExtraRoutes func(*http.ServeMux)
 	// DriveStorage measures the VM service's drives and drive snapshots for GET
 	// /v1/storage/usage (nil: no VM service in this daemon).
-	DriveStorage func(ctx context.Context) (rootdomain.DriveStorageReading, error)
-	ExtraMCPTools     []func(*mcpserver.MCPServer)
-	ExtraMetrics      []prometheus.Collector // served on /metrics with the daemon's own
-	OnConsensusReady  func(nodeID string, rn *consensus.RaftNode)
-	WorkloadEvictor   rootdomain.WorkloadEvictor
+	DriveStorage     func(ctx context.Context) (rootdomain.DriveStorageReading, error)
+	ExtraMCPTools    []func(*mcpserver.MCPServer)
+	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
+	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
+	WorkloadEvictor  rootdomain.WorkloadEvictor
 	// ImagePull classifies possibly private images: a VM request forwarded to
 	// a peer may name one only within the caller's image_scope.
 	ImagePull rootdomain.ImagePullAuthorizer
