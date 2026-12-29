@@ -81,6 +81,9 @@ func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
 		if p.Subject == "" {
 			p = auth.Principal{Subject: "loopback", AuthMethod: "loopback"}
 		}
+		if g := r.Header.Get("Groups"); g != "" {
+			p.AuthMethod, p.Groups = "mtls", strings.Split(g, ",")
+		}
 		if ok, why := pe.Evaluate(p, r.Method, r.URL.Path); !ok {
 			http.Error(w, why, http.StatusUnauthorized) // not 403, which the scope answers
 			return
@@ -93,7 +96,16 @@ func newScopeAPIPolicy(t *testing.T, rawPolicy string) *scopeAPI {
 
 func (a *scopeAPI) do(as, method, path, body string) (int, string) {
 	a.t.Helper()
+	return a.doWith(as, method, path, body, nil)
+}
+
+// doWith is do with extra request headers ("Groups" makes the caller an mTLS principal in them).
+func (a *scopeAPI) doWith(as, method, path, body string, headers map[string]string) (int, string) {
+	a.t.Helper()
 	req, _ := http.NewRequest(method, a.srv.URL+path, strings.NewReader(body))
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 	req.Header.Set("As", as)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")

@@ -24,9 +24,17 @@ type fakeDirectory struct {
 	snap  domain.DirectorySnapshot
 	down  bool
 	reads int
+	// onRead runs at every reading, before it answers (outside the lock)
+	onRead func()
 }
 
 func (d *fakeDirectory) Snapshot(context.Context) (*domain.DirectorySnapshot, error) {
+	d.mu.Lock()
+	hook := d.onRead
+	d.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.reads++
@@ -65,7 +73,9 @@ const oversightPolicy = `{
 		{"principals": ["auditor"], "capabilities": ["job:read_all"]},
 		{"principals": ["admin"], "capabilities": ["node:admin"]},
 		{"principals": ["star"], "capabilities": ["*"]},
-		{"principals": ["quarantined"], "capabilities": ["job:read:project:` + projA + `"]}
+		{"principals": ["quarantined"], "capabilities": ["job:read:project:` + projA + `"]},
+		{"principals": ["q-auditor"], "capabilities": ["job:read_all"]},
+		{"principals": ["q-dev"], "capabilities": ["build:submit"]}
 	]}`
 
 func newOversightAPI(t *testing.T) (*scopeAPI, *fakeDirectory) {
@@ -235,5 +245,71 @@ func TestJobOversightReads(t *testing.T) {
 	}
 	if code, _ := a.do("service-flow", "GET", "/v1/jobs/pa", ""); code != 200 {
 		t.Errorf("the submitter needs no directory: %d", code)
+	}
+}
+
+// A quarantined principal reads nothing, whatever grants it: not by job:read_all, not the
+// jobs it submitted itself. job:read_all (unlike node:admin) needs the directory readable.
+func TestQuarantineDeniesEveryReadPath(t *testing.T) {
+	a, dir := newOversightAPI(t)
+	if code, body := a.do("q-dev", "POST", "/v1/jobs", jobDoc("own", "")); code != 201 {
+		t.Fatalf("submit: %d %s", code, body)
+	}
+	if code, body := a.do("service-flow", "POST", "/v1/jobs", jobDoc("pa", projA)); code != 201 {
+		t.Fatalf("submit: %d %s", code, body)
+	}
+	listTotal := func(as string) (int, int) {
+		t.Helper()
+		code, body := a.do(as, "GET", "/v1/jobs", "")
+		var out struct {
+			Jobs  []json.RawMessage `json:"jobs"`
+			Total int               `json:"total"`
+		}
+		_ = json.Unmarshal([]byte(body), &out)
+		if code != 200 {
+			t.Fatalf("list as %s: %d %s", as, code, body)
+		}
+		return len(out.Jobs), out.Total
+	}
+	// before quarantine both read
+	if code, _ := a.do("q-auditor", "GET", "/v1/jobs/pa", ""); code != 200 {
+		t.Fatalf("auditor reads: %d", code)
+	}
+	if code, _ := a.do("q-dev", "GET", "/v1/jobs/own", ""); code != 200 {
+		t.Fatalf("submitter reads: %d", code)
+	}
+	dir.set(func(s *domain.DirectorySnapshot) {
+		s.Unusable["apikey:q-auditor"] = true
+		s.Unusable["q-dev"] = true // by agent ID
+	})
+	for _, c := range []struct{ as, id string }{{"q-auditor", "pa"}, {"q-auditor", "own"}, {"q-dev", "own"}} {
+		for _, path := range []string{"/v1/jobs/" + c.id, "/v1/jobs/" + c.id + "/render", "/v1/jobs/" + c.id + "/artifacts"} {
+			if code, body := a.do(c.as, "GET", path, ""); code != 403 {
+				t.Errorf("quarantined %s GET %s: %d %s", c.as, path, code, body)
+			}
+		}
+	}
+	for _, as := range []string{"q-auditor", "q-dev"} {
+		if n, total := listTotal(as); n != 0 || total != 0 {
+			t.Errorf("quarantined %s lists %d jobs, total %d", as, n, total)
+		}
+	}
+	// node:admin and the submitter are unaffected by others' quarantine
+	if n, total := listTotal("admin"); n != 2 || total != 2 {
+		t.Errorf("admin lists %d, total %d", n, total)
+	}
+	// directory unreachable: job:read_all fails closed, node:admin keeps reading
+	dir.set(func(s *domain.DirectorySnapshot) { delete(s.Unusable, "apikey:q-auditor") })
+	dir.mu.Lock()
+	dir.down = true
+	dir.mu.Unlock()
+	if code, _ := a.do("auditor", "GET", "/v1/jobs/pa", ""); code != 403 {
+		t.Errorf("job:read_all with the directory down: %d", code)
+	}
+	if n, total := listTotal("auditor"); n != 0 || total != 0 {
+		t.Errorf("job:read_all lists %d, total %d with the directory down", n, total)
+	}
+	if code, _ := a.do("admin", "GET", "/v1/jobs/pa", ""); code != 200 {
+		t.Errorf("node:admin with the directory down: %d", code)
 	}
 }

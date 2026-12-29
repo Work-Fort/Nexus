@@ -125,7 +125,9 @@ func scopeSpec(a domain.JobAccess, spec *domain.JobSpec) error {
 
 // jobViewer is who reads: the caller of a direct read, or the viewer of a delegated one.
 type jobViewer struct {
-	all       bool                 // reads every job
+	all       bool                 // reads every job (subject to the quarantine check when checked)
+	trusted   bool                 // the daemon's own, loopback, a cluster peer or no authentication: no directory check
+	admin     bool                 // node:admin: reads every job also when the directory can't be read
 	principal rootdomain.Principal // for scoped grants
 	canonical string               // matches a job's submitted_by ("" matches none)
 	agentID   string               // Hive agent ID, matched against project Leads ("" none)
@@ -133,19 +135,21 @@ type jobViewer struct {
 
 // viewerOf is the caller of a direct read as a viewer.
 func (s *Service) viewerOf(ctx context.Context) jobViewer {
-	if v, ok := delegatedViewer(ctx); ok {
-		return v
+	if pin, ok := delegatedPinOf(ctx); ok {
+		return pin.v
 	}
 	p, ok := rootdomain.CallerFromContext(ctx)
-	if !ok || s.authPolicy == nil {
-		return jobViewer{all: true}
-	}
-	if isClusterPeer(p) || s.authPolicy().ReadsAllJobs(p) {
-		return jobViewer{all: true}
+	if !ok || s.authPolicy == nil || isClusterPeer(p) || p.AuthMethod == "loopback" {
+		return jobViewer{all: true, trusted: true}
 	}
 	v := jobViewer{principal: p, canonical: CanonicalPrincipal(p)}
 	if !p.IsOIDC() && !p.IsClusterPeer() && !p.IsDevicePeer() {
 		v.agentID = strings.TrimSpace(p.Subject)
+	}
+	pol := s.authPolicy()
+	if pol.ReadsAllJobs(p) {
+		v.all = true
+		v.admin = pol.GrantsAnyCapability(p, capNodeAdmin)
 	}
 	return v
 }
@@ -177,16 +181,22 @@ func (s *Service) grantedScopes(v jobViewer, prefix string) []string {
 	return out
 }
 
-// usable reports whether the directory leaves v's oversight usable (not quarantined).
+// quarantined reports whether the directory marks v unusable (quarantined or unavailable).
+func (v jobViewer) quarantined(snap *domain.DirectorySnapshot) bool {
+	return snap != nil && ((v.canonical != "" && snap.Unusable[v.canonical]) || (v.agentID != "" && snap.Unusable[v.agentID]))
+}
+
+// usable reports whether the directory leaves v's oversight usable (read, not quarantined).
 func (v jobViewer) usable(snap *domain.DirectorySnapshot) bool {
-	if snap == nil {
-		return false
-	}
-	return !(v.canonical != "" && snap.Unusable[v.canonical]) && !(v.agentID != "" && snap.Unusable[v.agentID])
+	return snap != nil && !v.quarantined(snap)
 }
 
 // directory reads Hive's team directory fresh, or nil when there is none or it can't be read.
+// A delegated read uses the one reading it was authorized with.
 func (s *Service) directory(ctx context.Context) *domain.DirectorySnapshot {
+	if pin, ok := delegatedPinOf(ctx); ok {
+		return pin.snap
+	}
 	if s.projectDir == nil {
 		return nil
 	}
@@ -197,9 +207,22 @@ func (s *Service) directory(ctx context.Context) *domain.DirectorySnapshot {
 	return snap
 }
 
+// gate is the check every grant path of an authenticated viewer passes first, given the
+// directory reading snap: with a directory configured, a quarantined viewer reads nothing,
+// and a viewer that reads every job by job:read_all (not node:admin) reads nothing when
+// the directory can't be read. ok false: refuse.
+func (s *Service) gate(v jobViewer, snap *domain.DirectorySnapshot) bool {
+	if v.trusted || s.projectDir == nil {
+		return true
+	}
+	if v.quarantined(snap) {
+		return false
+	}
+	return snap != nil || !v.all || v.admin
+}
+
 // projectReadable reports whether v oversees project id (rule 3), given a fresh snapshot.
-// Without a usable snapshot only a project-scoped grant applies, and only to a viewer the
-// directory doesn't need to clear: none — every oversight path needs the quarantine check.
+// Without a usable snapshot no oversight path applies: each needs the quarantine check.
 func (s *Service) projectReadable(v jobViewer, id string, snap *domain.DirectorySnapshot) bool {
 	if id == "" || !v.usable(snap) {
 		return false
@@ -222,22 +245,50 @@ func (s *Service) projectReadable(v jobViewer, id string, snap *domain.Directory
 	return false
 }
 
-// viewerMayRead is the one decision for direct and delegated reads of job by v.
+// viewerMayRead is the one decision for direct and delegated reads of job by v. A delegated
+// read also refuses a job that moved to another attempt since it was authorized.
 func (s *Service) viewerMayRead(ctx context.Context, v jobViewer, job *domain.Job) error {
+	if pin, ok := delegatedPinOf(ctx); ok && job.ID == pin.jobID && job.Attempt != pin.attempt {
+		return &domain.DelegatedRefusal{Field: "attempt", Reason: "the job moved to another attempt while it was read"}
+	}
+	if v.trusted {
+		return nil
+	}
+	var snap *domain.DirectorySnapshot
+	if s.projectDir != nil {
+		snap = s.directory(ctx)
+	}
+	if !s.gate(v, snap) {
+		return forbidden("you may read only the jobs you submitted or oversee, and Hive's directory does not clear you now")
+	}
 	if v.all || (v.canonical != "" && job.SubmittedBy != "" && job.SubmittedBy == v.canonical) {
 		return nil
 	}
-	if job.HiveProjectID != "" && s.projectReadable(v, job.HiveProjectID, s.directory(ctx)) {
+	if job.HiveProjectID != "" && s.projectReadable(v, job.HiveProjectID, snap) {
 		return nil
 	}
 	return forbidden("you may read only the jobs you submitted or oversee (reading other jobs needs node:admin or job:read_all)")
 }
 
 // readScope is the jobs v may read, for a listing: one directory reading for all of them.
+// nil scope: every job.
 func (s *Service) readScope(ctx context.Context, v jobViewer) (*domain.JobReadScope, error) {
+	none := &domain.JobReadScope{}
+	if v.trusted {
+		return nil, nil
+	}
+	var snap *domain.DirectorySnapshot
+	if s.projectDir != nil {
+		snap = s.directory(ctx)
+	}
+	if !s.gate(v, snap) {
+		return none, nil
+	}
+	if v.all {
+		return nil, nil
+	}
 	scope := &domain.JobReadScope{SubmittedBy: v.canonical}
-	snap := s.directory(ctx)
-	if snap == nil || !v.usable(snap) {
+	if !v.usable(snap) {
 		return scope, nil
 	}
 	ids := make([]string, 0, len(snap.Projects))
@@ -259,14 +310,26 @@ func (s *Service) mayRead(ctx context.Context, job *domain.Job) error {
 // mayReadID is mayRead for a job known by its id. A caller who reads every job is not
 // refused a job that does not exist here, so the read says what it always said.
 func (s *Service) mayReadID(ctx context.Context, id string) error {
-	if s.viewerOf(ctx).all {
+	_, pinned := delegatedPinOf(ctx)
+	v := s.viewerOf(ctx)
+	if !pinned && v.trusted {
 		return nil
 	}
 	job, err := s.store.GetJob(ctx, id)
+	if errors.Is(err, domain.ErrNotFound) && !pinned && v.all {
+		var snap *domain.DirectorySnapshot
+		if s.projectDir != nil {
+			snap = s.directory(ctx)
+		}
+		if s.gate(v, snap) {
+			return nil
+		}
+		return forbidden("you may read only the jobs you submitted or oversee, and Hive's directory does not clear you now")
+	}
 	if err != nil {
 		return err
 	}
-	return s.mayRead(ctx, job)
+	return s.viewerMayRead(ctx, v, job)
 }
 
 // SetProjectDirectory sets Hive's team directory (nil: none, oversight paths refuse).

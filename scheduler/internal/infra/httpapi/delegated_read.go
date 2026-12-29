@@ -20,6 +20,7 @@ import (
 
 type delegatedInput struct {
 	ID      string `path:"id" maxLength:"48" doc:"Job id"`
+	Via     string `header:"X-Nexus-Via" doc:"Set by a peer proxy: a delegated read is never taken through one"`
 	RawBody []byte `contentType:"application/json"`
 }
 
@@ -66,6 +67,11 @@ func delegatedErr(err error) error {
 	return mapDomainErr(err)
 }
 
+// viaRefused refuses a delegated read that came through a peer proxy.
+func viaRefused() error {
+	return huma.Error403Forbidden("delegated job reads are not taken through a peer proxy")
+}
+
 func badBody(err error) error {
 	return huma.Error400BadRequest("the body is not a valid message of this route: " + err.Error())
 }
@@ -74,31 +80,33 @@ func registerDelegatedReadRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/delegated/jobs/{id}/read", OperationID: "delegated-read-job",
 		Summary: "Read one job for a viewer (needs job:delegated_read by name): the job as GET /v1/jobs/{id} shows it to that viewer", MaxBodyBytes: 64 << 10, SkipValidateBody: true},
 		func(ctx context.Context, in *delegatedInput) (*jobOutput, error) {
+			if in.Via != "" {
+				return nil, viaRefused()
+			}
 			var req nexusv1.DelegatedJobReadRequest
 			if err := strictJSON.Unmarshal(in.RawBody, &req); err != nil {
 				return nil, badBody(err)
 			}
-			vctx, err := svc.AuthorizeDelegatedRead(ctx, domain.DelegatedRouteRead, in.ID, DelegatedContextFromProto(req.GetContext()), "", 0, "")
+			d, err := svc.DelegatedReadJob(ctx, in.ID, DelegatedContextFromProto(req.GetContext()))
 			if err != nil {
 				return nil, delegatedErr(err)
 			}
-			return detail(vctx, svc, in.ID)
+			return &jobOutput{Body: d}, nil
 		})
 
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/delegated/jobs/{id}/log", OperationID: "delegated-read-log",
 		Summary: "Read a step's log for a viewer (needs job:delegated_read by name), as GET /v1/jobs/{id}/steps/{step}/log answers that viewer", MaxBodyBytes: 64 << 10, SkipValidateBody: true},
 		func(ctx context.Context, in *delegatedInput) (*huma.StreamResponse, error) {
+			if in.Via != "" {
+				return nil, viaRefused()
+			}
 			var req nexusv1.DelegatedJobLogRequest
 			if err := strictJSON.Unmarshal(in.RawBody, &req); err != nil {
 				return nil, badBody(err)
 			}
-			vctx, err := svc.AuthorizeDelegatedRead(ctx, domain.DelegatedRouteLog, in.ID, DelegatedContextFromProto(req.GetContext()), req.GetStep(), req.GetTail(), "")
+			res, err := svc.DelegatedReadLog(ctx, in.ID, DelegatedContextFromProto(req.GetContext()), req.GetStep(), req.GetTail())
 			if err != nil {
 				return nil, delegatedErr(err)
-			}
-			res, err := svc.StepLog(vctx, in.ID, req.GetStep(), service.OutputRequest{Tail: int(req.GetTail())})
-			if err != nil {
-				return nil, mapDomainErr(err)
 			}
 			return textResponse(res, false), nil
 		})
@@ -106,14 +114,13 @@ func registerDelegatedReadRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/delegated/jobs/{id}/artifact", OperationID: "delegated-artifact-link",
 		Summary: "A signed link to a job's artifact for a viewer (needs job:delegated_read by name). The viewer is authorized first; without a signed-link delivery backend the answer is 503", MaxBodyBytes: 64 << 10, SkipValidateBody: true},
 		func(ctx context.Context, in *delegatedInput) (*struct{}, error) {
+			if in.Via != "" {
+				return nil, viaRefused()
+			}
 			var req nexusv1.DelegatedJobArtifactLinkRequest
 			if err := strictJSON.Unmarshal(in.RawBody, &req); err != nil {
 				return nil, badBody(err)
 			}
-			vctx, err := svc.AuthorizeDelegatedRead(ctx, domain.DelegatedRouteArtifact, in.ID, DelegatedContextFromProto(req.GetContext()), "", 0, req.GetName())
-			if err != nil {
-				return nil, delegatedErr(err)
-			}
-			return nil, mapDomainErr(svc.DelegatedArtifactLink(vctx))
+			return nil, delegatedErr(svc.DelegatedArtifact(ctx, in.ID, DelegatedContextFromProto(req.GetContext()), req.GetName()))
 		})
 }

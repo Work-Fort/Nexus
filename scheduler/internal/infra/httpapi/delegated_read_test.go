@@ -2,6 +2,7 @@
 package httpapi_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -242,4 +243,71 @@ func strip(s string) string {
 	delete(m, "$schema")
 	b, _ := json.Marshal(m)
 	return string(b)
+}
+
+// A delegated read is never taken from a cluster peer or through a peer proxy, and "*" or
+// node:admin over HTTP don't stand in for job:delegated_read.
+func TestDelegatedReadRefusesPeers(t *testing.T) {
+	a, _ := newOversightAPI(t)
+	if code, body := a.do("service-flow", "POST", "/v1/jobs", jobDoc("pa", projA)); code != 201 {
+		t.Fatalf("submit: %d %s", code, body)
+	}
+	lead := delegatedBody(agent, "agt_lead", opRead, projA, "pa", 1, "")
+	for _, c := range []struct {
+		name, as string
+		headers  map[string]string
+	}{
+		{"cluster peer with job:delegated_read", "service-flow", map[string]string{"Groups": "cluster:peers"}},
+		{"through a peer proxy", "service-flow", map[string]string{"X-Nexus-Via": "head"}},
+		{"*", "star", nil},
+		{"node:admin", "admin", nil},
+	} {
+		for _, route := range []string{"read", "log", "artifact"} {
+			if code, body := a.doWith(c.as, "POST", "/v1/delegated/jobs/pa/"+route, lead, c.headers); code != 403 && code != 401 {
+				t.Errorf("%s on %s: %d %s", c.name, route, code, body)
+			}
+		}
+	}
+	if code, body := a.do("service-flow", "POST", "/v1/delegated/jobs/pa/read", lead); code != 200 {
+		t.Errorf("service-flow itself: %d %s", code, body)
+	}
+}
+
+// The read is made against the attempt it was authorized for: a job requeued meanwhile is
+// refused, and the directory is read once per delegated read.
+func TestDelegatedReadPinsAttemptAndDirectory(t *testing.T) {
+	a, dir := newOversightAPI(t)
+	if code, body := a.do("service-flow", "POST", "/v1/jobs", jobDoc("pa", projA)); code != 201 {
+		t.Fatalf("submit: %d %s", code, body)
+	}
+	lead := delegatedBody(agent, "agt_lead", opRead, projA, "pa", 1, "")
+	dir.mu.Lock()
+	before := dir.reads
+	dir.mu.Unlock()
+	if code, body := a.do("service-flow", "POST", "/v1/delegated/jobs/pa/read", lead); code != 200 {
+		t.Fatalf("read: %d %s", code, body)
+	}
+	dir.mu.Lock()
+	if n := dir.reads - before; n != 1 {
+		t.Errorf("one delegated read read the directory %d times", n)
+	}
+	dir.mu.Unlock()
+	// direct and delegated answers are the same for the viewer
+	_, direct := a.do("agt_lead", "GET", "/v1/jobs/pa", "")
+	_, delegated := a.do("service-flow", "POST", "/v1/delegated/jobs/pa/read", lead)
+	if strip(direct) != strip(delegated) {
+		t.Errorf("delegated answer differs from the direct one:\n%s\n%s", delegated, direct)
+	}
+	// the job's attempt changes after it was authorized (at the directory reading): the read
+	// itself refuses it rather than answer another attempt
+	sq, ok := a.store.(interface{ DB() *sql.DB })
+	if !ok {
+		t.Fatal("store has no DB")
+	}
+	dir.mu.Lock()
+	dir.onRead = func() { _, _ = sq.DB().Exec(`UPDATE jobs SET attempt = 2 WHERE id = 'pa'`) }
+	dir.mu.Unlock()
+	if code, body := a.do("service-flow", "POST", "/v1/delegated/jobs/pa/read", lead); code != 409 {
+		t.Errorf("attempt moved during the read: %d %s; want 409", code, body)
+	}
 }

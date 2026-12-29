@@ -1022,12 +1022,11 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 	f.InstalledKey = key
 	// a caller who doesn't read every job lists only the jobs it may read, so counts and pages
 	// match (the directory is read once for the whole listing)
-	v := s.viewerOf(ctx)
-	if !v.all {
-		scope, err := s.readScope(ctx, v)
-		if err != nil {
-			return nil, 0, err
-		}
+	scope, err := s.readScope(ctx, s.viewerOf(ctx))
+	if err != nil {
+		return nil, 0, err
+	}
+	if scope != nil {
 		if scope.SubmittedBy == "" && len(scope.HiveProjectIDs) == 0 {
 			return []*domain.Job{}, 0, nil
 		}

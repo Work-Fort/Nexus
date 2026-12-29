@@ -110,6 +110,10 @@ func TestPeerProxyRefusesIsolatedReadsForNonAdmin(t *testing.T) {
 		{"full", "GET", "/v1/jobs/plain", 403},
 		{"admin", "GET", "/v1/jobs/plain", 200},
 		{"admin", "GET", "/v1/jobs/iso-abc.p1", 200},
+		// delegated reads are never forwarded, also not for node:admin
+		{"admin", "POST", "/v1/delegated/jobs/j1/read", 403},
+		{"admin", "POST", "/v1/delegated/jobs/j1/log", 403},
+		{"full", "POST", "/v1/delegated/jobs/j1/artifact", 403},
 	} {
 		acted = nil
 		code, _ := get(t, c.method, front.URL+"/v1/peers/p"+c.path, map[string]string{"As": c.as})
