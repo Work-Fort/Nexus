@@ -374,10 +374,10 @@ type Job struct {
 	// and never taken from the job document. Empty for a job submitted without authentication
 	// and for jobs stored before it was recorded: only admins may read those when a policy is
 	// in force. Requeues keep it.
-	SubmittedBy     string     `json:"submitted_by,omitempty"`
+	SubmittedBy string `json:"submitted_by,omitempty"`
 	// HiveProjectID is the job's verified, immutable Hive project (Spec.HiveProjectID, kept
 	// across requeues). Empty for jobs without a project and for every job stored before it.
-	HiveProjectID string `json:"hive_project_id,omitempty"`
+	HiveProjectID   string     `json:"hive_project_id,omitempty"`
 	State           JobState   `json:"state"`
 	ServerKey       string     `json:"server_key"`
 	Error           string     `json:"error,omitempty"`

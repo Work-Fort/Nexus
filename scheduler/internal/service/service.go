@@ -394,6 +394,8 @@ type Service struct {
 	// projectDir is Hive's team directory, for project Leads, team-scoped reads and the
 	// projects jobs are bound to (nil: none; those paths fail closed).
 	projectDir domain.ProjectDirectory
+	// oidcIssuer is the issuer of people authenticated by OIDC (delegated reads for a person).
+	oidcIssuer string
 
 	policyMu        sync.Mutex
 	policyStore     domain.PolicyStore

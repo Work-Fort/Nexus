@@ -133,6 +133,9 @@ type jobViewer struct {
 
 // viewerOf is the caller of a direct read as a viewer.
 func (s *Service) viewerOf(ctx context.Context) jobViewer {
+	if v, ok := delegatedViewer(ctx); ok {
+		return v
+	}
 	p, ok := rootdomain.CallerFromContext(ctx)
 	if !ok || s.authPolicy == nil {
 		return jobViewer{all: true}

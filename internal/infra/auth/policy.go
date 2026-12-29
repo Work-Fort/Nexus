@@ -469,6 +469,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if strings.HasPrefix(reqPath, "/v1/admin/") || reqPath == "/v1/admin" {
 		return []string{"key:admin", "admin:keys", CapPolicyAdmin, CapPolicyDelegate}, false
 	}
+	// delegated job reads: job:delegated_read (the handler requires it by name, so "*" and
+	// node:admin don't imply it)
+	if reqPath == "/v1/delegated" || strings.HasPrefix(reqPath, "/v1/delegated/") {
+		return []string{CapJobDelegatedRead}, false
+	}
 	// vmRest is "{id}" or "{id}/{action}". Actions are matched by suffix, not by
 	// segment, because reqPath is decoded and a VM name may contain a slash. The
 	// method is matched too, so a VM or snapshot named after an action is not
