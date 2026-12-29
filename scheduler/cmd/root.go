@@ -77,16 +77,23 @@ func Mount(root *cobra.Command, version string) *CLI {
 	mount(&cobra.Command{Use: "version", Short: "Print this program's version", Args: cobra.NoArgs, PersistentPreRunE: none,
 		Run: func(cmd *cobra.Command, _ []string) { _, _ = fmt.Fprintln(cmd.OutOrStdout(), "nexus", c.version) }})
 	// step-exec is the supervisor the daemon starts each step under; it is not for people.
-	var seStatus, seLog, seDir, seEnv, seMem string
+	var seStatus, seLog, seDir, seEnv, seArgv, seMem string
 	var seMax int
-	stepExec := &cobra.Command{Use: "step-exec -- COMMAND...", Hidden: true, Args: cobra.MinimumNArgs(1), PersistentPreRunE: none,
+	stepExec := &cobra.Command{Use: "step-exec [--argv-file FILE | -- COMMAND...]", Hidden: true, PersistentPreRunE: none,
+		Args: func(_ *cobra.Command, args []string) error {
+			if seArgv == "" && len(args) == 0 {
+				return errors.New("step-exec: a command is needed (after -- or in --argv-file)")
+			}
+			return nil
+		},
 		RunE: func(_ *cobra.Command, args []string) error {
-			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seMax, seMem, args)
+			return steprun.Supervise(seStatus, seLog, seDir, seEnv, seArgv, seMax, seMem, args)
 		}}
 	stepExec.Flags().StringVar(&seStatus, "status", "", "file the exit code is left in")
 	stepExec.Flags().StringVar(&seLog, "log", "", "file the command's output goes to")
 	stepExec.Flags().StringVar(&seDir, "dir", "", "working directory")
 	stepExec.Flags().StringVar(&seEnv, "env-file", "", "JSON file holding the environment")
+	stepExec.Flags().StringVar(&seArgv, "argv-file", "", "JSON file holding the command (read and removed)")
 	stepExec.Flags().IntVar(&seMax, "max-seconds", 0, "end the command after this long (0: no limit)")
 	stepExec.Flags().StringVar(&seMem, "memory-events", "", `a cgroup memory.events file ("cgroup": this process's own) to record a kill for memory from`)
 	mount(stepExec)

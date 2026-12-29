@@ -24,7 +24,7 @@ func TestSuperviseRecordsAKillForMemory(t *testing.T) {
 		}
 		status := filepath.Join(dir, c.name+".status")
 		argv := []string{"python3", "-I", "-c", "import sys; open(sys.argv[1], 'w').write(sys.argv[2]); sys.exit(9)", events, c.after}
-		if err := Supervise(status, filepath.Join(dir, c.name+".log"), dir, "", 0, events, argv); err != nil {
+		if err := Supervise(status, filepath.Join(dir, c.name+".log"), dir, "", "", 0, events, argv); err != nil {
 			t.Fatal(err)
 		}
 		st, ok := readStatus(status)
