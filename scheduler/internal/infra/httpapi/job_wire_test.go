@@ -22,10 +22,11 @@ import (
 // leaves out; Proto's Job.spec comment tells readers to ignore them.
 var specExtras = []string{"engine_state", "lease", "placed_by", "cluster_job", "cluster_machines"}
 
-// protoNotYetServed are Proto fields this daemon does not serve yet: an ordinary submit with
+// protoNotYetServed are Proto fields a legacy job answer never carries: an ordinary submit with
 // "isolation" stays refused (fail closed) while isolated runtime execution is held; isolated jobs
-// are placed only through /v1/cluster/placements/v2/isolated. Remove entries as they land.
-var protoNotYetServed = map[string]bool{"isolation": true, "isolation_evidence": true, "resolved_source_commit": true}
+// are placed only through /v1/cluster/placements/v2/isolated, and GET /v1/jobs/{id} serves their
+// spec.isolation and isolation_evidence (isolated_job_read_test.go).
+var protoNotYetServed = map[string]bool{"isolation": true, "isolation_evidence": true}
 
 // decodeProtoJob decodes a job answer into Proto Job, refusing unknown and
 // mistyped fields (only huma's "$schema" link and spec's documented extras
@@ -130,7 +131,8 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 	}
 	d := service.JobDetail{Job: j, Warnings: []string{"w"}, Spans: []domain.Span{{Step: "s", Name: "n", Data: json.RawMessage(`{"tok_s":1.5}`)}},
 		Progress: &domain.JobProgress{Step: 1, Steps: 2, Fraction: &f}, PausePending: &domain.PausePending{Mode: "graceful", PauseRequestedAt: now},
-		LeaseFor: &service.LeaseFor{Machine: "m", Job: "j"}, SinkReceipt: &domain.OutputSinkReceipt{Type: "blob-store", Ref: "r", Digest: "d"}}
+		LeaseFor: &service.LeaseFor{Machine: "m", Job: "j"}, SinkReceipt: &domain.OutputSinkReceipt{Type: "blob-store", Ref: "r", Digest: "d"},
+		ResolvedSourceCommit: "c"}
 	body, err := json.Marshal(d)
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +152,7 @@ func TestFullJobDetailDecodesIntoProtoJob(t *testing.T) {
 			t.Errorf("Job.spec.%s not set from today's answer", fd.Name())
 		}
 	}
-	if m.GetSinkReceipt().GetDigest() != "d" || m.GetSpec().GetBuild().GetMemoryGib() != 4 || m.GetSpec().GetOutputSink().GetOutputNames()[0] != "out" {
+	if m.GetResolvedSourceCommit() != "c" || m.GetSinkReceipt().GetDigest() != "d" || m.GetSpec().GetBuild().GetMemoryGib() != 4 || m.GetSpec().GetOutputSink().GetOutputNames()[0] != "out" {
 		t.Errorf("decoded job: %v", m)
 	}
 }

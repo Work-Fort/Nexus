@@ -517,6 +517,8 @@ type JobDetail struct {
 	// LeaseFor: for a lease a peer holds on this machine's lane, the machine and the job it is
 	// for (the holder, split), so that the head's job can be found on the head.
 	LeaseFor *LeaseFor `json:"lease_for,omitempty"`
+	// ResolvedSourceCommit: the commit a build job's fetch resolved (Proto Job.resolved_source_commit).
+	ResolvedSourceCommit string `json:"resolved_source_commit,omitempty"`
 	// SinkReceipt: the output sink's receipt (Proto workfort.nexus.v1.OutputSinkReceipt), once
 	// the job ended done after uploading its outputs.
 	SinkReceipt *domain.OutputSinkReceipt `json:"sink_receipt,omitempty"`
@@ -1046,6 +1048,9 @@ func (s *Service) Get(ctx context.Context, id string) (*JobDetail, error) {
 	s.runner.annotateHold(job)
 	s.annotateDeps(ctx, job)
 	d := &JobDetail{Job: job, Spans: spans, PausePending: s.pausePending(ctx, job), LeaseFor: leaseFor(job), SinkReceipt: receipt}
+	if job.Run.Build != nil {
+		d.ResolvedSourceCommit = job.Run.Build.Commit
+	}
 	if job.State.Active() {
 		counts, _ := s.store.CountJobs(ctx)
 		d.Progress = domain.ProgressOf(job, s.history(ctx, counts[domain.JobDone]+counts[domain.JobFailed]+counts[domain.JobCancelled]), time.Now())
