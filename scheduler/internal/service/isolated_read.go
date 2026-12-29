@@ -30,8 +30,8 @@ func CanonicalPrincipal(p rootdomain.Principal) string {
 // cluster peer's certificate is never caller authority: it cannot carry the original caller.
 // ErrNotFound when the id is not an isolated job.
 func (s *Service) IsolatedJob(ctx context.Context, id string) (*domain.IsolatedJobSnapshot, bool, error) {
-	r, ok := s.store.(domain.IsolatedJobReader)
-	if !ok {
+	r := s.isoReader
+	if r == nil {
 		return nil, false, fmt.Errorf("isolated job %s: %w", id, domain.ErrNotFound)
 	}
 	snap, err := r.IsolatedJobSnapshot(ctx, id)
