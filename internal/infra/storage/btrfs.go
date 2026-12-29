@@ -334,6 +334,28 @@ func (s *BtrfsStorage) VolumeUsage(_ context.Context, name string) (uint64, erro
 	return used, nil
 }
 
+// MeasureVolumeUsage returns how many bytes the named volume references, for
+// read-only storage reporting. With btrfs quotas on it reads the qgroup's
+// referenced bytes from sysfs and does not walk the volume, so directories
+// the daemon cannot read (a service's 0700 data directory) don't matter. Only
+// when quotas are off does it count the files' blocks; a directory it cannot
+// read there is an error, never a smaller count.
+func (s *BtrfsStorage) MeasureVolumeUsage(_ context.Context, name string) (uint64, error) {
+	path := filepath.Join(s.basePath, name)
+	u, err := quotaUsage(path)
+	if err == nil {
+		return u.Referenced, nil
+	}
+	if !errors.Is(err, btrfs.ErrQuotaNotEnabled) {
+		return 0, fmt.Errorf("usage of volume %s: %w", name, err)
+	}
+	used, err := subvolumeUsage(path, 0)
+	if err != nil {
+		return 0, fmt.Errorf("usage of volume %s: %w", name, err)
+	}
+	return used, nil
+}
+
 // SyncVolumes commits the drives filesystem (syncfs), so that volumes just
 // received, renamed or deleted survive a power cut.
 func (s *BtrfsStorage) SyncVolumes(context.Context) error {
