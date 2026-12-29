@@ -14,7 +14,15 @@ import (
 
 // CreateIsolatedHeadJob stores a head's isolated job (raw job and its first intent) in isolated
 // storage only, with the id unique across legacy and isolated tables in the same transaction.
-func (s *Store) CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent) error {
+// submittedBy is the canonical namespaced principal of the authenticated caller
+// (service.CanonicalPrincipal), never anything from raw (its "owner" is a free-form label); it is
+// written once here and never updated. Empty (unauthenticated or loopback) leaves the job
+// readable by node:admin only.
+func (s *Store) CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent, submittedBy ...string) error {
+	by := ""
+	if len(submittedBy) > 0 {
+		by = submittedBy[0]
+	}
 	if err := domain.ValidateIsolatedRawHeadJob(raw, iso); err != nil {
 		return fmt.Errorf("create isolated job %s: %w", id, err)
 	}
@@ -27,9 +35,9 @@ func (s *Store) CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte
 		isoJSON, _ := json.Marshal(iso)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		_, err := c.ExecContext(ctx, `INSERT INTO isolated_jobs (id, raw_job, job_digest, isolation_json, head_generation, version,
-		  state, replay_safe, cluster_run_json, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		  state, replay_safe, cluster_run_json, submitted_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 			id, raw, domain.JobDigest(raw), string(isoJSON), in.HeadGeneration, in.Version, domain.JobPending.String(),
-			in.ReplaySafe, mustJSON(in), now, now)
+			in.ReplaySafe, mustJSON(in), by, now, now)
 		return err
 	})
 }

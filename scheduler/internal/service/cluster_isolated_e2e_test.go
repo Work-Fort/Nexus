@@ -84,7 +84,7 @@ type e2eStoreT interface {
 	domain.Store
 	domain.IsolatedLedger
 	service.IsolatedHeadStore
-	CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent) error
+	CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent, submittedBy ...string) error
 	DB() *sql.DB
 }
 

@@ -44,7 +44,11 @@ func (s *Store) IsolatedJobSnapshot(ctx context.Context, id string) (*domain.Iso
 	err = tx.QueryRowContext(ctx, `SELECT head, head_job, head_generation, attempt
 	  FROM isolated_placement_attempts WHERE member_job_id = ?`, id).Scan(&head, &headJob, &gen, &snap.Attempt)
 	if errors.Is(err, sql.ErrNoRows) {
-		// no ledger row: still inspectable, with no attempt history to show
+		// no member ledger row: a head's own isolated job (any id) reads its attempts from the
+		// head history of its current generation; with none it is still inspectable.
+		if err := headSnapshot(ctx, tx, snap); err != nil {
+			return nil, err
+		}
 		return snap, tx.Commit()
 	}
 	if err != nil {
@@ -68,4 +72,47 @@ func (s *Store) IsolatedJobSnapshot(ctx context.Context, id string) (*domain.Iso
 		return nil, err
 	}
 	return snap, tx.Commit()
+}
+
+// headSnapshot fills snap for a head's isolated job inside the caller's transaction: the current
+// attempt and its receipt from the stored intent (the receipt only when that very attempt
+// completed), and every attempt's evidence of the current generation, oldest first.
+func headSnapshot(ctx context.Context, tx *sql.Tx, snap *domain.IsolatedJobSnapshot) error {
+	var gen int64
+	var intentRaw string
+	if err := tx.QueryRowContext(ctx, `SELECT head_generation, COALESCE(cluster_run_json, '')
+	  FROM isolated_jobs WHERE id = ?`, snap.ID).Scan(&gen, &intentRaw); err != nil {
+		return err
+	}
+	snap.SinkReceipt = ""
+	var in domain.IsolatedHeadIntent
+	if intentRaw != "" && json.Unmarshal([]byte(intentRaw), &in) == nil {
+		snap.Attempt = in.Attempt
+		if in.Completed && in.CompletedAttempt == in.Attempt {
+			snap.SinkReceipt = in.SinkReceipt
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT attempt, entry_json FROM isolated_head_history
+	  WHERE head_job = ? AND head_generation = ? ORDER BY attempt`, snap.ID, gen)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var attempt uint32
+		var raw string
+		if err := rows.Scan(&attempt, &raw); err != nil {
+			return err
+		}
+		ev := "[]"
+		var e domain.IsolatedHistoryEntry
+		if json.Unmarshal([]byte(raw), &e) == nil && e.Resolved != nil && e.Resolved.IsolationEvidence != "" {
+			ev = e.Resolved.IsolationEvidence
+		}
+		snap.Evidence = append(snap.Evidence, ev)
+		if attempt > snap.Attempt {
+			snap.Attempt = attempt
+		}
+	}
+	return rows.Err()
 }

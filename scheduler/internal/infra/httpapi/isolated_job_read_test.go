@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 // isoTestStore is what the isolated read tests need of the store: raw rows to seed.
 type isoTestStore interface {
 	DB() *sql.DB
+	CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte, iso domain.IsolationReq, in domain.IsolatedHeadIntent, submittedBy ...string) error
 }
 
 type isoReadAPI struct {
@@ -84,11 +86,14 @@ func newIsoReadAPI(t *testing.T) *isoReadAPI {
 	return &isoReadAPI{t: t, srv: srv, store: store}
 }
 
-func (a *isoReadAPI) get(method, as, via, id string) (int, []byte) {
+func (a *isoReadAPI) get(method, as, via, id string, hdr ...string) (int, []byte) {
 	a.t.Helper()
 	req, _ := http.NewRequest(method, a.srv.URL+"/v1/jobs/"+id, nil)
 	req.Header.Set("As", as)
 	req.Header.Set("Via", via)
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		a.t.Fatal(err)
@@ -233,6 +238,14 @@ func TestIsolatedJobGetReadBoundary(t *testing.T) {
 			}
 		}
 	}
+	// A forwarded request (X-Nexus-Via) never carries caller authority, whoever it claims to be.
+	for _, as := range []string{"alice", "admin", ""} {
+		for _, m := range []string{"GET", "HEAD"} {
+			if code, body := a.get(m, as, "apikey", id, "X-Nexus-Via", "head"); code != http.StatusForbidden {
+				t.Errorf("%s via X-Nexus-Via as %q = %d %s, want 403", m, as, code, body)
+			}
+		}
+	}
 }
 
 // A submitter without node:admin never sees raw host details: kernel identity, exports, details
@@ -295,17 +308,129 @@ func TestIsolatedJobsStayOutOfLegacyReads(t *testing.T) {
 			t.Errorf("list as %s = %d %s (%v)", as, resp.StatusCode, b, err)
 		}
 	}
-	for _, sub := range []string{"/render", "/artifacts", "/steps/s/log", "/files", "/engine-log"} {
-		req, _ := http.NewRequest("GET", a.srv.URL+"/v1/jobs/"+id+sub, nil)
-		req.Header.Set("As", "bob")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
+	for _, sub := range []string{"/render", "/artifacts", "/artifacts/content?path=a", "/steps/s/log", "/files",
+		"/files/content?path=a", "/engine-log"} {
+		for _, as := range []string{"bob", "alice", "admin"} {
+			for _, m := range []string{"GET", "HEAD"} {
+				code, b := a.get(m, as, "apikey", id+sub)
+				if code != http.StatusForbidden {
+					t.Errorf("%s %s as %s = %d %s, want 403", m, sub, as, code, b)
+				}
+			}
+		}
+	}
+}
+
+// A non-admin reader keeps a logical inference endpoint name but never a raw address, and the
+// lists left out stay absent (never []); the raw job error is replaced for non-admin readers.
+func TestIsolatedJobGetRedactsEndpointListsAndError(t *testing.T) {
+	a := newIsoReadAPI(t)
+	logical := domain.IsolatedMemberJobID("head-a", "job1", 1, 1)
+	b, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(&nexusv1.IsolationEvidence{
+		JobId: logical, Attempt: 1, Step: "s", SandboxGeneration: "g1", EnforcedInferenceEndpoint: "strata-local",
+		ResolvedImageDigest: "sha256:" + strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.seedAttempt(1, "failed", "["+string(b)+"]", "", "apikey:alice")
+	raw := domain.IsolatedMemberJobID("head-a", "job1", 1, 2)
+	a.seedAttempt(2, "failed", evidenceJSON(t, raw, 2, "g2"), "", "apikey:alice")
+	if _, err := a.store.DB().Exec(`UPDATE isolated_jobs SET error = ? WHERE id IN (?, ?)`,
+		"qemu exited: /var/lib/nexus/kata/vm.sock unreachable at 10.9.8.7", logical, raw); err != nil {
+		t.Fatal(err)
+	}
+
+	_, body := a.get("GET", "alice", "apikey", raw)
+	for _, leak := range []string{"10.9.8.7", "/var/lib/nexus", "qemu", "10.0.0.7"} {
+		if strings.Contains(string(body), leak) {
+			t.Errorf("non-admin answer contains %q: %s", leak, body)
+		}
+	}
+	j := decodeStrictJob(t, body)
+	if j.GetError() != "isolated execution failed" {
+		t.Errorf("non-admin error = %q", j.GetError())
+	}
+	var doc struct {
+		Evidence []map[string]any `json:"isolation_evidence"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil || len(doc.Evidence) != 2 {
+		t.Fatalf("evidence = %v (%v)", doc.Evidence, err)
+	}
+	if got := doc.Evidence[0]["enforced_inference_endpoint"]; got != "strata-local" {
+		t.Errorf("logical endpoint = %v, want strata-local", got)
+	}
+	for i, ev := range doc.Evidence {
+		for _, k := range []string{"effective_exports", "guest_routes", "guest_interfaces"} {
+			if v, ok := ev[k]; ok {
+				t.Errorf("evidence %d: %s = %v for non-admin, want absent", i, k, v)
+			}
+		}
+	}
+	if _, ok := doc.Evidence[1]["enforced_inference_endpoint"]; ok {
+		t.Errorf("raw endpoint kept for non-admin: %v", doc.Evidence[1])
+	}
+
+	_, body = a.get("GET", "admin", "apikey", raw)
+	if !strings.Contains(string(body), "10.9.8.7") || !strings.Contains(string(body), "/var/lib/nexus/kata/vm.sock") {
+		t.Errorf("admin error redacted: %s", body)
+	}
+}
+
+// A head's own isolated job can have any id: it reads through the same boundary, its recorded
+// submitter comes from the authenticated caller (never the raw job's "owner"), and every attempt
+// of its generation shows with its own evidence while the receipt is the completing attempt's.
+func TestIsolatedHeadJobGetBoundaryAndHistory(t *testing.T) {
+	a := newIsoReadAPI(t)
+	ctx := context.Background()
+	const id = "eval-head-1"
+	receipt := `{"digest":"sha256:` + strings.Repeat("c", 64) + `"}`
+	in := domain.IsolatedHeadIntent{HeadJob: id, HeadGeneration: 1, Version: 1, Attempt: 2,
+		Completed: true, CompletedAttempt: 2, SinkReceipt: receipt}
+	raw := []byte(`{"id":"` + id + `","owner":"bob","isolation":{"profile":1}}`)
+	if err := a.store.CreateIsolatedHeadJob(ctx, id, raw, domain.IsolationReq{Profile: 1}, in, "apikey:alice"); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	for attempt := uint32(1); attempt <= 2; attempt++ {
+		ev := evidenceJSON(t, id, int32(attempt), fmt.Sprintf("g%d", attempt))
+		e := domain.IsolatedHistoryEntry{Binding: domain.IsolatedBinding{HeadJob: id, HeadGeneration: 1, Attempt: attempt, Member: "m"},
+			Resolved: &domain.StoredIsolatedAttempt{Status: domain.IsolatedAdmitted, IsolationEvidence: ev}}
+		eb, _ := json.Marshal(e)
+		if _, err := a.store.DB().Exec(`INSERT INTO isolated_head_history (head_job, head_generation, attempt, member, entry_json, updated_at)
+		  VALUES (?, 1, ?, 'm', ?, ?)`, id, attempt, string(eb), now); err != nil {
 			t.Fatal(err)
 		}
-		b, _ := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode < 400 || resp.StatusCode >= 500 {
-			t.Errorf("GET %s as bob = %d %s, want a 4xx", sub, resp.StatusCode, b)
+	}
+	for _, c := range []struct {
+		as, via string
+		want    int
+	}{
+		{"bob", "apikey", http.StatusForbidden}, // matches the raw job's owner label only
+		{"alice", "mtls", http.StatusForbidden},
+		{"alice", "apikey", http.StatusOK},
+		{"admin", "apikey", http.StatusOK},
+	} {
+		if code, body := a.get("GET", c.as, c.via, id); code != c.want {
+			t.Errorf("GET as %s/%s = %d %s, want %d", c.via, c.as, code, body, c.want)
 		}
+	}
+	_, body := a.get("GET", "alice", "apikey", id)
+	j := decodeStrictJob(t, body)
+	if j.GetAttempt() != 2 || j.GetSinkReceipt() == nil || len(j.GetIsolationEvidence()) != 2 {
+		t.Fatalf("head snapshot = %s", body)
+	}
+	for i, ev := range j.GetIsolationEvidence() {
+		if ev.GetAttempt() != int32(i+1) || ev.GetJobId() != id || ev.GetSandboxGeneration() != fmt.Sprintf("g%d", i+1) {
+			t.Errorf("evidence %d bound to %v", i, ev)
+		}
+	}
+	// the current attempt not completed yet: no receipt, even though an earlier one may exist
+	if _, err := a.store.DB().Exec(`UPDATE isolated_jobs SET cluster_run_json = json_set(cluster_run_json, '$.Attempt', 3) WHERE id = ?`, id); err != nil {
+		t.Fatal(err)
+	}
+	_, body = a.get("GET", "admin", "apikey", id)
+	if j := decodeStrictJob(t, body); j.GetSinkReceipt() != nil || j.GetAttempt() != 3 {
+		t.Errorf("retry paired with an earlier attempt's receipt: %s", body)
 	}
 }

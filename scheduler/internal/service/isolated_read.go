@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -60,4 +61,14 @@ func (s *Service) isolatedReadAllowed(ctx context.Context, submittedBy string) (
 		return false, nil
 	}
 	return false, forbidden("an isolated job is readable only by node:admin or its submitter")
+}
+
+// HasIsolatedJob reports whether isolated storage holds id (whatever the caller may read). An
+// unreadable store counts as holding it, so callers fail closed.
+func (s *Service) HasIsolatedJob(ctx context.Context, id string) bool {
+	if s == nil || s.isoReader == nil {
+		return false
+	}
+	_, err := s.isoReader.IsolatedJobSnapshot(ctx, id)
+	return !errors.Is(err, domain.ErrNotFound)
 }
