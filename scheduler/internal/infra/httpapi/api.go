@@ -149,6 +149,10 @@ func mapDomainErr(err error) error {
 		return huma.Error403Forbidden(err.Error())
 	case errors.As(err, &forbidden):
 		return huma.Error403Forbidden(forbidden.Reason)
+	case errors.Is(err, domain.ErrDirectoryUnavailable):
+		return huma.Error503ServiceUnavailable(domain.ErrDirectoryUnavailable.Error())
+	case errors.Is(err, domain.ErrArtifactLinkUnavailable):
+		return huma.Error503ServiceUnavailable(domain.ErrArtifactLinkUnavailable.Error())
 	case errors.Is(err, domain.ErrIsolatedAmbiguous):
 		return huma.Error409Conflict(domain.ErrIsolatedAmbiguous.Error())
 	case errors.Is(err, domain.ErrNotFound):

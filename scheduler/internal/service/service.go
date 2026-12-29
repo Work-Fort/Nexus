@@ -391,6 +391,9 @@ type Service struct {
 	validateDBConfig func(domain.DBConfigSnapshot) error
 	apiKeys          domain.APIKeyStore
 	authPolicy       func() domain.CallerPolicy
+	// projectDir is Hive's team directory, for project Leads, team-scoped reads and the
+	// projects jobs are bound to (nil: none; those paths fail closed).
+	projectDir domain.ProjectDirectory
 
 	policyMu        sync.Mutex
 	policyStore     domain.PolicyStore
@@ -851,7 +854,10 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err := s.mayActFor(ctx, spec.Principal); err != nil {
 		return nil, err
 	}
-	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, SubmittedBy: submitterOf(ctx), Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
+	if err := s.mayBindProject(ctx, spec.HiveProjectID); err != nil {
+		return nil, err
+	}
+	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, SubmittedBy: submitterOf(ctx), HiveProjectID: spec.HiveProjectID, Priority: spec.Priority, Attempt: 1, State: domain.JobPending,
 		ServerKey: spec.Server.Key(), Spec: *spec}
 	leased, err := s.attachRemoteDevices(ctx, job)
 	if err != nil {
@@ -1012,12 +1018,18 @@ func (s *Service) List(ctx context.Context, f domain.JobFilter) ([]*domain.Job, 
 		return nil, 0, err
 	}
 	f.InstalledKey = key
-	// a caller who reads only its own jobs lists only those, so counts and pages match
-	if identity, all := s.jobReader(ctx); !all {
-		if identity == "" {
+	// a caller who doesn't read every job lists only the jobs it may read, so counts and pages
+	// match (the directory is read once for the whole listing)
+	v := s.viewerOf(ctx)
+	if !v.all {
+		scope, err := s.readScope(ctx, v)
+		if err != nil {
+			return nil, 0, err
+		}
+		if scope.SubmittedBy == "" && len(scope.HiveProjectIDs) == 0 {
 			return []*domain.Job{}, 0, nil
 		}
-		f.SubmittedBy = identity
+		f.ReadScope = scope
 	}
 	jobs, total, err := s.store.ListJobs(ctx, f)
 	s.runner.res.annotate(jobs...)

@@ -285,7 +285,7 @@ func (s *Service) Requeue(ctx context.Context, id string) (*domain.Job, error) {
 		spec = spec.WithPriorityAtMost(0)
 	}
 	job := &domain.Job{ID: spec.ID, Owner: spec.Owner, Priority: priority, Attempt: n + 1, RetryOf: root,
-		SubmittedBy: old.SubmittedBy, State: domain.JobPending, ServerKey: old.ServerKey, Spec: spec}
+		SubmittedBy: old.SubmittedBy, HiveProjectID: old.HiveProjectID, State: domain.JobPending, ServerKey: old.ServerKey, Spec: spec}
 	s.markRun(ctx)
 	if err := s.store.CreateJob(ctx, job); err != nil {
 		return nil, err

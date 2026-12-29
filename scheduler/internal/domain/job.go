@@ -216,7 +216,7 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 		return nil, &ValidationError{Problems: []string{"the job must be one JSON object"}}
 	}
 	var errs []string
-	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true, "output_sink": true}
+	known := map[string]bool{"id": true, "owner": true, "priority": true, "lane": true, "kind": true, "notes": true, "server": true, "steps": true, "guards": true, "notify": true, "gpu_clocks": true, "gpu_settle_s": true, "lease": true, "start_when": true, "start_after": true, "build": true, "quiet": true, "place": true, "device_classes": true, "capabilities": true, "tolerations": true, "labels": true, "principal": true, "remote_devices": true, "output_sink": true, "hive_project_id": true}
 	var unknown []string
 	for k := range doc {
 		if !known[k] {
@@ -249,6 +249,11 @@ func ParseJob(raw []byte, p *Policy) (*JobSpec, error) {
 	}
 	if json.Unmarshal(doc["owner"], &job.Owner) != nil || !ValidOwner(job.Owner) {
 		errs = append(errs, "owner: a short name (letters, digits, '.', '_', '-'), or "+TypedOwnerRule)
+	}
+	if v, ok := doc["hive_project_id"]; ok {
+		if json.Unmarshal(v, &job.HiveProjectID) != nil || !ValidHiveProjectID(job.HiveProjectID) {
+			errs = append(errs, "hive_project_id: a Hive project ID (letters, digits, '_' and '-', at most 128)")
+		}
 	}
 	if v, ok := doc["priority"]; ok {
 		n, ok := strictInt(v)
@@ -1407,4 +1412,18 @@ func parseRemoteDevices(doc map[string]json.RawMessage, job *JobSpec) []string {
 		job.RemoteDevices = sels
 	}
 	return errs
+}
+
+// ValidHiveProjectID reports whether id has the form of a Hive project ID. Whether the project
+// exists and whether the caller may bind a job to it is the service's check.
+func ValidHiveProjectID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
 }

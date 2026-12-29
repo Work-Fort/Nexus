@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
+	"strings"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -106,21 +108,43 @@ func scopeSpec(a domain.JobAccess, spec *domain.JobSpec) error {
 }
 
 // Who may read an ordinary job (its details, list entry, render, logs, files, engine log and
-// artifacts): the authenticated identity that submitted it, and a caller that reads every job
-// (node:admin or job:read_all). The free-form owner and build:submit grant no reads. Calls
-// without an authenticated caller (the daemon's own, loopback, no authentication) and cluster
-// peers read every job: a head forwards a client's job read only after it checked it here.
+// artifacts) — read only, never cancel, requeue or other control (README, "Who reads a job"):
+//
+//  1. the authenticated identity that submitted it (CanonicalPrincipal, recorded at submit);
+//  2. a caller that reads every job: node:admin or job:read_all;
+//  3. for a job bound to a Hive project: a Lead of that project now, a holder of
+//     job:read:project:<project>, or a holder of job:read:team:<team> for the team that owns
+//     the project now. Leads and owning teams come from a fresh reading of Hive's team
+//     directory; when it can't be read these paths refuse. Quarantined principals get none.
+//
+// The free-form owner, labels, principal and build:submit grant no reads. A job without a
+// recorded submitter or project (one stored before they were recorded) is read by admins
+// only. Calls without an authenticated caller (the daemon's own, loopback, no
+// authentication) and cluster peers read every job: a head forwards a client's job read only
+// after it checked it here.
 
-// jobReader is the identity the caller may read the jobs of, or all when it reads every job.
-func (s *Service) jobReader(ctx context.Context) (identity string, all bool) {
+// jobViewer is who reads: the caller of a direct read, or the viewer of a delegated one.
+type jobViewer struct {
+	all       bool                 // reads every job
+	principal rootdomain.Principal // for scoped grants
+	canonical string               // matches a job's submitted_by ("" matches none)
+	agentID   string               // Hive agent ID, matched against project Leads ("" none)
+}
+
+// viewerOf is the caller of a direct read as a viewer.
+func (s *Service) viewerOf(ctx context.Context) jobViewer {
 	p, ok := rootdomain.CallerFromContext(ctx)
 	if !ok || s.authPolicy == nil {
-		return "", true
+		return jobViewer{all: true}
 	}
 	if isClusterPeer(p) || s.authPolicy().ReadsAllJobs(p) {
-		return "", true
+		return jobViewer{all: true}
 	}
-	return p.Identity(), false
+	v := jobViewer{principal: p, canonical: CanonicalPrincipal(p)}
+	if !p.IsOIDC() && !p.IsClusterPeer() && !p.IsDevicePeer() {
+		v.agentID = strings.TrimSpace(p.Subject)
+	}
+	return v
 }
 
 // isClusterPeer reports whether p is a node of the cluster by its mTLS node certificate.
@@ -131,25 +155,108 @@ func isClusterPeer(p rootdomain.Principal) bool {
 // submitterOf is the identity recorded as a job's submitter: the authenticated caller.
 func submitterOf(ctx context.Context) string {
 	if p, ok := rootdomain.CallerFromContext(ctx); ok {
-		return p.Identity()
+		return CanonicalPrincipal(p)
 	}
 	return ""
 }
 
-// mayRead refuses a caller the job unless it submitted it or reads every job. A job without a
-// recorded submitter (one stored before it was recorded) is read by those who read every job.
-func (s *Service) mayRead(ctx context.Context, job *domain.Job) error {
-	identity, all := s.jobReader(ctx)
-	if all || (identity != "" && job.SubmittedBy == identity) {
+// grantedScopes lists the values of v's explicit scoped grants with prefix.
+func (s *Service) grantedScopes(v jobViewer, prefix string) []string {
+	if s.authPolicy == nil {
 		return nil
 	}
-	return forbidden("you may read only the jobs you submitted (reading other jobs needs node:admin or job:read_all)")
+	var out []string
+	for _, c := range s.authPolicy().ExplicitWithPrefix(v.principal, prefix) {
+		if rest := strings.TrimPrefix(c, prefix); rest != "" {
+			out = append(out, rest)
+		}
+	}
+	return out
+}
+
+// usable reports whether the directory leaves v's oversight usable (not quarantined).
+func (v jobViewer) usable(snap *domain.DirectorySnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	return !(v.canonical != "" && snap.Unusable[v.canonical]) && !(v.agentID != "" && snap.Unusable[v.agentID])
+}
+
+// directory reads Hive's team directory fresh, or nil when there is none or it can't be read.
+func (s *Service) directory(ctx context.Context) *domain.DirectorySnapshot {
+	if s.projectDir == nil {
+		return nil
+	}
+	snap, err := s.projectDir.Snapshot(ctx)
+	if err != nil {
+		return nil
+	}
+	return snap
+}
+
+// projectReadable reports whether v oversees project id (rule 3), given a fresh snapshot.
+// Without a usable snapshot only a project-scoped grant applies, and only to a viewer the
+// directory doesn't need to clear: none — every oversight path needs the quarantine check.
+func (s *Service) projectReadable(v jobViewer, id string, snap *domain.DirectorySnapshot) bool {
+	if id == "" || !v.usable(snap) {
+		return false
+	}
+	proj, ok := snap.Projects[id]
+	if !ok {
+		return false
+	}
+	if v.agentID != "" && slices.Contains(proj.LeadAgentIDs, v.agentID) {
+		return true
+	}
+	if slices.Contains(s.grantedScopes(v, domain.CapJobReadProjectPrefix), id) {
+		return true
+	}
+	for _, team := range s.grantedScopes(v, domain.CapJobReadTeamPrefix) {
+		if (proj.TeamID != "" && team == proj.TeamID) || (proj.TeamSlug != "" && team == proj.TeamSlug) {
+			return true
+		}
+	}
+	return false
+}
+
+// viewerMayRead is the one decision for direct and delegated reads of job by v.
+func (s *Service) viewerMayRead(ctx context.Context, v jobViewer, job *domain.Job) error {
+	if v.all || (v.canonical != "" && job.SubmittedBy != "" && job.SubmittedBy == v.canonical) {
+		return nil
+	}
+	if job.HiveProjectID != "" && s.projectReadable(v, job.HiveProjectID, s.directory(ctx)) {
+		return nil
+	}
+	return forbidden("you may read only the jobs you submitted or oversee (reading other jobs needs node:admin or job:read_all)")
+}
+
+// readScope is the jobs v may read, for a listing: one directory reading for all of them.
+func (s *Service) readScope(ctx context.Context, v jobViewer) (*domain.JobReadScope, error) {
+	scope := &domain.JobReadScope{SubmittedBy: v.canonical}
+	snap := s.directory(ctx)
+	if snap == nil || !v.usable(snap) {
+		return scope, nil
+	}
+	ids := make([]string, 0, len(snap.Projects))
+	for id := range snap.Projects {
+		if s.projectReadable(v, id, snap) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	scope.HiveProjectIDs = ids
+	return scope, nil
+}
+
+// mayRead refuses the caller the job unless it may read it.
+func (s *Service) mayRead(ctx context.Context, job *domain.Job) error {
+	return s.viewerMayRead(ctx, s.viewerOf(ctx), job)
 }
 
 // mayReadID is mayRead for a job known by its id. A caller who reads every job is not
 // refused a job that does not exist here, so the read says what it always said.
 func (s *Service) mayReadID(ctx context.Context, id string) error {
-	if _, all := s.jobReader(ctx); all {
+	if s.viewerOf(ctx).all {
 		return nil
 	}
 	job, err := s.store.GetJob(ctx, id)
@@ -158,6 +265,9 @@ func (s *Service) mayReadID(ctx context.Context, id string) error {
 	}
 	return s.mayRead(ctx, job)
 }
+
+// SetProjectDirectory sets Hive's team directory (nil: none, oversight paths refuse).
+func (s *Service) SetProjectDirectory(d domain.ProjectDirectory) { s.projectDir = d }
 
 // MayReadJob is mayReadID for the HTTP layer (the cluster reads a head forwards to a member).
 func (s *Service) MayReadJob(ctx context.Context, id string) error { return s.mayReadID(ctx, id) }
@@ -177,4 +287,42 @@ func (s *Service) ControlledDetail(ctx context.Context, id string) (*JobDetail, 
 	}
 	return &JobDetail{Job: &domain.Job{ID: job.ID, Attempt: job.Attempt, RetryOf: job.RetryOf, State: job.State,
 		CancelRequested: job.CancelRequested}, Spans: []domain.Span{}}, nil
+}
+
+// mayBindProject refuses a submit whose hive_project_id the caller may not bind the job to
+// ("Project of a job" in the Proto contract). The caller needs job:submit:project:<id>, or
+// (a trusted service submitting for others) job:assert_project; a caller holding any
+// job:submit:project: grant is project-bound and must name one of its projects. The project
+// must exist in a fresh reading of Hive's team directory. Nothing is inferred from owner,
+// labels or principal, and a refused project is never dropped to run the job without one.
+func (s *Service) mayBindProject(ctx context.Context, id string) error {
+	p, ok := rootdomain.CallerFromContext(ctx)
+	if ok && isClusterPeer(p) {
+		return nil // a head forwards a job it checked
+	}
+	if ok && s.authPolicy != nil {
+		pol := s.authPolicy()
+		scopes := s.grantedScopes(jobViewer{principal: p}, domain.CapJobSubmitProjectPrefix)
+		switch {
+		case id == "" && len(scopes) > 0:
+			return forbidden("hive_project_id: your job submit grant is scoped to Hive projects (%s), so a job must name one of them", strings.Join(scopes, ", "))
+		case id == "":
+			return nil
+		case !slices.Contains(scopes, id) && !pol.GrantsExplicit(p, domain.CapJobAssertProject):
+			return forbidden("hive_project_id: binding a job to project %s needs %s%s (or %s for a trusted service)", id, domain.CapJobSubmitProjectPrefix, id, domain.CapJobAssertProject)
+		}
+	} else if id == "" {
+		return nil
+	}
+	if s.projectDir == nil {
+		return &domain.ValidationError{Problems: []string{"hive_project_id: no Hive team directory is configured to verify the project"}}
+	}
+	snap, err := s.projectDir.Snapshot(ctx)
+	if err != nil {
+		return fmt.Errorf("hive_project_id: %w", domain.ErrDirectoryUnavailable)
+	}
+	if _, ok := snap.Projects[id]; !ok {
+		return &domain.ValidationError{Problems: []string{"hive_project_id: no such project in Hive's team directory"}}
+	}
+	return nil
 }

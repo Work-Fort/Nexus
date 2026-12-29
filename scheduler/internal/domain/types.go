@@ -94,6 +94,9 @@ type JobSpec struct {
 	// Principal is the agent the job runs for: the lessee of its remote device leases, sent
 	// to the authorizer.
 	Principal string `json:"principal,omitempty"`
+	// HiveProjectID is the verified Hive project the job is bound to (SubmitJobRequest
+	// hive_project_id). Nexus never infers it from owner, labels or principal; it never changes.
+	HiveProjectID string `json:"hive_project_id,omitempty"`
 	// RemoteDevices are leased to the job when it is submitted and released when it ends;
 	// each endpoint reaches its steps as NEXUS_DEVICE_<KIND>. Main and background jobs only.
 	RemoteDevices []rootdomain.RemoteDeviceSelector `json:"remote_devices,omitempty"`
@@ -366,12 +369,15 @@ type Job struct {
 	Position int    `json:"position"` // order within a priority level; 0 until the job is moved
 	Attempt  int    `json:"attempt"`  // 1, or more for a requeued job
 	RetryOf  string `json:"retry_of,omitempty"`
-	// SubmittedBy is the authenticated identity that submitted the job (Principal.Identity:
-	// "oidc:<subject>" for a person, the subject for an agent or peer), recorded by the daemon
+	// SubmittedBy is the authenticated identity that submitted the job (CanonicalPrincipal:
+	// "<auth method>:<identity>", so identities of different methods never collide), recorded by the daemon
 	// and never taken from the job document. Empty for a job submitted without authentication
 	// and for jobs stored before it was recorded: only admins may read those when a policy is
 	// in force. Requeues keep it.
 	SubmittedBy     string     `json:"submitted_by,omitempty"`
+	// HiveProjectID is the job's verified, immutable Hive project (Spec.HiveProjectID, kept
+	// across requeues). Empty for jobs without a project and for every job stored before it.
+	HiveProjectID string `json:"hive_project_id,omitempty"`
 	State           JobState   `json:"state"`
 	ServerKey       string     `json:"server_key"`
 	Error           string     `json:"error,omitempty"`
@@ -635,9 +641,9 @@ type Notification struct {
 type JobFilter struct {
 	States []JobState
 	Owner  string
-	// SubmittedBy restricts the jobs to those this authenticated identity submitted (set by
-	// the service for a caller who may read only its own jobs, so counts and pages match).
-	SubmittedBy string
+	// ReadScope restricts the jobs to those a caller who doesn't read every job may read (set
+	// by the service, so counts and pages match the jobs the caller may read).
+	ReadScope *JobReadScope
 	// Lane restricts the jobs to one lane ("main" or "background"); empty is every lane.
 	Lane string
 	// Labels: only the jobs that match every selector.

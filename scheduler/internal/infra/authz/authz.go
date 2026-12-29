@@ -74,3 +74,11 @@ func (Rules) CheckDelegatedChange(oldRaw, newRaw []byte, bootstrap, caller []str
 
 // Digest is auth.PolicySHA256.
 func (Rules) Digest(raw []byte) string { return auth.PolicySHA256(raw) }
+
+func (c callerPolicy) GrantsExplicit(p rootdomain.Principal, capability string) bool {
+	return c.e.GrantsExplicitCapability(p, capability)
+}
+
+func (c callerPolicy) ExplicitWithPrefix(p rootdomain.Principal, prefix string) []string {
+	return c.e.ExplicitCapabilitiesWithPrefix(p, prefix)
+}

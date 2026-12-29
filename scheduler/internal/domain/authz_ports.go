@@ -19,6 +19,13 @@ type CallerPolicy interface {
 	// ReadsAllJobs reports whether p may read every job, whoever submitted it (node:admin or
 	// job:read_all); true when there is no policy.
 	ReadsAllJobs(p rootdomain.Principal) bool
+	// GrantsExplicit reports whether p holds capability c by its exact name ("*" and
+	// node:admin don't count); true when there is no policy.
+	GrantsExplicit(p rootdomain.Principal, c string) bool
+	// ExplicitWithPrefix lists the explicit-only scoped capabilities starting with prefix
+	// that p holds (job:submit:project:, job:read:project:, job:read:team:); nil without a
+	// policy.
+	ExplicitWithPrefix(p rootdomain.Principal, prefix string) []string
 }
 
 // JobAccess is what a caller may do with jobs and bundles.
