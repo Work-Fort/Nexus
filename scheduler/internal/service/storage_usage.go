@@ -15,8 +15,8 @@ const storageListPage = 500
 
 // SetStorageUnmeasured marks part of what this daemon stores as not counted by
 // GET /v1/storage/usage (for example VM drives while they have no accounting
-// here): every answer is then incomplete with reason NOT_MEASURED, never a
-// silent 0.
+// here): every answer is then incomplete with reason NOT_MEASURED, so the
+// artifact counts are never taken for the whole.
 func (s *Service) SetStorageUnmeasured(v bool) { s.storageUnmeasured.Store(v) }
 
 // StorageUsage is the caller's view of what this daemon stores. Nexus is the
@@ -38,7 +38,7 @@ func (s *Service) storageInventory(ctx context.Context) (domain.StorageInventory
 		jobs, total, err := s.store.ListJobs(ctx, domain.JobFilter{Limit: storageListPage, Offset: off})
 		if err != nil {
 			// The store couldn't be read: unknown, never 0.
-			inv.Incomplete, inv.IncompleteReason = true, domain.StorageIncompleteStorageUnavailable
+			inv.Incomplete, inv.Unread, inv.IncompleteReason = true, true, domain.StorageIncompleteStorageUnavailable
 			inv.Buckets, inv.Objects = nil, nil
 			return inv, map[string]*domain.Job{}
 		}

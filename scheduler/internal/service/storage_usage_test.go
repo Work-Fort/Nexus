@@ -72,7 +72,7 @@ func TestStorageUsageACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !inc.Incomplete || inc.IncompleteReason != domain.StorageIncompleteNotMeasured || inc.FortTotals != nil {
+	if !inc.Incomplete || inc.IncompleteReason != domain.StorageIncompleteNotMeasured || inc.FortTotals == nil || *inc.FortTotals.LiveBytes != 530 {
 		t.Fatalf("unmeasured drives must make the answer incomplete: %+v", inc)
 	}
 }

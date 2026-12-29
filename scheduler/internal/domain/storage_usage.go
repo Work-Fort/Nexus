@@ -45,10 +45,13 @@ type StorageInventory struct {
 	// EstimatedReclaimableBytes for the whole service; nil when unknown.
 	EstimatedReclaimableBytes *int64
 	// Incomplete marks a reading that misses part of the storage (a peer or
-	// volume that could not be read, a part that isn't measured). Counts are then
-	// not authoritative: fort totals are left out, never sent as 0.
+	// volume that could not be read, a part that isn't measured). The counts of
+	// what was read are still sent, marked incomplete.
 	Incomplete       bool
 	IncompleteReason StorageIncompleteReason
+	// Unread: nothing could be counted (the store couldn't be read). Every count
+	// is then absent, never 0. Implies Incomplete.
+	Unread bool
 }
 
 // StorageBucketKey is a bucket's key in StorageObject.Buckets.
@@ -101,6 +104,9 @@ func i64(v int64) *int64 { return &v }
 // from other buckets) is sent only when the caller may clean the bucket and has
 // SeeReferenceEffects — a decision made before any reference is looked at.
 func ComputeStorageUsage(inv StorageInventory, c StorageCaller) StorageUsageView {
+	if inv.Unread {
+		inv.Incomplete = true
+	}
 	out := StorageUsageView{AsOf: inv.AsOf, Incomplete: inv.Incomplete}
 	if inv.Incomplete {
 		out.IncompleteReason = inv.IncompleteReason
@@ -140,14 +146,14 @@ func ComputeStorageUsage(inv StorageInventory, c StorageCaller) StorageUsageView
 
 	if !c.ReadTotals {
 		out.FortTotalsWithheld = true
-	} else if !inv.Incomplete {
+	} else if !inv.Unread {
 		out.FortTotals = &StorageTotalsView{
 			LiveBytes:                 i64(total),
 			EstimatedReclaimableBytes: inv.EstimatedReclaimableBytes,
 			PendingGCBytes:            inv.PendingGCBytes,
 		}
 	}
-	if !inv.Incomplete {
+	if !inv.Unread {
 		out.VisibleLiveBytes = i64(visible)
 	}
 
@@ -157,14 +163,11 @@ func ComputeStorageUsage(inv StorageInventory, c StorageCaller) StorageUsageView
 			continue
 		}
 		row := StorageBucketView{StorageBucketRef: b}
-		if !inv.Incomplete {
+		if !inv.Unread {
 			row.LiveBytes = i64(live[k])
 			if cleanable[k] {
 				row.EstimatedReclaimableBytes = i64(sole[k])
 			}
-		} else if v, ok := live[k]; ok {
-			// Known lower bound of a reading that misses part of the storage.
-			row.LiveBytes = i64(v)
 		}
 		out.Buckets = append(out.Buckets, row)
 	}

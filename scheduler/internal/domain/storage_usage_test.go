@@ -166,7 +166,7 @@ func TestStorageUsageReclaimableNoOracle(t *testing.T) {
 
 // An incomplete reading never reports fort totals or visible sums as 0.
 func TestStorageUsageIncompleteNeverZero(t *testing.T) {
-	inv := domain.StorageInventory{Incomplete: true, IncompleteReason: domain.StorageIncompleteStorageUnavailable}
+	inv := domain.StorageInventory{Unread: true, IncompleteReason: domain.StorageIncompleteStorageUnavailable}
 	all := func(domain.StorageBucketRef) bool { return true }
 	got := domain.ComputeStorageUsage(inv, domain.StorageCaller{ReadTotals: true, SeeReferenceEffects: true, MayRead: all, MayClean: all})
 	if !got.Incomplete || got.IncompleteReason != domain.StorageIncompleteStorageUnavailable {
@@ -174,6 +174,16 @@ func TestStorageUsageIncompleteNeverZero(t *testing.T) {
 	}
 	if got.FortTotals != nil || got.VisibleLiveBytes != nil || got.FortTotalsWithheld {
 		t.Fatalf("counts sent for an incomplete reading: %+v", got)
+	}
+	// A part not measured: the read counts are still sent, marked incomplete.
+	part := domain.ComputeStorageUsage(domain.StorageInventory{
+		Incomplete: true, IncompleteReason: domain.StorageIncompleteNotMeasured,
+		Buckets: []domain.StorageBucketRef{{Kind: "artifact", ID: "a"}},
+		Objects: []domain.StorageObject{{Bytes: 7, Buckets: []string{domain.StorageBucketKey("artifact", "a")}}},
+	}, domain.StorageCaller{ReadTotals: true, MayRead: all})
+	if !part.Incomplete || part.IncompleteReason != domain.StorageIncompleteNotMeasured || part.FortTotals == nil ||
+		*part.FortTotals.LiveBytes != 7 || *part.Buckets[0].LiveBytes != 7 {
+		t.Fatalf("not measured: %+v", part)
 	}
 	complete := domain.ComputeStorageUsage(domain.StorageInventory{}, domain.StorageCaller{ReadTotals: true, MayRead: all})
 	if complete.IncompleteReason != domain.StorageIncompleteUnspecified || complete.FortTotals == nil || *complete.FortTotals.LiveBytes != 0 {
