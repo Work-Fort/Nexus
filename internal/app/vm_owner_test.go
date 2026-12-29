@@ -7,9 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
-	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
 
 const ownerPolicy = `{
@@ -217,6 +215,3 @@ func TestSetVMOwnerClusterSyncFailure(t *testing.T) {
 		t.Fatalf("sync calls = %d, want 2", cs.calls)
 	}
 }
-
-var _ = app.NewVMService
-var _ = auth.WithPrincipal
