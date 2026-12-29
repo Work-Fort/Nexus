@@ -59,6 +59,7 @@ var Typed = map[string]Route{
 	"POST /v1/vms/{id}/start":     {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StartVmRequest"},
 	"POST /v1/vms/{id}/stop":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.StopVmRequest"},
 	"POST /v1/vms/{id}/exec":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.ExecVmRequest", Response: "workfort.nexus.v1.ExecVmResponse", Writer: WriterHandBuilt},
+	"PUT /v1/vms/{id}/owner":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.SetVmOwnerRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PUT /v1/vms/{id}/image":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.SetVmImageRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PATCH /v1/vms/{id}/env":      {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmEnvRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},
 	"PATCH /v1/vms/{id}/shares":   {Callers: []string{flow, hive}, Request: "workfort.nexus.v1.PatchVmSharesRequest", Response: "workfort.nexus.v1.Vm", Writer: WriterHandBuilt},

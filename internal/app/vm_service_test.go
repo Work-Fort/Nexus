@@ -220,6 +220,20 @@ func (m *mockStore) SetSecretsExpected(_ context.Context, id string, expected bo
 	return m.update(id, func(vm *domain.VM) { vm.SecretsExpected = expected })
 }
 
+func (m *mockStore) SetOwnerIf(_ context.Context, id, expected, owner string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	vm, ok := m.vms[id]
+	if !ok {
+		return false, domain.ErrNotFound
+	}
+	if vm.Owner != expected || vm.State == domain.VMStateRunning {
+		return false, nil
+	}
+	vm.Owner = owner
+	return true, nil
+}
+
 func (m *mockStore) UpdateStopGrace(_ context.Context, id string, graceSec int) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

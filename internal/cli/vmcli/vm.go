@@ -48,7 +48,41 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newStopGraceCmd(rt),
 		newRunsAsCmd(rt),
 		newExecCmd(rt),
+		newVMSetOwnerCmd(rt),
 	)
+	return cmd
+}
+
+func newVMSetOwnerCmd(rt *Runtime) *cobra.Command {
+	var owner, expected string
+	cmd := &cobra.Command{
+		Use:   "set-owner <vm> --owner <new> --expected-owner <old>",
+		Short: "Hand a stopped VM to another owner (operators only)",
+		Long: "Reassign a stopped VM's owner in place, keeping its ID, tags, drives,\n" +
+			"shares and node. --expected-owner must be the VM's current owner; pass\n" +
+			"--expected-owner \"\" for a VM without one. The VM must fit the new owner's\n" +
+			"quotas, and its attached drives and restricted host shares must already be\n" +
+			"usable by the new owner. Only an operator may run this: a rule granting\n" +
+			"\"*\" or node:admin, or the local host.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if !cmd.Flags().Changed("expected-owner") {
+				return fmt.Errorf("--expected-owner is required (\"\" for a VM without an owner)")
+			}
+			vm, err := rt.client().SetVMOwner(cmd.Context(), args[0], owner, expected)
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			fmt.Printf("VM %s is owned by %s\n", vm.Name, vm.Owner)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&owner, "owner", "", "The new owner (required)")
+	cmd.Flags().StringVar(&expected, "expected-owner", "", "The VM's current owner; \"\" for none (required)")
+	_ = cmd.MarkFlagRequired("owner")
 	return cmd
 }
 

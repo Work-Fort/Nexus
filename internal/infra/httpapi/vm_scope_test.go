@@ -278,6 +278,8 @@ var vmRoutes = []scopeRoute{
 // and what does not act on one VM.
 var otherOps = []string{
 	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots",
+	// Operators only (node:admin), never by vm_scope.
+	"set-vm-owner",
 	// Keyed creates; the VM cleanup checks vm_scope like delete-vm.
 	"keyed-create-drive", "keyed-create-vm", "keyed-conditional-delete-drive", "keyed-conditional-delete-vm",
 	// Host-local drive credentials act on a drive, not a VM.

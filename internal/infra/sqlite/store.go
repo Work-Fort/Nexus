@@ -454,6 +454,16 @@ func (s *Store) UpdateResources(ctx context.Context, id string, cores, memoryMiB
 	return err
 }
 
+// SetOwnerIf implements domain.VMStore.
+func (s *Store) SetOwnerIf(ctx context.Context, id, expected, owner string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE vms SET owner = ? WHERE id = ? AND owner = ? AND state <> ?`, owner, id, expected, string(domain.VMStateRunning))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 func (s *Store) UpdateStopGrace(ctx context.Context, id string, graceSec int) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE vms SET stop_grace_sec = ? WHERE id = ?`, graceSec, id)
 	return err

@@ -38,6 +38,9 @@ type VMStore interface {
 	// UpdateResources sets the CPU core and memory limits; 0 = none.
 	UpdateResources(ctx context.Context, id string, cores, memoryMiB int) error
 	UpdateStopGrace(ctx context.Context, id string, graceSec int) error
+	// SetOwnerIf replaces the VM's owner with owner when its stored owner is
+	// expected and it is not running. ok is false when nothing changed.
+	SetOwnerIf(ctx context.Context, id, expected, owner string) (ok bool, err error)
 	UpdateRunsAs(ctx context.Context, id, runsAs string) error
 	// SetDrain stores the drain deadline (nil = not draining) and the stop
 	// hold in one update.

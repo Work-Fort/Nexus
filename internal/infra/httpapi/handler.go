@@ -369,6 +369,15 @@ type UpdateResourcesInput struct {
 	}
 }
 
+// SetVMOwnerInput is workfort.nexus.v1.SetVmOwnerRequest.
+type SetVMOwnerInput struct {
+	ID   string `path:"id" doc:"VM ID or name"`
+	Body struct {
+		Owner         string  `json:"owner" doc:"The new owner: one concrete principal"`
+		ExpectedOwner *string `json:"expected_owner" required:"false" doc:"The owner the VM has now; \"\" for a VM without one. Required: omitted or null is refused with 400, a stale value with 409"`
+	}
+}
+
 type UpdateRestartPolicyInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
@@ -907,7 +916,7 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusNotFound, "not found")
 	case errors.Is(err, domain.ErrAlreadyExists):
 		return huma.NewError(http.StatusConflict, "already exists")
-	case errors.Is(err, domain.ErrInvalidState):
+	case errors.Is(err, domain.ErrInvalidState), errors.Is(err, domain.ErrConflict):
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.Is(err, domain.ErrNetworkInUse):
 		return huma.NewError(http.StatusConflict, err.Error())
@@ -1352,6 +1361,28 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			}
 		}
 		vm, err := svc.GetVM(ctx, input.ID)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "set-vm-owner",
+		Method:      http.MethodPut,
+		Path:        "/v1/vms/{id}/owner",
+		Summary:     "Reassign a stopped VM's owner",
+		Description: "Hands a stopped VM to another principal in place, keeping its ID, tags, drives, shares and node. " +
+			"Only an operator may call it: a rule granting \"*\" or node:admin, the local host or a cluster peer. " +
+			"expected_owner must match the stored owner (\"\" for none), or the call is refused with 409. " +
+			"The VM must fit the new owner's quotas, every attached drive must be usable by it, and every restricted " +
+			"host share granted to it, whatever host-share-start-check says. Nothing else changes hands.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, input *SetVMOwnerInput) (*VMOutput, error) {
+		if input.Body.ExpectedOwner == nil {
+			return nil, huma.NewError(http.StatusBadRequest, "expected_owner is required (\"\" for a VM without an owner)")
+		}
+		vm, err := svc.SetVMOwner(ctx, input.ID, input.Body.Owner, *input.Body.ExpectedOwner)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}
