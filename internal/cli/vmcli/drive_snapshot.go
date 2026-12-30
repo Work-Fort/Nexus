@@ -175,6 +175,8 @@ func newDriveSnapshotRestoreCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.MountPath, "mount-path", "", "Mount path of the new drive (default: the source drive's)")
 	cmd.Flags().StringVar(&params.Owner, "owner", "", "Owner of the new drive, as for a new drive")
 	cmd.Flags().StringArrayVar(&params.Tags, "tag", nil, "Tag of the new drive (repeatable)")
+	cmd.Flags().BoolVar(&params.AllowFullCopy, "allow-full-copy", false,
+		"Copy all of the snapshot's data instead of failing when it can't be cloned copy-on-write")
 	return cmd
 }
 

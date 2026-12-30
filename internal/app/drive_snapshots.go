@@ -302,6 +302,11 @@ type RestoreDriveSnapshotParams struct {
 	MountPath string
 	Owner     string // as for a new drive
 	Tags      []string
+	// AllowFullCopy permits a full copy (btrfs send | receive) of a
+	// snapshot in a snapshot group, where a copy-on-write clone would leave
+	// the quota numbers inconsistent. Without it such a restore fails with
+	// domain.ErrInvalidState before anything is copied.
+	AllowFullCopy bool
 }
 
 // RestoreDriveSnapshot makes a new writable drive from a snapshot, also when
@@ -375,7 +380,28 @@ func (s *VMService) RestoreDriveSnapshot(ctx context.Context, p RestoreDriveSnap
 	}
 	defer quota.release()
 
-	if err := s.storage.CloneFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name); err != nil {
+	// A snapshot in its drive's group can't be CoW-cloned without sharing
+	// the group's data outside it: copy it when allowed, else refuse before
+	// touching storage. An ungrouped snapshot is always a CoW clone.
+	fc, canCopy := s.storage.(domain.VolumeFullCopier)
+	grouped := false
+	if canCopy {
+		// Judge the snapshot's own subvolume: its drive may be deleted, or
+		// its name reused by another drive.
+		if grouped, err = fc.DriveSnapshotInSnapshotGroup(ctx, snap.DriveID, snap.ID); err != nil {
+			return nil, fmt.Errorf("snapshot group of drive snapshot %s: %w", snap.ID, err)
+		}
+	}
+	if grouped && !p.AllowFullCopy {
+		return nil, fmt.Errorf("snapshot %s is in the snapshot group of drive %q, so a copy-on-write restore would share data with it; "+
+			"set allow_full_copy to restore it as a full copy: %w", snap.ID, snap.DriveName, domain.ErrInvalidState)
+	}
+	if grouped {
+		err = fc.FullCopyFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name, sizeBytes, sizeBytes)
+	} else {
+		err = s.storage.CloneFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("restore drive snapshot %s into %s: %w", snap.ID, p.Name, err)
 	}
 	cleanup := func() {

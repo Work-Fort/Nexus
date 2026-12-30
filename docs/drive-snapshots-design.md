@@ -233,7 +233,39 @@ SQLite migration `035`, PostgreSQL `024`:
   rescan. Assigning an **existing** drive volume to its group once marks qgroup
   data inconsistent. The helper then runs a rescan and waits for it, so a
   drive's first snapshot can take as long as a rescan of the filesystem.
-  New drives join a group when they are created, so they avoid this.
+- New drives start in **no** group (only their own `0/<id>` qgroup), so their
+  copy-on-write clones keep the qgroup numbers consistent. The first snapshot
+  joins the group only with positive evidence that no rescan is needed:
+  `qgroups/inconsistent` must read exactly `0` (a missing or unreadable flag
+  fails closed), and the drive's `0/<id>` must hold everything it references
+  exclusively. A drive that shares data with another volume or snapshot (a
+  CoW clone, or the source of one) is refused with 409 and nothing is left
+  behind: no group, no recorded `snapshot_qgroup`, no snapshot. Re-joining a
+  drive already in its group (after a rollback) is not refused for sharing
+  data with its own snapshots. Both checks sync the filesystem before they
+  read the counters, so a snapshot right after a CoW clone sees its sharing.
+  A snapshot into an existing group also requires consistent qgroups and
+  `1/G.Exclusive == 1/G.Referenced`: sharing among the group's members is
+  fine, data shared with a volume outside the group is refused with 409.
+- A volume or snapshot in a group is never CoW-cloned out of it. Drive clone
+  (`POST /v1/drives/clone`) and snapshot restore take `allow_full_copy`
+  (default `false`): without it, a grouped source fails with 409 before
+  anything is copied; with it, the new drive is a full copy streamed through
+  an `io.Pipe` from `btrfs send` into `btrfs receive` (no temporary file),
+  staged, limited and only then published. The copy is sent from a pinned
+  read-only snapshot (the retained clone snapshot when there is one), which
+  is also what is measured. Full copies reserve their bytes per
+  filesystem (shared by every owner and drive) and must leave
+  `max(5 GiB, 15% of the filesystem)` free; a copy that does not fit next to
+  the ones in flight fails with 409. VM snapshot clones of grouped drive
+  volumes fail with 409.
+- `nexus-quota group-detach <path> <level-1 id>` takes a volume out of its
+  group and destroys the group, refusing while the group has another member;
+  it is idempotent and never rescans: when the kernel marks qgroups
+  inconsistent, the operator runs one rescan per node after every unused
+  group is detached, and first snapshot joins fail closed until then. At
+  start the daemon detaches every local drive that has no snapshots (older versions grouped drives at creation) and clears its
+  recorded group.
 
 ## 5. API, CLI, MCP
 
@@ -242,7 +274,7 @@ SQLite migration `035`, PostgreSQL `024`:
 | `GET /v1/drive-snapshots?drive=&deleted=` | authenticated, filtered | `nexus drive snapshot list [<drive>] [--deleted]` |
 | `POST /v1/drive-snapshots` `{drive, name, expires_in}` | `drive:create` | `nexus drive snapshot create <drive> [<name>] [--expires-in 72h]` |
 | `GET /v1/drive-snapshots/{id}` | authenticated, filtered | `nexus drive snapshot get <id>` |
-| `POST /v1/drive-snapshots/{id}/restore` `{name, mount_path, owner, tags}` | `drive:create` | `nexus drive snapshot restore <id> <new drive>` |
+| `POST /v1/drive-snapshots/{id}/restore` `{name, mount_path, owner, tags, allow_full_copy}` | `drive:create` | `nexus drive snapshot restore <id> <new drive>` |
 | `POST /v1/drive-snapshots/{id}/rollback` | `drive:create` | `nexus drive snapshot rollback <id>` |
 | `PATCH /v1/drive-snapshots/{id}` `{expires_at}` | `drive:snapshot-admin` | `nexus drive snapshot expire <id> <time\|never>` |
 | `DELETE /v1/drive-snapshots/{id}` | `drive:snapshot-admin` | `nexus drive snapshot delete <id>` |

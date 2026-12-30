@@ -94,6 +94,7 @@ func TestSnapshotGroupMembershipStates(t *testing.T) {
 }
 
 func TestSnapshotDriveInGroupUsesInherit(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	base := t.TempDir()
 	g := btrfs.FormatQgroupID(snapshotGroupID("drv"))
 	helper, calls := membershipHelper(t, membershipJSON(g), "none")
@@ -129,6 +130,7 @@ func TestSnapshotDriveNotInGroupSnapshotsDirectly(t *testing.T) {
 // A denied inherit fails the snapshot: there is no fallback to a snapshot
 // outside the group and no group-assign rescan.
 func TestSnapshotDriveNoFallbackOnDenied(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	g := btrfs.FormatQgroupID(snapshotGroupID("drv"))
 	helper, calls := membershipHelper(t, membershipJSON(g), "snapshot-inherit")
 	direct := noDirectSnapshots(t)
@@ -176,6 +178,7 @@ func TestSnapshotPathsFailClosedOnMembership(t *testing.T) {
 }
 
 func TestRollbackInGroupUsesInherit(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	base := t.TempDir()
 	if err := os.Mkdir(filepath.Join(base, "data"), 0o700); err != nil {
 		t.Fatal(err)
@@ -215,6 +218,7 @@ func TestRollbackInGroupUsesInherit(t *testing.T) {
 }
 
 func TestSendVolumeInGroupUsesInherit(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	base := t.TempDir()
 	helper, calls := membershipHelper(t, membershipJSON("1/77"), "none")
 	direct := noDirectSnapshots(t)
@@ -237,6 +241,7 @@ func TestSendVolumeInGroupUsesInherit(t *testing.T) {
 }
 
 func TestSnapshotVolumeInGroupUsesInherit(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	base := t.TempDir()
 	helper, calls := membershipHelper(t, membershipJSON("1/77"), "none")
 	direct := noDirectSnapshots(t)
@@ -269,6 +274,7 @@ func TestSnapshotVolumeNotInGroupSnapshotsDirectly(t *testing.T) {
 }
 
 func TestRestoreVolumeInGroupUsesInherit(t *testing.T) {
+	recordQgroupReads(t, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
 	base := t.TempDir()
 	if err := os.Mkdir(filepath.Join(base, "data"), 0o700); err != nil {
 		t.Fatal(err)

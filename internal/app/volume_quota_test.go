@@ -4,7 +4,9 @@ package app_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/app"
@@ -116,5 +118,47 @@ func TestCloneDriveQuotaFailureRollsBack(t *testing.T) {
 	}
 	if _, err := svc.GetDrive(ctx, "dst"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("drive record: err = %v, want ErrNotFound", err)
+	}
+}
+
+// A VM snapshot clone whose drive snapshot is in a snapshot group fails
+// closed with ErrInvalidState (storage refuses the CoW clone), and the drive
+// volumes cloned before it are removed with the clone's container.
+func TestCloneSnapshotGroupedDriveFailsClosedAndRollsBack(t *testing.T) {
+	e := newQuotaEnv(t, 5)
+	e.openGate()
+	e.seedVM(t, "src", "agent-a", 0, 1<<20)
+	if err := e.store.CreateDrive(context.Background(), &domain.Drive{
+		ID: "drv-src-2", Name: "src-e", Owner: "agent-a", SizeBytes: 1 << 20,
+		MountPath: "/e", Attachments: []domain.DriveAttachment{{VMID: "vm-src"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.volumes.cloneErr = fmt.Errorf("volume snapshot is in a snapshot group: %w", domain.ErrInvalidState)
+	e.volumes.cloneFailAt = 2
+	e.runtime.ops()
+	if _, err := e.svc.CloneSnapshot(e.agent, "src", "s", "copy"); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("err = %v, want ErrInvalidState", err)
+	}
+	e.volumes.mu.Lock()
+	calls := slices.Clone(e.volumes.calls)
+	e.volumes.mu.Unlock()
+	var cloned, deleted []string
+	for _, c := range calls {
+		if name, ok := strings.CutPrefix(c, "clone "); ok {
+			cloned = append(cloned, name)
+		}
+		if name, ok := strings.CutPrefix(c, "delete "); ok {
+			deleted = append(deleted, name)
+		}
+	}
+	if len(cloned) != 2 || len(deleted) != 1 || deleted[0] != cloned[0] {
+		t.Fatalf("volume calls = %q: want the first clone removed after the second is refused", calls)
+	}
+	if vms, drives := e.counts(t); vms != 1 || drives != 2 {
+		t.Errorf("records = %d VMs, %d drives; want only the source", vms, drives)
+	}
+	if got := e.runtime.ops(); !slices.Contains(got, "delete") {
+		t.Errorf("runtime ops = %v, want the clone's container deleted", got)
 	}
 }

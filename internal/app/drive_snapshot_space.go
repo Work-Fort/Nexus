@@ -147,18 +147,60 @@ func (s *VMService) joinSnapshotGroup(ctx context.Context, d *domain.Drive) erro
 	return nil
 }
 
-// joinSnapshotGroupAtCreate puts a brand-new drive into its snapshot group,
-// which needs no rescan while the volume is empty, so its first snapshot
-// won't need one either. It doesn't record the group (that happens with the
-// first snapshot) and a failure only costs that rescan later.
-func (s *VMService) joinSnapshotGroupAtCreate(ctx context.Context, d *domain.Drive) {
-	sp, ok := s.snapshotSpaceStorage()
-	if !ok || s.driveSnapshots == nil {
-		return
+// DetachUnusedSnapshotGroups takes every local drive without snapshots out
+// of its snapshot group (older versions put drives in at creation), and
+// clears its recorded group, so the drive starts ungrouped: its CoW clones
+// then keep the quota numbers consistent, and its first snapshot joins a
+// fresh group. It is idempotent and returns how many drives it handled; a
+// drive it can't detach is logged and left for the next pass.
+func (s *VMService) DetachUnusedSnapshotGroups(ctx context.Context) (int, error) {
+	if s.storage == nil || s.driveStore == nil || s.driveSnapshots == nil {
+		return 0, nil
 	}
-	if _, err := sp.EnsureSnapshotGroup(ctx, d.Name, d.ID, s.snapshotGroupLimit(ctx, d)); err != nil {
-		log.Warn("drive snapshot space: put the new drive into its snapshot group; its first snapshot will", "drive", d.Name, "err", err)
+	det, ok := s.storage.(domain.SnapshotGroupDetacher)
+	if !ok {
+		return 0, nil
 	}
+	drives, err := s.driveStore.ListDrives(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("list drives: %w", err)
+	}
+	n := 0
+	for _, d := range drives {
+		if s.checkLocalNode("", d.NodeID) != nil {
+			continue
+		}
+		if s.detachUnusedSnapshotGroup(ctx, det, d) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// detachUnusedSnapshotGroup detaches drive d when it has no snapshots,
+// holding its custody lock so no first snapshot starts meanwhile.
+func (s *VMService) detachUnusedSnapshotGroup(ctx context.Context, det domain.SnapshotGroupDetacher, d *domain.Drive) bool {
+	unlock := s.lockCustody(d.ID)
+	defer unlock()
+	n, err := s.driveSnapshots.CountDriveSnapshots(ctx, d.ID)
+	if err != nil || n > 0 {
+		return false
+	}
+	if d.Tier != "" && d.Tier != domain.DriveTierHot {
+		return false // no hot volume to detach
+	}
+	if err := det.DetachSnapshotGroup(ctx, d.Name, d.ID); err != nil {
+		log.Warn("drive snapshot space: take a drive without snapshots out of its snapshot group", "drive", d.Name, "err", err)
+		return false
+	}
+	if d.SnapshotQgroup != "" {
+		if err := s.driveSnapshots.SetDriveSnapshotQgroup(ctx, d.ID, ""); err != nil {
+			log.Warn("drive snapshot space: clear the recorded snapshot group", "drive", d.Name, "err", err)
+			return false
+		}
+		d.SnapshotQgroup = ""
+	}
+	return true
 }
 
 // reserveFirstSnapshotSpace charges drive d's snapshot space to its owner
@@ -395,6 +437,9 @@ func (s *VMService) StartDriveSnapshotSpace(ctx context.Context, interval time.D
 		return
 	}
 	go func() {
+		if _, err := s.DetachUnusedSnapshotGroups(ctx); err != nil {
+			log.Warn("drive snapshot space: detach drives without snapshots from their groups", "err", err)
+		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -315,7 +316,12 @@ func membershipOf(t *testing.T, path string) (Membership, uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parents, err := QgroupParents(openDirFd(t, path), QgroupID(0, id))
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	parents, err := QgroupParents(fd, QgroupID(0, id))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -870,4 +876,65 @@ func TestProofGroupedSourceExternalSharingDetected(t *testing.T) {
 	}
 	snapInGroup(t, dir, drive, "@in2", g)
 	requireConsistent(t, dir, "inherit after external sharing ended")
+}
+
+// The exported detach helpers: a group with a second member is visible as
+// such (detaching is refused then); once the drive is its only member the
+// relation and the group can be removed, and doing it again is no error.
+func TestProofGroupDetachHelpers(t *testing.T) {
+	dir := proofFS(t)
+	g := QgroupID(1, 0xde7b)
+	drive := groupedDrive(t, dir, g)
+	snap := snapInGroup(t, dir, drive, "@snap", g)
+	dq, sq := level0(t, drive), level0(t, snap)
+
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	members := func() []uint64 {
+		t.Helper()
+		m, err := QgroupMembers(fd, g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(m)
+		return m
+	}
+	want := []uint64{dq, sq}
+	slices.Sort(want)
+	if got := members(); !slices.Equal(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+
+	if err := DeleteSubvolume(snap); err != nil {
+		t.Fatal(err)
+	}
+	waitCleaner(t, dir)
+	// A kernel may keep the deleted snapshot's qgroup and its relation.
+	if _, err := RemoveQgroupRelation(dir, sq, g); err != nil {
+		t.Fatal(err)
+	}
+	if got := members(); !slices.Equal(got, []uint64{dq}) {
+		t.Fatalf("members = %v, want only the drive %d", got, dq)
+	}
+
+	for i := range 2 {
+		rescan, err := RemoveQgroupRelation(dir, dq, g)
+		if err != nil {
+			t.Fatalf("remove relation, call %d: %v", i+1, err)
+		}
+		if rescan {
+			t.Fatalf("remove relation, call %d: marked qgroups inconsistent", i+1)
+		}
+		if err := DestroyQgroup(dir, g); err != nil {
+			t.Fatalf("destroy, call %d: %v", i+1, err)
+		}
+		requireConsistent(t, dir, "detach")
+	}
+	if ok, err := QgroupExists(dir, g); err != nil || ok {
+		t.Fatalf("group still exists: %v, %v", ok, err)
+	}
+	requireUngrouped(t, drive, "after detach")
 }

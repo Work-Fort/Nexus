@@ -53,6 +53,10 @@ type volumeLog struct {
 	restored func() // runs as a volume is restored
 	// receiveErr, if set, fails ReceiveVolume for the named volume.
 	receiveErr map[string]error
+	// cloneErr, if set, fails the cloneFailAt-th CloneVolume (1-based).
+	cloneErr    error
+	cloneFailAt int
+	clones      int
 }
 
 func (l *volumeLog) add(format string, args ...any) {
@@ -83,6 +87,12 @@ func (s slowStorage) SnapshotVolume(context.Context, string, string) error {
 }
 func (s slowStorage) CloneVolume(_ context.Context, _, name string) error {
 	s.log.add("clone %s", name)
+	s.log.mu.Lock()
+	defer s.log.mu.Unlock()
+	s.log.clones++
+	if s.log.cloneErr != nil && s.log.clones == s.log.cloneFailAt {
+		return s.log.cloneErr
+	}
 	return nil
 }
 func (s slowStorage) DeleteVolumeSnapshot(context.Context, string) error { return nil }
