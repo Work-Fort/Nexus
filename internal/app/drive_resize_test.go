@@ -273,3 +273,45 @@ func TestResizeDriveColdAndValidation(t *testing.T) {
 		}
 	}
 }
+
+// Shrinking a drive with a snapshot group needs the group's usage to fit the
+// group's new limit, and fails closed when that usage can't be read.
+func TestResizeDriveShrinkSnapshotGroupUsage(t *testing.T) {
+	e, rs := newResizeEnv(t)
+	ctx := context.Background()
+	e.drive(t, "state", "me", "state")
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ResizeDrive(asCaller("me"), "state", "8Mi"); err != nil {
+		t.Fatal(err)
+	}
+	rs.used["state"] = 1 << 20
+
+	// 2Mi gives the group a 4Mi limit; the drive and its snapshots hold 5Mi.
+	rs.use("1/id-state", 5<<20)
+	if _, err := e.svc.ResizeDrive(asCaller("me"), "state", "2Mi"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("shrink below group usage: err = %v", err)
+	}
+	if g := rs.groups["1/id-state"]; g.LimitBytes != 16<<20 {
+		t.Fatalf("group limit after refused shrink = %d", g.LimitBytes)
+	}
+
+	saved := rs.groups["1/id-state"]
+	delete(rs.groups, "1/id-state") // SnapshotUsage now fails
+	if _, err := e.svc.ResizeDrive(asCaller("me"), "state", "4Mi"); !errors.Is(err, domain.ErrInvalidState) {
+		t.Fatalf("shrink with unreadable group: err = %v", err)
+	}
+	rs.groups["1/id-state"] = saved
+	if got, _ := e.store.GetDrive(ctx, "id-state"); got.SizeBytes != 8<<20 {
+		t.Fatalf("stored size after refused shrinks = %d", got.SizeBytes)
+	}
+
+	rs.use("1/id-state", 4<<20)
+	if _, err := e.svc.ResizeDrive(asCaller("me"), "state", "2Mi"); err != nil {
+		t.Fatal(err)
+	}
+	if g := rs.groups["1/id-state"]; g.LimitBytes != 4<<20 {
+		t.Fatalf("group limit = %d", g.LimitBytes)
+	}
+}

@@ -94,6 +94,9 @@ func (s *VMService) ResizeDrive(ctx context.Context, ref, size string) (*domain.
 			return nil, fmt.Errorf("shrink drive %q: it uses %d bytes, more than the requested %d: %w",
 				d.Name, used, newSize, domain.ErrValidation)
 		}
+		if err := s.checkShrinkSnapshotGroup(ctx, d, newSize); err != nil {
+			return nil, err
+		}
 	}
 
 	// Quota: the growth of the drive's size and of its charged snapshot space.
@@ -164,6 +167,31 @@ func (s *VMService) ResizeDrive(ctx context.Context, ref, size string) (*domain.
 		"tier", d.EffectiveTier(), "attached", len(d.Attachments), "principal", principalName(ctx))
 	s.AnnotateDriveSnapshots(ctx, d)
 	return d, nil
+}
+
+// checkShrinkSnapshotGroup makes sure hot drive d's snapshot group, if it has
+// one, already fits the limit it gets at size newSize, so a shrink never caps
+// the group below what the drive and its snapshots hold (writes from a running
+// VM would then fail with EDQUOT). A group whose usage can't be read keeps its
+// drive's size.
+func (s *VMService) checkShrinkSnapshotGroup(ctx context.Context, d *domain.Drive, newSize uint64) error {
+	sp, ok := s.snapshotSpaceStorage()
+	if !ok || d.SnapshotQgroup == "" {
+		return nil
+	}
+	resized := *d
+	resized.SizeBytes = newSize
+	newLimit := s.snapshotGroupLimit(ctx, &resized)
+	u, err := sp.SnapshotUsage(ctx, d.SnapshotQgroup)
+	if err != nil {
+		return fmt.Errorf("shrink drive %q: can't measure its snapshot group, so it keeps its size: %w: %w: %w",
+			d.Name, errUsageUnmeasured, err, domain.ErrInvalidState)
+	}
+	if u.UsedBytes > newLimit {
+		return fmt.Errorf("shrink drive %q: it and its snapshots use %d bytes, more than the %d their group would allow: %w",
+			d.Name, u.UsedBytes, newLimit, domain.ErrValidation)
+	}
+	return nil
 }
 
 // snapshotSpaceCharged reports whether drive d's snapshot space counts against
