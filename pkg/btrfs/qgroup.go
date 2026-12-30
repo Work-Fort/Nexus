@@ -289,3 +289,44 @@ func quotaInconsistentDir(dir string) (bool, error) {
 	}
 	return v != 0, nil
 }
+
+// ErrQgroupsUnverified is returned by RequireQgroupsConsistent when the
+// kernel gives no positive evidence that the qgroup numbers are consistent.
+var ErrQgroupsUnverified = errors.New("btrfs: qgroup consistency not verified")
+
+// RequireQgroupsConsistent returns nil only when the kernel explicitly
+// reports the qgroup numbers of the filesystem holding path consistent: the
+// sysfs file qgroups/inconsistent reads exactly "0". Unlike
+// QuotaInconsistent, a missing file (an older kernel) is not taken as
+// consistent: it fails with ErrQgroupsUnverified, as does any other value.
+// Quotas off fail with ErrQuotaNotEnabled. Read from sysfs without
+// capabilities.
+func RequireQgroupsConsistent(path string) error {
+	fsid, err := GetFSID(path)
+	if err != nil {
+		return err
+	}
+	return requireQgroupsConsistentDir(filepath.Join(sysfsBase, fsid, "qgroups"))
+}
+
+// requireQgroupsConsistentDir is RequireQgroupsConsistent on a sysfs
+// qgroups directory.
+func requireQgroupsConsistentDir(dir string) error {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return ErrQuotaNotEnabled
+		}
+		return fmt.Errorf("btrfs: stat qgroups dir: %w", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "inconsistent"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return fmt.Errorf("%w: no qgroups/inconsistent flag", ErrQgroupsUnverified)
+		}
+		return fmt.Errorf("%w: read qgroups/inconsistent: %w", ErrQgroupsUnverified, err)
+	}
+	if v := strings.TrimSpace(string(data)); v != "0" {
+		return fmt.Errorf("%w: qgroups/inconsistent = %q", ErrQgroupsUnverified, v)
+	}
+	return nil
+}
