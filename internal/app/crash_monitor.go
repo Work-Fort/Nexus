@@ -457,6 +457,10 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
 		return err
 	}
+	// So does the hardware policy: a restart acquires the hardware again.
+	if err := s.recheckVMHardware(ctx, vm); err != nil {
+		return err
+	}
 	releaseMem, err := s.checkStartHeadroom(ctx, vm)
 	if err != nil {
 		return err

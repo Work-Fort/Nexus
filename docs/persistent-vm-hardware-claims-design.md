@@ -50,6 +50,8 @@ Operators need two things:
 ## 2. Current behaviour (checked against master `6a42d0e8`)
 
 Where the work item's description is out of date, the item says so in **bold**.
+This section records the behaviour being replaced. The decisions that replace
+it (#workfort#3788, #workfort#3794, #workfort#3796) are in sections 3 to 5.
 
 ### 2.1 VM device model
 
@@ -138,8 +140,8 @@ Where the work item's description is out of date, the item says so in **bold**.
 
 ### Option A: policy guardrail only
 
-Add `AllowPersistentHardware` and widen `isGPUDevicePath` to every hardware
-class. Keep the device model as it is.
+Add per-class policy grants and replace `isGPUDevicePath` with a classifier for
+every hardware class. Keep the device model as it is.
 
 - Small and quick. It closes the NPU and RDMA policy holes.
 - No first-class claims, no Kata validation, no scheduler accounting. Jobs can
@@ -151,8 +153,8 @@ class. Keep the device model as it is.
   every container create or recreate through the same `HostInventory.ResolveSpec`
   logic jobs use, so device paths are never stored and always reflect the
   current host (uverbs indices are unstable).
-- Explicit `Device` mappings get an optional `Class` (derived from the path
-  when not set) and a `Shared` flag.
+- Explicit `Device` mappings get a `Class`, always derived by the server (never
+  taken from the caller), and a `Shared` flag.
 - One shared function, `checkHardwarePolicy`, is called on every mutation path
   in section 5.
 - The VM service publishes its running VMs' claims to the scheduler through a
@@ -171,12 +173,16 @@ Turn a persistent VM with hardware into a scheduler "service job" with a lease.
   owner and policy). It would duplicate `VMService` inside the scheduler. Not
   proportionate to the problem.
 
-**Recommendation: Option B.**
+**Decision: Option B** (#workfort#3788, #workfort#3794, #workfort#3796), with
+zero legacy mode: the coarse `gpu: true` limit is removed and no grant is
+widened automatically. The policy guardrail and its enforcement ship first; the
+rest follows in later slices (section 9).
 
 ## 4. API, CLI, config and proto changes
 
-Nothing that works today breaks. Every new field is optional, and every
-default keeps today's behaviour when no policy is bound.
+With no policy bound, behaviour is as today. For policy-bound principals this is
+a breaking change: `gpu: true` is removed, and hardware needs an explicit
+per-class grant (#workfort#3788, #workfort#3794, #workfort#3796).
 
 ### 4.1 Domain
 
@@ -194,13 +200,14 @@ type CreateVMParams struct {
 // internal/domain/device.go
 type Device struct {
     // ...
-    Class  DeviceClass // "" = derived from HostPath (see HardwareClassOf)
+    Class  DeviceClass // set by the server from HardwareClassOf
     Shared bool        // may be attached to more than one VM at a time
 }
 
-// HardwareClassOf returns the class of a host path or CDI name:
-// gpu (/dev/kfd, /dev/dri, /dev/nvidia*, CDI */gpu=*), npu (/dev/accel),
-// rdma (/dev/infiniband), or "device" for any other device node.
+// HardwareClassOf returns the class of a host path (after following symlinks)
+// or CDI spec: gpu (/dev/kfd, /dev/dri, /dev/nvidia*, CDI */gpu=*),
+// npu (/dev/accel*), rdma (/dev/infiniband*), or "device" for anything else.
+// Caller labels are never used. The dangerous-device check runs first.
 func HardwareClassOf(hostPath string) DeviceClass
 ```
 
@@ -210,62 +217,63 @@ the three schedulable classes. It is a policy class only and can't be used in
 
 ### 4.2 Policy limits
 
+The `GPU bool` field (`gpu: true`) is removed. There is no legacy mode and no
+fallback that derives classes from it (#workfort#3788).
+
 ```go
 // internal/domain/authz.go, NexusPolicyLimits
-// Hardware on persistent (do-not-reap) VMs. Absent = no hardware on
-// persistent VMs for a policy-bound principal.
-AllowPersistentHardware     bool          `json:"allow_persistent_hardware,omitempty"`
-PersistentDeviceClasses     []DeviceClass `json:"persistent_device_classes,omitempty"` // empty with Allow = all classes
-MaxPersistentHardwareVMs    int           `json:"max_persistent_hardware_vms,omitempty"` // 0 = no sub-cap
-
-// Hardware on non-persistent VMs and jobs, per class. Empty = derived from GPU.
-DeviceClasses []DeviceClass `json:"device_classes,omitempty"`
+JobDeviceClasses         []DeviceClass `json:"job_device_classes,omitempty"`        // ephemeral scheduler jobs
+VMDeviceClasses          []DeviceClass `json:"vm_device_classes,omitempty"`         // regular, untagged VMs
+AllowPersistentHardware  bool          `json:"allow_persistent_hardware,omitempty"` // default false
+PersistentDeviceClasses  []DeviceClass `json:"persistent_device_classes,omitempty"` // do-not-reap VMs; explicit
+MaxPersistentHardwareVMs int           `json:"max_persistent_hardware_vms,omitempty"` // 0 = no sub-cap
 ```
 
-Semantics:
+Semantics (#workfort#3794, #workfort#3796):
 
 - **No policy bound (open / local trusted mode):** everything is allowed, as
   today.
-- **`GPU` kept:** `GPU: true` with an empty `DeviceClasses` means
-  `[gpu, npu, rdma, device]`, so existing policies keep working. That widens
-  NPU and RDMA access only for principals who already had GPU access. Today,
-  principals without `GPU` can attach NPU and RDMA mappings. Under the new
-  rules they are refused. **This is a deliberate tightening and a behaviour
-  change for policy-bound principals.** See open question Q1.
-- **The jobs-only guardrail** is simply `GPU: true` (or `DeviceClasses` set)
-  with `AllowPersistentHardware` left out. That is the default for every
-  policy-bound principal.
-- **Merging across rules:** `AllowPersistentHardware` is ORed. Class lists are
-  united. `MaxPersistentHardwareVMs` follows the same `mergeCap` rules as
-  `MaxPersistentVMs`, so an unrelated rule's 0 can't lift a cap.
-- **Admin tiers:** turning `AllowPersistentHardware` on, adding classes or
-  raising `MaxPersistentHardwareVMs` count as widenings in
-  `admin_tier_limits.go`.
-- **Validation:** unknown classes, or a negative
-  `MaxPersistentHardwareVMs`, are refused when the policy is loaded, as with
-  the existing negative caps.
+- **Classes:** `gpu`, `npu`, `rdma` and `device` (a policy-only catch-all).
+  Unknown classes are refused when the policy is loaded.
+- **Grants are per workload type and never cross.** A job grant never grants VM
+  hardware, a regular VM grant never grants persistent VM hardware, and the
+  reverse of each also holds. An empty or absent list grants nothing.
+- **Persistent VMs fail closed:** holding hardware needs
+  `allow_persistent_hardware` and every held class listed in
+  `persistent_device_classes`. An empty list does not mean all classes.
+- **The jobs-only guardrail** is `job_device_classes` alone. It denies hardware
+  on both regular and persistent VMs.
+- **Cap:** `max_persistent_hardware_vms` is one cap per owner. A VM counts once,
+  however many classes it holds. 0 means no sub-cap.
+- **Merging across rules:** `allow_persistent_hardware` is ORed, each class list
+  is united only with the same list, and the cap follows `mergeCap`, so an
+  unrelated rule's 0 can't lift it.
+- **Admin tiers:** turning `allow_persistent_hardware` on, adding a class to any
+  list or raising the cap counts as a widening in `admin_tier_limits.go`.
+- **Validation:** unknown classes and a negative cap are refused at policy load.
 
-**Scheduler jobs:** a job submitted on behalf of a policy-bound principal is
-checked against `DeviceClasses` (or the `GPU` fallback) at `Submit`. Today
-jobs aren't checked at all. Whether to add this is open question Q2. It ships
-as its own item so the VM side doesn't wait on it.
+**Scheduler jobs:** `Submit` checks the effective request, after build-profile
+expansion, against `job_device_classes`. That covers device classes, explicit
+devices and delegated jobs.
 
 ### 4.3 HTTP API
 
 - `POST /v1/vms`: `"device_classes": ["gpu"]`.
-- `POST /v1/devices`: `"class": "npu"` (optional), `"shared": true`
-  (optional, default false).
+- `POST /v1/devices`: `"shared": true` (optional, default false). The class is
+  derived by the server and is not an input.
 - `GET /v1/vms` and `GET /v1/vms/{id}`: a new `hardware` object:
 
   ```json
   "hardware": {
     "device_classes": ["gpu"],
-    "resolved": [{"class": "gpu", "host_path": "/dev/dri/renderD128", "shared": true}],
+    "resolved": [{"class": "gpu", "shared": true}],
     "devices": [{"id": "dev_…", "name": "cam0", "class": "device", "shared": false}]
   }
   ```
 
-  `resolved` is filled in only while the VM is running.
+  `resolved` is filled in only while the VM is running. Raw host paths are
+  omitted from API responses (a later slice; the `host_path` field in section
+  4.8 is left unset).
 - `GET /v1/vms?hardware=true` lists only VMs that hold hardware.
 - `PATCH /v1/vms/{id}`: `device_classes` can change only while the VM is
   stopped, and the container is then recreated, as with `AttachDevice`.
@@ -280,7 +288,7 @@ as its own item so the VM side doesn't wait on it.
 ```sh
 nexus vm create --device-class gpu --device-class rdma ...
 nexus vm set-device-classes <vm> gpu,npu     # VM stopped
-nexus device create --class npu --shared ...
+nexus device create --shared ...
 nexus vm list --hardware                     # new HARDWARE column: "gpu,rdma +1 dev"
 nexus vm inspect <vm>                        # "Hardware:" section
 nexus node status                            # hardware claims table
@@ -300,11 +308,10 @@ nexus node status                            # hardware claims table
   false).
 - SQLite and Postgres migrations, both additive. Existing rows keep today's
   behaviour.
-- The store attach rule changes: a non-shared device can still be attached to
-  only one VM, but a shared device may have many VMs. That needs a join table
-  `device_attachments(device_id, vm_id)` in place of `devices.vm_id`. To keep
-  the change small, `devices.vm_id` stays for exclusive devices, and the join
-  table is used only for shared ones. See open question Q3.
+- The store attach rule changes (later slice): one table,
+  `device_attachments(device_id, vm_id)`, replaces `devices.vm_id` for all
+  attachments. It enforces exclusivity on the physical device, so two mappings
+  of the same node can't both be held exclusively.
 
 ### 4.7 Export manifest
 
@@ -424,13 +431,12 @@ The ordering also holds the other way. An older Nexus that gets
 `device_classes` from a newer Flow or Hive drops it: the old handler schema
 doesn't declare the key, and the old message doesn't have the field. The VM
 would then start with no hardware and no error. To stop that being silent,
-callers send `device_classes` only to nodes that report it in `Vm.hardware`.
-Otherwise they check that the answer's `hardware.device_classes` matches
-what they asked for. See open question Q7.
+callers make a positive capability check that the node supports
+`device_classes` before create (later slice).
 
 ## 5. Mutation paths
 
-Every path below calls one function:
+Every VM path below calls one function:
 
 ```go
 // checkHardwarePolicy decides whether vm (as it would be after the change)
@@ -443,27 +449,36 @@ func (s *VMService) checkHardwarePolicy(ctx context.Context, owner string,
 It checks:
 
 1. Every class (from `device_classes` and from `HardwareClassOf` on every
-   explicit device) is allowed: the persistent list when `persistent`, or the
-   ordinary list otherwise.
-2. When `persistent` and any hardware is held, `AllowPersistentHardware` is
+   explicit device) is in `persistent_device_classes` when `persistent`, or in
+   `vm_device_classes` otherwise.
+2. When `persistent` and any hardware is held, `allow_persistent_hardware` is
    set, and the owner's other persistent hardware VMs (excluding
-   `excludeVMID`) number fewer than `MaxPersistentHardwareVMs`.
+   `excludeVMID`) number fewer than `max_persistent_hardware_vms` (if not 0).
+
+**Enforced from day one** (#workfort#3796): `AttachDevice`, `SetTags` adding
+`do-not-reap`, owner change, `ImportVM`, `CloneSnapshot`, and every new
+acquisition (`StartVM`, crash-monitor restart, `UpdateImage` / recreate).
+Tightening a policy does not force-stop running VMs, but their next acquisition
+is checked and refused with 403. `DetachDevice` and `DeleteVM` are always
+available, so an out-of-policy VM can be cleaned up.
 
 | Path | What changes |
 |---|---|
 | `CreateVM` | validate classes and isolation (Kata refuses gpu/npu/rdma); `checkHardwarePolicy` with `persistent` taken from `params.Tags` |
 | `AttachDevice` | replace the GPU-only check with `checkHardwarePolicy` using the VM's tags; shared devices may attach to several VMs; Kata refuses shared or CDI |
+| `DetachDevice` | never refused by hardware policy |
 | set device classes (new) | VM stopped; validate; `checkHardwarePolicy`; recreate the container |
 | `SetTags` adding `do-not-reap` | `checkHardwarePolicy(persistent=true)` with the VM's current hardware. This is the "tag a hardware VM persistent" bypass |
 | owner change (`vm_owner.go`) | `checkHardwarePolicy` for the new owner |
-| `StartVMWithOptions`, crash-monitor restart | resolve classes through `HostInventory` (fail with a clear error if a class is missing on this host); check that no exclusive device is held by another running VM or job; **no policy check**, so tightening a policy doesn't strand running VMs (see Q4) |
-| `UpdateImageWithOptions` / recreate | keep classes and devices; resolve again |
+| `StartVMWithOptions`, crash-monitor restart | `checkHardwarePolicy` again; resolve classes through `HostInventory` (fail with a clear error if a class is missing on this host); check that no exclusive device is held by another running VM or job |
+| `UpdateImageWithOptions` / recreate | keep classes and devices; `checkHardwarePolicy` again; resolve again |
 | `ExportVM` | write `device_classes` always (it names classes, not host paths); devices only with `includeDevices`, as today |
 | `ImportVM` | validate classes against the destination host's inventory; `checkHardwarePolicy`; a missing class is a warning unless the import is strict, matching `strictDevices` |
 | `CloneSnapshot` | copy `device_classes` to the clone; `checkHardwarePolicy` for the clone. Explicit devices are not copied (as today), because a non-shared mapping can't be in two places |
 | `MigrateVM` | carry `device_classes` (they're portable); the target validates against its inventory and policy, and the migration fails before cutover if it can't. Explicit devices stay dropped, but the migration now returns a warning naming them instead of dropping them silently |
-| Delete | free shared and exclusive attachments, and publish the release to the scheduler |
-| Policy reload | no automatic action on running VMs; `GET /v1/vms?hardware=true` together with the policy shows what's out of policy |
+| `DeleteVM` | never refused by hardware policy; free attachments and publish the release to the scheduler |
+| Scheduler `Submit` | effective request after build-profile expansion (device classes, explicit devices, delegated jobs) against `job_device_classes` |
+| Policy reload | running VMs are not force-stopped; `GET /v1/vms?hardware=true` together with the policy shows what's out of policy |
 
 ## 6. Scheduler accounting
 
@@ -552,73 +567,50 @@ e2e (the existing e2e suites, with fake device nodes created under a test
 
 ## 9. Implementation work items (in order)
 
-1. **Hardware class helper and policy fields:** `HardwareClassOf`,
-   `DeviceClassHost`, the new `NexusPolicyLimits` fields, merging, validation,
-   admin-tier widening, and the `GPU` fallback. Replace `isGPUDevicePath` in
-   `AttachDevice` and import. Unit tests only.
-2. **Guardrail on the existing paths:** `checkHardwarePolicy` wired into
-   `AttachDevice`, `SetTags`, owner change, `ImportVM` and `CloneSnapshot`,
-   for explicit devices. This alone gives operators the jobs-only policy.
-3. **Store:** migrations for `vms.device_classes`, `devices.class`,
-   `devices.shared`, and shared attachments.
-4. **VM device classes:** `CreateVMParams.DeviceClasses`, validation
-   including Kata, resolution through `HostInventory` at start, restart and
-   recreate, the set-classes operation, export, import, clone and migrate.
-5. **API, CLI and MCP surface, and Proto (section 4.8):**
-   - **5a (Nexus):** add `device_classes` to `CreateVMInput.Body`. It is
-     already used by `POST /v1/vms` and `POST /v1/keyed/vms`, both typed as
-     `workfort.nexus.v1.CreateVmRequest` in `internal/servicecalls`, and kept
-     by `typedbody.normalizeBody` because the handler declares it. Add the
-     `hardware` object to the hand-built `vmResponse`, using the `VmHardware`
-     keys, on every route that answers `workfort.nexus.v1.Vm`. Also add
-     `--device-class`, `--hardware`, the list and inspect columns, the MCP
-     fields and updated generated API docs. Tests: a typed-body test that
-     `device_classes` gets through the middleware on both create routes.
-   - **5b (Proto, with @workfort):** an additive Proto release with
-     `CreateVmRequest.device_classes = 39`, `Vm.hardware = 62`, `VmHardware`,
-     `VmResolvedDevice` and `VmHardwareDevice`, plus `class` and `shared` on
-     `HostDevice` and `CreateHostDeviceRequest`.
-   - **5c (Nexus):** bump `github.com/Work-Fort/Proto` in `go.mod`.
-     `TestTypedRequestsMatchHandlerSchemas` passes with no
-     `pendingRequestFields` entry. `servicecalls.Typed` doesn't change.
-   - **5d (Flow and Hive, their own items):** read `Vm.hardware` and send
-     `device_classes` only after 5c is deployed (Q7).
-6. **Scheduler accounting:** the `VMClaimSource` port, local placement
-   subtraction, exclusive path conflicts, gossip to peers, and
-   `/v1/node/status` `hardware_claims`.
-7. **Job submit policy check (depends on Q2):** `DeviceClasses` checked at
-   scheduler `Submit` for policy-bound principals.
-8. **Web UI:** show hardware on the VM and cluster views, with the usual
+1. **Policy guardrail and day-one enforcement** (#workfort#3796):
+   `HardwareClassOf`, `DeviceClassHost`, the new `NexusPolicyLimits` fields,
+   removal of `GPU`, merging, validation and admin-tier widening.
+   `checkHardwarePolicy` replaces `isGPUDevicePath` and is wired into
+   `AttachDevice`, `SetTags`, owner change, `ImportVM`, `CloneSnapshot`,
+   `StartVM`, crash-monitor restart and `UpdateImage` / recreate. Scheduler
+   `Submit` checks `job_device_classes`. This alone gives operators the
+   jobs-only policy.
+2. **Attachment table (later slice):** a single `device_attachments` table with
+   physical-device exclusivity, plus the `devices.class`, `devices.shared` and
+   `vms.device_classes` migrations.
+3. **VM device classes (later slice):** `CreateVMParams.DeviceClasses`,
+   validation including Kata, bounded memory required for hardware VMs,
+   resolution through `HostInventory` at start, restart and recreate, the
+   set-classes operation, export, import, clone and migrate.
+4. **API, CLI and MCP surface (section 4.8), later slice:**
+   - Add `device_classes` to `CreateVMInput.Body` and the `hardware` object to
+     `vmResponse`, plus `--device-class`, `--hardware`, the list and inspect
+     columns, the MCP fields and generated API docs.
+   - Omit raw host paths from API responses.
+   - Callers make a positive capability check that the node supports
+     `device_classes` before create, so an older Nexus can't drop the key
+     silently.
+   - The Proto release, the `go.mod` bump and the Flow and Hive adoption follow
+     the order in section 4.8.
+5. **Scheduler accounting (later slice):** a local pre-launch reservation of
+   devices and memory, the `VMClaimSource` port, exclusive path conflicts,
+   gossip to peers, and `/v1/node/status` `hardware_claims`.
+6. **Web UI:** show hardware on the VM and cluster views, with the usual
    1440x900 and 390x844 light and dark screenshots. The UI copy comes from the
    Lead.
 
-Items 1 and 2 can ship first and give the cluster's jobs-only rule a
-technical guarantee before the rest lands.
-
 ## 10. Open questions for @workfort
 
-- **Q1 (behaviour change):** policy-bound principals without `GPU` can
-  attach NPU and RDMA mappings today. Should item 1 close that, which is
-  recommended and is a tightening, or keep the old behaviour behind the empty
-  `DeviceClasses`?
-- **Q2:** should scheduler job submission be checked against the per-class
-  policy (item 7)? Today, `GPU: false` doesn't stop a job asking for `gpu`.
-  Recommendation: yes, as its own item.
-- **Q3:** for shared device mappings, use a join table only for shared
-  devices (recommended, smaller) or move all attachments to the join table?
-- **Q4:** when a policy is tightened, should starting an out-of-policy
-  persistent hardware VM be refused? Recommendation: no, so it doesn't strand
-  long-lived services; audit with `?hardware=true` instead.
-- **Q5:** a hardware VM with no memory limit can't be counted by the
-  scheduler. Should `device_classes` on a VM need `memory_mib > 0`?
-  Recommendation: yes, it needs a limit when a policy is bound. In open
-  mode it is accepted as today.
-- **Q6:** should `MaxPersistentHardwareVMs` be per class (for example 1 GPU VM
-  and 2 RDMA VMs) instead of one total? Recommendation: one total now, per
-  class later if it's needed.
-- **Q7:** how should Flow and Hive avoid sending `device_classes` to an
-  older Nexus? It drops the key without an error. Options: (a) compare the
-  answer's `hardware.device_classes` with the request and delete the VM if
-  they differ; (b) Nexus refuses unknown top-level keys on `POST /v1/vms`
-  from then on, as it already does for jobs. Recommendation: (a) now,
-  because (b) changes what today's callers get back.
+None are open. #workfort#3788, #workfort#3794 and #workfort#3796 settled the
+earlier questions:
+
+- **Q1:** NPU, RDMA and other devices need an explicit per-class grant. There is
+  no legacy mode.
+- **Q2:** scheduler `Submit` is checked against `job_device_classes` from day
+  one.
+- **Q3:** a single attachment table holds all attachments (later slice).
+- **Q4:** running VMs are not force-stopped, but every new acquisition is
+  rechecked and refused if out of policy.
+- **Q5:** hardware VMs require bounded memory (later slice).
+- **Q6:** one `max_persistent_hardware_vms` cap per owner, not per class.
+- **Q7:** callers make a positive capability check before create (later slice).

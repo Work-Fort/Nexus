@@ -3,6 +3,8 @@ package auth
 
 import (
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 const sharedPermissionsSample = `{
@@ -21,12 +23,12 @@ const sharedPermissionsSample = `{
 		{
 			"principals": ["group:admin"],
 			"capabilities": ["*"],
-			"limits": {"max_vms": 0, "max_cores": 0, "max_memory_gib": 0, "max_storage_gib": 0, "gpu": true},
+			"limits": {"max_vms": 0, "max_cores": 0, "max_memory_gib": 0, "max_storage_gib": 0, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]},
 		},
 		{
 			"principals": ["group:operators", "agent-ci"],
 			"capabilities": ["vm:launch", "vm:exec", "build:submit", "drive:create"],
-			"limits": {"max_vms": 2, "max_cores": 8, "max_memory_gib": 32, "max_storage_gib": 100, "gpu": false},
+			"limits": {"max_vms": 2, "max_cores": 8, "max_memory_gib": 32, "max_storage_gib": 100, "vm_device_classes": ["device"]},
 		},
 	],
 }`
@@ -46,7 +48,7 @@ func TestPolicyEngine_SharedNexusSection(t *testing.T) {
 	if ok, _ := pe.Evaluate(admin, "POST", "/v1/admin/keys"); !ok {
 		t.Fatal("expected admin HTTP POST /v1/admin/keys allowed")
 	}
-	if lim, matched := pe.EffectiveLimits(admin); !matched || !lim.GPU || lim.MaxVMs != 0 {
+	if lim, matched := pe.EffectiveLimits(admin); !matched || !domain.HasDeviceClass(lim.VMDeviceClasses, domain.DeviceClassGPU) || lim.MaxVMs != 0 {
 		t.Fatalf("admin limits = %+v matched=%v, want unlimited + gpu=true", lim, matched)
 	}
 
@@ -73,7 +75,7 @@ func TestPolicyEngine_SharedNexusSection(t *testing.T) {
 	if !matched {
 		t.Fatal("expected operator limits matched")
 	}
-	if lim.MaxVMs != 2 || lim.MaxCores != 8 || lim.MaxMemoryGiB != 32 || lim.MaxStorageGiB != 100 || lim.GPU {
+	if lim.MaxVMs != 2 || lim.MaxCores != 8 || lim.MaxMemoryGiB != 32 || lim.MaxStorageGiB != 100 || domain.HasDeviceClass(lim.VMDeviceClasses, domain.DeviceClassGPU) {
 		t.Fatalf("unexpected operator limits: %+v", lim)
 	}
 
@@ -91,8 +93,8 @@ func TestPolicyEngine_EffectiveLimitsMerge(t *testing.T) {
 
 	pe, err := ParsePolicy([]byte(`{
 		"nexus": [
-			{"principals": ["agent-a"], "capabilities": ["vm:launch"], "limits": {"max_vms": 1, "max_cores": 4, "max_memory_gib": 8, "max_storage_gib": 50, "gpu": false}},
-			{"principals": ["group:gpu-users"], "capabilities": ["device:attach"], "limits": {"max_vms": 3, "max_cores": 0, "max_memory_gib": 16, "max_storage_gib": 20, "gpu": true}}
+			{"principals": ["agent-a"], "capabilities": ["vm:launch"], "limits": {"max_vms": 1, "max_cores": 4, "max_memory_gib": 8, "max_storage_gib": 50, "vm_device_classes": ["device"]}},
+			{"principals": ["group:gpu-users"], "capabilities": ["device:attach"], "limits": {"max_vms": 3, "max_cores": 0, "max_memory_gib": 16, "max_storage_gib": 20, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}}
 		]
 	}`))
 	if err != nil {
@@ -104,7 +106,7 @@ func TestPolicyEngine_EffectiveLimitsMerge(t *testing.T) {
 	if !matched {
 		t.Fatal("expected matched=true")
 	}
-	if lim.MaxVMs != 3 || lim.MaxCores != 0 || lim.MaxMemoryGiB != 16 || lim.MaxStorageGiB != 50 || !lim.GPU {
+	if lim.MaxVMs != 3 || lim.MaxCores != 0 || lim.MaxMemoryGiB != 16 || lim.MaxStorageGiB != 50 || !domain.HasDeviceClass(lim.VMDeviceClasses, domain.DeviceClassGPU) {
 		t.Fatalf("merged limits = %+v, want max_vms=3 max_cores=0 max_memory_gib=16 max_storage_gib=50 gpu=true", lim)
 	}
 }

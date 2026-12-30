@@ -18,7 +18,8 @@ const (
 )
 
 // NexusPolicyLimits defines resource caps enforced per principal when launching VMs/containers.
-// A zero limit means unlimited (except GPU, which is an explicit boolean gate).
+// A zero limit means unlimited. Hardware is granted per device class and per
+// workload type (jobs, regular VMs, persistent VMs); no grant widens another.
 type NexusPolicyLimits struct {
 	MaxVMs             int `json:"max_vms"`
 	MaxCores           int `json:"max_cores"`
@@ -28,8 +29,21 @@ type NexusPolicyLimits struct {
 	MaxDurationMinutes int `json:"max_duration_minutes,omitempty"`
 	// StoppedTTLSec caps how long a stopped VM is kept before it is deleted
 	// (0 = the daemon's default stopped TTL).
-	StoppedTTLSec int  `json:"stopped_ttl_sec,omitempty"`
-	GPU           bool `json:"gpu"`
+	StoppedTTLSec int `json:"stopped_ttl_sec,omitempty"`
+
+	// JobDeviceClasses are the hardware classes ephemeral scheduler jobs
+	// (builds, engines, workloads) may use.
+	JobDeviceClasses []DeviceClass `json:"job_device_classes,omitempty"`
+	// VMDeviceClasses are the hardware classes regular (not do-not-reap) VMs
+	// may hold.
+	VMDeviceClasses []DeviceClass `json:"vm_device_classes,omitempty"`
+	// AllowPersistentHardware lets persistent (do-not-reap) VMs hold hardware
+	// at all; PersistentDeviceClasses lists the classes they may hold.
+	AllowPersistentHardware bool          `json:"allow_persistent_hardware,omitempty"`
+	PersistentDeviceClasses []DeviceClass `json:"persistent_device_classes,omitempty"`
+	// MaxPersistentHardwareVMs caps the owner's persistent VMs holding any
+	// hardware, each counted once across classes (0 = no sub-cap).
+	MaxPersistentHardwareVMs int `json:"max_persistent_hardware_vms,omitempty"`
 
 	// AllowDoNotReap lets the principal tag VMs "do-not-reap" so the idle /
 	// max-duration reaper skips them. Persistent VMs are bounded by the
@@ -69,4 +83,37 @@ func RunsAsExempt(p Principal) bool {
 // "oidc:<subject>", never by a bare name, which belongs to an agent.
 func RunsIn(p Principal, runsAs string) bool {
 	return runsAs != "" && !RunsAsExempt(p) && p.Identity() == runsAs
+}
+
+// HasDeviceClass reports whether classes contains c.
+func HasDeviceClass(classes []DeviceClass, c DeviceClass) bool {
+	for _, x := range classes {
+		if x == c {
+			return true
+		}
+	}
+	return false
+}
+
+// MissingDeviceClass returns the first class in want that granted lacks, or "".
+func MissingDeviceClass(granted, want []DeviceClass) DeviceClass {
+	for _, c := range want {
+		if !HasDeviceClass(granted, c) {
+			return c
+		}
+	}
+	return ""
+}
+
+// PolicyDeviceClasses are the hardware classes a policy may grant.
+var PolicyDeviceClasses = []DeviceClass{DeviceClassGPU, DeviceClassNPU, DeviceClassRDMA, DeviceClassHost}
+
+// OpenLimits are the limits without a policy: every hardware class for every
+// workload type, persistent hardware and root allowed.
+func OpenLimits() NexusPolicyLimits {
+	all := func() []DeviceClass { return append([]DeviceClass(nil), PolicyDeviceClasses...) }
+	return NexusPolicyLimits{
+		AllowRoot: true, JobDeviceClasses: all(), VMDeviceClasses: all(),
+		AllowPersistentHardware: true, PersistentDeviceClasses: all(),
+	}
 }

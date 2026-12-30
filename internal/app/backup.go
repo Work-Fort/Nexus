@@ -461,7 +461,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 
 	// Authorize and validate the devices before anything is created.
 	principal, remote, pe := s.policyCaller(ctx)
-	devices, deviceWarnings, err := s.checkImportDevices(pe, principal, manifest.Devices, strictDevices)
+	devices, deviceWarnings, err := s.checkImportDevices(pe, principal,
+		importedOwner(principal, remote, manifest.VM.Owner), manifest.VM.Tags, manifest.Devices, strictDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -979,7 +980,7 @@ func (s *VMService) removeImportedVM(ctx context.Context, id string) error {
 // checkImportDevices authorizes and validates the manifest's devices. It returns
 // the ones present on this host, with a warning for each missing one; a missing
 // device is an error when strict.
-func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
+func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, owner string, tags []string, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
 	if len(devices) == 0 {
 		return nil, nil, nil
 	}
@@ -1006,11 +1007,14 @@ func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, 
 	}
 
 	if pe.Bound() {
-		limits, matched := pe.EffectiveLimits(p)
+		paths := make([]string, 0, len(all))
 		for _, d := range all {
-			if !matched || (!limits.GPU && isGPUDevicePath(d.HostPath)) {
-				return nil, nil, fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
-			}
+			paths = append(paths, d.HostPath)
+		}
+		if err := s.checkHardwarePolicy(domain.WithPrincipal(context.Background(), p), pe, hardwareCheck{
+			owner: owner, persistent: domain.HasTag(tags, domain.TagDoNotReap), classes: hardwareClassesOf(paths...),
+		}); err != nil {
+			return nil, nil, err
 		}
 	}
 

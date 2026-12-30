@@ -19,7 +19,7 @@ func TestDelegatedLimitsWidening(t *testing.T) {
 	refused := map[string]string{
 		"raise max_vms":  edit(`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 3, "max_memory_gib": 8}},`),
 		"unlimit memory": edit(`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2}},`),
-		"enable gpu":     edit(`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_memory_gib": 8, "gpu": true}},`),
+		"enable gpu":     edit(`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_memory_gib": 8, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}},`),
 		"extra unlimited rule": edit(`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_memory_gib": 8}},
 		{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:logs"]},`),
 	}
@@ -67,7 +67,7 @@ const limitsPolicy = `{
 		{"principals": ["group:root"], "capabilities": ["*"]},
 		{"principals": ["group:ops"], "capabilities": ["policy:delegate"]},
 		{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_cores": 2, "max_memory_gib": 4, "max_storage_gib": 4, "max_idle_minutes": 10, "max_duration_minutes": 10}},
-		{"principals": ["group:wide"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 9, "max_cores": 9, "max_memory_gib": 9, "max_storage_gib": 9, "max_idle_minutes": 90, "max_duration_minutes": 90, "gpu": true}},
+		{"principals": ["group:wide"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 9, "max_cores": 9, "max_memory_gib": 9, "max_storage_gib": 9, "max_idle_minutes": 90, "max_duration_minutes": 90, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}},
 		{"principals": ["keeper"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"], "limits": {"max_vms": 2, "max_cores": 2, "max_memory_gib": 4, "max_storage_gib": 4, "max_idle_minutes": 10, "max_duration_minutes": 10}},
 		{"principals": ["keeper"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"], "limits": {"max_vms": 2, "max_cores": 2, "max_memory_gib": 4, "max_storage_gib": 4, "max_idle_minutes": 10, "max_duration_minutes": 10, "allow_do_not_reap": true, "max_persistent_vms": 1, "max_persistent_cores": 1, "max_persistent_memory_gib": 1}},
 		{"principals": ["ttlbot"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"], "limits": {"max_vms": 1, "max_cores": 1, "max_memory_gib": 1, "max_storage_gib": 1, "max_idle_minutes": 1, "max_duration_minutes": 1, "stopped_ttl_sec": 3600}},
@@ -90,7 +90,7 @@ func TestDelegatedLimitsIndirectAndMergeSemantics(t *testing.T) {
 
 	refused := map[string]string{
 		"direct rule for group member, omitted limits": addRule(`{"principals": ["worker"], "capabilities": ["vm:read"]}`),
-		"direct rule for group member, gpu":            addRule(`{"principals": ["worker"], "capabilities": ["vm:read"], "limits": {"max_vms": 1, "max_cores": 1, "max_memory_gib": 1, "max_storage_gib": 1, "max_idle_minutes": 1, "max_duration_minutes": 1, "gpu": true}}`),
+		"direct rule for group member, gpu":            addRule(`{"principals": ["worker"], "capabilities": ["vm:read"], "limits": {"max_vms": 1, "max_cores": 1, "max_memory_gib": 1, "max_storage_gib": 1, "max_idle_minutes": 1, "max_duration_minutes": 1, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}}`),
 		"new group for group member":                   limitsEdit(t, `"wide": ["other"],`, `"wide": ["other"], "fresh": ["worker"],`) + "",
 		"member added to wider group":                  limitsEdit(t, `"wide": ["other"],`, `"wide": ["other", "worker"],`),
 		"wildcard rule, omitted limits":                addRule(`{"principals": ["*"], "capabilities": ["vm:read"]}`),
@@ -101,7 +101,7 @@ func TestDelegatedLimitsIndirectAndMergeSemantics(t *testing.T) {
 	}
 	// "new group for group member" also needs a rule for that group to matter
 	refused["new group for group member"] = replaceOnce(t, refused["new group for group member"], anchor,
-		`{"principals": ["group:fresh"], "capabilities": ["vm:read"], "limits": {"gpu": true}},`+"\n\t\t"+anchor)
+		`{"principals": ["group:fresh"], "capabilities": ["vm:read"], "limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}},`+"\n\t\t"+anchor)
 
 	allowed := map[string]string{
 		"stopped_ttl_sec 3600 to 0": limitsEdit(t, ttl, `"max_duration_minutes": 1}`),
@@ -138,7 +138,7 @@ func TestCheckLimitsWidenWildcard(t *testing.T) {
 	const anchor = `{"principals": ["defbot"]`
 	cases := map[string]string{
 		"omitted limits": `{"principals": ["*"], "capabilities": ["vm:read"]}`,
-		"gpu":            `{"principals": ["*"], "capabilities": ["vm:read"], "limits": {"max_vms": 1, "max_cores": 1, "max_memory_gib": 1, "max_storage_gib": 1, "max_idle_minutes": 1, "max_duration_minutes": 1, "gpu": true}}`,
+		"gpu":            `{"principals": ["*"], "capabilities": ["vm:read"], "limits": {"max_vms": 1, "max_cores": 1, "max_memory_gib": 1, "max_storage_gib": 1, "max_idle_minutes": 1, "max_duration_minutes": 1, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}}`,
 	}
 	oldDoc, err := DecodePolicyDocument([]byte(limitsPolicy))
 	if err != nil {

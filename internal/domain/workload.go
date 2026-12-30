@@ -92,6 +92,9 @@ const (
 	DeviceClassGPU  DeviceClass = "gpu"
 	DeviceClassNPU  DeviceClass = "npu"
 	DeviceClassRDMA DeviceClass = "rdma"
+	// DeviceClassHost is any other host device node. It is a policy class
+	// only: the scheduler never places by it.
+	DeviceClassHost DeviceClass = "device"
 )
 
 // WorkloadMountType identifies the mount kind inside a WorkloadSpec.

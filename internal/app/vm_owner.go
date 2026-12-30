@@ -132,6 +132,16 @@ func (s *VMService) storeOwner(ctx context.Context, pe domain.AppPolicy, vm *dom
 				return err
 			}
 		}
+		// The new owner must be granted the VM's hardware itself.
+		classes, err := s.vmHardwareClasses(ctx, vm.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.checkHardwarePolicy(domain.WithPrincipal(ctx, target), pe, hardwareCheck{
+			owner: owner, vmID: vm.ID, persistent: domain.HasTag(vm.Tags, domain.TagDoNotReap), classes: classes,
+		}); err != nil {
+			return err
+		}
 	}
 	ok, err := s.store.SetOwnerIf(ctx, vm.ID, expected, owner)
 	if err != nil {

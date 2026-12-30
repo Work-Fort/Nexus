@@ -4,6 +4,8 @@ package auth
 import (
 	"fmt"
 	"sort"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // checkLimitsWiden refuses a delegated change that widens the limits an existing principal
@@ -86,9 +88,23 @@ func widenedLimit(before, after NexusPolicyLimits) string {
 	if after.StoppedTTLSec > before.StoppedTTLSec {
 		return "stopped_ttl_sec"
 	}
+	if domain.MissingDeviceClass(before.JobDeviceClasses, after.JobDeviceClasses) != "" {
+		return "job_device_classes"
+	}
+	if domain.MissingDeviceClass(before.VMDeviceClasses, after.VMDeviceClasses) != "" {
+		return "vm_device_classes"
+	}
+	if before.AllowPersistentHardware && after.AllowPersistentHardware {
+		if domain.MissingDeviceClass(before.PersistentDeviceClasses, after.PersistentDeviceClasses) != "" {
+			return "persistent_device_classes"
+		}
+		if grew(before.MaxPersistentHardwareVMs, after.MaxPersistentHardwareVMs) {
+			return "max_persistent_hardware_vms"
+		}
+	}
 	switch {
-	case !before.GPU && after.GPU:
-		return "gpu"
+	case !before.AllowPersistentHardware && after.AllowPersistentHardware:
+		return "allow_persistent_hardware"
 	case !before.AllowDoNotReap && after.AllowDoNotReap:
 		return "allow_do_not_reap"
 	case !before.AllowRoot && after.AllowRoot:

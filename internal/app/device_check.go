@@ -77,26 +77,6 @@ func (s *VMService) cdiPresent(name string) bool {
 // evalSymlinks is replaced in tests.
 var evalSymlinks = filepath.EvalSymlinks
 
-// isGPUDevicePath reports whether hostPath, or what it links to, is a GPU.
-func isGPUDevicePath(hostPath string) bool {
-	clean := strings.TrimSpace(hostPath)
-	if _, class, _, ok := domain.ParseCDIDevice(clean); ok {
-		return class == "gpu"
-	}
-	paths := []string{filepath.Clean(clean)}
-	// Aliases such as /dev/char/<major>:<minor> point at the real node.
-	if target, err := evalSymlinks(paths[0]); err == nil {
-		paths = append(paths, target)
-	}
-	for _, p := range paths {
-		for _, prefix := range []string{"/dev/kfd", "/dev/dri", "/dev/nvidia"} {
-			if strings.HasPrefix(p, prefix) {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 // dangerousDevicePaths are host device nodes that hand a VM the host's memory,
 // I/O ports, firmware or CPU registers. No one may define them unless the
@@ -190,4 +170,55 @@ func (s *VMService) checkDefineDevice(ctx context.Context) error {
 		return fmt.Errorf("defining a host device needs node:admin: %w", domain.ErrForbidden)
 	}
 	return nil
+}
+
+// HardwareClassOf classifies a host device path or CDI name by what it is on
+// the host: the path and, for aliases such as /dev/char/<major>:<minor>, the
+// node it links to. A caller's label is never trusted. Anything not a GPU, NPU
+// or RDMA device is the policy-only class "device".
+func HardwareClassOf(hostPath string) domain.DeviceClass {
+	clean := strings.TrimSpace(hostPath)
+	if _, class, _, ok := domain.ParseCDIDevice(clean); ok {
+		switch class {
+		case "gpu":
+			return domain.DeviceClassGPU
+		case "npu", "accel":
+			return domain.DeviceClassNPU
+		case "rdma", "infiniband":
+			return domain.DeviceClassRDMA
+		}
+		return domain.DeviceClassHost
+	}
+	paths := []string{filepath.Clean(clean)}
+	if target, err := evalSymlinks(paths[0]); err == nil && target != paths[0] {
+		paths = append(paths, target)
+	}
+	for _, p := range paths {
+		for _, m := range []struct {
+			prefix string
+			class  domain.DeviceClass
+		}{
+			{"/dev/kfd", domain.DeviceClassGPU},
+			{"/dev/dri", domain.DeviceClassGPU},
+			{"/dev/nvidia", domain.DeviceClassGPU},
+			{"/dev/accel", domain.DeviceClassNPU},
+			{"/dev/infiniband", domain.DeviceClassRDMA},
+		} {
+			if strings.HasPrefix(p, m.prefix) {
+				return m.class
+			}
+		}
+	}
+	return domain.DeviceClassHost
+}
+
+// hardwareClassesOf returns the distinct classes of hostPaths, in order.
+func hardwareClassesOf(hostPaths ...string) []domain.DeviceClass {
+	var out []domain.DeviceClass
+	for _, p := range hostPaths {
+		if c := HardwareClassOf(p); !domain.HasDeviceClass(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }

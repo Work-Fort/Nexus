@@ -3268,8 +3268,8 @@ func TestVMService_ClusterSyncHooks(t *testing.T) {
 func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	pe, err := auth.ParsePolicy([]byte(`{
 		"nexus": [
-			{"principals": ["agent-build"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 6, "max_memory_gib": 16, "max_storage_gib": 10, "gpu": false}},
-			{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 0, "max_memory_gib": 0, "max_storage_gib": 0, "gpu": true}}
+			{"principals": ["agent-build"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 6, "max_memory_gib": 16, "max_storage_gib": 10, "vm_device_classes": ["device"]}},
+			{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "device:attach"], "limits": {"max_vms": 2, "max_cores": 0, "max_memory_gib": 0, "max_storage_gib": 0, "job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}}
 		]
 	}`))
 	if err != nil {
@@ -4192,7 +4192,7 @@ func (*failingStartRuntime) Start(context.Context, string, ...domain.CreateOpt) 
 func TestVMService_AttachPredefinedDevice(t *testing.T) {
 	pe, err := auth.ParsePolicy([]byte(`{
 		"nexus": [
-			{"principals": ["agent-attach"], "capabilities": ["vm:launch", "device:attach"], "limits": {}}
+			{"principals": ["agent-attach"], "capabilities": ["vm:launch", "device:attach"], "limits": {"vm_device_classes": ["device"]}}
 		]
 	}`))
 	if err != nil {

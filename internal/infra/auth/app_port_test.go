@@ -3,6 +3,7 @@ package auth
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -32,7 +33,7 @@ func TestOpenPolicyMatchesNilEngine(t *testing.T) {
 		}
 		la, oa := open.EffectiveLimits(p)
 		lb, ob := nilEngine.EffectiveLimits(p)
-		if la != lb || oa != ob {
+		if !reflect.DeepEqual(la, lb) || oa != ob {
 			t.Errorf("EffectiveLimits(%+v): open=%+v,%v nil engine=%+v,%v", p, la, oa, lb, ob)
 		}
 		if open.MayActFor(p, "x") != nilEngine.MayActFor(p, "x") {
