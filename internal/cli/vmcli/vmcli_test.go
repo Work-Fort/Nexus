@@ -25,8 +25,8 @@ func TestNewCommandsAndListVMs(t *testing.T) {
 
 	rt := &Runtime{Addr: srv.URL, JSON: true}
 	cmds := NewCommands(rt)
-	if len(cmds) != 6 {
-		t.Fatalf("expected 6 top-level VM CLI commands, got %d", len(cmds))
+	if len(cmds) != 7 {
+		t.Fatalf("expected 7 top-level VM CLI commands, got %d", len(cmds))
 	}
 	vmCmd := cmds[0]
 	vmCmd.SetArgs([]string{"list"})
