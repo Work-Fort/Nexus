@@ -136,7 +136,8 @@ func SyncableOp(op CoordinationOp) bool {
 		OpUpsertDrive, OpDeleteDrive,
 		OpUpsertNetwork, OpDeleteNetwork,
 		OpSetConfig, OpSetKV, OpDeleteKV,
-		OpRecordNodeCapability:
+		OpRecordNodeCapability,
+		OpSetCordon, OpSetTaints:
 		return true
 	}
 	return false
@@ -180,6 +181,11 @@ func ValidateSyncCommand(cmd CoordinationCommand) error {
 		return nil
 	case OpRecordNodeCapability:
 		target = &NodeCapabilityPayload{}
+	case OpSetCordon, OpSetTaints:
+		if cmd.NodeID == "" {
+			return invalidCommand("%s needs a node id", cmd.Op)
+		}
+		return nil
 	default:
 		return nil
 	}
