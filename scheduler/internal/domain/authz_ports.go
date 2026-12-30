@@ -9,6 +9,9 @@ type CallerPolicy interface {
 	JobAccess(p rootdomain.Principal) JobAccess
 	// ImageAccess is the image repositories p may import.
 	ImageAccess(p rootdomain.Principal) ImageAccess
+	// JobDeviceClasses are the hardware classes p's jobs may use. limited is false when no
+	// policy limits them.
+	JobDeviceClasses(p rootdomain.Principal) (classes []rootdomain.DeviceClass, limited bool)
 	// IsNodeAdmin reports whether p holds node:admin; true when there is no policy.
 	IsNodeAdmin(p rootdomain.Principal) bool
 	// GrantsAnyCapability reports whether p may use a route that needs one of caps: true when

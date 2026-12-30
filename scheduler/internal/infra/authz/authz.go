@@ -28,6 +28,16 @@ func (c callerPolicy) ImageAccess(p rootdomain.Principal) domain.ImageAccess {
 	return c.e.ImageAccess(p)
 }
 
+func (c callerPolicy) JobDeviceClasses(p rootdomain.Principal) ([]rootdomain.DeviceClass, bool) {
+	// open without a policy or without nexus rules
+	if c.e == nil || !c.e.HasNexusRules() {
+		return nil, false
+	}
+	// a principal that no rule matches is granted no class
+	limits, _ := c.e.EffectiveLimits(p)
+	return limits.JobDeviceClasses, true
+}
+
 func (c callerPolicy) IsNodeAdmin(p rootdomain.Principal) bool {
 	// A nil engine keeps its own nil-receiver semantics (open, except device peers).
 	ok, _ := c.e.CheckCapability(p, auth.CapNodeAdmin)
