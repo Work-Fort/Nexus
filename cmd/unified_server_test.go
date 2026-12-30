@@ -110,7 +110,8 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 				vmhttp.RegisterVMRoutes(mux, vmSvc, vmHealth)
 				vmhttp.RegisterRemoteDeviceRoutes(mux, rdev, vmSvc.CallerPolicy)
 			},
-			RemoteDevices: rdev,
+			RemoteDevices:     rdev,
+			OnExecLimitsReady: execLimitsHook(vmSvc),
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
 					nexusmcp.RegisterTools(s, vmSvc, vmHealth)
@@ -145,6 +146,23 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 			t.Fatalf("GET %s failed: resp=%v err=%v", path, resp, err)
 		}
 		_ = resp.Body.Close()
+	}
+
+	// The VM service reads the exec limits live from the daemon's config store.
+	put, err := http.NewRequest(http.MethodPut, base+"/v1/config/exec", strings.NewReader(`{"max_output_bytes":123}`))
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	putResp, err := hc.Do(put)
+	if err != nil || putResp.StatusCode != http.StatusOK {
+		cancel()
+		t.Fatalf("PUT /v1/config/exec: resp=%v err=%v", putResp, err)
+	}
+	_ = putResp.Body.Close()
+	if l, err := vmSvc.ExecLimits(ctx); err != nil || l.MaxOutputBytes != 123 {
+		cancel()
+		t.Fatalf("VM service exec limits = %+v, %v; want max_output_bytes 123", l, err)
 	}
 
 	// Single /mcp endpoint exposes both scheduler tools (job_list) and VM tools (vm_create).

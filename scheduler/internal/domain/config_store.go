@@ -18,6 +18,7 @@ const (
 	ConfigSectionBuilds       = "builds"
 	ConfigSectionMemory       = "memory"
 	ConfigSectionCloudPools   = "cloud_pools"
+	ConfigSectionExec         = "exec" // rootdomain.ExecLimits; read on every exec
 )
 
 // DBConfigSnapshot captures the dynamic configuration sections stored in SQLite.
@@ -33,6 +34,7 @@ type DBConfigSnapshot struct {
 	Builds       json.RawMessage            `json:"builds,omitempty"`
 	Memory       json.RawMessage            `json:"memory,omitempty"`
 	CloudPools   json.RawMessage            `json:"cloud_pools,omitempty"`
+	Exec         json.RawMessage            `json:"exec,omitempty"`
 	UpdatedAt    *time.Time                 `json:"updated_at,omitempty"`
 }
 

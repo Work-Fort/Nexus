@@ -144,6 +144,11 @@ func (m *mockRuntimeForRestart) ExecStream(_ context.Context, _ string, _ []stri
 	return 0, nil
 }
 
+func (m *mockRuntimeForRestart) ExecStreamWithOptions(ctx context.Context, id string, opts domain.ExecStreamOptions, stdout, stderr io.Writer) (domain.ExecStreamResult, error) {
+	code, err := m.ExecStream(ctx, id, opts.Cmd, stdout, stderr)
+	return domain.ExecStreamResult{ExitCode: code}, err
+}
+
 func (m *mockRuntimeForRestart) ExecConsole(_ context.Context, _ string, _ []string, _, _ uint16) (*domain.ConsoleSession, error) {
 	return nil, nil
 }

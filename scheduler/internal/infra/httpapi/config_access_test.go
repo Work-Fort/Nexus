@@ -96,6 +96,7 @@ var configReadPaths = []string{
 	"/v1/config/builds",
 	"/v1/config/memory",
 	"/v1/config/cloud_pools",
+	"/v1/config/exec",
 }
 
 func TestConfigReadsNeedNodeAdmin(t *testing.T) {

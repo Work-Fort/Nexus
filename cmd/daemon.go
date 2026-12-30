@@ -204,6 +204,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				vmForwarder.SetPool(pool)
 			},
 			OnNodeScheduleReady: vmRT.svc.SetNodeScheduleProvider,
+			OnExecLimitsReady:   execLimitsHook(vmRT.svc),
 			OnPolicyProviderReady: func(fn func() *auth.PolicyEngine) {
 				policyFn = fn
 				vmRT.svc.SetPolicyProvider(auth.AppPolicyProvider(fn))
@@ -273,6 +274,11 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 		return fmt.Errorf("scheduler: %w", err)
 	}
 	return nil
+}
+
+// execLimitsHook makes svc read its exec limits from the scheduler's config store.
+func execLimitsHook(svc *app.VMService) func(func(context.Context) (domain.ExecLimits, error)) {
+	return func(fn func(context.Context) (domain.ExecLimits, error)) { svc.SetExecLimitsProvider(fn) }
 }
 
 func reexecSelf() error {
