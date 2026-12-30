@@ -102,10 +102,17 @@ func TestNodeStatusHardwareClaims(t *testing.T) {
 	if !strings.Contains(string(raw), `"classes":["gpu"]`) || strings.Contains(string(raw), "char:") || strings.Contains(string(raw), "/dev/") {
 		t.Fatalf("hardware_claims wire form %s", raw)
 	}
+	raw, _ = json.Marshal(st)
+	if !strings.Contains(string(raw), `"supports_vm_device_classes":true`) {
+		t.Fatalf("a node with the VM service must report supports_vm_device_classes: %s", raw)
+	}
 	none, _ := service.New(service.Config{Policy: &domain.Policy{}}, service.Deps{Store: e.store, Log: slog.New(slog.DiscardHandler)})
 	raw, _ = json.Marshal(none.NodeStatus(t.Context()))
 	if !strings.Contains(string(raw), `"hardware_claims":[]`) {
 		t.Fatalf("no ledger: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"supports_vm_device_classes":false`) {
+		t.Fatalf("a node without the VM service must not report VM device classes: %s", raw)
 	}
 }
 

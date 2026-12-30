@@ -53,6 +53,9 @@ type NodeStatusSnapshot struct {
 	// HardwareClaims: the hardware VMs running on this node with their classes and bounded
 	// memory (never host paths or device numbers).
 	HardwareClaims []rootdomain.HardwareClaimSummary `json:"hardware_claims"`
+	// SupportsVMDeviceClasses: the node's VM service takes device_classes on
+	// POST /v1/vms and POST /v1/keyed/vms; callers check it before relying on them.
+	SupportsVMDeviceClasses bool `json:"supports_vm_device_classes"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
@@ -340,6 +343,8 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 		ClusterLinks:     s.EffectiveClusterLinks(ctx),
 		RDMAObservations: rdmaObservations(gossip),
 		HardwareClaims:   nodeHardwareClaims(nc.hw),
+		// The hardware ledger is wired only when this node runs the VM service.
+		SupportsVMDeviceClasses: nc.hw != nil,
 	}
 }
 

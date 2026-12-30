@@ -233,6 +233,19 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		norm := input.Body
 		norm.IdempotencyKey = ""
 		norm.Owner = owner
+		// Normalized, so a replay with the same classes in another order or
+		// with duplicates matches, and other classes conflict.
+		dc, err := app.NormalizeVMDeviceClasses(input.Body.DeviceClasses)
+		if err != nil {
+			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
+				domain.WipeSecretFiles(files)
+			}
+			return nil, mapDomainError(err)
+		}
+		norm.DeviceClasses = nil
+		for _, c := range dc {
+			norm.DeviceClasses = append(norm.DeviceClasses, string(c))
+		}
 		// Secret content stays out of the stored request: a replay with other
 		// content is not a conflict and returns the first VM.
 		norm.SecretFiles = make([]secretFileBody, len(input.Body.SecretFiles))

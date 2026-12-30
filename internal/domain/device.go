@@ -34,3 +34,28 @@ type CreateDeviceParams struct {
 	GID           uint32
 	Shared        bool
 }
+
+// VMHardware is the hardware a VM claims and, while it runs, holds. It names
+// classes and mapping IDs only, never raw host paths.
+type VMHardware struct {
+	// DeviceClasses are the VM's declared device classes.
+	DeviceClasses []DeviceClass
+	// Resolved are the devices its classes resolve to; set only while running.
+	Resolved []VMResolvedDevice
+	// Devices are the host device mappings attached explicitly.
+	Devices []VMHardwareDevice
+}
+
+// VMResolvedDevice is one device a running VM's device classes resolved to.
+type VMResolvedDevice struct {
+	Class  DeviceClass
+	Shared bool
+}
+
+// VMHardwareDevice is an explicitly attached host device mapping.
+type VMHardwareDevice struct {
+	ID     string
+	Name   string
+	Class  DeviceClass
+	Shared bool
+}

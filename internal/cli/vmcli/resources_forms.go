@@ -143,6 +143,7 @@ func newDeviceCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.ContainerPath, "container-path", "", "Path inside the VM container")
 	cmd.Flags().StringVar(&params.Permissions, "permissions", "", "Device permissions (e.g. rwm)")
 	cmd.Flags().Uint32Var(&params.GID, "gid", 0, "Group ID for the device")
+	cmd.Flags().BoolVar(&params.Shared, "shared", false, "Let several VMs hold the mapping at once (e.g. GPU render nodes, RDMA uverbs); the class is derived from the host device")
 	_ = cmd.MarkFlagRequired("host-path")
 	_ = cmd.MarkFlagRequired("container-path")
 	_ = cmd.MarkFlagRequired("permissions")

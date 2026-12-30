@@ -17,7 +17,9 @@ type Device struct {
 	ContainerPath string  `json:"container_path"`
 	Permissions   string  `json:"permissions"`
 	GID           uint32  `json:"gid"`
-	VMID          *string `json:"vm_id,omitempty"`
+	VMID          *string `json:"vm_id,omitempty"` // the first attachment
+	Class         string  `json:"class,omitempty"` // derived from the host device
+	Shared        bool    `json:"shared"`
 	CreatedAt     string  `json:"created_at"`
 }
 
@@ -28,6 +30,7 @@ type CreateDeviceParams struct {
 	ContainerPath string `json:"container_path"`
 	Permissions   string `json:"permissions"`
 	GID           uint32 `json:"gid,omitempty"`
+	Shared        bool   `json:"shared,omitempty"`
 }
 
 // CreateDevice creates a new device mapping.

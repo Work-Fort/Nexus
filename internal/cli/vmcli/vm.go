@@ -26,6 +26,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newVMListCmd(rt),
 		newVMGetCmd(rt),
 		newVMCreateCmd(rt),
+		newSetDeviceClassesCmd(rt),
 		newVMDeleteCmd(rt),
 		newVMStartCmd(rt),
 		newVMStopCmd(rt),
@@ -88,11 +89,12 @@ func newVMSetOwnerCmd(rt *Runtime) *cobra.Command {
 
 func newVMListCmd(rt *Runtime) *cobra.Command {
 	var tags []string
+	var hardware bool
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List VMs",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			vms, err := rt.client().ListVMs(cmd.Context(), client.ListVMsFilter{Tags: tags})
+			vms, err := rt.client().ListVMs(cmd.Context(), client.ListVMsFilter{Tags: tags, Hardware: hardware})
 			if err != nil {
 				return err
 			}
@@ -100,8 +102,16 @@ func newVMListCmd(rt *Runtime) *cobra.Command {
 				return rt.printJSON(vms)
 			}
 			w := newTabWriter()
-			fmt.Fprintln(w, "ID\tNAME\tTAGS\tSTATE\tIP")
+			if hardware {
+				fmt.Fprintln(w, "ID\tNAME\tTAGS\tSTATE\tIP\tHARDWARE")
+			} else {
+				fmt.Fprintln(w, "ID\tNAME\tTAGS\tSTATE\tIP")
+			}
 			for _, vm := range vms {
+				if hardware {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", vm.ID, vm.Name, strings.Join(vm.Tags, ","), displayState(&vm), vm.IP, hardwareSummary(vm.Hardware))
+					continue
+				}
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", vm.ID, vm.Name, strings.Join(vm.Tags, ","), displayState(&vm), vm.IP)
 			}
 			flushTabWriter(w)
@@ -109,14 +119,97 @@ func newVMListCmd(rt *Runtime) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringSliceVar(&tags, "tag", nil, "Filter by tag (can be repeated)")
+	cmd.Flags().BoolVar(&hardware, "hardware", false, "List only VMs holding hardware, with a HARDWARE column")
 	return cmd
+}
+
+// hardwareSummary is the HARDWARE column: the declared classes and the count
+// of explicitly attached devices, e.g. "gpu,rdma +1 dev"; "-" for none.
+func hardwareSummary(hw *client.VMHardware) string {
+	if hw == nil {
+		return "-"
+	}
+	s := strings.Join(hw.DeviceClasses, ",")
+	if n := len(hw.Devices); n > 0 {
+		if s != "" {
+			s += " "
+		}
+		s += fmt.Sprintf("+%d dev", n)
+	}
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// printVMHardware writes the "Hardware:" section of a VM's details, without
+// host paths.
+func printVMHardware(w *tabwriter.Writer, hw *client.VMHardware) {
+	if hw == nil {
+		return
+	}
+	fmt.Fprintln(w, "Hardware:\t")
+	classes := strings.Join(hw.DeviceClasses, ", ")
+	if classes == "" {
+		classes = "-"
+	}
+	fmt.Fprintf(w, "  Device classes:\t%s\n", classes)
+	for _, r := range hw.Resolved {
+		fmt.Fprintf(w, "  Resolved:\t%s%s\n", r.Class, sharedSuffix(r.Shared))
+	}
+	for _, d := range hw.Devices {
+		fmt.Fprintf(w, "  Device:\t%s (%s) %s%s\n", d.Name, d.ID, d.Class, sharedSuffix(d.Shared))
+	}
+}
+
+func sharedSuffix(shared bool) string {
+	if shared {
+		return " (shared)"
+	}
+	return ""
+}
+
+// parseDeviceClassArgs splits "gpu,npu" (or repeated args) into classes;
+// "", "none" or "-" clear them.
+func parseDeviceClassArgs(args []string) []string {
+	out := []string{}
+	for _, a := range args {
+		for _, c := range strings.Split(a, ",") {
+			c = strings.TrimSpace(c)
+			if c == "" || c == "none" || c == "-" {
+				continue
+			}
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func newSetDeviceClassesCmd(rt *Runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "set-device-classes <vm> [gpu,npu,rdma|none]",
+		Short: "Replace the hardware classes a stopped VM claims (none clears them)",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			vm, err := rt.longClient().SetDeviceClasses(cmd.Context(), args[0], parseDeviceClassArgs(args[1:]))
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(vm)
+			}
+			fmt.Printf("Device classes of VM %s: %s\n", vm.Name, hardwareSummary(vm.Hardware))
+			return nil
+		},
+	}
 }
 
 func newVMGetCmd(rt *Runtime) *cobra.Command {
 	return &cobra.Command{
-		Use:   "get <id>",
-		Short: "Get VM details",
-		Args:  cobra.ExactArgs(1),
+		Use:     "get <id>",
+		Aliases: []string{"inspect"},
+		Short:   "Get VM details",
+		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			vm, err := rt.client().GetVM(cmd.Context(), args[0])
 			if err != nil {
@@ -230,6 +323,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
 	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
+	cmd.Flags().StringArrayVar(&params.DeviceClasses, "device-class", nil, "Host hardware class the VM claims at each start: gpu, npu or rdma (repeatable; needs --memory)")
 	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Configured host share to attach: <share> or <share>/<subpath> (repeatable). A share is read-only unless the operator configured it with read_only: false; a restricted share needs the host-share:attach permission")
 	return cmd
 }
@@ -738,6 +832,7 @@ func printVMDetail(w *tabwriter.Writer, vm *client.VM) {
 			fmt.Fprintf(w, "Exit Detail:\t%s\n", vm.ExitDetail)
 		}
 	}
+	printVMHardware(w, vm.Hardware)
 	fmt.Fprintf(w, "Created:\t%s\n", vm.CreatedAt)
 }
 
