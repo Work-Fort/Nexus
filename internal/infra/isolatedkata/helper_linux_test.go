@@ -80,7 +80,8 @@ func newSplit(t *testing.T) *splitEnv {
 	t.Helper()
 	e := &splitEnv{fake: helpertest.Install(t), procs: &procTable{m: map[int]uint64{100: 1000, 101: 1010, 102: 1020}}}
 	e.l, e.rt, _ = newTest(t, "qemu", nil)
-	e.ns = &HelperNetNS{Bin: e.fake.NetNSBin(), Root: t.TempDir(), Identify: helpertest.Identify}
+	e.ns = &HelperNetNS{Bin: e.fake.NetNSBin(), Root: t.TempDir(), Identify: helpertest.Identify,
+		VerifyGate: func(string, string) error { return nil }}
 	c := &e.l.cfg
 	proc := t.TempDir()
 	writeProc(t, proc, 1, 0, 1, "init")
@@ -170,7 +171,7 @@ func TestSplitHelpersLifecycle(t *testing.T) {
 func TestSplitHelperFailureNeverReleases(t *testing.T) {
 	ctx := context.Background()
 	for fault, launches := range map[string]bool{
-		helpertest.FaultCreate: false, helpertest.FaultListen: false, helpertest.FaultTwoFDs: false, helpertest.FaultForeignInode: false,
+		helpertest.FaultCreate: false, helpertest.FaultGate: false, helpertest.FaultListen: false, helpertest.FaultTwoFDs: false, helpertest.FaultForeignInode: false,
 		helpertest.FaultInspect: false, helpertest.FaultVerify: true, helpertest.FaultNoVMMIdentity: true,
 	} {
 		t.Run(fault, func(t *testing.T) {

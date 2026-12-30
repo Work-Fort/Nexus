@@ -170,7 +170,8 @@ func newHarnessE2EMode(t *testing.T, split bool) *harnessE2E {
 	var netns *ik.HelperNetNS
 	if split {
 		h.helpers = helpertest.Install(t)
-		netns = &ik.HelperNetNS{Bin: h.helpers.NetNSBin(), Root: h.host.nsRoot, Identify: helpertest.Identify}
+		netns = &ik.HelperNetNS{Bin: h.helpers.NetNSBin(), Root: h.host.nsRoot, Identify: helpertest.Identify,
+			VerifyGate: func(string, string) error { return nil }}
 		h.host.hostVerify = ik.HelperVerifier{Bin: h.helpers.VerifyBin()}.VerifyTeardown
 		listen = func(nsPath string, port uint32) (net.Listener, error) {
 			f, err := netns.Listen(nsPath, port)

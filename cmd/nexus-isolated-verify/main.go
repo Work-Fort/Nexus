@@ -6,12 +6,13 @@
 // Kata sandbox for a daemon that is not root. It carries CAP_SYS_PTRACE and nothing else, is
 // installed root:nexus, mode 0750, and changes nothing.
 //
-//	nexus-isolated-verify verify-live      < isolatedproto.LiveRequest
+//	nexus-isolated-verify verify-live      < isolatedproto.LiveRequest  3< the output directory
 //	nexus-isolated-verify verify-teardown  < isolatedproto.TeardownRequest
 //
 // Both read one JSON request on stdin that names a sandbox generation. The shim, VMM and
 // virtiofsd are found from it: a request cannot name a process to inspect or a path to read,
-// and the answer describes only that sandbox.
+// and the answer describes only that sandbox. verify-live inherits the generation's open output
+// directory, and compares the gate with the one installed next to this program.
 package main
 
 import (
@@ -39,6 +40,9 @@ func run(h isolatedverify.Host, args []string, in io.Reader, out io.Writer) erro
 		var r isolatedproto.LiveRequest
 		if err := isolatedproto.Decode(in, &r); err != nil {
 			return err
+		}
+		if h.Output == nil {
+			h.Output = os.NewFile(isolatedproto.OutputFD, "output")
 		}
 		res, err := h.VerifyLive(r)
 		if err != nil {

@@ -20,6 +20,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -56,6 +57,8 @@ type fakeNetNS struct {
 	children   map[string]*fakeChild
 	created    map[string]bool
 	orphans    []string
+	gates      []string // sources of the read-only gate mounts
+	gateErr    error
 	tornDown   []string
 }
 
@@ -73,6 +76,20 @@ func (n *fakeNetNS) Create(gen string) (ChildNS, error) {
 	n.children[gen] = c
 	return c, nil
 }
+func (n *fakeNetNS) BindGate(gen, source string) (string, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.gateErr != nil {
+		return "", n.gateErr
+	}
+	n.gates = append(n.gates, source)
+	return fakeGatePath(gen), nil
+}
+
+func fakeGatePath(gen string) string {
+	return "/run/nexus/netns/isolated/" + gen + ".gate/nexus-isolated-gate"
+}
+
 func (n *fakeNetNS) Teardown(gen string) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -142,7 +159,10 @@ type fakeRuntime struct {
 	taskDir   string
 	onDelete  func(id string)
 	digest    string
+	layersErr error
 }
+
+var testLayers = isolatedproto.RootfsLayers{Upper: "3", Lowers: []string{"2", "1"}}
 
 func (r *fakeRuntime) ShimPIDFile(id string) string {
 	return filepath.Join(r.taskDir, "nexus", id, "shim.pid")
@@ -171,6 +191,9 @@ func (r *fakeRuntime) Delete(_ context.Context, id string) error {
 }
 func (r *fakeRuntime) ListIsolated(context.Context) ([]IsolatedContainer, error) {
 	return r.isolated, nil
+}
+func (r *fakeRuntime) RootfsLayers(context.Context, string) (isolatedproto.RootfsLayers, error) {
+	return testLayers, r.layersErr
 }
 func (r *fakeRuntime) Namespace() string   { return "nexus" }
 func (r *fakeRuntime) Snapshotter() string { return "overlayfs" }

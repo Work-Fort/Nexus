@@ -266,7 +266,8 @@ runtime handler, which joins `C` before the shim starts. Containers carry the
 labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
 `nexus.step` and `nexus.sandbox_generation`. Each container gets no CNI
 network, no OCI hooks, `no_new_privileges` and two mounts: the pinned
-`nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate`, and
+`nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate` (from
+the read-only host mount `<netns root>/<sandbox_generation>.gate`), and
 the generation's output directory at `/out` (`nosuid,nodev,noexec`). On the host
 that directory has mode `0733`, so a workload that does not run as root in the
 guest can create files in it but not list it. Its parents, the generation's
@@ -287,6 +288,21 @@ with active `kvm-vm` and `kvm-vcpu` descriptors, shim and VMM in `C`, no
 foreign vsock descriptors, `virtiofsd` in a private namespace with the expected
 split read-only exports, a loopback-only guest and no host listener in `C`.
 Only then is the evidence entry persisted and the release fence taken.
+
+Beneath that read-only export, `virtiofsd` must have exactly three mounts, each
+once. What each must be is derived on the host, never read from the mounts
+themselves:
+
+| Mount | Must be |
+|---|---|
+| `/passthrough/<container id>/rootfs` | an overlay of exactly the upper, work and ordered lower snapshots that containerd's metadata gives for the container |
+| `/passthrough/sandbox-<8 hex digits>-nexus-isolated-gate` | a read-only mount of the pinned gate, with no writable mount that reaches it |
+| `/passthrough/sandbox-<8 hex digits>-out` | a writable mount of the output directory this generation created |
+
+Kata does not apply a container mount's `ro` to `virtiofsd`'s own view. Nexus
+therefore gives it a host mount of the gate that is read-only before anything is
+started. If the mount is writable in `virtiofsd` all the same, verification
+fails and the workload is never released.
 
 After the final step, the output directory is archived as a deterministic tar
 (sorted names, zeroed times and owners). The SHA-256 of that archive is the
@@ -313,9 +329,9 @@ A member that runs isolated jobs needs, besides Kata:
 
 | File | Place |
 |------|-------|
-| `nexus-isolated-gate` (`0755`) | next to the `nexus` binary |
+| `nexus-isolated-gate` (`0755 root:root`) | next to the `nexus` binary and the two helpers below |
 | `containerd-shim-kata-isolated-v2` (`0755`) | a directory in the `PATH` of both containerd and the daemon, such as `/usr/bin` |
-| `nexus-isolated-netns` (`0750 root:nexus`, `cap_sys_admin,cap_net_admin+ep`) | next to the `nexus` binary or in its `PATH`; only for a daemon that is not root |
+| `nexus-isolated-netns` (`0750 root:nexus`, `cap_sys_admin,cap_net_admin+ep`) | next to the `nexus` binary; only for a daemon that is not root |
 | `nexus-isolated-verify` (`0750 root:nexus`, `cap_sys_ptrace+ep`) | the same |
 | Kata's Rust shim | `/opt/kata/runtime-rs/bin/containerd-shim-kata-v2` |
 | the QEMU-only Kata configuration | `/etc/nexus/kata-isolated/configuration.toml` |
@@ -395,7 +411,7 @@ two helpers. Both run only for root and group `nexus`:
 
 | Helper | Capabilities | Operations |
 |---|---|---|
-| `nexus-isolated-netns` | `cap_sys_admin`, `cap_net_admin` | `create`, `teardown`, `list`, `inspect <generation>`, `listen <generation> <port>` |
+| `nexus-isolated-netns` | `cap_sys_admin`, `cap_net_admin` | `create`, `gate`, `teardown`, `list`, `inspect <generation>`, `listen <generation> <port>` |
 | `nexus-isolated-verify` | `cap_sys_ptrace` | `verify-live`, `verify-teardown` (one JSON request on stdin) |
 
 Neither has a DAC capability, and no binary has both `cap_sys_admin` and
@@ -404,6 +420,13 @@ generation, never a path, a pid or a command: they derive the namespace path,
 the container id and the shim from it. The daemon keeps policy, release, the
 inference proxy, grants, output archives and cleanup.
 
+- `gate` mounts the `nexus-isolated-gate` installed next to the helper
+  read-only at `<netns root>/<generation>.gate`; `teardown` removes it. The file
+  must belong to root and be writable by no one else, and must be the same file
+  as the one next to the daemon.
+- `verify-live` compares the gate with the one installed next to that helper. It
+  gets the output directory as an open descriptor and the rootfs as snapshot
+  ids, never as paths.
 - `listen` binds one `AF_VSOCK` listener (port 1025 or higher) in the child
   namespace and passes it to the daemon with `SCM_RIGHTS`. The daemon asks only
   for a `KATA_INFERENCE` sandbox. It refuses a truncated message or any number of
@@ -425,6 +448,12 @@ the daemon's user with mode `0700`:
 | root, or the owner of that directory (the `nexus` account; created by `dist/nexus.tmpfiles`) | `/run/nexus/netns/isolated` |
 | any other user | `/run/user/<uid>/nexus/netns/isolated` |
 | `--isolated-netns-root DIR` | one of the above, or a `netns DIR` entry of `/etc/nexus/helper-roots` (or `isolated` beneath one) |
+
+**Host requirements** for every isolated member:
+
+- Linux 5.12 or newer, for a mount that is read-only from the start.
+- containerd's `overlayfs` snapshotter with its default root,
+  `/var/lib/containerd`. The rootfs layers are verified only there.
 
 **Host requirements** for a daemon that is not root:
 

@@ -34,6 +34,11 @@ const (
 	// KataSharedDir holds each sandbox's virtiofs share: rw on the host, bound read-only to ro in
 	// the shim's own mount namespace.
 	KataSharedDir = "/run/kata-containers/shared/sandboxes"
+	// SnapshotDir holds the layers of containerd's overlayfs snapshotter. The rootfs of an
+	// isolated sandbox can be verified only there.
+	SnapshotDir = "/var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots"
+	// OutputDirName is the output directory in a generation's scratch directory.
+	OutputDirName = "out"
 )
 
 // Isolation profiles named in a LiveRequest.
@@ -41,6 +46,9 @@ const (
 	ProfileOffline   = "KATA_OFFLINE"
 	ProfileInference = "KATA_INFERENCE"
 )
+
+// OutputFD is the descriptor verify-live inherits the generation's open output directory as.
+const OutputFD = 3
 
 // MaxMessage bounds every request and response.
 const MaxMessage = 8 << 20
@@ -75,6 +83,19 @@ type NetNSInfo struct {
 	Inode      uint64 `json:"inode"`
 }
 
+// GateMount is the response of gate.
+type GateMount struct {
+	Generation string `json:"generation"`
+	Path       string `json:"path"`
+}
+
+// RootfsLayers are the snapshot ids of a container's overlay rootfs, from containerd's own
+// metadata.
+type RootfsLayers struct {
+	Upper  string   `json:"upper"`  // holds upperdir and workdir
+	Lowers []string `json:"lowers"` // top first
+}
+
 // List is the response of list.
 type List struct {
 	Generations []string `json:"generations"`
@@ -100,7 +121,8 @@ type Inspection struct {
 }
 
 // LiveRequest is what verify-live must find. The exe and exports are expectations the helper
-// compares with the values it derives itself, never paths it opens.
+// compares with the values it derives itself, never paths it opens. The output directory is
+// not named either: the caller passes it open, as fd OutputFD.
 type LiveRequest struct {
 	Generation            string   `json:"generation"`
 	Namespace             string   `json:"namespace"`
@@ -112,7 +134,9 @@ type LiveRequest struct {
 	ExpectedListenerInode uint64   `json:"expected_listener_inode,omitempty"`
 	ConfiguredVMM         string   `json:"configured_vmm"`
 	GuestReport           string   `json:"guest_report"`
-	HostKernel            string   `json:"host_kernel"`
+	// Rootfs names the layers beneath SnapshotDir; ids only, never paths.
+	Rootfs     RootfsLayers `json:"rootfs"`
+	HostKernel string       `json:"host_kernel"`
 	// ChildVsock and ChildUnix come from inspect: this helper cannot enter the child netns.
 	ChildVsock []vsockproof.VsockSocket `json:"child_vsock"`
 	ChildUnix  []byte                   `json:"child_unix"`

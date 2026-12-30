@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/procident"
+	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
 // Names of the checks in a Report, in the order they run.
@@ -238,16 +239,20 @@ func (v Verifier) checkNetNS(path string) error {
 		return errors.New("mountinfo is empty")
 	}
 	want := filepath.Clean(path)
+	gate := vsockproof.GateDir(want)
 	for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 5 {
 			return errors.New("malformed mountinfo line")
 		}
-		if mountEscapes.Replace(f[4]) == want {
+		switch p := mountEscapes.Replace(f[4]); {
+		case p == want:
 			return errors.New("netns is still mounted")
+		case p == gate || strings.HasPrefix(p, gate+"/"):
+			return errors.New("gate is still mounted")
 		}
 	}
-	return checkAbsent(path)
+	return errors.Join(checkAbsent(path), checkAbsent(gate))
 }
 
 func checkAbsent(path string) error {

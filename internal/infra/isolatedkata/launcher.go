@@ -53,6 +53,7 @@ var (
 	ErrSurfaceRefused = errors.New("isolated kata: host surface refused")
 	ErrUnsupportedVMM = errors.New("isolated kata: only QEMU/KVM is supported")
 	ErrNoSandbox      = errors.New("isolated kata: unknown sandbox generation")
+	ErrNotVerified    = errors.New("isolated kata: sandbox is not verified, refusing to release")
 	// ErrProcessIdentity: a shim, VMM or virtiofsd instance is missing or no longer the verified one.
 	ErrProcessIdentity = errors.New("isolated kata: process instance not proven")
 )
@@ -83,6 +84,10 @@ type ChildNS interface {
 // NetNS creates and removes child namespaces (vsockproof Option 2).
 type NetNS interface {
 	Create(gen string) (ChildNS, error)
+	// BindGate mounts the pinned gate binary at source read-only for gen, before anything is
+	// started, and returns the mount's path. Teardown removes it.
+	BindGate(gen, source string) (string, error)
+	// Teardown removes gen's namespace and gate mounts.
 	Teardown(gen string) error
 	// Path is the bind-mount path of gen's child netns, known without a live handle
 	// (restart reconciliation and orphan cleanup).
@@ -131,6 +136,8 @@ type Runtime interface {
 	ListIsolated(ctx context.Context) ([]IsolatedContainer, error)
 	// ShimPIDFile is where the shim of container id records its pid.
 	ShimPIDFile(id string) string
+	// RootfsLayers returns the snapshot layers of container id from containerd's metadata.
+	RootfsLayers(ctx context.Context, id string) (isolatedproto.RootfsLayers, error)
 	// Namespace and Snapshotter are needed by the teardown verifier.
 	Namespace() string
 	Snapshotter() string
@@ -175,7 +182,8 @@ type Config struct {
 
 	// VerifyLive, if set, verifies the live sandbox in a separate process (HelperVerifier, for a
 	// daemon that is not root) instead of VerifyShim and Verify.
-	VerifyLive func(ctx context.Context, r isolatedproto.LiveRequest) (isolatedverify.Result, error)
+	// output is the generation's open output directory.
+	VerifyLive func(ctx context.Context, r isolatedproto.LiveRequest, output *os.File) (isolatedverify.Result, error)
 }
 
 // Launcher implements the scheduler's IsolatedLauncher (through a thin adapter) and
@@ -284,7 +292,7 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	if err := os.Mkdir(sb.scratch, 0o700); err != nil {
 		return sb, fmt.Errorf("isolated kata: scratch: %w", err)
 	}
-	outDir := filepath.Join(sb.scratch, "out")
+	outDir := sb.outDir()
 	if err := os.Mkdir(outDir, 0o700); err != nil {
 		return sb, err
 	}
@@ -292,6 +300,10 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	// the daemon's umask; it gets no directory listing. Other host users cannot reach it: both
 	// parents are 0700.
 	if err := os.Chmod(outDir, 0o733); err != nil {
+		return sb, err
+	}
+	var err error
+	if sb.outInfo, err = os.Lstat(outDir); err != nil {
 		return sb, err
 	}
 	nsPath, err := l.cfg.NetNS.Path(gen)
@@ -310,6 +322,12 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	l.mu.Lock()
 	sb.ns = ns
 	l.mu.Unlock()
+	// Kata does not carry the container's "ro" over to its virtiofs share, so the sandbox only
+	// ever gets a mount that is read-only already. Verify proves that it still is in virtiofsd.
+	gatePath, err := l.cfg.NetNS.BindGate(gen, l.cfg.GateHostPath)
+	if err != nil {
+		return sb, fmt.Errorf("isolated kata: read-only gate: %w", err)
+	}
 	// The listener must be bound before anything runs in C.
 	channelEnv, err := sb.bindChannel(ctx)
 	if err != nil {
@@ -318,7 +336,7 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	args := append([]string{GateGuestPath, "-timeout", l.cfg.GateTimeout.String(), "--"}, st.Argv...)
 	task, err := l.cfg.Runtime.Start(ctx, TaskSpec{
 		ID: ContainerID(gen), Image: st.Image, RuntimeHandler: RuntimeHandler, NetNSPath: ns.Path(),
-		GateHostPath: l.cfg.GateHostPath, OutputHostDir: outDir,
+		GateHostPath: gatePath, OutputHostDir: outDir,
 		Args: args, Env: append([]string{tokenEnv + "=" + token}, channelEnv...),
 		Labels: map[string]string{
 			LabelIsolated: "true", LabelMemberJob: memberJobID, LabelAttempt: fmt.Sprint(st.Attempt),
@@ -373,6 +391,7 @@ type Sandbox struct {
 	memberJobID, gen string
 	step             Step
 	scratch          string
+	outInfo          os.FileInfo // the output dir as Launch created it
 	ns               ChildNS
 	task             Task
 	report           string
@@ -381,7 +400,9 @@ type Sandbox struct {
 	mu      sync.Mutex
 	procs   []isolatedteardown.ProcRef
 	revoked bool // the release and report pipes are closed
-	channel InferenceChannel
+	// verified is set only by a Verify that passed; Release refuses without it.
+	verified bool
+	channel  InferenceChannel
 }
 
 // revoke closes the task's pipes (gate EOF = abort if not released).
@@ -473,6 +494,9 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 		ev.VerificationResult = resultPassed
 	}
 	b, merr := json.Marshal(ev)
+	s.mu.Lock()
+	s.verified = verr == nil && merr == nil
+	s.mu.Unlock()
 	if merr != nil {
 		return "", "", merr
 	}
@@ -570,6 +594,25 @@ func (s *Sandbox) shimInstance() (procident.ProcRef, error) {
 	return procident.ProcRef{PID: pid, StartTime: start}, nil
 }
 
+func (s *Sandbox) outDir() string { return filepath.Join(s.scratch, isolatedproto.OutputDirName) }
+
+// openOutput opens the generation's output directory, which must still be the one Launch created.
+func (s *Sandbox) openOutput() (*os.File, error) {
+	f, err := os.Open(s.outDir())
+	if err != nil {
+		return nil, fmt.Errorf("isolated kata: output dir: %w", err)
+	}
+	fi, err := f.Stat()
+	if err == nil && (s.outInfo == nil || !os.SameFile(fi, s.outInfo)) {
+		err = errors.New("isolated kata: the output dir was replaced")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // observeByHelper verifies the sandbox through cfg.VerifyLive.
 func (s *Sandbox) observeByHelper(ctx context.Context) (isolatedverify.Result, error) {
 	cfg := s.l.cfg
@@ -585,17 +628,26 @@ func (s *Sandbox) observeByHelper(ctx context.Context) (isolatedverify.Result, e
 	if err != nil {
 		return isolatedverify.Result{}, err
 	}
+	layers, err := cfg.Runtime.RootfsLayers(ctx, ContainerID(s.gen))
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	output, err := s.openOutput()
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	defer func() { _ = output.Close() }()
 	r := isolatedproto.LiveRequest{
 		Generation: s.gen, Namespace: cfg.Runtime.Namespace(), ExpectedProfile: isolatedproto.ProfileOffline,
 		ExpectedNSInode: inode, ExpectedShimExe: cfg.ShimExe,
 		ExpectedExports: exports(cfg.VirtiofsExports, ContainerID(s.gen)),
 		ConfiguredVMM:   cfg.ConfiguredVMM, GuestReport: s.report, HostKernel: cfg.HostKernel,
-		ChildVsock: child, ChildUnix: unix,
+		ChildVsock: child, ChildUnix: unix, Rootfs: layers,
 	}
 	if port := s.inferencePort(); port != 0 {
 		r.ExpectedProfile, r.ExpectedInferencePort, r.ExpectedListenerInode = isolatedproto.ProfileInference, port, s.listenerInode()
 	}
-	return cfg.VerifyLive(ctx, r)
+	return cfg.VerifyLive(ctx, r, output)
 }
 
 // listenerInode is the inode of the listener transferred for this sandbox, 0 if unknown.
@@ -641,11 +693,22 @@ func (s *Sandbox) observe(ctx context.Context) (isolatedverify.Result, error) {
 	if err != nil {
 		return isolatedverify.Result{}, err
 	}
+	layers, err := cfg.Runtime.RootfsLayers(ctx, ContainerID(s.gen))
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	output, err := s.openOutput()
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	defer func() { _ = output.Close() }()
+	opts := isolatedverify.MountProofs(ContainerID(s.gen), layers, cfg.GateHostPath, s.outDir())
+	opts.ChildUnixTable, opts.SocketDomain, opts.ExportNSPID = unix, vsockproof.PidfdSocketDomain, shim.PID
 	expect := isolatedverify.Expect{
 		ProcRoot: cfg.ProcRoot, Shim: shim, ChildNetNS: s.ns.Inode(), HostNetNS: hostNS,
 		ConfiguredVMM: cfg.ConfiguredVMM, RequiredVMM: vmmQEMU,
 		VirtiofsExports: exports(cfg.VirtiofsExports, ContainerID(s.gen)),
-		VirtiofsOpts:    vsockproof.VirtiofsOptions{ChildUnixTable: unix, SocketDomain: vsockproof.PidfdSocketDomain, ExportNSPID: shim.PID},
+		VirtiofsOpts:    opts,
 		GuestReport:     s.report, HostKernel: cfg.HostKernel, ChannelMode: "NONE",
 		HostListeners:     child,
 		GlobalVsockInodes: vsockproof.InodeSet(global), ChildVsockInodes: vsockproof.InodeSet(child),
@@ -669,10 +732,17 @@ func (s *Sandbox) Procs() []isolatedteardown.ProcRef {
 	return append([]isolatedteardown.ProcRef(nil), s.procs...)
 }
 
-// Release writes the release line to the gate's stdin.
+// Release writes the release line to the gate's stdin. It refuses a sandbox whose last Verify
+// did not pass.
 func (s *Sandbox) Release(_ context.Context, token string) error {
 	if s.task == nil {
 		return ErrNoSandbox
+	}
+	s.mu.Lock()
+	verified := s.verified
+	s.mu.Unlock()
+	if !verified {
+		return ErrNotVerified
 	}
 	_, err := io.WriteString(s.task.Stdin(), isogate.ReleaseLine(token))
 	return err
@@ -713,7 +783,7 @@ func (s *Sandbox) Kill(ctx context.Context) error {
 // Output archives the step's output dir deterministically into the durable staged
 // archive of this generation and returns its SHA-256.
 func (s *Sandbox) Output(_ context.Context) (string, error) {
-	return s.l.stage(s.memberJobID, s.gen, filepath.Join(s.scratch, "out"))
+	return s.l.stage(s.memberJobID, s.gen, s.outDir())
 }
 
 func exports(f func(string) []string, id string) []string {

@@ -74,14 +74,15 @@ func TestRefusals(t *testing.T) {
 	if err := os.Symlink("/proc/self/ns/net", filepath.Join(h.roots.NetNS, "link")); err != nil {
 		t.Fatal(err)
 	}
+	h.bindGate = func(string) (string, error) { t.Error("mounted a gate"); return "", errors.New("unused") }
 	h.newChild = func(string) (*vsockproof.Child, error) {
 		t.Error("built a namespace")
 		return nil, errors.New("unused")
 	}
-	cases := [][]string{nil, {"exec", "g-1"}, {"build-in-userns"}, {"list", "g-1"}, {"create"}, {"create", "g-1", "/x"}, {"listen", "g-1"}, {"inspect"},
+	cases := [][]string{nil, {"exec", "g-1"}, {"build-in-userns"}, {"list", "g-1"}, {"create"}, {"create", "g-1", "/x"}, {"gate"}, {"gate", "g-1", "/bin/sh"}, {"listen", "g-1"}, {"inspect"},
 		{"inspect", "stale"}, {"inspect", "plain"}, {"inspect", "link"}, {"teardown", "link"}}
 	for _, gen := range []string{"", ".", "..", "../x", "/proc/1/ns/net", "a/b", "G", "g_1", "1/ns/net"} {
-		for _, op := range []string{"create", "teardown", "inspect"} {
+		for _, op := range []string{"create", "gate", "teardown", "inspect"} {
 			cases = append(cases, []string{op, gen})
 		}
 		cases = append(cases, []string{"listen", gen, "1025"})
@@ -128,6 +129,39 @@ func TestListAndTeardown(t *testing.T) {
 	}
 	if got := list(); !slices.Equal(got, []string{"g-2"}) {
 		t.Fatal(got)
+	}
+}
+
+// The gate the helper mounts is its own: this test binary has none next to it.
+func TestGate(t *testing.T) {
+	h := testHelper(t)
+	var out bytes.Buffer
+	if err := h.run([]string{"gate", "g-1"}, &out); !errors.Is(err, os.ErrNotExist) || out.Len() != 0 {
+		t.Fatalf("%v, output %q", err, out.String())
+	}
+	if ents, err := os.ReadDir(h.roots.NetNS); err != nil || len(ents) != 0 {
+		t.Fatalf("left %v, %v", ents, err)
+	}
+	h.bindGate = func(gen string) (string, error) { return h.roots.GatePath(gen) }
+	var m isolatedproto.GateMount
+	if err := errors.Join(h.run([]string{"gate", "g-1"}, &out), isolatedproto.Decode(&out, &m)); err != nil {
+		t.Fatal(err)
+	}
+	if want := (isolatedproto.GateMount{Generation: "g-1", Path: h.roots.NetNS + "/g-1.gate/nexus-isolated-gate"}); m != want {
+		t.Fatalf("%+v, want %+v", m, want)
+	}
+	// A generation left with only its gate is listed and torn down.
+	if err := errors.Join(os.Mkdir(filepath.Dir(m.Path), 0o700), os.WriteFile(m.Path, nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if gens, err := h.roots.Orphans(nil); err != nil || !slices.Equal(gens, []string{"g-1"}) {
+		t.Fatal(gens, err)
+	}
+	if err := h.run([]string{"teardown", "g-1"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if ents, err := os.ReadDir(h.roots.NetNS); err != nil || len(ents) != 0 {
+		t.Fatalf("left %v, %v", ents, err)
 	}
 }
 

@@ -224,6 +224,9 @@ func ParseExpectedNestedMount(s string) (ExpectedNestedMount, error) {
 // VirtiofsOptions refines VerifyVirtiofsExportsWith.
 type VirtiofsOptions struct {
 	Nested []ExpectedNestedMount
+	// Binds are the task's bind mounts. If any is given, the set of mounts is exact: besides
+	// "/" and /proc only Nested and Binds may exist, each exactly once.
+	Binds []ExpectedBindMount
 	// ChildUnixTable is child netns C's /proc/net/unix, read inside C
 	// (ReadNetNSUnixTable). virtiofsd inherits its vhost-user socket from
 	// the shim in C, so that inode is listed there, not in virtiofsd's own
@@ -350,6 +353,9 @@ func VerifyVirtiofsExportsWith(procRoot string, pid int, expected []string, opts
 		}
 		allow[n.Point] = n
 	}
+	if err := validateBinds(opts.Binds); err != nil {
+		return out, err
+	}
 	args, err := readCmdline(procRoot, pid)
 	if err != nil {
 		return out, err
@@ -405,7 +411,7 @@ func VerifyVirtiofsExportsWith(procRoot string, pid int, expected []string, opts
 			return out, err
 		}
 	}
-	out.Mounts, out.RootExport, err = verifyExportMounts(procRoot, pid, specs, allow)
+	out.Mounts, out.RootExport, err = verifyExportMounts(procRoot, pid, specs, allow, opts.Binds)
 	return out, err
 }
 
@@ -600,14 +606,14 @@ func overlayExact(superOpts string, n ExpectedNestedMount) bool {
 }
 
 // verifyExportMounts checks every mount of the virtiofsd mount namespace
-// against the expected directories and nested allowlist (keyed by mount point)
-// and returns the mount points.
+// against the expected directories, nested allowlist (keyed by mount point) and
+// binds, and returns the mount points.
 //
 // virtiofsd's "/" must be exactly one export's host backing: the device and
 // filesystem root that the trusted /proc/1/mountinfo gives for its Backing
 // (for Kata's read-only .../sandboxes/<id>/ro, .../rw), whose Dir is
 // returned.
-func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested map[string]ExpectedNestedMount) (points []string, rootExport string, err error) {
+func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested map[string]ExpectedNestedMount, binds []ExpectedBindMount) (points []string, rootExport string, err error) {
 	host, err := readMountinfo(procRoot, 1)
 	if err != nil {
 		return nil, "", err
@@ -629,6 +635,11 @@ func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested m
 		want = append(want, subtree{dev, root, e.Dir, e.ReadOnly})
 	}
 
+	proofs, err := newBindProofs(host, binds)
+	if err != nil {
+		return nil, "", err
+	}
+
 	mounted := map[string]bool{}
 	roots := 0
 	found := map[string]bool{}
@@ -648,7 +659,15 @@ func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested m
 			found[m.point] = true
 			continue
 		}
+		if ok, err := proofs.match(m); err != nil {
+			return points, "", fmt.Errorf("%w (pid %d)", err, pid)
+		} else if ok {
+			continue
+		}
 		isRoot := m.point == "/"
+		if !isRoot && len(proofs) > 0 {
+			return points, "", fmt.Errorf("%w: pid %d has a mount besides the expected ones (writable=%t)", ErrRefused, pid, !m.ro)
+		}
 		if isRoot {
 			roots++
 		}
@@ -690,6 +709,9 @@ func verifyExportMounts(procRoot string, pid int, exports []ExportSpec, nested m
 	}
 	if len(found) != len(nested) {
 		return points, "", fmt.Errorf("%w: pid %d is missing an expected nested mount", ErrRefused, pid)
+	}
+	if err := proofs.complete(mounts); err != nil {
+		return points, "", fmt.Errorf("%w (pid %d)", err, pid)
 	}
 	if rootExport == "" {
 		return points, "", fmt.Errorf("%w: pid %d root mount is not an export's host backing", ErrRefused, pid)

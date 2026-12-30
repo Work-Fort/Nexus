@@ -67,6 +67,11 @@ func (n VsockNetNS) DumpVsockAt(path string) ([]vsockproof.VsockSocket, error) {
 	defer f.Close()
 	return vsockproof.DumpVsock(f)
 }
+
+// BindGate mounts the pinned gate at source read-only for gen.
+func (n VsockNetNS) BindGate(gen, source string) (string, error) {
+	return n.roots().BindGate(gen, source)
+}
 func (n VsockNetNS) Teardown(gen string) error { return n.roots().Teardown(gen) }
 func (n VsockNetNS) Orphans(live map[string]bool) ([]string, error) {
 	return n.roots().Orphans(live)

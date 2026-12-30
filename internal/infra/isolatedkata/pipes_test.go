@@ -48,7 +48,7 @@ func (r *pipeRuntime) Start(context.Context, TaskSpec) (Task, error) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	r.task = &pipeTask{
-		ctrTask: &ctrTask{stdin: inW, stdout: outR, pipes: []io.Closer{inW, inR, outW, outR}},
+		ctrTask: &ctrTask{digest: r.digest, stdin: inW, stdout: outR, pipes: []io.Closer{inW, inR, outW, outR}},
 		exit:    make(chan error, 1),
 	}
 	task := r.task
@@ -103,6 +103,9 @@ func TestSustainedStdoutDoesNotDeadlock(t *testing.T) {
 	l, pr, sb := pipeLaunch(t, false, false)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if _, _, err := sb.Verify(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if err := sb.Release(ctx, "tok"); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +127,9 @@ func TestReportTimeoutKillsAndCloses(t *testing.T) {
 
 func TestWaitTimeoutKillsAndCloses(t *testing.T) {
 	l, pr, sb := pipeLaunch(t, false, true)
+	if _, _, err := sb.Verify(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	if err := sb.Release(context.Background(), "tok"); err != nil {
 		t.Fatal(err)
 	}

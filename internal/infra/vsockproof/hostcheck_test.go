@@ -308,6 +308,40 @@ func TestVerifyVirtiofsExportsNestedMount(t *testing.T) {
 		}
 	}
 
+	// An overlay proof never stands in for a bind: the task's gate and output need their own.
+	gate := "33 30 8:1 /usr/bin/nexus-isolated-gate /passthrough/sandbox-0a1b2c3d-nexus-isolated-gate ro - ext4 src rw\n"
+	out := "34 30 8:1 /scratch/g-1/out /passthrough/sandbox-4e5f6a7b-out rw - ext4 src rw\n"
+	binds := []ExpectedBindMount{{Source: "/usr/bin/nexus-isolated-gate", ReadOnly: true}, {Source: "/scratch/g-1/out"}}
+	three := func(mounts string, bs []ExpectedBindMount) error {
+		f := virtiofsFake{
+			args: []string{"virtiofsd", "--shared-dir", dir}, mountinfo: rootMount + procMount + mounts, netns: "net:[4026532999]",
+			hostMountinfo: "1 0 8:1 / / rw - ext4 src rw\n2 1 0:5 / /run rw - tmpfs tmpfs rw\n",
+		}
+		_, err := VerifyVirtiofsExportsWith(f.root(t), hostPID, []string{dir + ":ro"}, VirtiofsOptions{Nested: []ExpectedNestedMount{allow}, Binds: bs})
+		return err
+	}
+	if err := three(kata+gate+out, binds); err != nil {
+		t.Errorf("three mounts: %v", err)
+	}
+	for name, c := range map[string]struct {
+		mounts string
+		binds  []ExpectedBindMount
+	}{
+		"no bind proofs":         {kata + gate + out, nil},
+		"no output proof":        {kata + gate + out, binds[:1]},
+		"no gate proof":          {kata + gate + out, binds[1:]},
+		"writable gate":          {kata + strings.Replace(gate, " ro ", " rw ", 1) + out, binds},
+		"sibling upper":          {overlayAt(point, "overlay", layers(lower, snaps+"/9/fs", snaps+"/9/work")) + gate + out, binds},
+		"sibling work":           {overlayAt(point, "overlay", layers(lower, upper, snaps+"/9/work")) + gate + out, binds},
+		"reordered lowers":       {overlayAt(point, "overlay", layers(snaps+"/1/fs:"+snaps+"/2/fs", upper, work)) + gate + out, binds},
+		"rootfs elsewhere":       {overlayAt("/passthrough/other/rootfs", "overlay", good) + gate + out, binds},
+		"overlay at gate's name": {kata + overlayAt("/passthrough/sandbox-0a1b2c3d-nexus-isolated-gate", "overlay", good) + out, binds},
+	} {
+		if err := three(c.mounts, c.binds); !errors.Is(err, ErrRefused) {
+			t.Errorf("three mounts, %s: got %v", name, err)
+		}
+	}
+
 	for name, nested := range map[string][]ExpectedNestedMount{
 		"listed twice": {allow, allow},
 		"unvalidated":  {{Point: point, FSType: "overlay", SnapshotDir: "/", Upper: "3", Lowers: []string{"2"}}},

@@ -31,6 +31,7 @@ import (
 // Faults a test can inject with Fake.SetFault.
 const (
 	FaultCreate        = "create"
+	FaultGate          = "gate"
 	FaultListen        = "listen"         // exits without sending anything
 	FaultTwoFDs        = "listen-two-fds" // sends a second fd
 	FaultForeignInode  = "listen-inode"   // names another socket than the one sent
@@ -186,7 +187,9 @@ func (p proc) netns(args []string) error {
 		}
 		var l isolatedproto.List
 		for _, e := range ents {
-			l.Generations = append(l.Generations, e.Name())
+			if gen := strings.TrimSuffix(e.Name(), ".gate"); !slices.Contains(l.Generations, gen) {
+				l.Generations = append(l.Generations, gen)
+			}
 		}
 		return isolatedproto.Encode(os.Stdout, l)
 	}
@@ -213,8 +216,20 @@ func (p proc) netns(args []string) error {
 			return err
 		}
 		return isolatedproto.Encode(os.Stdout, isolatedproto.NetNSInfo{Generation: gen, Path: path, Inode: ino})
+	case "gate":
+		if err := p.fails(FaultGate); err != nil {
+			return err
+		}
+		m := isolatedproto.GateMount{Generation: gen, Path: filepath.Join(vsockproof.GateDir(path), vsockproof.GateName)}
+		if err := errors.Join(os.Mkdir(filepath.Dir(m.Path), 0o700), os.WriteFile(m.Path, nil, 0o600)); err != nil {
+			return err
+		}
+		return isolatedproto.Encode(os.Stdout, m)
 	case "teardown":
 		if err := p.fails(FaultTeardown); err != nil {
+			return err
+		}
+		if err := os.RemoveAll(vsockproof.GateDir(path)); err != nil {
 			return err
 		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -344,6 +359,13 @@ func (p proc) verify(args []string) error {
 	}
 	if err := errors.Join(p.called(args[0], r.Generation), p.fails(FaultVerify)); err != nil {
 		return err
+	}
+	out, err := vsockproof.OwnedDirPath(os.NewFile(isolatedproto.OutputFD, "output"))
+	if err != nil {
+		return err
+	}
+	if filepath.Base(filepath.Dir(out)) != r.Generation || r.Rootfs.Upper == "" || len(r.Rootfs.Lowers) == 0 {
+		return fmt.Errorf("output %s, rootfs %+v", out, r.Rootfs)
 	}
 	l, found, err := p.listener(r.Generation)
 	if err != nil {

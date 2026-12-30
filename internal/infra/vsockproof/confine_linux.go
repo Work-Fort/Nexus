@@ -203,7 +203,7 @@ func (r Roots) OpenGeneration(generation string) (*os.File, error) {
 	return f, nil
 }
 
-// removeGeneration tears down path (a validated NSPath) through helperroots.
+// removeGeneration tears down path (a validated NSPath) and its gate mount through helperroots.
 func (r Roots) removeGeneration(path string) error {
 	dirFd, err := r.openRootDir(false)
 	if err != nil {
@@ -213,5 +213,6 @@ func (r Roots) removeGeneration(path string) error {
 		return err
 	}
 	defer closeFd(dirFd)
-	return unmountAndRemoveAt(dirFd, filepath.Base(path))
+	name := filepath.Base(path)
+	return errors.Join(removeGateAt(dirFd, name+gateSuffix), unmountAndRemoveAt(dirFd, name))
 }
