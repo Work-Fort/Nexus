@@ -3,6 +3,7 @@ package sqlite_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,21 @@ func TestTemplateSeeding(t *testing.T) {
 		if !names[want] {
 			t.Errorf("missing seeded template %q", want)
 		}
+	}
+}
+
+// Without the noninteractive frontend, apt-get install can wait forever on a
+// debconf prompt (tzdata) during VM init. The PostgreSQL seeds have the same
+// test in their own package.
+func TestUbuntuSystemdTemplateUsesNonInteractiveFrontend(t *testing.T) {
+	store := openTestStore(t)
+
+	tmpl, err := store.GetTemplateByName(context.Background(), "ubuntu-systemd")
+	if err != nil {
+		t.Fatalf("get ubuntu-systemd: %v", err)
+	}
+	if !strings.Contains(tmpl.Script, "DEBIAN_FRONTEND=noninteractive apt-get install") {
+		t.Errorf("apt-get install does not set DEBIAN_FRONTEND=noninteractive:\n%s", tmpl.Script)
 	}
 }
 
