@@ -18,11 +18,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.76.0
-        version: 0.76.0
+        specifier: 0.79.0
+        version: 0.79.0
       '@voidable/ui':
-        specifier: 0.76.0
-        version: 0.76.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
+        specifier: 0.79.0
+        version: 0.79.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -456,11 +456,11 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@voidable/theme@0.76.0':
-    resolution: {integrity: sha512-MZ9/1GDGoQOz143qsZtdniMOOrcBtsYcJ7HP9UEhNT48jmMIrneX3xmhyeSZCH6fWjTcWj4apyiwz8CsJs/yuQ==}
+  '@voidable/theme@0.79.0':
+    resolution: {integrity: sha512-gbTT0Tl7VOKrsmm0ChjXMjuekR+/AWDkgx4oqmesx2+70WfBgMRHGXHiqJjjKop0DYeNqKpROClEIXFdL0sM4A==}
 
-  '@voidable/ui@0.76.0':
-    resolution: {integrity: sha512-aUdx19vJ+OO4WbH+ZXdbkyMMiNOFWygvtJrVmFuoGcU81YIEkaTxATDOl298CF71bLp77OUltiTY1AOa1O//Yg==}
+  '@voidable/ui@0.79.0':
+    resolution: {integrity: sha512-wznWXZMtZe3QFYaWqIlqs0PBViV37PjTsepVxIrnNb/FEA+yW+g9Bxj4PFaH7KC8jCjNvpI7wL/GTV6YICB/kA==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
@@ -1063,9 +1063,9 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@voidable/theme@0.76.0': {}
+  '@voidable/theme@0.79.0': {}
 
-  '@voidable/ui@0.76.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
+  '@voidable/ui@0.79.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
