@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
 )
 
@@ -78,7 +80,7 @@ func detachStdin() {
 	if err != nil {
 		abort("open " + os.DevNull + ": " + err.Error())
 	}
-	if err := syscall.Dup2(int(null.Fd()), 0); err != nil {
+	if err := unix.Dup2(int(null.Fd()), 0); err != nil {
 		abort("detach stdin: " + err.Error())
 	}
 	_ = null.Close()
