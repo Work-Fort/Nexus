@@ -3,9 +3,8 @@ package domain
 
 import (
 	"context"
+	"encoding/base32"
 	"strings"
-
-	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 // CloneStagingPrefix starts the hidden volume names a drive clone is made
@@ -18,14 +17,20 @@ const CloneStagingPrefix = ".clone-tmp-"
 // random suffix in an intermediate clone snapshot name ("<src>@clone-<id>").
 const EphemeralCloneSnapshotMarker = "@clone-"
 
-// CloneStagingName returns a fresh, unique staging volume name.
-func CloneStagingName() string { return CloneStagingPrefix + nxid.New() }
+// generatedID is the encoding of generated IDs (pkg/nxid).
+var generatedID = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// isGeneratedID reports whether s is a generated ID (pkg/nxid.New).
+func isGeneratedID(s string) bool {
+	b, err := generatedID.DecodeString(s)
+	return err == nil && len(b) == 8
+}
 
 // IsCloneStagingName reports whether name is a clone staging volume name
-// as CloneStagingName makes them.
+// CloneStagingPrefix followed by a generated ID.
 func IsCloneStagingName(name string) bool {
 	id, ok := strings.CutPrefix(name, CloneStagingPrefix)
-	return ok && nxid.IsNxID(id)
+	return ok && isGeneratedID(id)
 }
 
 // IsEphemeralCloneSnapshotName reports whether name has the exact form of
@@ -36,7 +41,7 @@ func IsEphemeralCloneSnapshotName(name string) bool {
 	if i <= 0 {
 		return false
 	}
-	return nxid.IsNxID(name[i+len(EphemeralCloneSnapshotMarker):])
+	return isGeneratedID(name[i+len(EphemeralCloneSnapshotMarker):])
 }
 
 // VolumeRenamer is a Storage that can rename a volume atomically.

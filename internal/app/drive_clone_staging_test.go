@@ -11,6 +11,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/sqlite"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 // stagingStorage is a fakeStorage that renames volumes atomically
@@ -163,7 +164,7 @@ func TestCloneDrive_RefusesReservedSnapshotName(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := svc.CloneDrive(ctx, app.CloneDriveParams{
-		SourceVolumeRef: "src", Name: "dst", SnapshotName: "src@clone-" + domain.CloneStagingName()[len(domain.CloneStagingPrefix):],
+		SourceVolumeRef: "src", Name: "dst", SnapshotName: "src@clone-" + nxid.New(),
 	})
 	if !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("err = %v, want ErrValidation", err)

@@ -9,20 +9,22 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
 func TestRemoveCloneArtifactsOnlyRemovesCloneLeftovers(t *testing.T) {
 	base := t.TempDir()
 	s := &BtrfsStorage{basePath: base}
-	staging := domain.CloneStagingName()
-	ephemeral := "wrk-wi-1" + domain.EphemeralCloneSnapshotMarker + staging[len(domain.CloneStagingPrefix):]
+	id := nxid.New()
+	staging := domain.CloneStagingPrefix + id
+	ephemeral := "wrk-wi-1" + domain.EphemeralCloneSnapshotMarker + id
 	keep := []string{
 		"wrk-wi-1",                   // a drive
 		".clone-tmp-notanid",         // not a generated staging name
 		".receive-123",               // receive staging, not ours
 		".snapshots/user-snap",       // user-named snapshot
 		".snapshots/x@clone-notanid", // not a generated snapshot name
-		".snapshots/@clone-" + staging[len(domain.CloneStagingPrefix):], // no source part
+		".snapshots/@clone-" + id,    // no source part
 		".drive-snapshots/d1/s1",
 		".drive-snapshots/d1/" + ephemeral[len("wrk-wi-1"):],
 	}
@@ -62,7 +64,8 @@ func TestRemoveCloneArtifactsNoSnapshotsDir(t *testing.T) {
 func TestRenameVolumeRefusesExistingTarget(t *testing.T) {
 	base := t.TempDir()
 	s := &BtrfsStorage{basePath: base}
-	staging := domain.CloneStagingName()
+	id := nxid.New()
+	staging := domain.CloneStagingPrefix + id
 	for _, p := range []string{staging, "dst"} {
 		if err := os.MkdirAll(filepath.Join(base, p), 0o755); err != nil {
 			t.Fatal(err)

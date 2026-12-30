@@ -171,7 +171,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	renamer, staged := s.storage.(domain.VolumeRenamer)
 	target := params.Name
 	if staged {
-		target = domain.CloneStagingName()
+		target = cloneStagingName()
 	}
 
 	// Hold the writer VM's lock while checking it and taking the snapshot, so
@@ -253,7 +253,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		if staged {
 			// Move it off params.Name first, so even a failed delete
 			// leaves only a staging volume the startup sweep removes.
-			aside := domain.CloneStagingName()
+			aside := cloneStagingName()
 			if rerr := renamer.RenameVolume(cleanupCtx, params.Name, aside); rerr != nil {
 				log.Error("clone rollback: move unrecorded clone off its name",
 					"volume", params.Name, "staging", aside, "err", rerr)
@@ -279,6 +279,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		"snapshot_retained", retainSnapshot, "full_copy", fullCopy, "principal", principalName(ctx))
 	return d, nil
 }
+
+// cloneStagingName returns a fresh, unique clone staging volume name.
+func cloneStagingName() string { return domain.CloneStagingPrefix + nxid.New() }
 
 // rollbackCloneVolume removes the volume of a failed clone, logging a
 // failure: a staging volume left behind is removed by the startup sweep.
