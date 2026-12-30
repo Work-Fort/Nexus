@@ -186,7 +186,12 @@ test("filters and the host's own fields do not count; unmount clears the mark", 
 
 test("a page of its own reloads for a new build, after an edit is gone; a mounted one never does", async ({ page }) => {
   const mark = () => page.evaluate(() => void ((window as any).__same = true));
-  const same = () => page.evaluate(() => (window as any).__same === true);
+  // asked in the middle of a reload there is no page to answer: undefined, so a poll asks again
+  const same = () =>
+    page.evaluate(() => (window as any).__same === true).catch((e: Error) => {
+      if (e.message.includes("Execution context was destroyed")) return undefined;
+      throw e;
+    });
   const notice = page.locator("[data-card='new-version']");
 
   state.build = "b1";
