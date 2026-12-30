@@ -21,11 +21,15 @@ func TestPeerAttachDurationModes(t *testing.T) {
 	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	future := timestamppb.New(now.Add(time.Hour))
 	bad := map[string]func(*nexusv1.PeerAttachRemoteDeviceRequest){
-		"ttl_sec + until_revoked":    func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.UntilRevoked = 60, true },
-		"expires_at + until_revoked": func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.ExpiresAt, r.UntilRevoked = 0, future, true },
-		"ttl_sec + expires_at":       func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.ExpiresAt = 60, future },
-		"past expires_at":            func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.ExpiresAt = 0, timestamppb.New(now.Add(-time.Second)) },
-		"negative ttl_sec":           func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec = -1 },
+		"ttl_sec + until_revoked": func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.UntilRevoked = 60, true },
+		"expires_at + until_revoked": func(r *nexusv1.PeerAttachRemoteDeviceRequest) {
+			r.TtlSec, r.ExpiresAt, r.UntilRevoked = 0, future, true
+		},
+		"ttl_sec + expires_at": func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec, r.ExpiresAt = 60, future },
+		"past expires_at": func(r *nexusv1.PeerAttachRemoteDeviceRequest) {
+			r.TtlSec, r.ExpiresAt = 0, timestamppb.New(now.Add(-time.Second))
+		},
+		"negative ttl_sec": func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec = -1 },
 	}
 	for name, mut := range bad {
 		r := attachReq()

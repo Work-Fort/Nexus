@@ -122,12 +122,12 @@ type tunnel struct {
 	// report a commit (registered, lease_updated, stream_open) are queued
 	// while the commit's m.mu is held, so they go out in commit order;
 	// one flusher at a time writes them without holding m.mu over I/O.
-	ctrlMu    sync.Mutex
-	ctrlQ     []ctrlFrame
-	ctrlBusy  bool
-	ctrlSeq   uint64 // frames queued so far
-	ctrlSent  uint64 // frames written (or failed) so far
-	ctrlCond  *sync.Cond
+	ctrlMu   sync.Mutex
+	ctrlQ    []ctrlFrame
+	ctrlBusy bool
+	ctrlSeq  uint64 // frames queued so far
+	ctrlSent uint64 // frames written (or failed) so far
+	ctrlCond *sync.Cond
 
 	// guarded by m.mu
 	devices map[string]*device // by kind + "\x00" + serial
