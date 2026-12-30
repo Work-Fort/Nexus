@@ -453,16 +453,32 @@ func TestJobAttemptsPhaseSeparationAndHeadMemberLineage(t *testing.T) {
 	t.Run("a wait is in no phase", func(t *testing.T) {
 		t.Parallel()
 		e, _ := rscEnv(t)
-		e.resPut("ready_after", "12")
+		e.resPut("ready_after", "1000000")
 		e.submit(e.doc("w", base, 5, "needy", "--spans", "1"))
-		e.run(e.is("w", domain.JobDone), nil)
-		waited := int64(e.job("w").Run.ResourceWaits[0].Seconds * 1000)
+		stop := e.startDaemon()
+		var seen time.Time
+		checks := 0
+		e.await("the wait in no phase", func() bool {
+			l := e.executions("w")
+			if len(l) != 1 || kindsOf(l[0]) != "fetch install" || l[0].OpenPhase() != nil {
+				return false
+			}
+			if checks == 0 {
+				checks = e.resCalls("ready ")
+			}
+			if e.resCalls("ready ") < checks+3 { // it goes on waiting
+				return false
+			}
+			seen = time.Now().UTC().Truncate(time.Millisecond)
+			return true
+		}, stop)
+		e.resPut("ready_after", "0")
+		e.await("the job to finish", e.is("w", domain.JobDone), stop)
+		stop()
 		a := e.oneExecution("w")
 		eq(t, "phases", kindsOf(a), "fetch install setup command collect")
-		setup, install := phasesOf(a, domain.PhaseSetup)[0], phasesOf(a, domain.PhaseInstall)[0]
-		gap := setup.StartedAt.Sub(*install.FinishedAt).Milliseconds()
-		if installed := install.FinishedAt.Sub(*a.StartedAt).Milliseconds(); waited < 200 || gap < waited-installed-100 || *setup.DurationMS > waited/2 {
-			t.Errorf("waited %d ms, gap %d ms: %s", waited, gap, showExecutions([]*domain.ExecutionAttempt{a}))
+		if setup := phasesOf(a, domain.PhaseSetup)[0]; setup.StartedAt.Before(seen) {
+			t.Errorf("the wait counts as setup: %s", showExecutions([]*domain.ExecutionAttempt{a}))
 		}
 	})
 	t.Run("head and member", func(t *testing.T) {
