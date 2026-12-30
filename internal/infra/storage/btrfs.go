@@ -490,27 +490,40 @@ func (s *BtrfsStorage) setReadOnly(_ context.Context, path string, ro bool) erro
 
 // SnapshotVolume creates a read-only btrfs snapshot of the named volume.
 // Snapshot is stored at basePath/.snapshots/<snapshotName>.
-func (s *BtrfsStorage) SnapshotVolume(_ context.Context, volumeName, snapshotName string) error {
+// A volume in a snapshot group snapshots into the same group (no rescan,
+// no fallback to a snapshot outside the group).
+func (s *BtrfsStorage) SnapshotVolume(ctx context.Context, volumeName, snapshotName string) error {
 	snapshotsDir := filepath.Join(s.basePath, ".snapshots")
 	if err := os.MkdirAll(snapshotsDir, 0755); err != nil {
 		return fmt.Errorf("create snapshots dir: %w", err)
 	}
 	src := filepath.Join(s.basePath, volumeName)
 	dest := filepath.Join(snapshotsDir, snapshotName)
-	if err := btrfs.CreateSnapshot(src, dest, true); err != nil {
+	group, inGroup, err := s.snapshotGroupMembership(ctx, src, 0)
+	if err != nil {
+		return fmt.Errorf("snapshot volume %s: %w", volumeName, err)
+	}
+	if err := s.snapshotInGroup(ctx, src, dest, true, group, inGroup); err != nil {
 		return fmt.Errorf("snapshot volume %s: %w", volumeName, err)
 	}
 	return nil
 }
 
 // RestoreVolume replaces the named volume with a writable copy of the snapshot.
+// A snapshot in a snapshot group is copied into the same group. Membership is
+// checked before the volume is deleted, so a membership that can't be read or
+// is wrong leaves the volume in place.
 func (s *BtrfsStorage) RestoreVolume(ctx context.Context, snapshotName, volumeName string) error {
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
 	volPath := filepath.Join(s.basePath, volumeName)
+	group, inGroup, err := s.snapshotGroupMembership(ctx, snapPath, 0)
+	if err != nil {
+		return fmt.Errorf("restore volume from snapshot: %w", err)
+	}
 	if err := s.removeSubvolume(ctx, volPath); err != nil {
 		return fmt.Errorf("delete volume for restore: %w", err)
 	}
-	if err := createSnapshot(snapPath, volPath, false); err != nil {
+	if err := s.snapshotInGroup(ctx, snapPath, volPath, false, group, inGroup); err != nil {
 		return fmt.Errorf("restore volume from snapshot: %w", err)
 	}
 	return nil

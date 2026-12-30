@@ -235,3 +235,95 @@ func TestSendVolumeInGroupUsesInherit(t *testing.T) {
 		t.Fatal("export snapshot made outside the group")
 	}
 }
+
+func TestSnapshotVolumeInGroupUsesInherit(t *testing.T) {
+	base := t.TempDir()
+	helper, calls := membershipHelper(t, membershipJSON("1/77"), "none")
+	direct := noDirectSnapshots(t)
+	s := &BtrfsStorage{basePath: base, quotaHelper: helper}
+	if err := s.SnapshotVolume(context.Background(), "data", "data@s1"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"group-membership " + filepath.Join(base, "data"),
+		"snapshot-inherit " + filepath.Join(base, "data") + " " + filepath.Join(base, ".snapshots") + " data@s1 1/77 ro",
+	}
+	if got := readCalls(t, calls); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+	if *direct != 0 {
+		t.Fatal("volume snapshot made outside the group")
+	}
+}
+
+func TestSnapshotVolumeNotInGroupSnapshotsDirectly(t *testing.T) {
+	helper, _ := membershipHelper(t, membershipJSON(), "none")
+	direct := noDirectSnapshots(t)
+	s := &BtrfsStorage{basePath: t.TempDir(), quotaHelper: helper}
+	if err := s.SnapshotVolume(context.Background(), "data", "data@s1"); err != nil {
+		t.Fatal(err)
+	}
+	if *direct != 1 {
+		t.Fatalf("direct snapshots = %d, want 1", *direct)
+	}
+}
+
+func TestRestoreVolumeInGroupUsesInherit(t *testing.T) {
+	base := t.TempDir()
+	if err := os.Mkdir(filepath.Join(base, "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	helper, calls := membershipHelper(t, membershipJSON("1/77"), "none")
+	direct := noDirectSnapshots(t)
+	origDel := deleteSubvolume
+	t.Cleanup(func() { deleteSubvolume = origDel })
+	deleteSubvolume = func(p string) error { return os.Remove(p) }
+	s := &BtrfsStorage{basePath: base, quotaHelper: helper}
+	snap := filepath.Join(base, ".snapshots", "data@s1")
+	if err := s.RestoreVolume(context.Background(), "data@s1", "data"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"group-membership " + snap,
+		"snapshot-inherit " + snap + " " + base + " data 1/77 rw",
+	}
+	if got := readCalls(t, calls); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+	if *direct != 0 {
+		t.Fatal("restore copy made outside the group")
+	}
+}
+
+// A membership that can't be read, or lists several groups, fails the
+// volume snapshot and restore closed — and restore keeps the volume.
+func TestVolumeSnapshotPathsFailClosedOnMembership(t *testing.T) {
+	for _, out := range []string{"FAIL", membershipJSON("1/77", "1/78")} {
+		helper, calls := membershipHelper(t, out, "none")
+		direct := noDirectSnapshots(t)
+		base := t.TempDir()
+		vol := filepath.Join(base, "data")
+		if err := os.Mkdir(vol, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s := &BtrfsStorage{basePath: base, quotaHelper: helper, btrfsHelper: helper}
+		ctx := context.Background()
+		if err := s.SnapshotVolume(ctx, "data", "data@s1"); err == nil {
+			t.Errorf("%s: SnapshotVolume succeeded", out)
+		}
+		if err := s.RestoreVolume(ctx, "data@s1", "data"); err == nil {
+			t.Errorf("%s: RestoreVolume succeeded", out)
+		}
+		if _, err := os.Stat(vol); err != nil {
+			t.Errorf("%s: volume removed by a failed restore: %v", out, err)
+		}
+		for _, c := range readCalls(t, calls) {
+			if !strings.HasPrefix(c, "group-membership ") {
+				t.Errorf("%s: unexpected helper call %q", out, c)
+			}
+		}
+		if *direct != 0 {
+			t.Errorf("%s: %d snapshots made", out, *direct)
+		}
+	}
+}
