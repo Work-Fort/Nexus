@@ -473,8 +473,8 @@ cgroup2 mount, `/dev/fuse`, `/dev/net/tun`, `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`.
 - **It needs Kata.** Any other runtime is refused with 400. With Kata these rights
   end at the VM's own kernel. Nexus goes by the name of the handler, so
   `io.containerd.kata.v2` works and a path to a shim does not.
-- **It needs `vm:privileged`** as well as `vm:launch`, if a policy is active (see
-  [Limiting VM permissions](#limiting-vm-permissions)).
+- **It needs `vm:nested-containers`** (or `vm:privileged`) as well as `vm:launch`,
+  if a policy is active (see [Privileged VMs](#privileged-vms)).
 - It is set on create, works with and without `--init`, and is kept across image
   updates, clones, snapshot restores, migration and export/import. Hosts whose
   Nexus doesn't know the option refuse to import such a VM.
@@ -1648,7 +1648,8 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:read` | list and get VMs (`GET /v1/vms`, `GET /v1/vms/{id}`), endpoints included; read-only, see [below](#who-can-read-a-vms-environment-and-logs) |
-| `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
+| `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`); only the super-admin tier may grant it |
+| `vm:nested-containers` | run [nested containers](#running-containers-inside-a-vm) in a Kata VM (with `vm:launch`), without the rest of `vm:privileged`; only the super-admin tier may grant it |
 | `drive:create` | create, attach (read-only too), detach, clone, delete, resize, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
 | `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
 | `device:attach` | attach or detach an already-defined device; only the super-admin tier may grant it (see [Host devices](#host-devices)) |
@@ -1736,28 +1737,33 @@ an owner.
 
 #### Privileged VMs
 
-Two kinds of VM need `vm:privileged` in addition to `vm:launch`:
+Two kinds of VM need another capability in addition to `vm:launch`:
 
 - VMs with `init`, or created with a `template`, which turns it on, on any
-  runtime but Kata, because they have `CAP_SYS_ADMIN` on the host's kernel. Without a `runtime`, the daemon's default counts.
-- VMs with [`nested_containers`](#running-containers-inside-a-vm).
+  runtime but Kata, need `vm:privileged`, because they have `CAP_SYS_ADMIN` on the
+  host's kernel. Without a `runtime`, the daemon's default counts.
+- VMs with [`nested_containers`](#running-containers-inside-a-vm), which always run
+  on Kata, need `vm:nested-containers` or `vm:privileged`. Prefer
+  `vm:nested-containers`: it never allows `init` without Kata.
 
-It is needed to create, import, clone or migrate such a VM, and to change its
-image. Starting, stopping and restarting one needs nothing new. `init` on Kata
+The capability is needed to create, import, clone or migrate such a VM, and to
+change its image. Starting, stopping and restarting one needs nothing new. `init` on Kata
 needs only `vm:launch`.
 
 ```json5
 // May create privileged VMs, but only with the tag "sandbox".
 {"principals": ["ci"], "capabilities": ["vm:privileged"], "vm_scope": {"tags": ["sandbox"]}, "limits": {"max_vms": 5}}
+// May run nested containers in its own Kata VMs, but no other privileged VM.
+{"principals": ["builder"], "capabilities": ["vm:nested-containers"], "vm_scope": {"owner": "self"}, "limits": {"max_vms": 5}}
 ```
 
-- Its `vm_scope` works like that of `vm:launch`: a new VM must be in both. Clones
-  carry no tags, so a scope by tag doesn't cover them.
+- The `vm_scope` of either works like that of `vm:launch`: a new VM must be in
+  both scopes. Clones carry no tags, so a scope by tag doesn't cover them.
 - `limits` of all matching rules are combined and the most generous one wins, with
   0 or absent meaning unlimited. Repeat the limits in a rule that adds this
   capability.
-- `*` and `node:admin` include it. Policies that have only `acls` rules don't
-  limit it.
+- `*` and `node:admin` include both. Policies that have only `acls` rules don't
+  limit them.
 
 > **Upgrading:** identities with only `vm:launch` can no longer create VMs with
 > `init` on runc. Grant them `vm:privileged` if they should. The same goes for
@@ -1808,11 +1814,13 @@ Hosts trust each other's forwarded requests, so scopes don't limit cluster peers
 
 - A scoped identity must send these to the VM's own host: create, import, clone,
   and changes to drives, devices, templates and networks.
-- `vm:privileged` is checked before forwarding too, so a host with an older
-  version can't be used to avoid it. Without it for every VM, a caller who
-  creates a VM with `init` or a `template` on another host has to name a Kata `runtime`, because
-  that host's default is not known. Clones of privileged VMs must be sent to
-  the VM's own host.
+- `vm:privileged` and `vm:nested-containers` are checked before forwarding too, so
+  a host with an older version can't be used to avoid them. Without `vm:privileged`
+  for every VM, a caller who creates a VM with `init`, a `template` or
+  `nested_containers` on another host has to name a Kata `runtime`, because that
+  host's default is not known. `nested_containers` also needs
+  `vm:nested-containers` for every VM then. Without a sufficient capability for
+  every VM, clones of privileged VMs must be sent to the VM's own host.
 - A forwarded log that is being followed is checked when it starts. On the VM's
   own host it also ends when the VM leaves the caller's scope.
 - A migrated VM has no owner on its new host, so `"owner": "self"` no longer

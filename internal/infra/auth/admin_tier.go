@@ -141,7 +141,7 @@ func (a *AdminAuthority) Tier(p Principal, authenticated bool) AdminTier {
 // IsProtectedIdentity reports whether identity (an API key / principal subject) belongs to the
 // super-admin tier, so a delegated admin may not mint, register or revoke its keys: a bootstrap
 // admin, a holder of policy:admin or "*", or a holder of any protected capability (node:admin,
-// vm:privileged, key:admin, policy:delegate, ...).
+// vm:privileged, vm:nested-containers, key:admin, policy:delegate, ...).
 func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
@@ -179,7 +179,7 @@ var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 //     or reachable from such a group), or
 //   - change the membership of any group a protected identity belongs to,
 //   - add, remove or change any rule granting a protected capability (host-share:attach,
-//     drive:snapshot-admin, node:admin, vm:privileged, image:import, build:profile,
+//     drive:snapshot-admin, node:admin, vm:privileged, vm:nested-containers, image:import, build:profile,
 //     node:operate, key:admin, admin:keys, policy:delegate, device:use or device:delegate), or change a group
 //     such a rule names (or a group reachable from it). Delegated admins therefore cannot
 //     widen their own tier either,
@@ -297,6 +297,7 @@ var protectedCapabilities = []string{
 	CapDriveSnapshotAdmin,
 	CapNodeAdmin,
 	CapVMPrivileged,
+	CapVMNestedContainers,
 	CapImageImport,
 	CapBuildProfile,
 	CapNodeOperate,

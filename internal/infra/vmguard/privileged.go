@@ -17,7 +17,7 @@ import (
 )
 
 // The receiving host takes a forwarded request as this host's own, and may be
-// too old to know vm:privileged at all. So whether a request creates a VM that
+// too old to know vm:privileged or vm:nested-containers at all. So whether a request creates a VM that
 // needs it is decided here, from what the request says.
 
 // createsVM is how a request creates a VM, or replaces what runs in one.
@@ -33,7 +33,7 @@ const (
 // maxManifestBytes bounds the manifest of a forwarded archive.
 const maxManifestBytes = 16 << 20
 
-// vmSettings decides whether a VM needs vm:privileged, and which image it runs.
+// vmSettings decides which permission a VM needs beyond vm:launch, and which image it runs.
 // The names are those of a create request, a VM record and an archive's
 // manifest alike, but only a create request has a template.
 type vmSettings struct {
@@ -44,14 +44,15 @@ type vmSettings struct {
 	Image            string `json:"image"`
 }
 
-// needsPrivileged takes a VM without a runtime for one on runc: the other
+// privilegedCaps takes a VM without a runtime for one on runc: the other
 // host's default is not known here.
-func (s vmSettings) needsPrivileged() bool {
-	return domain.NeedsPrivileged(s.Runtime, domain.WantsInit(s.Init, s.Template), s.NestedContainers)
+func (s vmSettings) privilegedCaps() []string {
+	return domain.PrivilegedCaps(s.Runtime, domain.WantsInit(s.Init, s.Template), s.NestedContainers)
 }
 
 func needsPrivilegedRefusal(remote bool) *Refusal {
-	detail := "init mode (which a template turns on) without a Kata runtime, and nested_containers, need the " + auth.CapVMPrivileged + " permission for that VM"
+	detail := "init mode (which a template turns on) without a Kata runtime needs the " + auth.CapVMPrivileged +
+		" permission for that VM, and nested_containers needs " + auth.CapVMNestedContainers + " or " + auth.CapVMPrivileged
 	if remote {
 		detail += "; without it for every VM, this request must be sent to the host it is for, and name the runtime"
 	}
@@ -67,10 +68,11 @@ func newVMSettings(r *http.Request, creates createsVM) ([]vmSettings, error) {
 }
 
 // checkPrivileged refuses a request that creates a VM which needs
-// vm:privileged, for a caller who does not have it for every VM.
-func checkPrivileged(settings []vmSettings) *Refusal {
+// vm:privileged or vm:nested-containers, for a caller who does not have a
+// sufficient one for every VM.
+func checkPrivileged(c Caller, settings []vmSettings) *Refusal {
 	for _, s := range settings {
-		if s.needsPrivileged() {
+		if caps := s.privilegedCaps(); len(caps) > 0 && !c.Policy.VMGrantedAccess(c.Principal, caps...).All() {
 			return needsPrivilegedRefusal(true)
 		}
 	}

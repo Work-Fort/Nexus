@@ -476,7 +476,7 @@ func TestAdminPolicy_StrongCapabilitiesAreSuperTier(t *testing.T) {
 		t.Fatalf("seed = %d %v", code, body)
 	}
 	held := `"vm:launch"`
-	for _, capability := range []string{"node:admin", "vm:privileged", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"} {
+	for _, capability := range []string{"node:admin", "vm:privileged", "vm:nested-containers", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"} {
 		held += `, "` + capability + `"`
 		grant := strings.Replace(adminTestPolicy, `"vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `"capabilities": [`+held+`]}`, 1)
 		if grant == adminTestPolicy {
@@ -517,7 +517,7 @@ func TestAdminPolicy_DelegatedKeysRefusedForStrongHolders(t *testing.T) {
 	c := policyClient{t: t, url: srv.URL}
 	const js = "application/json"
 
-	strong := []string{"node:admin", "vm:privileged", "host-share:attach", "drive:snapshot-admin", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"}
+	strong := []string{"node:admin", "vm:privileged", "vm:nested-containers", "host-share:attach", "drive:snapshot-admin", "image:import", "build:profile", "node:operate", "key:admin", "admin:keys", "policy:delegate"}
 	rules := ""
 	for i, capability := range strong {
 		rules += fmt.Sprintf(`{"principals": ["strong%d"], "capabilities": [%q]}, `, i, capability)

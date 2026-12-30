@@ -326,6 +326,7 @@ var capabilityLabels = map[string]string{
 	"node:admin":           "Administer nodes",
 	"node:operate":         "Run routine node operations",
 	"vm:privileged":        "Run privileged VMs",
+	"vm:nested-containers": "Run nested containers inside Kata VMs",
 	"vm:launch":            "Launch VMs",
 	"vm:exec":              "Run commands in VMs",
 	"vm:delete":            "Delete VMs",

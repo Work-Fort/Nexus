@@ -186,7 +186,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("runs_as", mcp.Description("Identity that runs inside the VM. It may not stop, change or delete the VM; another identity has to")),
 		mcp.WithString("shell", mcp.Description("Default shell for console sessions")),
 		mcp.WithBoolean("init", mcp.Description("Run the image's init system instead of its command; needs the vm:privileged permission unless the runtime is Kata")),
-		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:privileged permission")),
+		mcp.WithBoolean("nested_containers", mcp.Description("Let the VM run containers of its own, e.g. with Podman. Needs a Kata runtime and the vm:nested-containers or vm:privileged permission")),
 		mcp.WithString("template", mcp.Description("Name or ID of the provisioning template. Turns on init, and needs what init needs. Without it, init picks the template for the image's distro")),
 		mcp.WithString("env", mcp.Description("Environment variables as JSON object (e.g. {\"KEY\": \"value\"})")),
 		mcp.WithString("labels", mcp.Description("Free key=value labels as JSON object (e.g. {\"team\": \"build\"}); carried on the VM's events")),

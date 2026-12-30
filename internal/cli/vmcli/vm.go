@@ -321,7 +321,7 @@ func newVMCreateCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().IntVar(&params.RestartMaxTries, "restart-max-tries", 0, "Give up after this many restarts in a row under restart policy always (0 = never)")
 	health.register(cmd, "health-")
 	cmd.Flags().BoolVar(&params.Init, "init", false, "Enable init system provisioning")
-	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:privileged)")
+	cmd.Flags().BoolVar(&params.NestedContainers, "nested-containers", false, "Let the VM run containers of its own, e.g. with Podman (needs a Kata runtime and vm:nested-containers or vm:privileged)")
 	cmd.Flags().StringVar(&params.Template, "template", "", "Provisioning template name (implies --init)")
 	cmd.Flags().StringArrayVar(&params.DeviceClasses, "device-class", nil, "Host hardware class the VM claims at each start: gpu, npu or rdma (repeatable; needs --memory)")
 	cmd.Flags().StringSliceVar(&params.Shares, "share", nil, "Configured host share to attach: <share> or <share>/<subpath> (repeatable). A share is read-only unless the operator configured it with read_only: false; a restricted share needs the host-share:attach permission")

@@ -29,6 +29,10 @@ const (
 // with VMGrantedAccess, as having no rule that grants it must refuse.
 const CapVMPrivileged = domain.CapVMPrivileged
 
+// CapVMNestedContainers allows nested containers in a Kata VM only, without
+// the rest of CapVMPrivileged. Check it with VMGrantedAccess too.
+const CapVMNestedContainers = domain.CapVMNestedContainers
+
 // VMScope limits a nexus rule to some VMs. A VM is in scope when it carries any
 // of Tags, or when Owner is "self" and the caller owns it.
 type VMScope struct {

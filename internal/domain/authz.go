@@ -10,6 +10,9 @@ const (
 	// CapVMPrivileged allows giving a VM more rights than usual: init mode
 	// without Kata, and nested containers. It is needed in addition to vm:launch.
 	CapVMPrivileged = "vm:privileged"
+	// CapVMNestedContainers allows nested containers in a Kata VM, and nothing
+	// else that CapVMPrivileged allows. It is needed in addition to vm:launch.
+	CapVMNestedContainers = "vm:nested-containers"
 	// CapHostShareAttach allows attaching a restricted host share to a VM.
 	CapHostShareAttach = "host-share:attach"
 	// CapDriveSnapshotAdmin allows deleting drive snapshots, changing their
