@@ -174,7 +174,10 @@
       "source": "/run/nexus/web.conf",
       "options": [
         "rbind",
-        "ro"
+        "ro",
+        "nosuid",
+        "nodev",
+        "noexec"
       ]
     },
     {
@@ -183,7 +186,9 @@
       "source": "/tmp/init.sh",
       "options": [
         "rbind",
-        "ro"
+        "ro",
+        "nosuid",
+        "nodev"
       ]
     },
     {

@@ -144,7 +144,7 @@ func TestRefreshSpecOnStart(t *testing.T) {
 		ResolvConfPath: "/new/resolv.conf",
 		InitScriptPath: "/new/init.sh",
 		Mounts: []domain.Mount{
-			{HostPath: "/usr/bin/node_exporter", ContainerPath: "/usr/local/bin/node_exporter", ReadOnly: false},
+			{HostPath: "/usr/bin/node_exporter", ContainerPath: "/usr/local/bin/node_exporter", ReadOnly: true, NoSuid: true, NoDev: true},
 			{HostPath: "/etc/ssl/ca.crt", ContainerPath: "/etc/ssl/certs/ca.crt", ReadOnly: true, NoSuid: true, NoDev: true},
 		},
 	})
@@ -175,8 +175,14 @@ func TestRefreshSpecOnStart(t *testing.T) {
 	if got := mountsByDest["/mnt/data"].Source; got != "/srv/drives/data" {
 		t.Errorf("user drive mount Source = %q, want /srv/drives/data", got)
 	}
-	if got := mountsByDest["/usr/local/bin/node_exporter"].Source; got != "/usr/bin/node_exporter" {
-		t.Errorf("node_exporter Source = %q, want /usr/bin/node_exporter", got)
+	if ne := mountsByDest["/usr/local/bin/node_exporter"]; ne.Source != "/usr/bin/node_exporter" || !slices.Equal(ne.Options, []string{"rbind", "ro", "nosuid", "nodev"}) {
+		t.Errorf("node_exporter mount = %+v, want /usr/bin/node_exporter with rbind+ro+nosuid+nodev", ne)
+	}
+	if got := mountsByDest["/etc/resolv.conf"].Options; !slices.Equal(got, []string{"rbind", "ro", "nosuid", "nodev", "noexec"}) {
+		t.Errorf("resolv.conf Options = %v, want rbind+ro+nosuid+nodev+noexec", got)
+	}
+	if got := mountsByDest["/nexus-init.sh"].Options; !slices.Equal(got, []string{"rbind", "ro", "nosuid", "nodev"}) {
+		t.Errorf("nexus-init.sh Options = %v, want rbind+ro+nosuid+nodev", got)
 	}
 	if ca := mountsByDest["/etc/ssl/certs/ca.crt"]; ca.Source != "/etc/ssl/ca.crt" || !slices.Equal(ca.Options, []string{"rbind", "ro", "nosuid", "nodev"}) {
 		t.Errorf("ca share mount = %+v, want rbind+ro+nosuid+nodev", ca)
@@ -343,6 +349,25 @@ func TestNetworkNoneIsAPrivateLoopbackNamespace(t *testing.T) {
 	}
 }
 
+// A container created before node_exporter was mounted read-only keeps a
+// legacy rw bind in its stored spec; the next start replaces it in place with
+// the hardened options.
+func TestRefreshSpecOnStart_HardensLegacyNodeExporterMount(t *testing.T) {
+	t.Parallel()
+
+	spec := &specs.Spec{Mounts: []specs.Mount{
+		{Destination: "/usr/local/bin/node_exporter", Type: "bind", Source: "/opt/node_exporter", Options: []string{"rbind", "rw"}},
+	}}
+	refreshSpecOnStart(spec, domain.CreateConfig{Mounts: []domain.Mount{{
+		HostPath: "/opt/node_exporter", ContainerPath: "/usr/local/bin/node_exporter",
+		ReadOnly: true, NoSuid: true, NoDev: true,
+	}}})
+	if len(spec.Mounts) != 1 || spec.Mounts[0].Source != "/opt/node_exporter" ||
+		!slices.Equal(spec.Mounts[0].Options, []string{"rbind", "ro", "nosuid", "nodev"}) {
+		t.Fatalf("mounts = %+v, want one rbind+ro+nosuid+nodev node_exporter mount", spec.Mounts)
+	}
+}
+
 func TestRefreshSpecOnStart_SecretsMount(t *testing.T) {
 	t.Parallel()
 
@@ -389,5 +414,46 @@ func TestRefreshSpecOnStartRemoteDeviceRuntimeDir(t *testing.T) {
 		if m.Destination == domain.RemoteDeviceRuntimeDir {
 			t.Fatal("mount kept after removal")
 		}
+	}
+}
+
+// Daemon-managed bind mounts on create are read-only with no setuid or device
+// semantics; resolv.conf is also noexec.
+func TestBuildSpecOpts_HardensDaemonManagedMounts(t *testing.T) {
+	t.Parallel()
+	cfg := domain.CreateConfig{
+		Hostname:       "vm-1",
+		ResolvConfPath: "/run/nexus/resolv.conf",
+		InitScriptPath: "/run/nexus/init.sh",
+		Mounts: []domain.Mount{{
+			HostPath: "/opt/node_exporter", ContainerPath: "/usr/local/bin/node_exporter",
+			ReadOnly: true, NoSuid: true, NoDev: true,
+		}},
+	}
+	opts, err := buildSpecOpts(ocispec.ImageConfig{Cmd: []string{"/bin/sh"}}, "alpine:latest", cfg,
+		func(string) (string, int64, int64, error) { return "c", 1, 1, nil })
+	if err != nil {
+		t.Fatalf("buildSpecOpts: %v", err)
+	}
+	spec := specs.Spec{}
+	ctx := namespaces.WithNamespace(context.Background(), "nexus")
+	if err := oci.ApplyOpts(ctx, nil, &containers.Container{ID: "vm-1"}, &spec, opts...); err != nil {
+		t.Fatalf("ApplyOpts: %v", err)
+	}
+	want := map[string][]string{
+		"/etc/resolv.conf":             {"rbind", "ro", "nosuid", "nodev", "noexec"},
+		"/nexus-init.sh":               {"rbind", "ro", "nosuid", "nodev"},
+		"/usr/local/bin/node_exporter": {"rbind", "ro", "nosuid", "nodev"},
+	}
+	for _, m := range spec.Mounts {
+		if w, ok := want[m.Destination]; ok {
+			if m.Type != "bind" || !slices.Equal(m.Options, w) {
+				t.Errorf("%s mount = %+v, want bind with %v", m.Destination, m, w)
+			}
+			delete(want, m.Destination)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing mounts: %v", want)
 	}
 }
