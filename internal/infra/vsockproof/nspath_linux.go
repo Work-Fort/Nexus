@@ -21,7 +21,21 @@ func VerifyNetNSPath(p string, wantIno uint64) (string, error) {
 	return verifyNetNSPath(p, wantIno, unix.NSFS_MAGIC, 0)
 }
 
+// VerifyNetNSPathOwned is VerifyNetNSPath for a directory whose owner ownerOK accepts.
+func VerifyNetNSPathOwned(p string, wantIno uint64, ownerOK func(uid uint32) error) (string, error) {
+	return checkNetNSPath(p, wantIno, unix.NSFS_MAGIC, ownerOK)
+}
+
 func verifyNetNSPath(p string, wantIno uint64, wantFS int64, wantUID uint32) (string, error) {
+	return checkNetNSPath(p, wantIno, wantFS, func(uid uint32) error {
+		if uid != wantUID {
+			return fmt.Errorf("owned by uid %d, not %d", uid, wantUID)
+		}
+		return nil
+	})
+}
+
+func checkNetNSPath(p string, wantIno uint64, wantFS int64, ownerOK func(uid uint32) error) (string, error) {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 		return "", fmt.Errorf("%w: netns path %q is not clean and absolute", ErrRefused, p)
 	}
@@ -55,10 +69,11 @@ func verifyNetNSPath(p string, wantIno uint64, wantFS int64, wantUID uint32) (st
 	switch {
 	case ds.Mode&unix.S_IFMT != unix.S_IFDIR:
 		return "", fmt.Errorf("%w: %s is not a directory", ErrRefused, dir)
-	case ds.Uid != wantUID:
-		return "", fmt.Errorf("%w: %s is owned by uid %d, not %d", ErrRefused, dir, ds.Uid, wantUID)
 	case ds.Mode&0o077 != 0:
 		return "", fmt.Errorf("%w: %s is open to group or others (%#o)", ErrRefused, dir, ds.Mode&0o777)
+	}
+	if err := ownerOK(ds.Uid); err != nil {
+		return "", fmt.Errorf("%w: %s: %w", ErrRefused, dir, err)
 	}
 	return p, nil
 }

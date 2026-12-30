@@ -16,6 +16,8 @@ go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec
 go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
 go build -trimpath -ldflags="-s -w" -o build/nexus-secrets ./cmd/nexus-secrets/
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/nexus-isolated-gate ./cmd/nexus-isolated-gate/
+go build -trimpath -ldflags="-s -w" -o build/nexus-isolated-netns ./cmd/nexus-isolated-netns/
+go build -trimpath -ldflags="-s -w" -o build/nexus-isolated-verify ./cmd/nexus-isolated-verify/
 go build -trimpath -ldflags="-s -w" -o build/containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 go build -trimpath -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -trimpath -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/

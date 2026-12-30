@@ -37,6 +37,9 @@ type Roots struct {
 	// missing NetNS root (e.g. /run/nexus/netns beneath /run/nexus). nil
 	// loads helperroots.Load(helperroots.Storage).
 	Parent *helperroots.Roots
+	// OwnerOnly refuses a root that is not owned by the calling user or that anyone else can
+	// use. The setcap helper sets it.
+	OwnerOnly bool
 }
 
 func (r Roots) netnsRoot() string {

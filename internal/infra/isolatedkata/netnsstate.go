@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
@@ -39,7 +41,7 @@ func (l *Launcher) netnsStatePath(gen string) string {
 
 // writeNetNSState atomically and durably records the state of gen's child netns.
 func (l *Launcher) writeNetNSState(rec netnsRecord) error {
-	if !genRe.MatchString(rec.Generation) {
+	if !isolatedproto.ValidSandboxGeneration(rec.Generation) {
 		return fmt.Errorf("isolated kata: invalid sandbox generation %q", rec.Generation)
 	}
 	l.stateMu.Lock()
@@ -120,12 +122,10 @@ func (l *Launcher) observeListeners(gen, nsPath string, ns ChildNS, containerSee
 		return listenerVerdict{}
 	}
 	if ns != nil {
-		socks, err := ns.DumpVsock()
-		return count(socks, err)
+		return count(settledDump(ns.DumpVsock))
 	}
 	if _, err := os.Lstat(nsPath); err == nil {
-		socks, err := l.cfg.NetNS.DumpVsockAt(nsPath)
-		return count(socks, err)
+		return count(settledDump(func() ([]vsockproof.VsockSocket, error) { return l.cfg.NetNS.DumpVsockAt(nsPath) }))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return listenerVerdict{err: fmt.Errorf("isolated kata: netns path: %w", err)}
 	}
@@ -143,6 +143,26 @@ func (l *Launcher) observeListeners(gen, nsPath string, ns ChildNS, containerSee
 	}
 	// No allocation record (written before Create), no path and no sandbox: C was never created.
 	return listenerVerdict{}
+}
+
+const (
+	dumpAttempts = 5
+	dumpPause    = 20 * time.Millisecond
+)
+
+// settledDump dumps again, a few times, while sockets remain: a process that this daemon is
+// starting at that moment holds a copy of a closed listener until it execs. Only a dump that
+// shows no socket counts as closed.
+func settledDump(dump func() ([]vsockproof.VsockSocket, error)) (socks []vsockproof.VsockSocket, err error) {
+	for i := range dumpAttempts {
+		if i > 0 {
+			time.Sleep(dumpPause)
+		}
+		if socks, err = dump(); err != nil || len(socks) == 0 {
+			break
+		}
+	}
+	return socks, err
 }
 
 // CleanNetNSState scans NetNSStateRoot: it removes every interrupted .tmp-* entry,
@@ -174,7 +194,7 @@ func (o Ops) CleanNetNSState(_ context.Context, keep func(gen string) bool) erro
 	changed := false
 	for _, e := range ents {
 		gen, isRec := strings.CutSuffix(e.Name(), ".json")
-		if isRec && e.Type().IsRegular() && genRe.MatchString(gen) && (live[gen] || keep(gen)) {
+		if isRec && e.Type().IsRegular() && isolatedproto.ValidSandboxGeneration(gen) && (live[gen] || keep(gen)) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(l.cfg.NetNSStateRoot, e.Name())); err != nil {

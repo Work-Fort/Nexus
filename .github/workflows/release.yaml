@@ -144,6 +144,8 @@ jobs:
           go build -ldflags "-s -w" -o bin/nexus-nft ./cmd/nexus-nft/
           go build -ldflags "-s -w" -o bin/nexus-vm-logger ./cmd/nexus-vm-logger/
           go build -trimpath -ldflags "-s -w" -o bin/nexus-isolated-gate ./cmd/nexus-isolated-gate/
+          go build -trimpath -ldflags "-s -w" -o bin/nexus-isolated-netns ./cmd/nexus-isolated-netns/
+          go build -trimpath -ldflags "-s -w" -o bin/nexus-isolated-verify ./cmd/nexus-isolated-verify/
           go build -trimpath -ldflags "-s -w" -o bin/containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 
       - name: Create archive
@@ -152,6 +154,7 @@ jobs:
           mkdir "nexus-${TARGET}"
           cp bin/nexus bin/nexus-netns bin/nexus-cni-exec \
              bin/nexus-quota bin/nexus-secrets bin/nexus-btrfs bin/nexus-dns bin/nexus-nft bin/nexus-vm-logger \
+             bin/nexus-isolated-netns bin/nexus-isolated-verify \
              bin/nexus-isolated-gate bin/containerd-shim-kata-isolated-v2 "nexus-${TARGET}/"
           cp dist/nexus.service "nexus-${TARGET}/"
           tar cf - "nexus-${TARGET}" | xz -9 > "nexus-${TARGET}.tar.xz"
@@ -445,6 +448,11 @@ jobs:
           sudo setcap cap_sys_admin,cap_chown+ep /usr/local/bin/nexus-secrets
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
+          # helpers of isolated Kata sandboxes: only root and group nexus may run them
+          getent group nexus >/dev/null || sudo groupadd --system nexus
+          sudo install -o root -g nexus -m 0750 nexus-isolated-netns nexus-isolated-verify /usr/local/bin/
+          sudo setcap cap_sys_admin,cap_net_admin+ep /usr/local/bin/nexus-isolated-netns
+          sudo setcap cap_sys_ptrace+ep /usr/local/bin/nexus-isolated-verify
           \`\`\`
 
           ### Linux (ARM64)
@@ -460,6 +468,11 @@ jobs:
           sudo setcap cap_sys_admin,cap_chown+ep /usr/local/bin/nexus-secrets
           sudo setcap cap_sys_admin,cap_fowner+ep /usr/local/bin/nexus-btrfs
           sudo setcap cap_net_bind_service+ep /usr/local/bin/nexus-dns
+          # helpers of isolated Kata sandboxes: only root and group nexus may run them
+          getent group nexus >/dev/null || sudo groupadd --system nexus
+          sudo install -o root -g nexus -m 0750 nexus-isolated-netns nexus-isolated-verify /usr/local/bin/
+          sudo setcap cap_sys_admin,cap_net_admin+ep /usr/local/bin/nexus-isolated-netns
+          sudo setcap cap_sys_ptrace+ep /usr/local/bin/nexus-isolated-verify
           \`\`\`
 
           ### Arch Linux (AUR)

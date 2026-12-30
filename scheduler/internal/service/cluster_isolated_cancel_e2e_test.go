@@ -23,8 +23,11 @@ import (
 // cancelled and job.finished carries the head job's own id.
 func TestIsolatedCancelClosesOpenInferenceStream(t *testing.T) {
 	t.Parallel()
+	inBothModes(t, testCancelClosesOpenInferenceStream)
+}
+
+func testCancelClosesOpenInferenceStream(t *testing.T, h *harnessE2E) {
 	ctx := context.Background()
-	h := newHarnessE2E(t)
 	const id = "cancel-live"
 	memberID := domain.IsolatedMemberJobID("head-1", id, 1, 1)
 

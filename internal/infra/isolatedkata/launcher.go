@@ -16,15 +16,17 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
@@ -46,13 +48,13 @@ const (
 	vmmQEMU         = "qemu"
 )
 
-var genRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-
 // Errors.
 var (
 	ErrSurfaceRefused = errors.New("isolated kata: host surface refused")
 	ErrUnsupportedVMM = errors.New("isolated kata: only QEMU/KVM is supported")
 	ErrNoSandbox      = errors.New("isolated kata: unknown sandbox generation")
+	// ErrProcessIdentity: a shim, VMM or virtiofsd instance is missing or no longer the verified one.
+	ErrProcessIdentity = errors.New("isolated kata: process instance not proven")
 )
 
 // Step is one offline step as the backend sees it. Every shared host surface is
@@ -170,6 +172,10 @@ type Config struct {
 	VerifyShim func(procRoot string, o vsockproof.ShimProcessOptions) (int, error)
 	Verify     func(isolatedverify.Expect) (isolatedverify.Result, error)
 	StartTime  func(procRoot string, pid int) (uint64, error)
+
+	// VerifyLive, if set, verifies the live sandbox in a separate process (HelperVerifier, for a
+	// daemon that is not root) instead of VerifyShim and Verify.
+	VerifyLive func(ctx context.Context, r isolatedproto.LiveRequest) (isolatedverify.Result, error)
 }
 
 // Launcher implements the scheduler's IsolatedLauncher (through a thin adapter) and
@@ -204,8 +210,8 @@ func New(cfg Config) (*Launcher, error) {
 	if cfg.InferencePort == 0 {
 		cfg.InferencePort = minInferencePort
 	}
-	if cfg.InferencePort < minInferencePort {
-		return nil, fmt.Errorf("%w: port %d (must be >= %d)", ErrChannelRefused, cfg.InferencePort, minInferencePort)
+	if err := vsockproof.ValidateListenerPort(cfg.InferencePort); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrChannelRefused, err)
 	}
 	if cfg.Sysctls == nil {
 		cfg.Sysctls = isolatedteardown.HostSysctls{ProcRoot: cfg.ProcRoot}
@@ -223,20 +229,20 @@ func New(cfg Config) (*Launcher, error) {
 		cfg.Verify = isolatedverify.Verify
 	}
 	if cfg.StartTime == nil {
-		cfg.StartTime = procStartTime
+		cfg.StartTime = procident.StartTime
 	}
 	return &Launcher{cfg: cfg, sbx: map[string]*Sandbox{}, verdicts: map[string]listenerVerdict{}}, nil
 }
 
 // ContainerID is the containerd id (and snapshot key) of a generation.
-func ContainerID(gen string) string { return "nexus-iso-" + gen }
+func ContainerID(gen string) string { return isolatedproto.ContainerID(gen) }
 
 func (l *Launcher) scratch(gen string) string { return filepath.Join(l.cfg.ScratchRoot, gen) }
 
 // Launch creates C, the scratch dir and the sandbox running the gate, then reads
 // the gate's framed guest report. Nothing runs user code before Release.
 func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step, token string) (*Sandbox, error) {
-	if !genRe.MatchString(gen) {
+	if !isolatedproto.ValidSandboxGeneration(gen) {
 		return nil, fmt.Errorf("isolated kata: invalid sandbox generation %q", gen)
 	}
 	if !safeComponent(memberJobID) {
@@ -453,7 +459,7 @@ func (s *Sandbox) Verify(ctx context.Context) (evidence, hypervisor string, err 
 	}
 	if verr == nil && s.inferencePort() != 0 {
 		// Bound here, before the caller can commit the release fence.
-		if verr = s.bindLiveTarget(res.GuestCID, res.VMMPID); verr == nil {
+		if verr = s.bindLiveTarget(res.GuestCID, res.VMMProc); verr == nil {
 			ev.ChannelMode, ev.EnforcedEndpoint = channelOne, s.step.InferenceEndpoint
 		}
 	}
@@ -506,12 +512,119 @@ func (s *Sandbox) verify(ctx context.Context) (isolatedverify.Result, error) {
 	if s.task == nil || s.ns == nil {
 		return isolatedverify.Result{}, ErrNoSandbox
 	}
-	cfg := s.l.cfg
-	shim, err := cfg.VerifyShim(cfg.ProcRoot, vsockproof.ShimProcessOptions{ShimPIDFile: s.task.ShimPIDFile(), ExpectedExe: cfg.ShimExe})
+	res, err := s.observe(ctx)
 	if err != nil {
-		return isolatedverify.Result{}, fmt.Errorf("shim: %w", err)
+		return isolatedverify.Result{}, err
 	}
-	s.track(shim)
+	if res.VMM != vmmQEMU {
+		return isolatedverify.Result{}, fmt.Errorf("%w: observed %q", ErrUnsupportedVMM, res.VMM)
+	}
+	// Exactly the verified instances are tracked: the channel is bound to this VMM, and
+	// teardown must prove these processes gone. Without an identity neither is possible.
+	for _, p := range []struct {
+		what string
+		ref  procident.ProcRef
+	}{{"shim", res.Shim}, {"VMM", res.VMMProc}, {"virtiofsd", res.Virtiofsd}} {
+		if !p.ref.Valid() {
+			return isolatedverify.Result{}, fmt.Errorf("%w: verification returned no %s instance", ErrProcessIdentity, p.what)
+		}
+		if err := s.sameInstance(p.ref); err != nil {
+			return isolatedverify.Result{}, fmt.Errorf("%s: %w", p.what, err)
+		}
+	}
+	s.mu.Lock()
+	s.procs = mergeProcs(s.procs, []procident.ProcRef{res.Shim, res.VMMProc, res.Virtiofsd})
+	s.mu.Unlock()
+	return res, nil
+}
+
+// sameInstance requires ref to still be the live process with this pid.
+func (s *Sandbox) sameInstance(ref procident.ProcRef) error {
+	now, err := s.l.cfg.StartTime(s.l.cfg.ProcRoot, ref.PID)
+	if err != nil {
+		return fmt.Errorf("%w: pid %d: %w", ErrProcessIdentity, ref.PID, err)
+	}
+	if now != ref.StartTime {
+		return fmt.Errorf("%w: pid %d was reused", ErrProcessIdentity, ref.PID)
+	}
+	return nil
+}
+
+// shimInstance returns the exact instance of the verified shim: its start time is read between
+// two verifications of the same pid.
+func (s *Sandbox) shimInstance() (procident.ProcRef, error) {
+	cfg := s.l.cfg
+	o := vsockproof.ShimProcessOptions{ShimPIDFile: s.task.ShimPIDFile(), ExpectedExe: cfg.ShimExe}
+	pid, err := cfg.VerifyShim(cfg.ProcRoot, o)
+	if err != nil {
+		return procident.ProcRef{}, fmt.Errorf("shim: %w", err)
+	}
+	start, err := cfg.StartTime(cfg.ProcRoot, pid)
+	if err != nil {
+		return procident.ProcRef{}, fmt.Errorf("%w: shim: %w", ErrProcessIdentity, err)
+	}
+	o.ShimPID = pid
+	if _, err := cfg.VerifyShim(cfg.ProcRoot, o); err != nil {
+		return procident.ProcRef{}, fmt.Errorf("shim: %w", err)
+	}
+	return procident.ProcRef{PID: pid, StartTime: start}, nil
+}
+
+// observeByHelper verifies the sandbox through cfg.VerifyLive.
+func (s *Sandbox) observeByHelper(ctx context.Context) (isolatedverify.Result, error) {
+	cfg := s.l.cfg
+	inode, err := parseNetNSInode(s.ns.Inode())
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	child, err := s.ns.DumpVsock()
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	unix, err := s.ns.UnixTable()
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
+	r := isolatedproto.LiveRequest{
+		Generation: s.gen, Namespace: cfg.Runtime.Namespace(), ExpectedProfile: isolatedproto.ProfileOffline,
+		ExpectedNSInode: inode, ExpectedShimExe: cfg.ShimExe,
+		ExpectedExports: exports(cfg.VirtiofsExports, ContainerID(s.gen)),
+		ConfiguredVMM:   cfg.ConfiguredVMM, GuestReport: s.report, HostKernel: cfg.HostKernel,
+		ChildVsock: child, ChildUnix: unix,
+	}
+	if port := s.inferencePort(); port != 0 {
+		r.ExpectedProfile, r.ExpectedInferencePort, r.ExpectedListenerInode = isolatedproto.ProfileInference, port, s.listenerInode()
+	}
+	return cfg.VerifyLive(ctx, r)
+}
+
+// listenerInode is the inode of the listener transferred for this sandbox, 0 if unknown.
+func (s *Sandbox) listenerInode() uint64 {
+	if c, ok := s.ns.(interface{ ListenerInode() uint64 }); ok {
+		return c.ListenerInode()
+	}
+	return 0
+}
+
+func parseNetNSInode(s string) (uint64, error) {
+	v, ok := strings.CutPrefix(s, "net:[")
+	n, err := strconv.ParseUint(strings.TrimSuffix(v, "]"), 10, 64)
+	if !ok || err != nil || n == 0 {
+		return 0, fmt.Errorf("isolated kata: child netns inode %q is unknown", s)
+	}
+	return n, nil
+}
+
+// observe runs the live host and guest verification.
+func (s *Sandbox) observe(ctx context.Context) (isolatedverify.Result, error) {
+	cfg := s.l.cfg
+	if cfg.VerifyLive != nil {
+		return s.observeByHelper(ctx)
+	}
+	shim, err := s.shimInstance()
+	if err != nil {
+		return isolatedverify.Result{}, err
+	}
 	hostNS, err := cfg.NetNS.HostInode()
 	if err != nil {
 		return isolatedverify.Result{}, err
@@ -529,10 +642,10 @@ func (s *Sandbox) verify(ctx context.Context) (isolatedverify.Result, error) {
 		return isolatedverify.Result{}, err
 	}
 	expect := isolatedverify.Expect{
-		ProcRoot: cfg.ProcRoot, ShimPID: shim, ChildNetNS: s.ns.Inode(), HostNetNS: hostNS,
+		ProcRoot: cfg.ProcRoot, Shim: shim, ChildNetNS: s.ns.Inode(), HostNetNS: hostNS,
 		ConfiguredVMM: cfg.ConfiguredVMM, RequiredVMM: vmmQEMU,
 		VirtiofsExports: exports(cfg.VirtiofsExports, ContainerID(s.gen)),
-		VirtiofsOpts:    vsockproof.VirtiofsOptions{ChildUnixTable: unix, SocketDomain: vsockproof.PidfdSocketDomain, ExportNSPID: shim},
+		VirtiofsOpts:    vsockproof.VirtiofsOptions{ChildUnixTable: unix, SocketDomain: vsockproof.PidfdSocketDomain, ExportNSPID: shim.PID},
 		GuestReport:     s.report, HostKernel: cfg.HostKernel, ChannelMode: "NONE",
 		HostListeners:     child,
 		GlobalVsockInodes: vsockproof.InodeSet(global), ChildVsockInodes: vsockproof.InodeSet(child),
@@ -543,30 +656,10 @@ func (s *Sandbox) verify(ctx context.Context) (isolatedverify.Result, error) {
 			return isolatedverify.Result{}, fmt.Errorf("host vsock sysctls: %w", err)
 		}
 		expect.InferenceProfile, expect.InferencePort, expect.ChannelMode = true, port, "SINGLE_ENDPOINT"
+		expect.ListenerInode = s.listenerInode()
 		expect.HostSysctls = &isolatedverify.VsockSysctls{ChildNSMode: childMode, NSMode: nsMode, G2HFallback: g2h}
 	}
-	res, err := cfg.Verify(expect)
-	if err != nil {
-		return isolatedverify.Result{}, err
-	}
-	if res.VMM != vmmQEMU {
-		return isolatedverify.Result{}, fmt.Errorf("%w: observed %q", ErrUnsupportedVMM, res.VMM)
-	}
-	s.track(res.VMMPID)
-	if res.VirtiofsdPID != 0 {
-		s.track(res.VirtiofsdPID)
-	}
-	return res, nil
-}
-
-func (s *Sandbox) track(pid int) {
-	st, err := s.l.cfg.StartTime(s.l.cfg.ProcRoot, pid)
-	if err != nil {
-		return
-	}
-	s.mu.Lock()
-	s.procs = append(s.procs, isolatedteardown.ProcRef{PID: pid, StartTime: st})
-	s.mu.Unlock()
+	return cfg.Verify(expect)
 }
 
 // Procs returns the observed shim, VMM and virtiofsd processes.

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
@@ -28,6 +29,7 @@ var (
 	ErrVirtiofs       = errors.New("isolated verify: virtiofsd not confined")
 	ErrGuestNetwork   = errors.New("isolated verify: guest not proven isolated")
 	ErrChannel        = errors.New("isolated verify: host channel present")
+	ErrIdentity       = errors.New("isolated verify: process instance not proven")
 )
 
 const (
@@ -47,8 +49,10 @@ type VsockSysctls struct {
 
 // Expect is what the caller requires of, and observed about, one sandbox.
 type Expect struct {
-	ProcRoot      string
-	ShimPID       int    // already verified, see vsockproof.VerifyShimProcess
+	ProcRoot string
+	// Shim is the exact shim instance: its start time was read before its executable was
+	// verified (vsockproof.VerifyShimProcess).
+	Shim          procident.ProcRef
 	ChildNetNS    string // as returned by vsockproof.NetNSInode
 	HostNetNS     string
 	ConfiguredVMM string
@@ -64,7 +68,9 @@ type Expect struct {
 	InferenceProfile bool
 	InferencePort    uint32
 	HostSysctls      *VsockSysctls
-	ChannelMode      string
+	// ListenerInode, if not zero, is the socket inode the one inference listener must have.
+	ListenerInode uint64
+	ChannelMode   string
 	// HostListeners is the dump of the host-side vsock sockets of the child netns.
 	HostListeners []vsockproof.VsockSocket
 	// Vsock socket inodes from sock_diag in the host root netns and inside
@@ -76,18 +82,20 @@ type Expect struct {
 
 // Result is what was verified.
 type Result struct {
-	VMMPID       int
-	VirtiofsdPID int // 0 if the virtiofsd check was skipped
-	VMM          string
-	KVM          vsockproof.KVMState
-	GuestKernel  string
-	GuestCID     uint32 // KATA_INFERENCE only: the VMM's configured guest CID
+	// The exact process instances every check ran against.
+	Shim        procident.ProcRef   `json:"shim"`
+	VMMProc     procident.ProcRef   `json:"vmm_proc"`
+	Virtiofsd   procident.ProcRef   `json:"virtiofsd"`
+	VMM         string              `json:"vmm"`
+	KVM         vsockproof.KVMState `json:"kvm"`
+	GuestKernel string              `json:"guest_kernel"`
+	GuestCID    uint32              `json:"guest_cid,omitempty"` // KATA_INFERENCE only: the VMM's configured guest CID
 }
 
 // verifyChannel enforces the host channel policy of the sandbox's profile.
 func verifyChannel(e Expect) error {
 	if !e.InferenceProfile {
-		if e.ChannelMode != channelNone || e.InferencePort != 0 {
+		if e.ChannelMode != channelNone || e.InferencePort != 0 || e.ListenerInode != 0 {
 			return fmt.Errorf("%w: channel mode %q, port %d on an offline sandbox", ErrChannel, e.ChannelMode, e.InferencePort)
 		}
 		if err := vsockproof.VerifyListeners(vsockproof.ModeOffline, e.HostListeners, 0); err != nil {
@@ -103,8 +111,12 @@ func verifyChannel(e Expect) error {
 	}
 	var ports []uint32
 	for _, s := range e.HostListeners {
-		if s.Listening() {
-			ports = append(ports, s.SrcPort)
+		if !s.Listening() {
+			continue
+		}
+		ports = append(ports, s.SrcPort)
+		if e.ListenerInode != 0 && uint64(s.Inode) != e.ListenerInode {
+			return fmt.Errorf("%w: listener inode %d is not the bound listener %d", ErrChannel, s.Inode, e.ListenerInode)
 		}
 	}
 	if len(ports) != 1 || ports[0] != e.InferencePort {
@@ -171,19 +183,27 @@ func Verify(e Expect) (Result, error) {
 		return Result{}, fmt.Errorf("%w: child and host netns must be known and distinct", ErrNetNS)
 	}
 
-	procs, err := descendants(e.ProcRoot, e.ShimPID)
+	if err := sameInstance(e.ProcRoot, "shim", e.Shim); err != nil {
+		return Result{}, err
+	}
+	procs, err := descendants(e.ProcRoot, e.Shim.PID)
 	if err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrUnsupportedVMM, err)
 	}
-	vmm, err := findVMM(procs, e.ShimPID)
+	vmm, err := findVMM(procs, e.Shim.PID)
 	if err != nil {
 		return Result{}, err
 	}
-	res := Result{VMMPID: vmm, VMM: vmmQEMU, GuestKernel: report.KernelVersion}
+	res := Result{Shim: e.Shim, VMM: vmmQEMU, GuestKernel: report.KernelVersion}
+	// Start times are read before the checks and compared again after them, so every check ran
+	// against these instances and not against a process that took over a pid.
+	if res.VMMProc, err = procident.Observe(e.ProcRoot, vmm); err != nil {
+		return Result{}, fmt.Errorf("%w: VMM: %w", ErrIdentity, err)
+	}
 	if res.KVM, err = vsockproof.VerifyActiveKVM(e.ProcRoot, vmm); err != nil {
 		return Result{}, fmt.Errorf("%w: %w", ErrNoKVM, err)
 	}
-	for _, pid := range []int{e.ShimPID, vmm} {
+	for _, pid := range []int{e.Shim.PID, vmm} {
 		ns, err := vsockproof.NetNSInode(e.ProcRoot, pid)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: read netns of pid %d: %w", ErrNetNS, pid, err)
@@ -195,8 +215,9 @@ func Verify(e Expect) (Result, error) {
 	if e.GlobalVsockInodes == nil || e.ChildVsockInodes == nil {
 		return Result{}, fmt.Errorf("%w: vsock socket dumps missing", ErrForeignVsock)
 	}
-	for _, pid := range []int{e.ShimPID, vmm} {
-		fds, err := vsockproof.ScanFDs(e.ProcRoot, pid)
+	for _, ref := range []procident.ProcRef{e.Shim, res.VMMProc} {
+		pid := ref.PID
+		fds, err := vsockproof.ScanInstanceFDs(e.ProcRoot, ref)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: scan fds of pid %d: %w", ErrForeignVsock, pid, err)
 		}
@@ -207,7 +228,7 @@ func Verify(e Expect) (Result, error) {
 	if len(e.VirtiofsExports) == 0 {
 		return Result{}, fmt.Errorf("%w: no expected exports", ErrVirtiofs)
 	}
-	if res.VirtiofsdPID, err = verifyVirtiofsd(e, procs); err != nil {
+	if res.Virtiofsd, err = verifyVirtiofsd(e, procs); err != nil {
 		return Result{}, err
 	}
 	if e.InferenceProfile {
@@ -215,7 +236,37 @@ func Verify(e Expect) (Result, error) {
 			return Result{}, err
 		}
 	}
+	// The process tree is read again as well: a VMM or virtiofsd replaced meanwhile refuses.
+	if procs, err = descendants(e.ProcRoot, e.Shim.PID); err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrIdentity, err)
+	}
+	if again, err := findVMM(procs, e.Shim.PID); err != nil || again != vmm {
+		return Result{}, fmt.Errorf("%w: the shim's VMM changed during verification", ErrIdentity)
+	}
+	for _, p := range []struct {
+		what string
+		ref  procident.ProcRef
+	}{{"shim", res.Shim}, {"VMM", res.VMMProc}, {"virtiofsd", res.Virtiofsd}} {
+		if err := sameInstance(e.ProcRoot, p.what, p.ref); err != nil {
+			return Result{}, err
+		}
+	}
 	return res, nil
+}
+
+// sameInstance requires ref to name a process that is still the same live instance.
+func sameInstance(procRoot, what string, ref procident.ProcRef) error {
+	if !ref.Valid() {
+		return fmt.Errorf("%w: no %s identity", ErrIdentity, what)
+	}
+	now, err := procident.Observe(procRoot, ref.PID)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrIdentity, what, err)
+	}
+	if now != ref {
+		return fmt.Errorf("%w: %s pid %d was reused", ErrIdentity, what, ref.PID)
+	}
+	return nil
 }
 
 type proc struct {
@@ -293,7 +344,8 @@ func findVMM(procs []proc, shim int) (int, error) {
 
 // verifyVirtiofsd checks the serving virtiofsd: the one virtiofsd below the
 // shim with no virtiofsd child (its sandbox forks).
-func verifyVirtiofsd(e Expect, procs []proc) (int, error) {
+func verifyVirtiofsd(e Expect, procs []proc) (procident.ProcRef, error) {
+	var none procident.ProcRef
 	parents := map[int]bool{}
 	for _, p := range procs {
 		if p.comm == "virtiofsd" {
@@ -307,18 +359,22 @@ func verifyVirtiofsd(e Expect, procs []proc) (int, error) {
 		}
 	}
 	if len(leaves) != 1 {
-		return 0, fmt.Errorf("%w: found %d serving virtiofsd processes, want 1", ErrVirtiofs, len(leaves))
+		return none, fmt.Errorf("%w: found %d serving virtiofsd processes, want 1", ErrVirtiofs, len(leaves))
 	}
 	pid := leaves[0]
+	ref, err := procident.Observe(e.ProcRoot, pid)
+	if err != nil {
+		return none, fmt.Errorf("%w: virtiofsd: %w", ErrIdentity, err)
+	}
 	ns, err := vsockproof.NetNSInode(e.ProcRoot, pid)
 	if err != nil {
-		return 0, fmt.Errorf("%w: read netns of pid %d: %w", ErrVirtiofs, pid, err)
+		return none, fmt.Errorf("%w: read netns of pid %d: %w", ErrVirtiofs, pid, err)
 	}
 	if ns == e.ChildNetNS || ns == e.HostNetNS {
-		return 0, fmt.Errorf("%w: pid %d is not in a private netns", ErrVirtiofs, pid)
+		return none, fmt.Errorf("%w: pid %d is not in a private netns", ErrVirtiofs, pid)
 	}
 	if _, err := vsockproof.VerifyVirtiofsExportsWith(e.ProcRoot, pid, slices.Clone(e.VirtiofsExports), e.VirtiofsOpts); err != nil {
-		return 0, fmt.Errorf("%w: %w", ErrVirtiofs, err)
+		return none, fmt.Errorf("%w: %w", ErrVirtiofs, err)
 	}
-	return pid, nil
+	return ref, nil
 }

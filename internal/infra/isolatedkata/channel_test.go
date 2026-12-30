@@ -77,7 +77,7 @@ func newInferenceTest(t *testing.T, bindErr error) (*Launcher, *fakeRuntime, *fa
 		if !e.InferenceProfile || e.InferencePort != 1025 || e.ChannelMode != "SINGLE_ENDPOINT" || e.HostSysctls == nil {
 			return isolatedverify.Result{}, errors.New("unexpected expectation")
 		}
-		return isolatedverify.Result{VMMPID: 101, VMM: "qemu", GuestCID: 42}, nil
+		return isolatedverify.Result{Shim: shimRef, VMMProc: vmmRef, Virtiofsd: vfsRef, VMM: "qemu", GuestCID: 42}, nil
 	})
 	calls := &[]string{}
 	ch := &fakeChannel{calls: calls}

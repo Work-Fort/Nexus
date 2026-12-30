@@ -38,6 +38,21 @@ func listenAt(nsPath string, port uint32) (net.Listener, error) {
 	return vsockinference.ListenInNetNS(f, port)
 }
 
+// ListenVia adapts a function that returns an already bound and verified AF_VSOCK listener
+// socket to InferenceBinder.Listen. Nil gives nil, the in-process default.
+func ListenVia(bound func(nsPath string, port uint32) (*os.File, error)) func(string, uint32) (net.Listener, error) {
+	if bound == nil {
+		return nil
+	}
+	return func(nsPath string, port uint32) (net.Listener, error) {
+		f, err := bound(nsPath, port)
+		if err != nil {
+			return nil, err
+		}
+		return vsockinference.ListenerFromFile(f, port)
+	}
+}
+
 // GrantFor is the grant one generation receives: the ceiling's single exact route and its
 // full model set and limits. A grant never exceeds its ceiling.
 func GrantFor(c domain.InferenceCeiling, b ik.InferenceBind) domain.ChannelGrant {

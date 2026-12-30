@@ -254,7 +254,8 @@ receipt already written by another writer.
 ### Host backend
 
 The host backend creates, for each step, a fresh child network namespace `C`
-under `/run/nexus/netns/isolated/<sandbox_generation>`. It is made from a
+as `<netns root>/<sandbox_generation>` (see
+[Privileged helpers](#privileged-helpers) for the root). It is made from a
 disposable parent with `child_ns_mode = local`; `net.vsock.ns_mode = local` is
 verified and `net.vsock.g2h_fallback = 0` is set and verified inside `C` only.
 The host root namespace is left at `{global, global, 1}`. The backend also
@@ -314,11 +315,14 @@ A member that runs isolated jobs needs, besides Kata:
 |------|-------|
 | `nexus-isolated-gate` (`0755`) | next to the `nexus` binary |
 | `containerd-shim-kata-isolated-v2` (`0755`) | a directory in the `PATH` of both containerd and the daemon, such as `/usr/bin` |
+| `nexus-isolated-netns` (`0750 root:nexus`, `cap_sys_admin,cap_net_admin+ep`) | next to the `nexus` binary or in its `PATH`; only for a daemon that is not root |
+| `nexus-isolated-verify` (`0750 root:nexus`, `cap_sys_ptrace+ep`) | the same |
 | Kata's Rust shim | `/opt/kata/runtime-rs/bin/containerd-shim-kata-v2` |
 | the QEMU-only Kata configuration | `/etc/nexus/kata-isolated/configuration.toml` |
 
-The `nexus-virt` package installs the first two. The release archive has them
-too. The configuration is yours to create.
+The `nexus-virt` package installs the first four, with owner, mode and
+capabilities. The release archive has them too, and its notes show how to
+install them. The configuration is yours to create.
 
 **Kata configuration.** Kata's own shims fall back to a default file when no
 path is given. The isolated runtime never does: it uses exactly
@@ -357,15 +361,85 @@ The shim still refuses a sandbox whose bundle has no such annotation or no
 verified child network namespace, so ordinary CRI pods do not start with it.
 
 **What the shim does.** On `start` it reads the bundle's `config.json` and
-requires a network namespace directly beneath `/run/nexus/netns/isolated`, named
-after a sandbox generation. That must be a namespace file in a directory that
-only root can use, and the namespace itself must be isolated
+requires a network namespace directly beneath one of the
+[netns roots](#privileged-helpers), named after a sandbox generation. That must
+be a namespace file, not a symlink, in a directory of mode `0700` that belongs
+to root or to a member of group `nexus` (in `/run/user/<uid>`, to that user).
+The namespace itself must be isolated
 (`ns_mode = local`, `g2h_fallback = 0`, loopback only). It then checks the Kata
 configuration, sets `KATA_CONF_FILE` to it, joins the namespace and execs Kata's
 shim, which keeps the arguments, stdin, stdout and stderr. Anything else is an
 error, and nothing starts.
 
-**Verify.** Kata's shim logs the path it uses. After the first sandbox:
+### Privileged helpers
+
+A daemon that runs as root does every step itself. Any other daemon (the
+dedicated `nexus` account or a personal install) holds no capability and runs
+two helpers. Both run only for root and group `nexus`:
+
+| Helper | Capabilities | Operations |
+|---|---|---|
+| `nexus-isolated-netns` | `cap_sys_admin`, `cap_net_admin` | `create`, `teardown`, `list`, `inspect <generation>`, `listen <generation> <port>` |
+| `nexus-isolated-verify` | `cap_sys_ptrace` | `verify-live`, `verify-teardown` (one JSON request on stdin) |
+
+Neither has a DAC capability, and no binary has both `cap_sys_admin` and
+`cap_sys_ptrace`. They take a sandbox
+generation, never a path, a pid or a command: they derive the namespace path,
+the container id and the shim from it. The daemon keeps policy, release, the
+inference proxy, grants, output archives and cleanup.
+
+- `listen` binds one `AF_VSOCK` listener (port 1025 or higher) in the child
+  namespace and passes it to the daemon with `SCM_RIGHTS`. The daemon asks only
+  for a `KATA_INFERENCE` sandbox. It refuses a truncated message or any number of
+  descriptors other than one, and compares the socket's family, state, port and
+  inode with the sockets of the child namespace.
+- `verify-live` returns the pid and start time of the shim, VMM and
+  `virtiofsd`. The channel is bound to exactly that VMM, and teardown must find
+  exactly those processes gone. A missing or changed identity fails the job.
+- A process that opens and closes descriptors while `verify-live` lists them is
+  scanned again, up to three times. If no scan is complete, the job fails.
+- If a helper fails before the release, the workload never starts. If one fails
+  during teardown, the node is quarantined.
+
+**Netns root.** The daemon and the helper accept only these directories, owned by
+the daemon's user with mode `0700`:
+
+| Daemon | Root |
+|---|---|
+| root, or the owner of that directory (the `nexus` account; created by `dist/nexus.tmpfiles`) | `/run/nexus/netns/isolated` |
+| any other user | `/run/user/<uid>/nexus/netns/isolated` |
+| `--isolated-netns-root DIR` | one of the above, or a `netns DIR` entry of `/etc/nexus/helper-roots` (or `isolated` beneath one) |
+
+**Host requirements** for a daemon that is not root:
+
+- The daemon runs in the host's initial user namespace. `nexus-isolated-netns`
+  makes the child namespace there, so only a process with `cap_sys_admin` on the
+  host can enter it, and refuses a namespace that any other user namespace owns.
+  It needs `cap_net_admin` to write the `net.vsock.*` sysctls of the namespaces
+  it makes. It never writes the host's, and checks that they are unchanged.
+- `kernel.yama.ptrace_scope` below 3: `nexus-isolated-verify` inspects the
+  descriptors of root's shim, VMM and `virtiofsd`.
+- The `vhost_vsock` module, for `KATA_INFERENCE`.
+- Access to the containerd socket, as for any Nexus daemon.
+
+**A second daemon on the same host,** such as a standalone test member, needs its
+own root, so that it never removes another daemon's namespaces as orphans. Run it
+as another user, or list a directory for it (`netns /run/nexus-test/netns` in
+`/etc/nexus/helper-roots`), create that directory with mode `0700` for its user,
+and start it with:
+
+```bash
+nexus daemon --isolated-netns-root /run/nexus-test/netns \
+  --isolated-netns-helper /opt/nexus-test/bin/nexus-isolated-netns \
+  --isolated-verify-helper /opt/nexus-test/bin/nexus-isolated-verify
+```
+
+The helper flags default to the binaries next to `nexus`, then those in `PATH`.
+Give such a member its own state directory and containerd namespace as well.
+
+### Check the Kata configuration in use
+
+Kata's shim logs the path it uses. After the first sandbox:
 
 ```bash
 containerd-shim-kata-isolated-v2 --version     # prints "... (Rust) ..."

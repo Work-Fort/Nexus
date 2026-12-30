@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -210,14 +211,17 @@ func newTest(t *testing.T, vmm string, verify func(isolatedverify.Expect) (isola
 	return l, rt, ns
 }
 
+// The fake shim, VMM and virtiofsd; newTest's StartTime agrees.
+var shimRef, vmmRef, vfsRef = helpertest.Shim, helpertest.VMM, helpertest.Virtiofsd
+
 func passVerify(e isolatedverify.Expect) (isolatedverify.Result, error) {
-	if e.ChannelMode != "NONE" || e.RequiredVMM != "qemu" || e.ShimPID != 100 || len(e.VirtiofsExports) == 0 {
+	if e.ChannelMode != "NONE" || e.RequiredVMM != "qemu" || e.Shim != shimRef || len(e.VirtiofsExports) == 0 {
 		return isolatedverify.Result{}, errors.New("unexpected expectation")
 	}
 	if _, err := isolatedverify.ParseGuestReport(e.GuestReport); err != nil {
 		return isolatedverify.Result{}, err
 	}
-	return isolatedverify.Result{VMMPID: 101, VirtiofsdPID: 102, VMM: "qemu", GuestKernel: "6.12.1-kata"}, nil
+	return isolatedverify.Result{Shim: shimRef, VMMProc: vmmRef, Virtiofsd: vfsRef, VMM: "qemu", GuestKernel: "6.12.1-kata"}, nil
 }
 
 var step = Step{Name: "build", Image: "registry.example/app@sha256:" + strings.Repeat("a", 64), Argv: []string{"make", "test"}, Attempt: 1, Profile: 3, Final: true}

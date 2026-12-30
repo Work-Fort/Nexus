@@ -5,7 +5,7 @@
 #
 # Group "nexus" may run the Nexus privileged helpers (nexus-netns,
 # nexus-cni-exec, nexus-quota, nexus-secrets, nexus-btrfs, nexus-dns,
-# nexus-nft). The helpers carry file capabilities and are installed root:nexus
+# nexus-nft, nexus-isolated-netns, nexus-isolated-verify). The helpers carry file capabilities and are installed root:nexus
 # mode 0750, so only root and members of this group can execute them. On a
 # personal single-user install, add your own user to this group instead
 # (usermod -aG nexus <user>). The group is a helper-execution group, not a

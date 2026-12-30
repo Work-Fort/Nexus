@@ -35,6 +35,8 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vm-logger" ./cmd/nexus-vm-logger/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/containerd-shim-kata-isolated-v2" ./cmd/containerd-shim-kata-isolated-v2/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-isolated-gate" ./cmd/nexus-isolated-gate/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-isolated-netns" ./cmd/nexus-isolated-netns/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-isolated-verify" ./cmd/nexus-isolated-verify/
 }
 
 package() {
@@ -47,6 +49,8 @@ package() {
     install -Dm750 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
     install -Dm750 "$srcdir/nexus-vmm-kill" "${pkgdir}/usr/bin/nexus-vmm-kill"
     install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"
+    install -Dm750 "$srcdir/nexus-isolated-netns" "${pkgdir}/usr/bin/nexus-isolated-netns"
+    install -Dm750 "$srcdir/nexus-isolated-verify" "${pkgdir}/usr/bin/nexus-isolated-verify"
     install -Dm755 "$srcdir/nexus-vm-logger" "${pkgdir}/usr/bin/nexus-vm-logger"
     install -Dm755 "$srcdir/containerd-shim-kata-isolated-v2" "${pkgdir}/usr/bin/containerd-shim-kata-isolated-v2"
     install -Dm755 "$srcdir/nexus-isolated-gate" "${pkgdir}/usr/bin/nexus-isolated-gate"

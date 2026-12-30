@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"strconv"
 	"time"
+
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
+	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
 // The single host vsock inference channel of a KATA_INFERENCE sandbox. These mirror the
@@ -17,8 +20,7 @@ const (
 	// gets no channel.
 	ProfileKataInference int32 = 2
 
-	kataControlPort      uint32 = 1024
-	minInferencePort     uint32 = kataControlPort + 1
+	minInferencePort     uint32 = vsockproof.MinListenerPort
 	envVsockHostCID             = "NEXUS_VSOCK_HOST_CID"
 	envVsockPort                = "NEXUS_VSOCK_INFERENCE_PORT"
 	vsockHostCID                = "2"
@@ -51,6 +53,12 @@ type InferenceBind struct {
 // returns only once the bind succeeded; until BindLiveTarget it must admit nothing.
 type BindInferenceFunc func(ctx context.Context, b InferenceBind) (InferenceChannel, error)
 
+// ListenerPermitter is a NetNS that transfers a listener only for a generation and port the
+// launcher permitted, which it does for KATA_INFERENCE sandboxes alone.
+type ListenerPermitter interface {
+	PermitListener(gen string, port uint32)
+}
+
 // inferencePort is the port of s's channel, 0 for a sandbox without one.
 func (s *Sandbox) inferencePort() uint32 {
 	if s.step.Profile != ProfileKataInference {
@@ -65,6 +73,9 @@ func (s *Sandbox) bindChannel(ctx context.Context) ([]string, error) {
 	port := s.inferencePort()
 	if port == 0 {
 		return nil, nil
+	}
+	if p, ok := s.l.cfg.NetNS.(ListenerPermitter); ok {
+		p.PermitListener(s.gen, port)
 	}
 	ch, err := s.l.cfg.BindInference(ctx, InferenceBind{
 		MemberJobID: s.memberJobID, Generation: s.gen, Attempt: s.step.Attempt,
@@ -103,23 +114,21 @@ func (s *Sandbox) revokeChannel(ctx context.Context, reason string) error {
 	return nil
 }
 
-// bindLiveTarget binds the channel to the verified guest CID and the exact VMM
-// process instance.
-func (s *Sandbox) bindLiveTarget(cid uint32, vmm int) error {
+// bindLiveTarget binds the channel to the verified guest CID and the exact VMM instance that
+// verification observed. A missing identity, or a pid that meanwhile names another process,
+// refuses: nothing is ever bound to a bare pid.
+func (s *Sandbox) bindLiveTarget(cid uint32, vmm procident.ProcRef) error {
 	ch := s.inferenceChannel()
 	if ch == nil {
 		return fmt.Errorf("%w: no channel was bound", ErrChannelRefused)
 	}
-	cfg := s.l.cfg
-	start, err := cfg.StartTime(cfg.ProcRoot, vmm)
-	if err != nil {
-		return fmt.Errorf("isolated kata: VMM start time: %w", err)
+	if !vmm.Valid() {
+		return fmt.Errorf("%w: no VMM instance to bind to", ErrProcessIdentity)
 	}
-	alive := func() bool {
-		now, err := cfg.StartTime(cfg.ProcRoot, vmm)
-		return err == nil && now == start
+	if err := s.sameInstance(vmm); err != nil {
+		return fmt.Errorf("VMM: %w", err)
 	}
-	if err := ch.BindLiveTarget(cid, alive); err != nil {
+	if err := ch.BindLiveTarget(cid, func() bool { return s.sameInstance(vmm) == nil }); err != nil {
 		return fmt.Errorf("isolated kata: bind live target: %w", err)
 	}
 	return nil

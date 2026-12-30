@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +28,10 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	ik "github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
@@ -37,6 +41,9 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 	"github.com/Work-Fort/Nexus/scheduler/internal/testkit"
 )
+
+// The split helpers of a test are this test binary, run under their names.
+func init() { helpertest.Main() }
 
 type harnessE2E struct {
 	t          *testing.T
@@ -48,7 +55,8 @@ type harnessE2E struct {
 	client     *peerclient.Client
 	events     *eventLog
 	host       *e2eHost
-	guestCalls atomic.Int32 // inference calls the released workload got a 200 for
+	helpers    helpertest.Fake // split helpers only
+	guestCalls atomic.Int32    // inference calls the released workload got a 200 for
 	upstream   atomic.Int32
 	streaming  chan struct{} // one entry per upstream stream that has begun
 	guest      func() string // address of the guest's channel, "" without one
@@ -86,7 +94,21 @@ const (
 	inferenceWorkload = `"isolation":{"profile":2,"inference_endpoint":"main"},"steps":[{"tool":"eval","args":["eval","--n","1"]}]`
 )
 
-func newHarnessE2E(t *testing.T) *harnessE2E {
+// newHarnessE2E is a member whose daemon does the privileged steps in process.
+func newHarnessE2E(t *testing.T) *harnessE2E { return newHarnessE2EMode(t, false) }
+
+// inBothModes runs test on a member that does the privileged steps in process and on one that
+// does them through the two split helpers.
+func inBothModes(t *testing.T, test func(t *testing.T, h *harnessE2E)) {
+	for name, split := range map[string]bool{"in process": false, "split helpers": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, newHarnessE2EMode(t, split))
+		})
+	}
+}
+
+func newHarnessE2EMode(t *testing.T, split bool) *harnessE2E {
 	t.Helper()
 	const headName = "head-1"
 	h := &harnessE2E{t: t, headStore: e2eStore(t, "head"), memStore: e2eStore(t, "member"), events: &eventLog{}, host: newE2EHost(t),
@@ -144,10 +166,25 @@ func newHarnessE2E(t *testing.T) *harnessE2E {
 	h.member.SetIsolatedCapabilityAdvertiser(service.HarnessCapabilityAdvertiser(fx, ceil, hostOK))
 	var guestMu sync.Mutex
 	guestAddr := ""
+	listen := func(string, uint32) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	var netns *ik.HelperNetNS
+	if split {
+		h.helpers = helpertest.Install(t)
+		netns = &ik.HelperNetNS{Bin: h.helpers.NetNSBin(), Root: h.host.nsRoot, Identify: helpertest.Identify}
+		h.host.hostVerify = ik.HelperVerifier{Bin: h.helpers.VerifyBin()}.VerifyTeardown
+		listen = func(nsPath string, port uint32) (net.Listener, error) {
+			f, err := netns.Listen(nsPath, port)
+			if err != nil {
+				return nil, err
+			}
+			defer func() { _ = f.Close() }()
+			return net.FileListener(f)
+		}
+	}
 	binder := schedik.InferenceBinder{Ceilings: ceil, Grants: h.memStore.(domain.ChannelGrantStore),
 		Getenv: func(string) string { return "host-secret" },
-		Listen: func(string, uint32) (net.Listener, error) {
-			l, err := net.Listen("tcp", "127.0.0.1:0")
+		Listen: func(nsPath string, port uint32) (net.Listener, error) {
+			l, err := listen(nsPath, port)
 			if err != nil {
 				return nil, err
 			}
@@ -171,7 +208,12 @@ func newHarnessE2E(t *testing.T) *harnessE2E {
 	st := newE2EStack(t, h.host, &e2eSink{objects: map[string]bool{}}, func(c *ik.Config) {
 		c.BindInference, c.Sysctls = binder.Bind, e2eSysctls{}
 		c.Verify = func(isolatedverify.Expect) (isolatedverify.Result, error) {
-			return isolatedverify.Result{VMMPID: 101, VirtiofsdPID: 102, VMM: "qemu", GuestKernel: "6.12.1-kata", GuestCID: e2eGuestCID}, nil
+			return isolatedverify.Result{Shim: helpertest.Shim, VMMProc: helpertest.VMM, Virtiofsd: helpertest.Virtiofsd, VMM: "qemu", GuestKernel: "6.12.1-kata", GuestCID: e2eGuestCID}, nil
+		}
+		if split {
+			c.NetNS, c.VerifyLive = netns, ik.HelperVerifier{Bin: h.helpers.VerifyBin()}.VerifyLive
+			c.ShimExe, c.VirtiofsExports = isolatedproto.KataShimExe, isolatedproto.VirtiofsExports
+			c.VerifyShim, c.Verify = nil, nil // never used: no live process exists here
 		}
 	})
 
@@ -273,7 +315,9 @@ func (h *harnessE2E) read(id, as string) (*nexusv1.Job, string) {
 // finished waits for the n-th job.finished of id.
 func (h *harnessE2E) finished(id string, n int) *nexusv1.JobFinished {
 	h.t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	// Long enough for the race detector on a busy machine: the split helpers of a test are runs of
+	// this test binary.
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if evs, _ := h.events.of(id); len(evs) >= n {
 			f, ok := evs[n-1].Payload.(*nexusv1.JobFinished)
@@ -310,13 +354,17 @@ func TestTrustedFixtureHarnessEndToEnd(t *testing.T) {
 	for name, c := range map[string]struct {
 		workload, channel string
 		steps             int
+		split             bool
 	}{
-		"offline":   {offlineWorkload, "ISOLATION_CHANNEL_MODE_NONE", 2},
-		"inference": {inferenceWorkload, "ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT", 1},
+		"offline":                  {offlineWorkload, "ISOLATION_CHANNEL_MODE_NONE", 2, false},
+		"inference":                {inferenceWorkload, "ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT", 1, false},
+		"offline, split helpers":   {offlineWorkload, "ISOLATION_CHANNEL_MODE_NONE", 2, true},
+		"inference, split helpers": {inferenceWorkload, "ISOLATION_CHANNEL_MODE_SINGLE_ENDPOINT", 1, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h := newHarnessE2E(t)
+			h := newHarnessE2EMode(t, c.split)
+			name, _, _ := strings.Cut(name, ",")
 			id := "run-" + name
 			h.submit(id, c.workload)
 			if f := h.finished(id, 1); f.GetState() != "done" || f.GetError() != "" {
@@ -358,8 +406,46 @@ func TestTrustedFixtureHarnessEndToEnd(t *testing.T) {
 					t.Fatalf("started %+v", s)
 				}
 			}
+			if c.split {
+				h.splitHelpersUsed(c.steps, name == "inference")
+			}
 			h.noOrdinaryJobs()
 		})
+	}
+}
+
+// splitHelpersUsed: every step's namespace was created, inspected before its removal and torn
+// down by the netns helper, both verifications ran in the verify helper with the exact live
+// instances, and only an inference step got a listener.
+func (h *harnessE2E) splitHelpersUsed(steps int, inference bool) {
+	h.t.Helper()
+	ops := map[string]int{}
+	inspected := map[string]bool{}
+	for _, c := range h.helpers.Calls() {
+		op, gen, _ := strings.Cut(c, ":")
+		ops[op]++
+		switch op {
+		case "inspect":
+			inspected[gen] = true
+		case "create", "listen":
+			inspected[gen] = false
+		case "teardown":
+			if !inspected[gen] {
+				h.t.Errorf("%s was unmounted without observing its listeners", gen)
+			}
+		case "verify-teardown":
+			r, err := h.helpers.TeardownRequest(gen)
+			if err != nil || !slices.Equal(r.ExpectedProcs, []procident.ProcRef{helpertest.Shim, helpertest.VMM, helpertest.Virtiofsd}) {
+				h.t.Errorf("teardown of %s verified %+v, %v", gen, r.ExpectedProcs, err)
+			}
+		}
+	}
+	listens := 0
+	if inference {
+		listens = 1
+	}
+	if ops["create"] != steps || ops["verify-live"] != steps || ops["teardown"] < steps || ops["verify-teardown"] < steps || ops["listen"] != listens {
+		h.t.Errorf("helper operations: %v", ops)
 	}
 }
 
@@ -397,14 +483,70 @@ func TestTrustedFixtureHarnessRefusesOtherWorkloads(t *testing.T) {
 	h.noOrdinaryJobs()
 }
 
+// A helper that fails before the release fails the job without starting the workload. The member
+// goes on serving after a verified cleanup; after a failed create it is unknown whether a
+// namespace existed, which quarantines it.
+func TestSplitHelperFailureStartsNoWorkload(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []string{helpertest.FaultCreate, helpertest.FaultListen, helpertest.FaultTwoFDs, helpertest.FaultForeignInode,
+		helpertest.FaultVerify, helpertest.FaultNoVMMIdentity} {
+		t.Run(fault, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessE2EMode(t, true)
+			h.helpers.SetFault(t, fault)
+			h.submit("faulty", inferenceWorkload)
+			if f := h.finished("faulty", 1); f.GetState() != "failed" {
+				t.Fatalf("job.finished: %v", f)
+			}
+			if h.guestCalls.Load() != 0 || h.upstream.Load() != 0 {
+				t.Fatal("the workload ran")
+			}
+			h.helpers.SetFault(t, "")
+			h.submit("healthy", inferenceWorkload)
+			want := "done"
+			if fault == helpertest.FaultCreate {
+				want = "failed"
+			}
+			if f := h.finished("healthy", 1); f.GetState() != want {
+				t.Fatalf("job.finished: %v", f)
+			}
+			h.noOrdinaryJobs()
+		})
+	}
+}
+
 // A teardown that is not verified quarantines the member: it advertises nothing, and the next job
 // fails closed instead of running anywhere.
 func TestTrustedFixtureHarnessTeardownFailureQuarantines(t *testing.T) {
 	t.Parallel()
-	h := newHarnessE2E(t)
-	h.host.rt.mu.Lock()
-	h.host.rt.stuck = true
-	h.host.rt.mu.Unlock()
+	stuck := func(_ *testing.T, h *harnessE2E) {
+		h.host.rt.mu.Lock()
+		h.host.rt.stuck = true
+		h.host.rt.mu.Unlock()
+	}
+	fault := func(f string) func(*testing.T, *harnessE2E) {
+		return func(t *testing.T, h *harnessE2E) { h.helpers.SetFault(t, f) }
+	}
+	for name, c := range map[string]struct {
+		split  bool
+		breaks func(*testing.T, *harnessE2E)
+	}{
+		"runtime":                {false, stuck},
+		"runtime, split helpers": {true, stuck},
+		"unmount helper fails":   {true, fault(helpertest.FaultTeardown)},
+		"verify helper fails":    {true, fault(helpertest.FaultHostTeardown)},
+		"listener state unknown": {true, fault(helpertest.FaultInspect)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessE2EMode(t, c.split)
+			c.breaks(t, h)
+			testTeardownFailureQuarantines(t, h)
+		})
+	}
+}
+
+func testTeardownFailureQuarantines(t *testing.T, h *harnessE2E) {
 	h.submit("stuck", offlineWorkload)
 	if f := h.finished("stuck", 1); f.GetState() != "failed" || strings.Contains(f.GetError(), "teardown") {
 		t.Fatalf("job.finished: %v", f)

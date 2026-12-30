@@ -12,9 +12,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
+
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
 
 // Names of the checks in a Report, in the order they run.
@@ -45,11 +45,8 @@ type HostVsockSysctls interface {
 	Read() (childNSMode, nsMode string, g2hFallback int, err error)
 }
 
-// ProcRef identifies one process instance. StartTime is field 22 of /proc/<pid>/stat.
-type ProcRef struct {
-	PID       int
-	StartTime uint64
-}
+// ProcRef identifies one process instance.
+type ProcRef = procident.ProcRef
 
 // Target is what was recorded at launch and must now be gone.
 type Target struct {
@@ -72,6 +69,10 @@ type Verifier struct {
 	CD            ContainerdState
 	Listeners     ListenerState
 	Sysctls       HostVsockSysctls
+	// Host additionally verifies the recorded processes and the sandbox's mounts from a
+	// separate process (nexus-isolated-verify, for a daemon that is not root). It is a second
+	// observation: the checks here run as well. Nil: none.
+	Host func(ctx context.Context, t Target) error
 }
 
 // Check is the outcome of one check.
@@ -97,7 +98,11 @@ func (v Verifier) Verify(ctx context.Context, t Target) Report {
 	}
 	r := Report{Verified: true}
 	r.record(CheckContainerd, v.checkContainerd(ctx, t))
-	r.record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
+	procErr := v.checkProcesses(t.Procs, t.Markers)
+	if v.Host != nil {
+		procErr = errors.Join(procErr, v.Host(ctx, t))
+	}
+	r.record(CheckProcesses, procErr)
 	r.record(CheckNetNS, v.checkNetNS(t.NetNSPath))
 	r.record(CheckListeners, v.checkListeners(ctx, t.SandboxGeneration))
 	r.record(CheckScratch, checkAbsent(t.ScratchDir))
@@ -167,114 +172,14 @@ func (v Verifier) checkProcesses(procs []ProcRef, markers []string) error {
 	}
 	var errs []error
 	for _, p := range procs {
-		if err := v.processGone(p); err != nil {
+		if err := procident.Gone(v.ProcRoot, p); err != nil {
 			errs = append(errs, fmt.Errorf("pid %d: %w", p.PID, err))
 		}
 	}
 	if len(ms) > 0 {
-		errs = append(errs, v.scanMarkers(ms))
+		errs = append(errs, procident.ScanMarkers(v.ProcRoot, ms))
 	}
 	return errors.Join(errs...)
-}
-
-// scanMarkers fails if any live process names a marker in its command line. A
-// process that exits during the scan is skipped; any other read error fails closed.
-func (v Verifier) scanMarkers(markers []string) error {
-	ents, err := os.ReadDir(v.ProcRoot)
-	if err != nil {
-		return fmt.Errorf("scan processes: %w", err)
-	}
-	var errs []error
-	for _, e := range ents {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 0 {
-			continue
-		}
-		b, err := os.ReadFile(filepath.Join(v.ProcRoot, e.Name(), "cmdline"))
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
-				continue
-			}
-			errs = append(errs, fmt.Errorf("pid %d cmdline: %w", pid, err))
-			continue
-		}
-		for _, m := range markers {
-			if containsToken(string(b), m) {
-				errs = append(errs, fmt.Errorf("pid %d still references %s", pid, m))
-				break
-			}
-		}
-	}
-	return errors.Join(errs...)
-}
-
-func idByte(c byte) bool {
-	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
-}
-
-// containsToken reports whether m occurs in s not directly followed by an identifier
-// byte, so nexus-iso-g-1 does not match nexus-iso-g-10. Prefixes are allowed (Kata
-// names the VM sandbox-<id>); a prefix collision can only fail closed.
-func containsToken(s, m string) bool {
-	for off := 0; ; {
-		i := strings.Index(s[off:], m)
-		if i < 0 {
-			return false
-		}
-		i += off
-		j := i + len(m)
-		if j == len(s) || !idByte(s[j]) {
-			return true
-		}
-		off = i + 1
-	}
-}
-
-func (v Verifier) processGone(p ProcRef) error {
-	if p.PID <= 0 || p.StartTime == 0 {
-		return errors.New("invalid process reference")
-	}
-	dir := filepath.Join(v.ProcRoot, strconv.Itoa(p.PID))
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	b, err := os.ReadFile(filepath.Join(dir, "stat"))
-	if err != nil {
-		// The process may have exited between the two lookups.
-		if _, lerr := os.Lstat(dir); errors.Is(lerr, fs.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("present but unreadable: %w", err)
-	}
-	start, err := ParseStartTime(string(b))
-	if err != nil {
-		return err
-	}
-	if start == p.StartTime {
-		return errors.New("still running")
-	}
-	return nil // PID reused by another process
-}
-
-// ParseStartTime returns field 22 (starttime) of a /proc/<pid>/stat line. The comm field may
-// contain spaces and parentheses, so fields are counted after the last ')'.
-func ParseStartTime(stat string) (uint64, error) {
-	i := strings.LastIndexByte(stat, ')')
-	if i < 0 {
-		return 0, errors.New("malformed stat: no comm field")
-	}
-	f := strings.Fields(stat[i+1:])
-	const idx = 22 - 3 // f[0] is field 3
-	if len(f) <= idx {
-		return 0, errors.New("malformed stat: too few fields")
-	}
-	n, err := strconv.ParseUint(f[idx], 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("malformed stat start time: %w", err)
-	}
-	return n, nil
 }
 
 // mountEscapes reverses the octal escaping of paths in mountinfo.

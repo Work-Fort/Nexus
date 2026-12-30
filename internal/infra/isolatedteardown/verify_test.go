@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
 
 type fakeCD struct {
@@ -152,11 +154,11 @@ func TestVerify(t *testing.T) {
 }
 
 func TestParseStartTime(t *testing.T) {
-	if n, err := ParseStartTime(stat(12345)); err != nil || n != 12345 {
+	if n, err := procident.ParseStartTime(stat(12345)); err != nil || n != 12345 {
 		t.Fatalf("got %d, %v", n, err)
 	}
 	for _, s := range []string{"", "1 (x) S 1", "no parens"} {
-		if _, err := ParseStartTime(s); err == nil {
+		if _, err := procident.ParseStartTime(s); err == nil {
 			t.Errorf("%q: want error", s)
 		}
 	}

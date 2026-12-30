@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 )
 
 var hex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -27,7 +29,7 @@ func safeComponent(s string) bool {
 
 // stagedPath is <StagedRoot>/<memberJobID>/<gen>.tar.
 func (l *Launcher) stagedPath(memberJobID, gen string) (string, error) {
-	if !safeComponent(memberJobID) || !genRe.MatchString(gen) {
+	if !safeComponent(memberJobID) || !isolatedproto.ValidSandboxGeneration(gen) {
 		return "", fmt.Errorf("isolated kata: invalid member job id %q or generation %q", memberJobID, gen)
 	}
 	return filepath.Join(l.cfg.StagedRoot, memberJobID, gen+".tar"), nil
@@ -131,7 +133,7 @@ func (o Ops) upload(ctx context.Context, memberJobID, gen, sinkKey, digest strin
 	if o.Sink == nil {
 		return "", errors.New("isolated kata: no output sink")
 	}
-	if !hex64.MatchString(digest) || sinkKey == "" || !safeComponent(memberJobID) || !genRe.MatchString(gen) {
+	if !hex64.MatchString(digest) || sinkKey == "" || !safeComponent(memberJobID) || !isolatedproto.ValidSandboxGeneration(gen) {
 		return "", errors.New("isolated kata: invalid member job, generation, sink key or digest")
 	}
 	if r, found, err := o.Sink.Lookup(ctx, memberJobID, sinkKey, digest); err != nil {
@@ -205,7 +207,7 @@ func (o Ops) CleanStaged(_ context.Context, keep func(memberJobID, gen string) b
 		changed, kept := false, 0
 		for _, e := range ents {
 			gen, isTar := strings.CutSuffix(e.Name(), ".tar")
-			if isTar && e.Type().IsRegular() && genRe.MatchString(gen) && keep(j.Name(), gen) {
+			if isTar && e.Type().IsRegular() && isolatedproto.ValidSandboxGeneration(gen) && keep(j.Name(), gen) {
 				kept++
 				continue
 			}
