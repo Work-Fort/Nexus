@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -123,6 +124,7 @@ func newRestart(t *testing.T, shim bool) *restartEnv {
 	}
 	rv := &recordingVerifier{Verifier: isolatedteardown.Verifier{
 		ProcRoot: proc, MountInfoPath: mi, CD: fakeCD{}, Listeners: zeroListeners{}, Sysctls: hostSysctls{},
+		ExitTimeout: 5 * time.Millisecond, ExitInterval: time.Millisecond,
 	}}
 	// the delete kills the shim and its children
 	rt.onDelete = func(string) {
@@ -161,6 +163,12 @@ func TestRestartTeardownLingering(t *testing.T) {
 		"vmm survives delete": func(e *restartEnv) {
 			e.rt.onDelete = func(string) { _ = os.RemoveAll(filepath.Join(e.proc, "4242")) }
 		},
+		"virtiofsd survives delete": func(e *restartEnv) {
+			e.rt.onDelete = func(string) {
+				_ = os.RemoveAll(filepath.Join(e.proc, "4242"))
+				_ = os.RemoveAll(filepath.Join(e.proc, "4243"))
+			}
+		},
 		"orphan vmm without shim.pid": func(e *restartEnv) {
 			_ = os.Remove(e.rt.ShimPIDFile(ContainerID("g-1")))
 			e.rt.onDelete = func(string) {
@@ -186,6 +194,26 @@ func TestRestartTeardownLingering(t *testing.T) {
 				t.Fatalf("lingering %s reported clean", name)
 			}
 		})
+	}
+}
+
+// virtiofsd exits shortly after the delete returned: the teardown is verified, so the node is
+// not quarantined. TestRestartTeardownLingering has the processes that stay.
+func TestTeardownWaitsForVirtiofsdExit(t *testing.T) {
+	e := newRestart(t, true)
+	e.rv.ExitTimeout = time.Minute
+	gone := make(chan error, 1)
+	e.rt.onDelete = func(string) {
+		_ = os.RemoveAll(filepath.Join(e.proc, "4242"))
+		_ = os.RemoveAll(filepath.Join(e.proc, "4243"))
+		time.AfterFunc(50*time.Millisecond, func() { gone <- os.RemoveAll(filepath.Join(e.proc, "4244")) })
+	}
+	ok, err := e.ops.Teardown(context.Background(), "job-1", "g-1")
+	if rerr := <-gone; rerr != nil {
+		t.Fatal(rerr)
+	}
+	if !ok || err != nil {
+		t.Fatalf("teardown %v %v", ok, err)
 	}
 }
 
