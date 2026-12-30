@@ -173,9 +173,7 @@ func (f *InvalidationFeed) once(ctx context.Context) (connected bool, err error)
 			case <-ctx.Done():
 				return
 			case <-activity:
-				if !t.Stop() {
-					<-t.C
-				}
+				// Go 1.23+ timers: Reset needs no drain.
 				t.Reset(f.idle)
 			case <-t.C:
 				cancel()
@@ -237,11 +235,13 @@ func (f *InvalidationFeed) handle(data string) error {
 		f.target.Invalidate(&ev)
 		return nil
 	}
-	if ev.GetEpoch() != f.epoch || ev.GetSeq() <= f.seq {
+	// Broken order: another epoch without a GAP, or a seq that is not
+	// higher. A skipped seq alone is no loss (authz_invalidation.proto).
+	if prevEpoch, prevSeq := f.epoch, f.seq; ev.GetEpoch() != prevEpoch || ev.GetSeq() <= prevSeq {
 		f.mu.Unlock()
 		// Recheck everything, then reconnect from the last good position.
 		f.target.Invalidate(&hivev1.AuthzInvalidationEvent{Epoch: ev.GetEpoch(), Kind: hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_GAP})
-		return fmt.Errorf("%w: epoch %q seq %d after epoch %q seq %d", errFeedOrder, ev.GetEpoch(), ev.GetSeq(), f.epoch, f.seq)
+		return fmt.Errorf("%w: epoch %q seq %d after epoch %q seq %d", errFeedOrder, ev.GetEpoch(), ev.GetSeq(), prevEpoch, prevSeq)
 	}
 	f.epoch, f.seq = ev.GetEpoch(), ev.GetSeq()
 	f.mu.Unlock()

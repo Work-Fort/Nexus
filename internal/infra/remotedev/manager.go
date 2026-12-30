@@ -580,6 +580,10 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	if may != nil && !may(owner) {
 		return domain.RemoteDeviceLease{}, fmt.Errorf("only the device's owner or an admin may extend the lease on %s: %w", req.DeviceID, domain.ErrForbidden)
 	}
+	// An authority-bound lease is renewed only on a fresh allowing answer.
+	if err := m.revalidateRenewal(ctx, l); err != nil {
+		return domain.RemoteDeviceLease{}, err
+	}
 	m.mu.Lock()
 	var prevExp *time.Time
 	if l.expiresAt != nil {
@@ -925,6 +929,7 @@ func (m *Manager) release(l *lease, reason string) {
 		return
 	}
 	l.closed = true
+	l.authority.wake()
 	delete(m.leases, l.id)
 	d := l.dev
 	if d.lease == l {

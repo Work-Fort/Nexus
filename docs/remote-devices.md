@@ -316,9 +316,13 @@ check; it needs `authz:check`). Turn it off with
 - Nexus resumes from the epoch and seq of the last event it took. A GAP (on
   first connect, after a reset, or when events are gone) or an event that
   breaks the order rechecks every lease; broken order also reconnects.
+- A seq that skips numbers is no loss; another epoch without a GAP, or a seq
+  that is not higher, is broken order.
 - An event suspends the leases it matches (DEVICE_GRANT by owner, kind and
-  serial; AGENT_ACCESS and TEAM_MEMBERSHIP by agent; anything else matches
-  all) and rechecks them with `POST /v1/authz/check`. A lease granted as an
+  serial; AGENT_ACCESS and TEAM_MEMBERSHIP by Hive agent ID, compared only
+  with a lease checked for a Hive agent ID (`agt_...`): a lease checked for
+  another kind of principal, or a team change without an agent, matches;
+  anything else matches all) and rechecks them with `POST /v1/authz/check`. A lease granted as an
   owner-lend is rechecked as one; a standing-grant lease never is.
 - A suspended lease carries no traffic: its streams are closed and new
   connections are refused. That holds for local and peer-relayed leases.
@@ -329,8 +333,12 @@ check; it needs `authz:check`). Turn it off with
   reconnecting, each is rechecked and resumes only when its check began
   after the last matching event or outage and allowed it. An event that
   arrives while a check is out voids that answer: the lease is checked again.
-- A check that fails allows nothing: it is retried a few times, then the
-  lease stays suspended until the next event or reconnect.
+- A check that fails allows nothing: the lease stays suspended and is asked
+  again with backoff (up to 30 seconds) until the authorizer answers, the
+  lease ends, or the feed is lost.
+- Renewal (`PATCH .../lease`) asks the authorizer again, in the lease's mode.
+  With the feed down, a failed check, or a change during the check it is
+  refused (503) and the lease is left as is; a denial ends the lease (403).
 - An owner using its own device is not authority-bound and is never suspended.
 
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)

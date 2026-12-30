@@ -4,6 +4,8 @@ package remotedev
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	hivev1 "github.com/Work-Fort/Proto/gen/go/workfort/hive/v1"
@@ -38,6 +40,20 @@ type leaseAuthority struct {
 	suspended   bool
 	checking    bool
 	again       bool
+	// kick wakes a recheck loop waiting out its backoff: a new event, the
+	// lease's release or the manager's close.
+	kick chan struct{}
+}
+
+// wake interrupts a recheck backoff; safe on nil and without m.mu.
+func (a *leaseAuthority) wake() {
+	if a == nil || a.kick == nil {
+		return
+	}
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
 }
 
 // authorityState is the feed state. Guarded by Manager.mu.
@@ -48,14 +64,19 @@ type authorityState struct {
 	tick uint64
 }
 
-// Recheck tuning: a check that fails is retried a few times, then the lease
-// stays suspended until the next event or reconnect.
+// Recheck tuning: a check that fails keeps the lease suspended and is retried
+// with capped backoff until it answers, the lease ends or the feed is lost.
 const (
-	recheckTimeout  = 10 * time.Second
-	recheckAttempts = 5
+	recheckTimeout    = 10 * time.Second
+	recheckMaxBackoff = 30 * time.Second
 )
 
-var recheckBackoff = func(attempt int) time.Duration { return time.Duration(1<<attempt) * time.Second }
+var recheckBackoff = func(attempt int) time.Duration {
+	if attempt >= 5 {
+		return recheckMaxBackoff
+	}
+	return min(time.Duration(1<<attempt)*time.Second, recheckMaxBackoff)
+}
 
 // EnableAuthorityFeed makes authority-bound leases depend on the
 // authorization feed. Until AuthorityUp they are suspended.
@@ -89,7 +110,13 @@ func (m *Manager) authorityTick() uint64 {
 // grant check). m.mu is held.
 func (m *Manager) registerAuthorityLocked(l *lease, a *leaseAuthority) bool {
 	l.authority = a
-	if a == nil || !m.auth.enabled {
+	if a == nil {
+		return false
+	}
+	if a.kick == nil {
+		a.kick = make(chan struct{}, 1)
+	}
+	if !m.auth.enabled {
 		return false
 	}
 	if !m.auth.up {
@@ -178,16 +205,33 @@ func invalidationMatches(ev *hivev1.AuthzInvalidationEvent, l *lease) bool {
 	eq := func(sel, v string) bool { return sel == "" || sel == v }
 	switch ev.GetKind() {
 	case hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_DEVICE_GRANT:
+		// owner, kind and serial are the resource the check sent, so they
+		// share its identifier space.
 		return eq(ev.GetOwner(), l.dev.owner) && eq(ev.GetDeviceKind(), l.dev.kind) && eq(ev.GetDeviceSerial(), l.dev.serial)
 	case hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_AGENT_ACCESS,
 		hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_TEAM_MEMBERSHIP:
 		// A team change without an agent may concern anyone; the team
 		// itself can't be compared with a lease.
-		return eq(ev.GetAgentId(), l.authority.principal)
+		return agentMatches(ev.GetAgentId(), l.authority.principal)
 	default:
 		// POLICY, GAP, UNSPECIFIED and unknown kinds: recheck all.
 		return true
 	}
+}
+
+// hiveAgentIDPrefix marks Hive's opaque agent IDs (agent_id in the feed).
+const hiveAgentIDPrefix = "agt_"
+
+// agentMatches reports whether an agent_id selector fits a lease checked for
+// principal. The selector is Hive's agent ID; a principal is only comparable
+// with it when it is one too. A principal in another identifier space (a
+// name, a subject, or empty) can't be compared, so it fits: too many
+// rechecks are safe, a missing one is not.
+func agentMatches(agentID, principal string) bool {
+	if agentID == "" || !strings.HasPrefix(principal, hiveAgentIDPrefix) {
+		return true
+	}
+	return agentID == principal
 }
 
 // suspendLocked suspends l and returns its streams to close. m.mu is held.
@@ -227,6 +271,7 @@ func (m *Manager) scheduleRecheck(l *lease) {
 	if a.checking {
 		a.again = true
 		m.mu.Unlock()
+		a.wake()
 		return
 	}
 	a.checking = true
@@ -269,15 +314,20 @@ func (m *Manager) recheckLoop(l *lease) {
 			m.mu.Unlock()
 			return
 		case err != nil:
+			// Fails closed: the lease stays suspended and is asked again.
+			d := recheckBackoff(failures)
 			failures++
-			if failures >= recheckAttempts {
-				a.checking = false
-				m.mu.Unlock()
-				m.opts.Log.Warn("remote device lease stays suspended: authorization recheck failed", "lease", l.id, "err", err)
-				return
-			}
 			m.mu.Unlock()
-			time.Sleep(recheckBackoff(failures - 1))
+			m.opts.Log.Warn("remote device lease stays suspended: authorization recheck failed", "lease", l.id, "err", err, "retry_in", d)
+			t := time.NewTimer(d)
+			select {
+			case <-t.C:
+			case <-a.kick:
+				// An event, the lease's end or the manager's close: the
+				// loop's head decides.
+				t.Stop()
+				failures = 0
+			}
 			continue
 		case !allowed:
 			a.checking = false
@@ -293,4 +343,42 @@ func (m *Manager) recheckLoop(l *lease) {
 			return
 		}
 	}
+}
+
+// revalidateRenewal asks the authorizer again before an authority-bound
+// lease is renewed, in the mode it was granted in. It fails closed: with the
+// feed down, a failed check, or a change during the check, nothing is
+// extended; a denial ends the lease.
+func (m *Manager) revalidateRenewal(ctx context.Context, l *lease) error {
+	m.mu.Lock()
+	a := l.authority
+	if a == nil || m.opts.Authz == nil {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.auth.enabled && !m.auth.up {
+		m.mu.Unlock()
+		return fmt.Errorf("lease %s: authorization can't be verified (feed down): %w", l.id, domain.ErrUnavailable)
+	}
+	start := m.auth.tick
+	req := domain.RemoteDeviceAuthzRequest{Principal: a.principal, Kind: l.dev.kind, Serial: l.dev.serial, Owner: l.dev.owner, OwnerLend: a.ownerLend}
+	m.mu.Unlock()
+
+	cctx, cancel := context.WithTimeout(ctx, recheckTimeout)
+	allowed, reason, err := m.opts.Authz.CheckDeviceUse(cctx, req)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("lease %s: authorization recheck failed: %v: %w", l.id, err, domain.ErrUnavailable)
+	}
+	if !allowed {
+		m.opts.Log.Info("remote device lease revoked by the authorizer at renewal", "lease", l.id, "device", l.dev.id, "reason", reason)
+		m.release(l, "authorization revoked: "+reason)
+		return &domain.RemoteDeviceDeniedError{Reason: reason}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.auth.enabled && (!m.auth.up || a.dirtyTick > start) {
+		return fmt.Errorf("lease %s: authorization changed during the renewal check: %w", l.id, domain.ErrUnavailable)
+	}
+	return nil
 }

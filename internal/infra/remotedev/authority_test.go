@@ -148,13 +148,13 @@ func TestInvalidationRevokesLeaseAndCutsStream(t *testing.T) {
 func TestInvalidationForOtherLeaseKeepsTraffic(t *testing.T) {
 	az := &gatedAuthz{allow: allowAll}
 	e, c, id := feedEnv(t, az)
-	l, err := e.m.Lease(context.Background(), LeaseRequest{DeviceID: id, Principal: "agent-1", Lessee: "agent-1"})
+	l, err := e.m.Lease(context.Background(), LeaseRequest{DeviceID: id, Principal: "agt_1", Lessee: "agt_1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	openStream(t, c, l.Endpoint)
 	n := az.count()
-	e.m.Invalidate(agentEvent(hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_AGENT_ACCESS, "agent-2"))
+	e.m.Invalidate(agentEvent(hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_AGENT_ACCESS, "agt_2"))
 	e.m.Invalidate(&hivev1.AuthzInvalidationEvent{Epoch: "e1", Seq: 2, Kind: hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_DEVICE_GRANT, DeviceSerial: "other"})
 	if e.m.LeaseSuspended(l.LeaseID) || az.count() != n {
 		t.Fatalf("unrelated event suspended or rechecked the lease")

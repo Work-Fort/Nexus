@@ -56,13 +56,14 @@ func TestInvalidationFeedResumesAndGaps(t *testing.T) {
 		switch n {
 		case 1:
 			fmt.Fprint(w, ": keepalive\n\n")
-			fmt.Fprint(w, `data: {"epoch":"e1","kind":"AUTHZ_INVALIDATION_KIND_GAP","highWaterSeq":"4"}`+"\n\n")
-			fmt.Fprint(w, `data: {"epoch":"e1","seq":"5","kind":"AUTHZ_INVALIDATION_KIND_AGENT_ACCESS","agentId":"agt_1"}`+"\n\n")
+			fmt.Fprint(w, `data: {"epoch":"e1","kind":"AUTHZ_INVALIDATION_KIND_GAP","high_water_seq":"4"}`+"\n\n")
+			fmt.Fprint(w, `data: {"epoch":"e1","seq":"5","kind":"AUTHZ_INVALIDATION_KIND_AGENT_ACCESS","agent_id":"agt_1"}`+"\n\n")
 			// broken order: seq not higher
 			fmt.Fprint(w, `data: {"epoch":"e1","seq":"5","kind":"AUTHZ_INVALIDATION_KIND_POLICY"}`+"\n\n")
 			fl.Flush()
 			<-r.Context().Done()
 		default:
+			// seq 6 skipped: no loss (skipped_number_is_no_loss), no GAP.
 			fmt.Fprint(w, `data: {"epoch":"e1","seq":"7","kind":"AUTHZ_INVALIDATION_KIND_POLICY"}`+"\n\n")
 			fl.Flush()
 			<-r.Context().Done()
