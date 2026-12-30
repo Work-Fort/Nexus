@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -105,6 +108,11 @@ func TestNodeStatusHardwareClaims(t *testing.T) {
 	raw, _ = json.Marshal(st)
 	if !strings.Contains(string(raw), `"supports_vm_device_classes":true`) {
 		t.Fatalf("a node with the VM service must report supports_vm_device_classes: %s", raw)
+	}
+	// Proto's NodeStatus (supports_vm_device_classes = 14) reads the same key.
+	var wire nexusv1.NodeStatus
+	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, &wire); err != nil || !wire.GetSupportsVmDeviceClasses() {
+		t.Fatalf("Proto NodeStatus decode: %v, supports_vm_device_classes=%v", err, wire.GetSupportsVmDeviceClasses())
 	}
 	none, _ := service.New(service.Config{Policy: &domain.Policy{}}, service.Deps{Store: e.store, Log: slog.New(slog.DiscardHandler)})
 	raw, _ = json.Marshal(none.NodeStatus(t.Context()))
