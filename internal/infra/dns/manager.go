@@ -458,6 +458,11 @@ func (m *Manager) GenerateResolvConf(vmID string, gatewayIP string, cfg *domain.
 	if err := os.WriteFile(path, buf.Bytes(), 0644); err != nil {
 		return "", fmt.Errorf("write resolv.conf for %s: %w", vmID, err)
 	}
+	// WriteFile's mode is masked by the daemon's umask and ignored for existing
+	// files, but non-root guest users must be able to read the mounted file.
+	if err := os.Chmod(path, 0o644); err != nil {
+		return "", fmt.Errorf("chmod resolv.conf for %s: %w", vmID, err)
+	}
 	return path, nil
 }
 
