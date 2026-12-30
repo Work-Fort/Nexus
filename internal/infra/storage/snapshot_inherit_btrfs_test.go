@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Nexus/pkg/btrfs"
+	"golang.org/x/sys/unix"
 )
 
 // realQuotaStorage builds the real nexus-quota helper and returns a storage
@@ -37,14 +38,22 @@ func realQuotaStorage(t *testing.T) (*BtrfsStorage, string) {
 	return s, base
 }
 
+// requireQgroupsConsistent commits the running transaction and requires
+// positive evidence (qgroups/inconsistent reads "0") that the qgroup
+// numbers are consistent: a missing flag file fails.
 func requireQgroupsConsistent(t *testing.T, path, step string) {
 	t.Helper()
-	bad, err := btrfs.QuotaInconsistent(path)
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatalf("%s: %v", step, err)
 	}
-	if bad {
-		t.Fatalf("%s left qgroups inconsistent", step)
+	err = unix.Syncfs(fd)
+	unix.Close(fd)
+	if err != nil {
+		t.Fatalf("%s: syncfs: %v", step, err)
+	}
+	if err := btrfs.RequireQgroupsConsistent(path); err != nil {
+		t.Fatalf("%s: %v", step, err)
 	}
 }
 
@@ -74,7 +83,7 @@ func TestBtrfsInGroupSnapshotPathsKeepQgroupsConsistent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "data", "f"), bytes.Repeat([]byte("v1"), 1<<19), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	q, err := s.EnsureSnapshotGroup(ctx, "data", "drv", 0)
+	q, err := s.EnsureSnapshotGroup(ctx, "data", "drv", 64<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
