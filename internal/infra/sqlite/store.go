@@ -792,6 +792,11 @@ func (s *Store) UpdateDriveTier(ctx context.Context, id string, tier domain.Driv
 		string(tier), updatedAt.UTC().Format(timeFormat), id)
 }
 
+// UpdateDriveSize records the drive's new size in bytes.
+func (s *Store) UpdateDriveSize(ctx context.Context, id string, sizeBytes uint64) error {
+	return s.updateDrive(ctx, id, `UPDATE drives SET size_bytes = ? WHERE id = ?`, int64(sizeBytes), id)
+}
+
 // UpdateDrivePinHot sets whether idle tiering must leave the drive hot.
 func (s *Store) UpdateDrivePinHot(ctx context.Context, id string, pinHot bool) error {
 	return s.updateDrive(ctx, id, `UPDATE drives SET pin_hot = ? WHERE id = ?`, boolToInt64(pinHot), id)

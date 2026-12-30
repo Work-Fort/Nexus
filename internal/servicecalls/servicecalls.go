@@ -280,6 +280,7 @@ var ClientOnly = map[string]string{
 	"POST /v1/drive-snapshots":                      uiCLI,
 	"POST /v1/drive-snapshots/{id}/restore":         uiCLI,
 	"POST /v1/drive-snapshots/{id}/rollback":        uiCLI,
+	"POST /v1/drives/{id}/resize":                   uiCLI,
 	"POST /v1/drives/{id}/stage-hot":                uiCLI,
 	"POST /v1/engine-states/{name}/resolve":         uiCLI,
 	"POST /v1/engine-states/{name}/verify":          uiCLI,

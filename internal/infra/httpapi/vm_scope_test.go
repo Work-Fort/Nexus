@@ -430,7 +430,7 @@ var mcpTools = map[string][]string{
 	"snapshot_restore": {`{"vm_id":"V","id":"snap"}`}, "snapshot_clone": {`{"vm_id":"V","id":"snap","name":"clone"}`},
 
 	"vm_create": nil, "vm_list": nil, "vm_get": nil, "vm_import": nil, "snapshot_list": nil, "health": nil,
-	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
+	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_resize": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
 	// drive snapshots are checked on their drive's scope (internal/app tests)
 	"drive_snapshot_list": nil, "drive_snapshot_get": nil, "drive_snapshot_create": nil, "drive_snapshot_restore": nil,
 	"drive_snapshot_rollback": nil, "drive_snapshot_expire": nil, "drive_snapshot_delete": nil, "drive_snapshot_space": nil,

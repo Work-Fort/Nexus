@@ -293,6 +293,13 @@ type DriveOwnerInput struct {
 	}
 }
 
+type ResizeDriveInput struct {
+	ID   string `path:"id" doc:"Drive ID or name"`
+	Body struct {
+		Size string `json:"size" doc:"New drive size (e.g. 20G, 512M)"`
+	}
+}
+
 type DrivePinHotInput struct {
 	ID   string `path:"id" doc:"Drive ID or name"`
 	Body struct {
@@ -1698,6 +1705,24 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 		Tags: []string{"Drives"},
 	}, func(ctx context.Context, input *DriveOwnerInput) (*DriveOutput, error) {
 		d, err := svc.SetDriveOwner(ctx, input.ID, input.Body.Owner, input.Body.Tags)
+		if err != nil {
+			return nil, mapDomainError(err)
+		}
+		return &DriveOutput{Body: annotatedDriveResponse(ctx, svc, d)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "resize-drive",
+		Method:      http.MethodPost,
+		Path:        "/v1/drives/{id}/resize",
+		Summary:     "Resize a drive",
+		Description: "Grows or shrinks a drive, live: it may stay attached to running VMs. " +
+			"Moves the volume's quota limit and its snapshot group's limit, then records the new size. " +
+			"Growing needs room in the owner's storage quota. Shrinking fails with 400 when the drive " +
+			"uses more than the new size, and with 409 when its usage can't be measured or the drive is cold.",
+		Tags: []string{"Drives"},
+	}, func(ctx context.Context, input *ResizeDriveInput) (*DriveOutput, error) {
+		d, err := svc.ResizeDrive(ctx, input.ID, input.Body.Size)
 		if err != nil {
 			return nil, mapDomainError(err)
 		}

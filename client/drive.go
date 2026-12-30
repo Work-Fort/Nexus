@@ -101,6 +101,20 @@ func (c *Client) GetDrive(ctx context.Context, ref string) (*Drive, error) {
 	return decodeJSON[Drive](resp)
 }
 
+// ResizeDrive changes a drive's size (such as "20G"). The drive may stay
+// attached to running VMs.
+func (c *Client) ResizeDrive(ctx context.Context, ref, size string) (*Drive, error) {
+	resp, err := c.post(ctx, "/v1/drives/"+url.PathEscape(ref)+"/resize", map[string]string{"size": size})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[Drive](resp)
+}
+
 // SetDrivePinHot sets or clears a drive's pin_hot flag. Pinning a cold drive
 // does not stage it back immediately (see StageDriveHot).
 func (c *Client) SetDrivePinHot(ctx context.Context, ref string, pin bool) (*Drive, error) {

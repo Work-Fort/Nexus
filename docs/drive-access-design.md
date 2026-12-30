@@ -54,7 +54,7 @@ has no protection at all.
    | Action | Capabilities whose scope must cover the drive |
    |---|---|
    | get, list (filtered, not refused) | `drive:create`, `vm:launch` or `vm:exec` |
-   | attach (read-only too), detach, clone (source), delete, pin-hot, stage-hot | `drive:create` |
+   | attach (read-only too), detach, clone (source), delete, resize, pin-hot, stage-hot | `drive:create` |
    | VM export, snapshot, restore, clone-from-snapshot, migrate: each attached drive | `drive:create` or `vm:launch` |
 
    Out of scope fails with 403 (`ErrForbidden`) and names the drive. `get` of a

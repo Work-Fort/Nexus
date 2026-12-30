@@ -816,6 +816,27 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		return jsonResult(toMCPDrive(drive))
 	})
 
+	// drive_resize
+	s.AddTool(mcp.NewTool("drive_resize",
+		mcp.WithDescription("Grow or shrink a drive, live (it may stay attached to running VMs). Shrinking fails if the drive uses more than the new size or its usage can't be measured. Usage: drive_resize(id: \"data\", size: \"20G\")"),
+		mcp.WithString("id", mcp.Description("Drive ID or name"), mcp.Required()),
+		mcp.WithString("size", mcp.Description("New drive size (e.g. 20G, 512M)"), mcp.Required()),
+	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, errRes := requireString(req, "id")
+		if errRes != nil {
+			return errRes, nil
+		}
+		size, errRes := requireString(req, "size")
+		if errRes != nil {
+			return errRes, nil
+		}
+		drive, err := svc.ResizeDrive(ctx, id, size)
+		if err != nil {
+			return errResult(err)
+		}
+		return jsonResult(toMCPDrive(drive))
+	})
+
 	// drive_pin_hot
 	s.AddTool(mcp.NewTool("drive_pin_hot",
 		mcp.WithDescription("Pin a drive on the hot tier so idle tiering never moves it, or unpin it with pin: false. Pinning a cold drive does not stage it back immediately. Usage: drive_pin_hot(id: \"data\")"),

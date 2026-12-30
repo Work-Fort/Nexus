@@ -527,6 +527,8 @@ type DriveStore interface {
 	UpdateDriveCredentialCustody(ctx context.Context, id string, protected bool, vmID string) error
 	// UpdateDriveOwner replaces the drive's owner and tags.
 	UpdateDriveOwner(ctx context.Context, id, owner string, tags []string) error
+	// UpdateDriveSize records the drive's new size in bytes.
+	UpdateDriveSize(ctx context.Context, id string, sizeBytes uint64) error
 }
 
 // DeviceStore persists device metadata.

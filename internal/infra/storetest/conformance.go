@@ -693,6 +693,14 @@ func testDriveRoundTrip(t *testing.T, s Store) {
 		t.Fatalf("after tier update: %+v", got)
 	}
 
+	must(t, s.UpdateDriveSize(ctx, "drv-2", 3<<30))
+	got, err = s.GetDrive(ctx, "drv-2")
+	must(t, err)
+	if got.SizeBytes != 3<<30 || !got.PinHot {
+		t.Fatalf("after size update: %+v", got)
+	}
+	wantErr(t, "UpdateDriveSize missing", s.UpdateDriveSize(ctx, "missing", 1), domain.ErrNotFound)
+
 	// Credential custody is off by default and kept once set.
 	if got.CredentialProtected || got.CredentialVMID != "" {
 		t.Fatalf("custody before marking: %+v", got)
