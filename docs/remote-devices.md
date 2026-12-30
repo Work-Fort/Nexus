@@ -192,8 +192,8 @@ scheduler:
 | Method and path | Result |
 |---|---|
 | `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, busy?, lease}]}` |
-| `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"? \| "expires_at"?}`; answers `200 {lease_id, device_id, endpoint, expires_at, lent_by?, lessee?, vm_id?, job_id?}` |
-| `PATCH /v1/remote-devices/{id}/lease` | extend: body `{"ttl_sec" \| "expires_at", "lease_id"?}`; answers `200` with the lease |
+| `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"? \| "expires_at"? \| "until_revoked"?}`; answers `200 {lease_id, device_id, endpoint, expires_at? \| until_revoked?, lent_by?, lessee?, vm_id?, job_id?}` |
+| `PATCH /v1/remote-devices/{id}/lease` | change the duration: body `{"ttl_sec" \| "expires_at" \| "until_revoked", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
 
 The bodies and answers are Proto's `workfort.nexus.v1` types:
@@ -214,18 +214,33 @@ has no `lease` key), and the request bodies accept lowerCamelCase names too.
   `stream_close`), `tcp` (the TCP connection to the lease's listener ended)
   or `bridge` (Nexus ended it: ready timeout, release, tunnel failure). A
   later stream of the lease becoming ready clears it.
-- A standalone lease's `ttl_sec` defaults to 3600; the maximum is 7 days.
-  `expires_at` (RFC 3339) may be given instead of `ttl_sec` (not both), with
-  the same 7-day maximum from now.
+- **Duration.** Give at most one of `ttl_sec` (seconds from now),
+  `expires_at` (an RFC 3339 deadline, also for more seconds than `ttl_sec`
+  holds) and `until_revoked: true` (no deadline); more than one is `400`.
+  There is no maximum. With none of them (also from an older sender) a
+  standalone lease gets the finite default of 3600 seconds; absence never
+  means `until_revoked`. An `until_revoked` lease still ends on `DELETE`, when
+  its VM run or job ends, when the device is unregistered or the client's
+  tunnel disconnects. Transport liveness (pings, read timeouts) is unrelated
+  to the duration. A lease reports either `expires_at` or `until_revoked`.
+  `remote_devices` selectors on `POST /v1/vms` take the same three fields;
+  without one a create-time lease is bound to the VM run.
 - **Owner lends.** A device's owner (the authenticated subject equal to the
-  device's `owner`) may lease it to a VM or job without `device:use` or
-  `device:attach`, and Nexus does not ask the authorizer. The lease records
-  `lent_by` (the owner). `lessee` stays who uses the device: for a lend to a
-  VM, the VM's owner when known, else empty; for a lend to a job, empty.
+  device's `owner`) may lease it to a VM without `device:use` or
+  `device:attach`. The owner's own authenticated request is the consent for
+  that one lease. `lessee` is the verified recipient: the identity the VM
+  runs as (`runs_as`), else the VM's owner, never the lender; when Nexus
+  can't resolve it there is no lease (`403`). With an authorizer configured,
+  Nexus asks it with `owner_lend: true` whether that recipient is eligible
+  (known, active and holding `device:use`); no standing grant is written,
+  and only an answer with reason `owner_lend` is accepted. A standing check
+  that was denied is never retried as an owner-lend. The lease records
+  `lent_by` (the owner) unless the owner is the lessee; an owner leasing
+  without a target uses the device itself.
   Anyone else needs `device:use` or `device:attach`, then the authorizer
   checks them, as before (their lease has no `lent_by`).
-- **Extend.** `PATCH` sets a new expiry, `ttl_sec` or `expires_at` measured
-  from now, with the same 7-day maximum. The device's owner, `device:attach`
+- **Extend.** `PATCH` replaces the duration with exactly one of `ttl_sec`,
+  `expires_at` or `until_revoked`; none is `400` and changes nothing. The device's owner, `device:attach`
   or `node:admin` may extend; the lessee alone may not. `404` when the device
   holds no lease; `409` when `lease_id` is given and no longer names the
   device's lease.
@@ -251,7 +266,12 @@ has no `lease` key), and the request bodies accept lowerCamelCase names too.
   service launching VMs or jobs for agents) needs `device:delegate` added to
   its rule before this release is deployed.
 - The tunnel's `lease_updated` message carries the lease, `lent_by` included,
-  on every grant, extension and end.
+  and its `lease_generation`, on every grant, extension and end.
+- Each `stream_open` carries the stream's binding from Nexus's own lease
+  record: `kind`, `device_id`, `recipient` (the lessee), `lease_id` and
+  `lease_generation`. A lease that can't fill all of them in opens no
+  stream, except for `adb`, which keeps the older frame without any binding.
+  The recipient never appears in the guest's `endpoints.json`.
 - An authenticated caller may end only a lease on a device it owns, a lease
   it holds, or, with `device:attach` or `node:admin`, any lease; others get
   `403`. Without authentication, over loopback, or between cluster peers, any
