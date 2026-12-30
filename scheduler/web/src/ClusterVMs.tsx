@@ -40,6 +40,7 @@ function formatGiB(bytes: number): string {
 // The terminal is a third of the page's code and only the console needs it: it is fetched when
 // a console is opened, not before the queue can be painted.
 const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
+const VMLogModal = lazy(() => import("./VMLogModal"), { export: "VMLogModal" });
 
 // The route of each tab, and the tab a route opens.
 const tabRoutes: Record<string, string> = { cluster: "#/cluster", vms: "#/vms", drives: "#/drives", nfs: "#/nfs" };
@@ -82,6 +83,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [canConsole, setCanConsole] = createSignal(false);
   const [consoleVM, setConsoleVM] = createSignal<VMItem | null>(null);
+  const [logVM, setLogVM] = createSignal<VMItem | null>(null);
   // The VM whose Interrupt button was clicked, waiting for the confirm dialog.
   const [interruptAsk, setInterruptAsk] = createSignal<VMItem | null>(null);
   // The held VM whose Release (resume = false) or Resume (resume = true) was clicked, waiting for confirmation.
@@ -805,6 +807,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                       </void-button>
                                     </Show>
                                   </Show>
+                                  <void-button size="sm" variant="outline" data-action="vm-logs" ref={listen("void-click", () => setLogVM(vm))}>
+                                    Logs
+                                  </void-button>
                                   <void-button size="sm" ref={listen("void-click", () => void openSnapshots(vm.id))}>
                                     Snapshots
                                   </void-button>
@@ -1337,6 +1342,13 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         {(vm) => (
           <Loading>
             <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />
+          </Loading>
+        )}
+      </Show>
+      <Show when={logVM()}>
+        {(vm) => (
+          <Loading>
+            <VMLogModal vm={vm()} onClose={() => setLogVM(null)} />
           </Loading>
         )}
       </Show>
