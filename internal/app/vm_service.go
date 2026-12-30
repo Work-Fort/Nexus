@@ -254,6 +254,25 @@ type VMService struct {
 
 	// imagePull classifies possibly private images (nil: none are).
 	imagePull domain.ImagePullAuthorizer
+
+	// execLimits: see SetExecLimitsProvider (nil: the defaults).
+	execLimits atomic.Pointer[ExecLimitsProvider]
+}
+
+// ExecLimitsProvider reads the exec limits in force.
+type ExecLimitsProvider func(ctx context.Context) (domain.ExecLimits, error)
+
+// SetExecLimitsProvider registers where the exec limits are read, on every
+// exec, so a changed limit applies to the next one. Without a provider (the
+// standalone VM service, which has no config store) the defaults apply.
+func (s *VMService) SetExecLimitsProvider(fn ExecLimitsProvider) { s.execLimits.Store(&fn) }
+
+// ExecLimits returns the exec limits in force.
+func (s *VMService) ExecLimits(ctx context.Context) (domain.ExecLimits, error) {
+	if fn := s.execLimits.Load(); fn != nil && *fn != nil {
+		return (*fn)(ctx)
+	}
+	return domain.DefaultExecLimits(), nil
 }
 
 // SetImagePullAuthorizer makes VM creation check a caller's image scope
@@ -1843,6 +1862,86 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 		return -1, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
 	}
 	return code, nil
+}
+
+// ExecStreamVMWithOptions runs opts.Cmd in the VM with stdin, a working
+// directory, environment, timeout and caps, and streams its output. Caps left
+// at 0 are the configured ExecLimits; a caller may lower a cap, never raise it.
+// A timeout is reported in the result, not as an error.
+func (s *VMService) ExecStreamVMWithOptions(ctx context.Context, ref string, opts domain.ExecStreamOptions, stdout, stderr io.Writer) (domain.ExecStreamResult, error) {
+	failed := domain.ExecStreamResult{ExitCode: -1}
+	if err := opts.Validate(); err != nil {
+		return failed, err
+	}
+	vm, err := s.resolveFor(ctx, ref, capVMExec)
+	if err != nil {
+		return failed, err
+	}
+	if vm.State != domain.VMStateRunning {
+		return failed, errNotRunning(vm, "run a command")
+	}
+	limits, err := s.ExecLimits(ctx)
+	if err != nil {
+		return failed, fmt.Errorf("read exec limits: %w", err)
+	}
+	maxInput, err := execCap("max_input_bytes", opts.MaxInputBytes, limits.MaxInputBytes)
+	if err != nil {
+		return failed, err
+	}
+	maxOutput, err := execCap("max_output_bytes", opts.MaxOutputBytes, limits.MaxOutputBytes)
+	if err != nil {
+		return failed, err
+	}
+
+	// The caps are enforced here, whatever the runtime, so it gets none.
+	opts.MaxInputBytes, opts.MaxOutputBytes = 0, 0
+	execCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	inputExceeded := func() bool { return false }
+	if opts.Stdin != nil {
+		in := domain.LimitExecInput(opts.Stdin, maxInput)
+		opts.Stdin = &cancelOnInputLimit{ExecInputLimiter: in, cancel: cancel}
+		inputExceeded = in.Exceeded
+	}
+	out := domain.LimitExecOutput(maxOutput)
+
+	s.touchActivity(vm.ID)
+	res, err := s.runtime.ExecStreamWithOptions(execCtx, vm.ID, opts, out.Writer(stdout), out.Writer(stderr))
+	res.Truncated = res.Truncated || out.Truncated()
+	if inputExceeded() {
+		res.ExitCode = -1
+		return res, domain.ErrExecInputLimitExceeded
+	}
+	if err != nil {
+		res.ExitCode = -1
+		return res, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
+	}
+	return res, nil
+}
+
+// execCap returns the cap to enforce: limit, or the caller's own lower one.
+func execCap(name string, requested, limit int64) (int64, error) {
+	if requested <= 0 {
+		return limit, nil
+	}
+	if requested > limit {
+		return 0, fmt.Errorf("%s %d is over the configured limit of %d: %w", name, requested, limit, domain.ErrValidation)
+	}
+	return requested, nil
+}
+
+// cancelOnInputLimit ends the exec as soon as its stdin is over the limit.
+type cancelOnInputLimit struct {
+	*domain.ExecInputLimiter
+	cancel context.CancelFunc
+}
+
+func (r *cancelOnInputLimit) Read(p []byte) (int, error) {
+	n, err := r.ExecInputLimiter.Read(p)
+	if r.Exceeded() {
+		r.cancel()
+	}
+	return n, err
 }
 
 // ExecConsoleVM opens an interactive TTY console in the VM.

@@ -615,6 +615,11 @@ func (m *mockRuntime) ImportImage(_ context.Context, r io.Reader) (string, error
 	return "imported:latest", nil
 }
 
+func (m *mockRuntime) ExecStreamWithOptions(ctx context.Context, id string, opts domain.ExecStreamOptions, stdout, stderr io.Writer) (domain.ExecStreamResult, error) {
+	code, err := m.ExecStream(ctx, id, opts.Cmd, stdout, stderr)
+	return domain.ExecStreamResult{ExitCode: code}, err
+}
+
 func (m *mockRuntime) ExecConsole(_ context.Context, _ string, _ []string, _, _ uint16) (*domain.ConsoleSession, error) {
 	return nil, errors.New("not supported in mock")
 }

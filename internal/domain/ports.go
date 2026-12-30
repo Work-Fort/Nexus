@@ -83,6 +83,13 @@ type Runtime interface {
 	Delete(ctx context.Context, id string) error
 	Exec(ctx context.Context, id string, cmd []string) (*ExecResult, error)
 	ExecStream(ctx context.Context, id string, cmd []string, stdout, stderr io.Writer) (int, error)
+	// ExecStreamWithOptions runs opts.Cmd and streams its output until it has
+	// exited and its output is drained. A nil writer discards that stream.
+	// When opts.Timeout passes it kills the command and reports TimedOut
+	// without an error; when ctx ends it kills it and returns ctx's error. More
+	// stdin than opts.MaxInputBytes kills it with ErrExecInputLimitExceeded;
+	// output past opts.MaxOutputBytes is dropped and reported as Truncated.
+	ExecStreamWithOptions(ctx context.Context, id string, opts ExecStreamOptions, stdout, stderr io.Writer) (ExecStreamResult, error)
 	ExecConsole(ctx context.Context, id string, cmd []string, cols, rows uint16) (*ConsoleSession, error)
 	SetSnapshotQuota(ctx context.Context, snapName string, sizeBytes int64) error
 	DetectDistro(ctx context.Context, image string) (string, error)

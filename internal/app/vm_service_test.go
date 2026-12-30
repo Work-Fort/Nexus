@@ -407,6 +407,8 @@ func (m *mockStore) Delete(_ context.Context, id string) error {
 // --- mock Runtime ---
 
 type mockRuntime struct {
+	// execStream, if set, answers ExecStreamWithOptions.
+	execStream         func(ctx context.Context, opts domain.ExecStreamOptions, stdout, stderr io.Writer) (domain.ExecStreamResult, error)
 	quotaCalls         []string
 	quotaErr           error
 	lastStartRootSize  int64
@@ -662,6 +664,14 @@ func (m *mockRuntime) hasMount(containerPath string) bool {
 func (m *mockRuntime) ExecStream(_ context.Context, id string, cmd []string, stdout, stderr io.Writer) (int, error) {
 	stdout.Write([]byte("ok\n")) //nolint:errcheck
 	return 0, nil
+}
+
+func (m *mockRuntime) ExecStreamWithOptions(ctx context.Context, id string, opts domain.ExecStreamOptions, stdout, stderr io.Writer) (domain.ExecStreamResult, error) {
+	if m.execStream != nil {
+		return m.execStream(ctx, opts, stdout, stderr)
+	}
+	code, err := m.ExecStream(ctx, id, opts.Cmd, stdout, stderr)
+	return domain.ExecStreamResult{ExitCode: code}, err
 }
 
 func (m *mockRuntime) ExecConsole(_ context.Context, id string, cmd []string, cols, rows uint16) (*domain.ConsoleSession, error) {

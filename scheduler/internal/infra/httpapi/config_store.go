@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
 	"github.com/Work-Fort/Nexus/scheduler/internal/service"
 )
@@ -56,6 +57,15 @@ func RegisterConfigStore(mux *http.ServeMux, svc *service.Service) {
 
 	mux.HandleFunc("GET /v1/config/cloud_pools", ca.getSectionHandler(domain.ConfigSectionCloudPools, json.RawMessage("{}")))
 	mux.HandleFunc("PUT /v1/config/cloud_pools", ca.putSectionHandler(domain.ConfigSectionCloudPools))
+
+	mux.HandleFunc("GET /v1/config/exec", ca.getSectionHandler(domain.ConfigSectionExec, defaultExecLimits()))
+	mux.HandleFunc("PUT /v1/config/exec", ca.putSectionHandler(domain.ConfigSectionExec))
+}
+
+// defaultExecLimits is the exec section reported while none is set.
+func defaultExecLimits() json.RawMessage {
+	b, _ := json.Marshal(rootdomain.DefaultExecLimits()) // three integers: cannot fail
+	return b
 }
 
 type configStoreAPI struct{ svc *service.Service }
@@ -82,6 +92,7 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Builds       json.RawMessage            `json:"builds"`
 		Memory       json.RawMessage            `json:"memory"`
 		CloudPools   json.RawMessage            `json:"cloud_pools"`
+		Exec         json.RawMessage            `json:"exec"`
 		Overwrite    bool                       `json:"overwrite"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&body); err != nil {
@@ -100,6 +111,7 @@ func (a *configStoreAPI) importAll(rw http.ResponseWriter, r *http.Request) {
 		Builds:       body.Builds,
 		Memory:       body.Memory,
 		CloudPools:   body.CloudPools,
+		Exec:         body.Exec,
 	}, body.Overwrite)
 	if err != nil {
 		controlError(rw, err)
@@ -199,7 +211,8 @@ func (a *configStoreAPI) putSectionHandler(section string) http.HandlerFunc {
 			controlError(rw, err)
 			return
 		}
-		writeJSON(rw, http.StatusOK, map[string]any{"section": section, "restart_required": true})
+		writeJSON(rw, http.StatusOK, map[string]any{"section": section,
+			"restart_required": section != domain.ConfigSectionExec})
 	}
 }
 

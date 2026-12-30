@@ -20,7 +20,8 @@ func isValidConfigSection(sec string) bool {
 	switch sec {
 	case domain.ConfigSectionClusterLinks, domain.ConfigSectionBaseline, domain.ConfigSectionGPUClocks,
 		domain.ConfigSectionCluster, domain.ConfigSectionPeers, domain.ConfigSectionListen,
-		domain.ConfigSectionBuilds, domain.ConfigSectionMemory, domain.ConfigSectionCloudPools:
+		domain.ConfigSectionBuilds, domain.ConfigSectionMemory, domain.ConfigSectionCloudPools,
+		domain.ConfigSectionExec:
 		return true
 	default:
 		return false
@@ -97,13 +98,26 @@ func (s *Service) readDBSnapshotLocked(ctx context.Context) (domain.DBConfigSnap
 	} else if ok {
 		snap.CloudPools = raw
 	}
-	// With consensus, cloud_pools is cluster-wide: validate against the replicated copy.
+	if raw, ok, err := s.store.GetConfigSection(ctx, domain.ConfigSectionExec); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.Exec = raw
+	}
+	// With consensus, cloud_pools and exec are cluster-wide: use the replicated copies.
 	if raw, found, ok, err := s.replicatedCloudPools(); err != nil {
 		return domain.DBConfigSnapshot{}, err
 	} else if ok {
 		snap.CloudPools = nil
 		if found {
 			snap.CloudPools = raw
+		}
+	}
+	if raw, found, ok, err := s.replicatedSection(domain.ConfigSectionExec); err != nil {
+		return domain.DBConfigSnapshot{}, err
+	} else if ok {
+		snap.Exec = nil
+		if found {
+			snap.Exec = raw
 		}
 	}
 	return snap, nil
@@ -251,8 +265,8 @@ func (s *Service) GetConfigSection(ctx context.Context, section string) (json.Ra
 	if !isValidConfigSection(section) {
 		return nil, false, fmt.Errorf("unknown config section %q: %w", section, rootdomain.ErrValidation)
 	}
-	if section == domain.ConfigSectionCloudPools {
-		if raw, found, ok, err := s.replicatedCloudPools(); ok {
+	if isReplicatedSection(section) {
+		if raw, found, ok, err := s.replicatedSection(section); ok {
 			return raw, found, err
 		}
 	}
@@ -271,6 +285,11 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 	clean, err := validateJSONPayload(payload, wantArray)
 	if err != nil {
 		return err
+	}
+	if section == domain.ConfigSectionExec {
+		if clean, err = cleanExecSection(clean); err != nil {
+			return err
+		}
 	}
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
@@ -297,19 +316,20 @@ func (s *Service) PutConfigSection(ctx context.Context, section string, payload 
 		snap.Memory = clean
 	case domain.ConfigSectionCloudPools:
 		snap.CloudPools = clean
+	case domain.ConfigSectionExec:
+		snap.Exec = clean
 	}
-	if section == domain.ConfigSectionCloudPools {
-		prev, prevFound, replicated, err := s.replicatedCloudPools()
+	if isReplicatedSection(section) {
+		prev, prevFound, replicated, err := s.replicatedSection(section)
 		if err != nil {
 			return err
 		}
 		if replicated {
-			snap.CloudPools = clean
 			if err := s.validateProposedSnapshot(snap); err != nil {
 				return err
 			}
 			// The FSM's config observer notifies every node, this one included.
-			return s.proposeCloudPools(ctx, prev, prevFound, clean)
+			return s.proposeSection(ctx, section, prev, prevFound, clean)
 		}
 	}
 	if err := s.validateProposedSnapshot(snap); err != nil {
@@ -367,6 +387,7 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		Builds:       cur.Builds,
 		Memory:       cur.Memory,
 		CloudPools:   cur.CloudPools,
+		Exec:         cur.Exec,
 	}
 	if !overwrite {
 		for k, v := range cur.Tools {
@@ -451,11 +472,17 @@ func mergeDBSnapshots(cur, in domain.DBConfigSnapshot, overwrite bool) (domain.D
 		{"builds", in.Builds, cur.Builds, false, &target.Builds},
 		{"memory", in.Memory, cur.Memory, false, &target.Memory},
 		{"cloud_pools", in.CloudPools, cur.CloudPools, false, &target.CloudPools},
+		{"exec", in.Exec, cur.Exec, false, &target.Exec},
 	} {
 		if len(extra.inVal) > 0 {
 			clean, err := validateJSONPayload(extra.inVal, extra.wantArray)
 			if err != nil {
 				return domain.DBConfigSnapshot{}, err
+			}
+			if extra.name == domain.ConfigSectionExec {
+				if clean, err = cleanExecSection(clean); err != nil {
+					return domain.DBConfigSnapshot{}, err
+				}
 			}
 			if len(extra.curVal) > 0 && !overwrite {
 				return domain.DBConfigSnapshot{}, fmt.Errorf("%s already set (pass overwrite=true): %w", extra.name, rootdomain.ErrValidation)
@@ -507,7 +534,15 @@ func (s *Service) applyDBSnapshot(ctx context.Context, cur, target domain.DBConf
 		{domain.ConfigSectionBuilds, cur.Builds, target.Builds},
 		{domain.ConfigSectionMemory, cur.Memory, target.Memory},
 		{domain.ConfigSectionCloudPools, cur.CloudPools, target.CloudPools},
+		{domain.ConfigSectionExec, cur.Exec, target.Exec},
 	} {
+		if sec.key == domain.ConfigSectionExec {
+			if done, err := s.importReplicatedExec(ctx, sec.val); err != nil {
+				return err
+			} else if done {
+				continue
+			}
+		}
 		if len(sec.val) > 0 {
 			if err := s.store.PutConfigSection(ctx, sec.key, sec.val); err != nil {
 				return err

@@ -133,6 +133,9 @@ type Options struct {
 	// (cordon, ephemeral, taints): the VM service refuses VMs the node does
 	// not admit.
 	OnNodeScheduleReady func(func() rootdomain.EvictionPeer)
+	// OnExecLimitsReady is handed the live reader of the exec config section: the VM service
+	// caps streamed execs with it.
+	OnExecLimitsReady func(func(context.Context) (rootdomain.ExecLimits, error))
 	// OnRuntimePolicyLoaded runs once the stored policy revision (if any) is in force at start.
 	OnRuntimePolicyLoaded func()
 	// ConfigPath is the file a reload (SIGHUP, POST /v1/admin/reload) reads; empty: the default.
@@ -852,6 +855,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}, deps)
 	if opts.OnNodeScheduleReady != nil {
 		opts.OnNodeScheduleReady(svc.LocalEvictionPeer)
+	}
+	if opts.OnExecLimitsReady != nil {
+		opts.OnExecLimitsReady(svc.ExecLimits)
 	}
 	linkSvc.Store(svc)
 	// build profile writes by build:profile holders are bounded by the bootstrap builds block

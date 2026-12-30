@@ -64,6 +64,36 @@ Under a policy's `nexus` rules both endpoints, and the console, require the
 `vm:exec` capability. `vm:launch` alone does not allow running commands, so an
 identity that uses `nexus vm exec` needs `vm:exec`.
 
+## Stdin, working directory, environment, timeout and caps
+
+`VMService.ExecStreamVMWithOptions` and `Runtime.ExecStreamWithOptions` take
+`domain.ExecStreamOptions`. No endpoint uses them yet; the two above are
+unchanged.
+
+- **Stdin** is copied until EOF, which closes the command's stdin while its
+  output keeps flowing. If reading stdin fails, the command is killed, so it
+  never takes cut-off input for complete input.
+- **Timeout**: the command is killed and the result has `TimedOut`. When the
+  caller's context ends instead, the call returns the context's error.
+- **Killing** reaches the command itself. A child it left in the background is
+  no longer waited for, but may run on inside the VM.
+- **Caps**: more stdin than `MaxInputBytes` kills the command with
+  `ErrExecInputLimitExceeded`. Output past `MaxOutputBytes` (stdout and stderr
+  together) is dropped, the command runs on, and the result has `Truncated`.
+
+The caps come from the `exec` config section (`GET` and `PUT /v1/config/exec`,
+`nexus config exec`). A caller may lower a cap for one command, never raise it.
+
+| Key | Default |
+|-----|---------|
+| `max_input_bytes` | 1 GiB |
+| `max_output_bytes` | 1 GiB |
+| `max_message_bytes` | 4 MiB |
+
+A limit left out gets its default. Changes apply to the next command, without a
+restart. With consensus the section is cluster-wide, like `cloud_pools`. The
+standalone VM service has no config store and uses the defaults.
+
 ## Testing
 
 - **Unit**: `ExecStreamVM` rejects stopped VMs.
