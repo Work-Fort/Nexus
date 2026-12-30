@@ -59,3 +59,29 @@ func TestParseAssignArgs(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSnapshotArgs(t *testing.T) {
+	a, err := parseSnapshotArgs([]string{"/d/src", "/d/snaps", "s1", "1/300", "ro"})
+	if err != nil || a.src != "/d/src" || a.destDir != "/d/snaps" || a.name != "s1" || a.group != 1<<48|300 || !a.readOnly {
+		t.Fatalf("got %+v %v", a, err)
+	}
+	if a, err := parseSnapshotArgs([]string{"/d/src", "/d", "s1", "1/300", "rw"}); err != nil || a.readOnly {
+		t.Fatalf("rw: %+v %v", a, err)
+	}
+	for name, args := range map[string][]string{
+		"too few":     {"/d/src", "/d", "s1", "1/300"},
+		"slash name":  {"/d/src", "/d", "a/b", "1/300", "ro"},
+		"dot name":    {"/d/src", "/d", ".", "1/300", "ro"},
+		"dotdot name": {"/d/src", "/d", "..", "1/300", "ro"},
+		"nul name":    {"/d/src", "/d", "a\x00", "1/300", "ro"},
+		"empty name":  {"/d/src", "/d", "", "1/300", "ro"},
+		"level 0":     {"/d/src", "/d", "s", "0/300", "ro"},
+		"level 2":     {"/d/src", "/d", "s", "2/300", "ro"},
+		"zero id":     {"/d/src", "/d", "s", "1/0", "ro"},
+		"bad mode":    {"/d/src", "/d", "s", "1/300", "readonly"},
+	} {
+		if _, err := parseSnapshotArgs(args); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

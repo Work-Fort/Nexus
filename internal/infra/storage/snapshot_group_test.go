@@ -115,9 +115,9 @@ func TestEnsureSnapshotGroupErrors(t *testing.T) {
 }
 
 // Without the quota helper a drive snapshot joins no group.
-func TestExistingSnapshotGroupNeedsHelper(t *testing.T) {
+func TestSnapshotGroupMembershipNeedsHelper(t *testing.T) {
 	s := &BtrfsStorage{basePath: t.TempDir()}
-	if _, ok := s.existingSnapshotGroup("drv"); ok {
-		t.Fatal("a group without the quota helper")
+	if _, in, err := s.snapshotGroupMembership(context.Background(), "/drives/data", snapshotGroupID("drv")); err != nil || in {
+		t.Fatalf("without the quota helper: in=%v err=%v", in, err)
 	}
 }
