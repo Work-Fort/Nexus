@@ -125,6 +125,19 @@ func (l *HardwareClaimLedger) Reserve(c HardwareClaim) error {
 	return nil
 }
 
+// Record records c without checking it, replacing an earlier claim of the
+// same owner: for work that already runs (a job a restarted daemon takes over).
+func (l *HardwareClaimLedger) Record(c HardwareClaim) {
+	if c.Owner == "" {
+		return
+	}
+	c.Classes = append([]DeviceClass(nil), c.Classes...)
+	c.ExclusiveKeys = dedupKeys(c.ExclusiveKeys)
+	l.mu.Lock()
+	l.claims[c.Owner] = c
+	l.notifyLocked(c.IsVM())
+}
+
 // Release drops owner's claim; it reports whether there was one.
 func (l *HardwareClaimLedger) Release(owner string) bool {
 	l.mu.Lock()

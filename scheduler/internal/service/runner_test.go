@@ -95,6 +95,8 @@ type env struct {
 	events domain.JobEventSink
 	// inv: the host inventory (nil: none)
 	inv rootdomain.InventoryProvider
+	// hw: the node's hardware claim ledger (nil: none)
+	hw *rootdomain.HardwareClaimLedger
 	// rdev: the remote device bridge (nil: none)
 	rdev rootdomain.RemoteDeviceManager
 	// attemptPrep prepares job attempts for remote devices (nil: none)
@@ -179,7 +181,7 @@ func (e *env) build() {
 	}
 	e.svc, e.runner = service.New(e.cfg, service.Deps{Store: e.store, Machine: e.mach, GPU: e.gpu, Server: gufo.New(e.cfg.Policy.ServerBaseURL, "/health"),
 		Notifier: e.note, Steps: steps, Spans: results.Reader{}, Log: log, Recorder: e.rec, Energy: e.energy, Probe: netprobe.New(), Peers: e.peers,
-		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: authz.Provider(e.policy), Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev, AttemptPreparer: e.attemptPrep})
+		Workspaces: e.ws, Fetcher: e.fetcher, OutputSink: e.sink, Cluster: e.cluster, AuthPolicy: authz.Provider(e.policy), Outputs: results.Outputs{Root: e.cfg.ResultsRoot}, Events: e.events, Inventory: e.inv, RemoteDevices: e.rdev, AttemptPreparer: e.attemptPrep, HardwareClaims: e.hw})
 }
 
 func (e *env) write(name, text string) {

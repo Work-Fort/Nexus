@@ -415,7 +415,7 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 				return true
 			}
 		}
-		if short <= 0 {
+		if short <= 0 && r.policy().Memory.MainClaimUnenforced(need) == "" {
 			// the main lane's claim is reserved in the node's hardware ledger in the same
 			// step, so a VM start competing for the last memory cannot also take it
 			if err := r.reserveJobClaim(mainLaneClaimID, need); err != nil {

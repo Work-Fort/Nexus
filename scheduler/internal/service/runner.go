@@ -55,11 +55,11 @@ type Runner struct {
 	steps    domain.StepRunner
 	inv      rootdomain.InventoryProvider // the host's devices and capabilities (nil: none known)
 	// hw: the node's hardware claim ledger shared with the VM service (nil: none).
-	hw *rootdomain.HardwareClaimLedger
-	spans    domain.SpanSource
-	fsm      *transitions
-	log      *slog.Logger
-	rec      domain.Recorder
+	hw    *rootdomain.HardwareClaimLedger
+	spans domain.SpanSource
+	fsm   *transitions
+	log   *slog.Logger
+	rec   domain.Recorder
 
 	// remoteDevices: the bridge holding the jobs' remote device leases (nil: none).
 	remoteDevices rootdomain.RemoteDeviceManager

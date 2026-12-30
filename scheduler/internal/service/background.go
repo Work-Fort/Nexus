@@ -666,11 +666,19 @@ const (
 // the lane.
 func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *domain.Job, att *attachment, mode bgMode) {
 	run := b.add(job, r.cloudPoolOf(job))
+	if r.hw != nil && run.claim > 0 {
+		// admitted builds reserved their claim already; a resumed or recovered one holds it
+		// from now on as well (it runs whatever the ledger says)
+		r.hw.Record(rootdomain.HardwareClaim{Owner: rootdomain.HardwareClaimJobPrefix + job.ID, MemoryBytes: int64(float64(run.claim) * bytesPerGiB)})
+	}
 	b.wg.Add(1)
 	slot := run.slot
 	go func() {
 		defer func() {
 			b.remove(job.ID)
+			if r.hw != nil {
+				r.hw.Release(rootdomain.HardwareClaimJobPrefix + job.ID) // its memory is free in the node's ledger
+			}
 			if ctx.Err() == nil { // a stop leaves the slot as it is: the ledger's stop records it
 				paused, halted := r.bgHeld(work)
 				rv, _ := r.resv.current(work)
