@@ -20,7 +20,12 @@ const CapHostShareAttach = domain.CapHostShareAttach
 // ShareScope limits the host-share:attach capability of a nexus rule to some
 // host shares. Each entry is "<share>", which covers the share's root and every
 // subpath, or "<share>/<subpath>", which covers that subpath and everything
-// below it.
+// below it. A subpath segment may be the placeholder "{subject}" (whole
+// segment only), which stands for the caller's own name, so one rule gives
+// each identity its own directory: "accounts/{subject}" grants alice
+// "accounts/alice" and bob "accounts/bob". The name is the one Nexus records
+// as a VM owner (see SubjectPlaceholder); when it is not a valid subpath
+// segment the entry grants nothing.
 type ShareScope struct {
 	Shares []string `json:"shares"`
 }
@@ -40,12 +45,58 @@ func (s *ShareScope) UnmarshalJSON(raw []byte) error {
 		return errors.New("share_scope.shares must name at least one host share")
 	}
 	for _, entry := range in.Shares {
-		if _, _, err := domain.SplitHostShareEntry(entry); err != nil {
+		if err := validateShareScopeEntry(entry); err != nil {
 			return fmt.Errorf("share_scope.shares: invalid entry %q: %w", entry, err)
 		}
 	}
 	*s = ShareScope{Shares: in.Shares}
 	return nil
+}
+
+// SubjectPlaceholder is the share_scope subpath segment that stands for the
+// caller's own name: its identity ("oidc:<subject>" for an OIDC person, the
+// subject otherwise), which is also the name a VM owner is checked by.
+const SubjectPlaceholder = "{subject}"
+
+// validateShareScopeEntry checks a share_scope entry. The placeholder may only
+// be a whole subpath segment, never the share name or part of a segment.
+func validateShareScopeEntry(entry string) error {
+	name, rest, _ := strings.Cut(entry, "/")
+	if strings.Contains(name, "{") || strings.Contains(name, "}") {
+		return fmt.Errorf("the share name cannot hold a placeholder; %s may only be a whole subpath segment", SubjectPlaceholder)
+	}
+	if rest != "" {
+		for _, seg := range strings.Split(rest, "/") {
+			if seg != SubjectPlaceholder && (strings.Contains(seg, "{") || strings.Contains(seg, "}")) {
+				return fmt.Errorf("segment %q: the only placeholder is %s, as a whole subpath segment", seg, SubjectPlaceholder)
+			}
+		}
+	}
+	// Validate the rest with a stand-in that is a valid segment.
+	_, _, err := domain.SplitHostShareEntry(strings.ReplaceAll(entry, SubjectPlaceholder, "subject"))
+	return err
+}
+
+// expandShareScopeEntry returns entry's segments with every placeholder
+// replaced by subject. It reports false when the entry has a placeholder and
+// subject is not a valid subpath segment (empty, "oidc:<subject>", ...): such
+// an entry grants nothing.
+func expandShareScopeEntry(entry, subject string) ([]string, bool) {
+	name, rest, isSub := strings.Cut(entry, "/")
+	segs := []string{name}
+	if !isSub {
+		return segs, true
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == SubjectPlaceholder {
+			if !domain.ValidHostShareSubpathSegment(subject) {
+				return nil, false
+			}
+			seg = subject
+		}
+		segs = append(segs, seg)
+	}
+	return segs, true
 }
 
 // checkShareScope rejects a share_scope on a rule whose capabilities it can't limit.
@@ -127,7 +178,7 @@ func (e *PolicyEngine) HostShareAccess(p Principal) HostShareAccess {
 	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.ShareScope != nil }) {
 		return AllHostShares()
 	}
-	return e.hostShareAccess(e.expandIdentities(p))
+	return e.hostShareAccess(p.Identity(), e.expandIdentities(p))
 }
 
 // HostShareAccessForOwner returns the restricted host share entries the VM
@@ -141,7 +192,7 @@ func (e *PolicyEngine) HostShareAccessForOwner(owner string) HostShareAccess {
 	if e == nil || len(e.nexusRules) == 0 || owner == "" {
 		return AllHostShares()
 	}
-	return e.hostShareAccess(e.expandIdentities(Principal{Subject: owner}))
+	return e.hostShareAccess(owner, e.expandIdentities(Principal{Subject: owner}))
 }
 
 // HostShareAccessForOwnerEnforced is HostShareAccessForOwner for
@@ -155,7 +206,7 @@ func (e *PolicyEngine) HostShareAccessForOwnerEnforced(owner string) HostShareAc
 	if e == nil || len(e.nexusRules) == 0 || !ownerIsSubject(owner) {
 		return HostShareAccess{}
 	}
-	return e.hostShareAccess(e.expandIdentities(Principal{Subject: owner}))
+	return e.hostShareAccess(owner, e.expandIdentities(Principal{Subject: owner}))
 }
 
 // ownerIsSubject reports whether owner can name a subject: it is not empty and
@@ -164,7 +215,9 @@ func ownerIsSubject(owner string) bool {
 	return owner != "" && owner != "*" && !strings.HasPrefix(owner, "group:")
 }
 
-func (e *PolicyEngine) hostShareAccess(identities map[string]bool) HostShareAccess {
+// hostShareAccess combines the grants of the rules matching identities. subject
+// is the caller's name that a SubjectPlaceholder stands for.
+func (e *PolicyEngine) hostShareAccess(subject string, identities map[string]bool) HostShareAccess {
 	var a HostShareAccess
 	for _, rule := range e.nexusRules {
 		if !matchSrc(rule.Principals, identities) {
@@ -180,11 +233,9 @@ func (e *PolicyEngine) hostShareAccess(identities map[string]bool) HostShareAcce
 			return AllHostShares()
 		}
 		for _, entry := range rule.ShareScope.Shares {
-			name, sub, err := domain.SplitHostShareEntry(entry)
-			if err != nil {
-				continue // rejected at parse time
+			if segs, ok := expandShareScopeEntry(entry, subject); ok {
+				a.grants = append(a.grants, segs)
 			}
-			a.grants = append(a.grants, append([]string{name}, sub...))
 		}
 	}
 	return a

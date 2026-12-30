@@ -254,3 +254,83 @@ func TestHostShareAccessForOwnerEnforced(t *testing.T) {
 		t.Error("open policy grants restricted shares under enforce")
 	}
 }
+
+func TestShareScopeSubjectPlaceholderParse(t *testing.T) {
+	t.Parallel()
+	rule := func(entry string) string {
+		return `{"nexus": [{"principals": ["a"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["` + entry + `"]}}]}`
+	}
+	for _, entry := range []string{"accounts/{subject}", "accounts/{subject}/cache", "home/users/{subject}", "a/{subject}/{subject}"} {
+		if _, err := ParsePolicy([]byte(rule(entry))); err != nil {
+			t.Errorf("%s: %v", entry, err)
+		}
+	}
+	for _, entry := range []string{
+		"{subject}", "{subject}/x", "acc{subject}/x", "accounts/u-{subject}", "accounts/{subject}x",
+		"accounts/{Subject}", "accounts/{email}", "accounts/{subject", "accounts/subject}", "accounts/{}",
+		"accounts/{subject}/", "accounts//{subject}",
+	} {
+		if _, err := ParsePolicy([]byte(rule(entry))); err == nil {
+			t.Errorf("%s: accepted", entry)
+		}
+	}
+}
+
+func TestShareScopeSubjectPlaceholderMatching(t *testing.T) {
+	t.Parallel()
+	pe := mustPolicy(t, `{
+	"groups": {"users": ["alice", "bob", "oidc:carol", "*"]},
+	"nexus": [
+		{"principals": ["group:users"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["accounts/{subject}", "cache"]}}
+	]
+}`)
+	key := func(s string) Principal { return Principal{Subject: s, AuthMethod: "apikey"} }
+	for _, c := range []struct {
+		p     Principal
+		entry string
+		want  bool
+	}{
+		{key("alice"), "accounts/alice", true},
+		{key("alice"), "accounts/alice/deep", true},
+		{key("alice"), "accounts/bob", false},
+		{key("alice"), "accounts/alicex", false},
+		{key("alice"), "accounts", false},
+		{key("alice"), "accounts/{subject}", false}, // the placeholder is never literal
+		{key("alice"), "cache/x", true},
+		{key("bob"), "accounts/bob", true},
+		{key("bob"), "accounts/alice", false},
+		// An OIDC person's name, "oidc:carol", is not a subpath segment: the
+		// placeholder grants nothing, the rule's other entries still do.
+		{Principal{Subject: "carol", AuthMethod: "oidc"}, "accounts/carol", false},
+		{Principal{Subject: "carol", AuthMethod: "oidc"}, "accounts/oidc:carol", false},
+		{Principal{Subject: "carol", AuthMethod: "oidc"}, "cache", true},
+	} {
+		if got := pe.HostShareAccess(c.p).Allows(c.entry); got != c.want {
+			t.Errorf("%s (%s) attaching %q = %v, want %v", c.p.Subject, c.p.AuthMethod, c.entry, got, c.want)
+		}
+	}
+	if got := pe.HostShareAccess(key("alice")).Shares(); got != "accounts/alice, cache" {
+		t.Errorf("Shares() = %q", got)
+	}
+	if got := pe.HostShareAccess(Principal{Subject: "carol", AuthMethod: "oidc"}).Shares(); got != "cache" {
+		t.Errorf("OIDC Shares() = %q", got)
+	}
+	// Owners are checked by the same name.
+	for _, c := range []struct {
+		owner, entry string
+		want         bool
+	}{
+		{"alice", "accounts/alice", true},
+		{"alice", "accounts/bob", false},
+		{"bob", "accounts/bob/x", true},
+		{"*", "accounts/*", false},
+		{"oidc:carol", "accounts/carol", false},
+	} {
+		if got := pe.HostShareAccessForOwner(c.owner).Allows(c.entry); got != c.want {
+			t.Errorf("owner %q attaching %q = %v, want %v", c.owner, c.entry, got, c.want)
+		}
+		if got := pe.HostShareAccessForOwnerEnforced(c.owner).Allows(c.entry); got != c.want {
+			t.Errorf("enforced owner %q attaching %q = %v, want %v", c.owner, c.entry, got, c.want)
+		}
+	}
+}

@@ -983,6 +983,14 @@ host_shares:
   the share and every directory below it; `<share>/<a>` covers `<a>` and
   everything below it. Matching is by path segment, so `accounts/team-a` does
   not cover `accounts/team-ab`.
+- A subpath segment may be `{subject}`, which stands for the caller's own
+  name, so one rule gives each identity its own directory:
+  `accounts/{subject}` covers `accounts/alice` for `alice` and `accounts/bob`
+  for `bob`. The name is the caller's identity, the same one a VM owner is
+  checked by. `{subject}` must be a whole segment of the subpath (not the
+  share name, not part of a segment). When the name isn't a valid subpath
+  segment (an OIDC person is `oidc:<subject>`), the entry grants nothing; the
+  rule's other entries still do.
 - `host-share:attach` without a `share_scope` covers every restricted share.
   Several matching rules add up.
 - A `share_scope` without `host-share:attach` in the same rule, an empty or
