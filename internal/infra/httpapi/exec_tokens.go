@@ -203,11 +203,30 @@ func ExecTokenGate(next, routes http.Handler, svc *app.VMService, fwd VMPeerReso
 		// is never passed on with this host's own rights.
 		r.Header.Set(HeaderForwardedBy, "exec-token")
 		if r.Method == http.MethodPost {
+			defer limitWritesAfter(ctx, w)()
 			withoutDeadlines(routes).ServeHTTP(w, r)
 			return
 		}
 		routes.ServeHTTP(w, r)
 	})
+}
+
+// limitWritesAfter ends the response soon after ctx, also when the caller
+// doesn't read it. Call the returned function when the response is complete,
+// so that the next one on the connection is not limited.
+func limitWritesAfter(ctx context.Context, w http.ResponseWriter) (done func()) {
+	rc := http.NewResponseController(w)
+	limited := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(limited)
+		_ = rc.SetWriteDeadline(time.Now().Add(execCloseTimeout))
+	})
+	return func() {
+		if !stop() {
+			<-limited
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+	}
 }
 
 func refuseExecToken(w http.ResponseWriter) {

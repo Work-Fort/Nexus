@@ -85,6 +85,15 @@ func (r *tokenRuntime) TaskRunning(ctx context.Context, id string) (bool, error)
 
 func (r *tokenRuntime) ExecStream(ctx context.Context, _ string, cmd []string, stdout, _ io.Writer) (int, error) {
 	io.WriteString(stdout, "ok\n") //nolint:errcheck
+	if cmd[0] == "flood" {
+		defer r.waits.Add(1)
+		for ctx.Err() == nil {
+			if _, err := stdout.Write(make([]byte, 64<<10)); err != nil {
+				return -1, err
+			}
+		}
+		return -1, ctx.Err()
+	}
 	if cmd[0] == "wait" {
 		r.waits.Add(1)
 		<-ctx.Done()
@@ -787,6 +796,32 @@ func TestExecTokenExpiryAndRevocationCloseStreams(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("caller that does not read", func(t *testing.T) {
+		t.Parallel()
+		host := newTokenNode(t, nil)
+		id := host.create(t, "lead", "tool", "")
+		host.start(t, id)
+		g := host.mint(t, "lead", id, "{}")
+		req, err := http.NewRequest("POST", host.srv.URL+"/v1/vms/"+id+"/exec/stream", strings.NewReader(`{"cmd":["flood"]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+g.Token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := host.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		time.Sleep(500 * time.Millisecond) // the connection fills up
+		host.want(t, 204, "lead", "DELETE", path(id), "")
+		for deadline := time.Now().Add(20 * time.Second); host.rt.waits.Load() == 0; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the command outlived the token")
+			}
+		}
+	})
 
 	t.Run("daemon restart", func(t *testing.T) {
 		t.Parallel()
