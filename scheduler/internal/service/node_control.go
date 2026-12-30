@@ -75,6 +75,9 @@ type EvacuateRequest struct {
 	PreferPermanent bool   `json:"prefer_permanent,omitempty"`
 	IncludeJobs     *bool  `json:"include_jobs,omitempty"`
 	Reason          string `json:"reason,omitempty"`
+	// localCordonFallback: when replicating the cordon fails, cordon in memory anyway
+	// (automatic undock, where the leader may be out of reach).
+	localCordonFallback bool
 }
 
 // EvacuationResult reports the outcome of draining and migrating workloads off a node.
@@ -95,6 +98,9 @@ type NodeControl struct {
 	cordoned     bool
 	autoCordoned bool
 	taints       []domain.Taint
+	// taintsSet: the standalone store holds taints set explicitly (SetNodeTaints), which
+	// then replace the configured initial taints on restart.
+	taintsSet bool
 	// cloudBroker: the initial taints carry the cloud-broker taint (the node
 	// has a cloud account); SetNodeTaints always keeps it.
 	cloudBroker bool
@@ -159,7 +165,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 			diagPaths = append(diagPaths, struct{ name, path string }{dp.Name, dp.Path})
 		}
 	}
-	return &NodeControl{
+	nc := &NodeControl{
 		nodeName:           name,
 		ephemeral:          d.Ephemeral,
 		taints:             append([]domain.Taint(nil), d.InitialTaints...),
@@ -192,6 +198,12 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		buildGroups:        make(map[string]*JobGroupTracker),
 		hw:                 d.HardwareClaims,
 	}
+	var store domain.ConfigStore
+	if d.Store != nil {
+		store = d.Store
+	}
+	nc.hydrateNodeSchedule(store)
+	return nc
 }
 
 func validateTaints(taints []domain.Taint) error {
@@ -357,34 +369,39 @@ func nodeHardwareClaims(l *rootdomain.HardwareClaimLedger) []rootdomain.Hardware
 	return l.VMSummaries()
 }
 
-// SetNodeTaints validates and updates node taints, replicating through Raft when leader and
-// recording an observational update in gossip. On a node with a cloud account the
-// cloud-broker taint is always kept: a new list without it gets it re-added.
+// SetNodeTaints validates and updates node taints. With consensus on, the change is proposed
+// (or forwarded to the leader) through Raft and the in-memory taints change only once it
+// commits; standalone, it is saved in the local store first. An observational update goes to
+// gossip. On a node with a cloud account the cloud-broker taint is always kept: a new list
+// without it gets it re-added.
 func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) error {
 	if err := validateTaints(taints); err != nil {
 		return err
 	}
 	nc := s.nodeCtrl
-	nc.mu.Lock()
+	nc.mu.RLock()
 	taints = domain.WithCloudBrokerTaint(taints, nc.cloudBroker)
-	nc.taints = append([]domain.Taint(nil), taints...)
 	nodeName := nc.nodeName
 	raftNode := nc.raft
 	gossip := nc.gossip
-	nc.mu.Unlock()
+	cordoned := nc.cordoned
+	nc.mu.RUnlock()
 
 	formatted := formatTaints(taints)
 	if raftNode != nil {
-		if _, isLeader, _, _ := raftNode.Status(); isLeader {
-			if _, err := raftNode.Propose(ctx, rootdomain.CoordinationCommand{
-				Op:     rootdomain.OpSetTaints,
-				NodeID: nodeName,
-				Taints: formatted,
-			}); err != nil && !errors.Is(err, rootdomain.ErrNotLeader) {
-				return err
-			}
+		if err := s.proposeNodeSchedule(ctx, raftNode, rootdomain.CoordinationCommand{
+			Op:     rootdomain.OpSetTaints,
+			NodeID: nodeName,
+			Taints: formatted,
+		}); err != nil {
+			return fmt.Errorf("replicate node taints: %w", err)
 		}
+	} else if err := s.saveLocalNodeSchedule(ctx, localNodeSchedule{Cordoned: cordoned, Taints: formatted, TaintsSet: true}); err != nil {
+		return err
 	}
+	nc.mu.Lock()
+	nc.taints = append([]domain.Taint(nil), taints...)
+	nc.mu.Unlock()
 	_ = gossip.Set("node."+nodeName+".taints", formatted, time.Now().UTC().UnixMilli(), nodeName)
 	for _, t := range taints {
 		if t.Effect == domain.EffectNoExecute {
@@ -395,27 +412,33 @@ func (s *Service) SetNodeTaints(ctx context.Context, taints []domain.Taint) erro
 	return nil
 }
 
-// SetNodeCordon updates whether new workloads may schedule on this node.
+// SetNodeCordon updates whether new workloads may schedule on this node. With consensus on,
+// the change is proposed (or forwarded to the leader) through Raft; standalone, it is saved in
+// the local store. The in-memory flag changes only after that succeeds, so it survives a
+// daemon restart.
 func (s *Service) SetNodeCordon(ctx context.Context, cordoned bool) error {
 	nc := s.nodeCtrl
-	nc.mu.Lock()
-	nc.cordoned = cordoned
+	nc.mu.RLock()
 	nodeName := nc.nodeName
 	raftNode := nc.raft
 	gossip := nc.gossip
-	nc.mu.Unlock()
+	local := localNodeSchedule{Cordoned: cordoned, Taints: formatTaints(nc.taints), TaintsSet: nc.taintsSet}
+	nc.mu.RUnlock()
 
 	if raftNode != nil {
-		if _, isLeader, _, _ := raftNode.Status(); isLeader {
-			if _, err := raftNode.Propose(ctx, rootdomain.CoordinationCommand{
-				Op:       rootdomain.OpSetCordon,
-				NodeID:   nodeName,
-				Cordoned: cordoned,
-			}); err != nil && !errors.Is(err, rootdomain.ErrNotLeader) {
-				return err
-			}
+		if err := s.proposeNodeSchedule(ctx, raftNode, rootdomain.CoordinationCommand{
+			Op:       rootdomain.OpSetCordon,
+			NodeID:   nodeName,
+			Cordoned: cordoned,
+		}); err != nil {
+			return fmt.Errorf("replicate node cordon: %w", err)
 		}
+	} else if err := s.saveLocalNodeSchedule(ctx, local); err != nil {
+		return err
 	}
+	nc.mu.Lock()
+	nc.cordoned = cordoned
+	nc.mu.Unlock()
 	_ = gossip.Set("node."+nodeName+".cordoned", cordoned, time.Now().UTC().UnixMilli(), nodeName)
 	return nil
 }
@@ -1032,7 +1055,13 @@ func (s *Service) EvacuateNode(ctx context.Context, req EvacuateRequest) (Evacua
 	}
 	if targetNode == nc.nodeName {
 		if err := s.SetNodeCordon(ctx, true); err != nil {
-			return EvacuationResult{}, err
+			if !req.localCordonFallback {
+				return EvacuationResult{}, err
+			}
+			// an undocked node may not reach the leader: cordon locally so it still
+			// evacuates; the replicated flag catches up once it can propose again
+			s.log.Warn("replicate undock cordon failed; cordoning locally", "node", nc.nodeName, "error", errText(err))
+			s.cordonLocally(true)
 		}
 	}
 
@@ -1152,8 +1181,9 @@ func (s *Service) HandleUndock(ctx context.Context) {
 	nc.autoCordoned = true
 	nc.mu.Unlock()
 	res, err := s.EvacuateNode(ctx, EvacuateRequest{
-		PreferPermanent: true,
-		Reason:          "primary link down",
+		PreferPermanent:     true,
+		Reason:              "primary link down",
+		localCordonFallback: true,
 	})
 	if err != nil {
 		s.log.Warn("undock evacuation failed", "node", nc.nodeName, "error", errText(err))

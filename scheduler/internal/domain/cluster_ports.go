@@ -28,6 +28,13 @@ type ClusterCoordinator interface {
 	Peers() []rootdomain.PeerConfig
 	Directory() []rootdomain.ClusterNodeRecord
 	RemovedNodes() map[string]bool
+	// ProposeOrForward applies cmd on the leader: directly when this node leads, else by
+	// forwarding it to the leader's sync endpoint with client.
+	ProposeOrForward(ctx context.Context, client *http.Client, cmd rootdomain.CoordinationCommand) error
+	// NodeSchedule reads a node's replicated cordon flag and taints.
+	NodeSchedule(nodeID string) (cordoned bool, taints []string, found bool)
+	// SetNodeScheduleObserver registers fn for replicated cordon/taint changes and snapshot restores.
+	SetNodeScheduleObserver(fn func(nodeID string, cordoned bool, taints []string))
 }
 
 // ObservationStore is the convergent store of observations the nodes gossip.
