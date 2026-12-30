@@ -20,6 +20,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/app"
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/cni"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
@@ -107,7 +108,7 @@ func (r *tokenRuntime) WatchExits(ctx context.Context, fn func(domain.ExitEvent)
 // tokenNode is a host with authentication and exec tokens.
 type tokenNode struct {
 	*scopeNode
-	sql    *sqlite.Store
+	sql    infra.Store
 	rt     *tokenRuntime
 	policy atomic.Pointer[auth.PolicyEngine]
 }
@@ -132,7 +133,7 @@ func newTokenNode(t *testing.T, fwd httpapi.VMPeerResolver) *tokenNode {
 }
 
 // newTokenNodeOn is a daemon on a store and VMs that may be there already.
-func newTokenNodeOn(t *testing.T, store *sqlite.Store, rt *tokenRuntime, fwd httpapi.VMPeerResolver) *tokenNode {
+func newTokenNodeOn(t *testing.T, store infra.Store, rt *tokenRuntime, fwd httpapi.VMPeerResolver) *tokenNode {
 	t.Helper()
 	n := &tokenNode{scopeNode: &scopeNode{store: store}, sql: store, rt: rt}
 	n.policy.Store(parsePolicy(t, tokenPolicy))
