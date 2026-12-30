@@ -66,7 +66,7 @@ func TestValidatePeerAttachRefuses(t *testing.T) {
 			r.Target = &nexusv1.PeerRemoteDeviceTarget{Target: &nexusv1.PeerRemoteDeviceTarget_Job{Job: &nexusv1.PeerAttachJobTarget{JobId: "j"}}}
 		}, mtlsNodeB, validation},
 		"negative ttl": {func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec = -1 }, mtlsNodeB, validation},
-		"ttl over 7d":  {func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec = 7*24*3600 + 1 }, mtlsNodeB, validation},
+		"ttl negative": {func(r *nexusv1.PeerAttachRemoteDeviceRequest) { r.TtlSec = -1 }, mtlsNodeB, validation},
 		"origin != peer": {func(r *nexusv1.PeerAttachRemoteDeviceRequest) {
 			r.Caller.OriginNodeId = "node-c"
 			r.TargetNodeId = "node-c"

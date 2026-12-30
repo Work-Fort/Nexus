@@ -276,6 +276,15 @@ func recipientOf(runsAs, owner string) string {
 	return owner
 }
 
+// lentByOf is the lender of g's lease: its owner when it lends the device
+// to somebody else, never the lessee itself.
+func lentByOf(g grant) string {
+	if g.ownerLend == g.lessee {
+		return ""
+	}
+	return g.ownerLend
+}
+
 // grant is one lease request.
 type grant struct {
 	sel        domain.RemoteDeviceSelector
@@ -483,6 +492,10 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 				g.lessee = recipientOf(vm.RunsAs, vm.Owner)
 			}
 		}
+	}
+	if g.ownerLend != "" && g.lessee == "" && g.vmID == "" && g.remote == nil && g.jobID == "" {
+		// No target: the owner leases its own device for itself.
+		g.lessee = g.ownerLend
 	}
 	if g.ownerLend != "" && g.lessee == "" {
 		// The verified recipient can't be resolved: no lease, and never
@@ -733,7 +746,9 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 			denied = &domain.RemoteDeviceDeniedError{Reason: "only the device's owner may lend it"}
 			continue
 		}
-		if m.opts.Authz != nil {
+		// The owner using its own device has nobody else to check.
+		selfUse := g.ownerLend != "" && g.lessee == g.ownerLend
+		if m.opts.Authz != nil && !selfUse {
 			// An owner-lend checks the verified recipient's eligibility
 			// (owner_lend), never the lender; the owner's consent is this
 			// authenticated request. The mode is fixed here, before the
@@ -825,7 +840,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		return nil, fmt.Errorf("%w: lease generation: %w", domain.ErrUnavailable, err)
 	}
 	now := m.opts.Now().UTC()
-	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, vmInstance: g.vmInst, jobID: g.jobID, leasedAt: now,
+	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: lentByOf(g), vmID: g.vmID, vmInstance: g.vmInst, jobID: g.jobID, leasedAt: now,
 		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream)}
 	if g.clientIP != "" && m.opts.Firewall != nil {
 		fwd := domain.RemoteDeviceForward{LeaseID: l.id, SrcIP: g.clientIP, DstIP: bindIP, DstPort: port}
