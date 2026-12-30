@@ -123,19 +123,26 @@ func TestRecheckKeepsRetryingAndIsCancellable(t *testing.T) {
 	}
 	az.ok.Store(true)
 	eventually(t, func() bool { return !e.m.LeaseSuspended(l.LeaseID) }, "resumed after the authorizer answered")
-
-	// A long backoff ends at once on unlease.
-	recheckBackoff = func(int) time.Duration { return time.Hour }
-	az.ok.Store(false)
-	e.m.Invalidate(&hivev1.AuthzInvalidationEvent{Epoch: "e1", Seq: 2, Kind: hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_POLICY})
-	n := az.calls.Load()
-	eventually(t, func() bool { return az.calls.Load() > n }, "checked once")
 	e.m.mu.Lock()
 	ll := e.m.leases[l.LeaseID]
 	e.m.mu.Unlock()
 	if ll == nil {
 		t.Fatal("lease gone")
 	}
+	// The first recheck loop must have ended before the backoff is swapped.
+	eventually(t, func() bool {
+		e.m.mu.Lock()
+		defer e.m.mu.Unlock()
+		return !ll.authority.checking
+	}, "first recheck loop ended")
+
+	// A long backoff ends at once on unlease.
+	recheckBackoff = func(int) time.Duration { return time.Hour }
+	az.ok.Store(false)
+	// Count before the event: its loop may check and sleep before we look.
+	n := az.calls.Load()
+	e.m.Invalidate(&hivev1.AuthzInvalidationEvent{Epoch: "e1", Seq: 2, Kind: hivev1.AuthzInvalidationKind_AUTHZ_INVALIDATION_KIND_POLICY})
+	eventually(t, func() bool { return az.calls.Load() > n }, "checked once")
 	if err := e.m.Unlease(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
