@@ -130,5 +130,6 @@ func NewCommands(rt *Runtime) []*cobra.Command {
 		newDeviceCmd(rt),
 		newTemplateCmd(rt),
 		newNetworkCmd(rt),
+		newHostSharesCmd(rt),
 	}
 }

@@ -277,7 +277,7 @@ var vmRoutes = []scopeRoute{
 // otherOps are the remaining operations: reads that hide env at most, creation,
 // and what does not act on one VM.
 var otherOps = []string{
-	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots",
+	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots", "list-host-shares",
 	// Operators only (node:admin), never by vm_scope.
 	"set-vm-owner",
 	// Keyed creates; the VM cleanup checks vm_scope like delete-vm.

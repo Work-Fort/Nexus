@@ -111,3 +111,84 @@ func TestRestrictedShareNotPermitted(t *testing.T) {
 		refused(rec)
 	}
 }
+
+// GET /v1/host-shares lists every configured share with whether the caller may
+// attach it, and the subpaths a share_scope limits it to. It never returns a
+// host path.
+func TestListHostShares(t *testing.T) {
+	dir := t.TempDir()
+	svc := app.NewVMService(newMockStore(), newMockRuntime(), &cni.NoopNetwork{},
+		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: "runc", SpoolDir: t.TempDir(),
+			HostShares: []domain.HostShare{
+				{Name: "models", HostPath: filepath.Join(dir, "models"), ContainerPath: "/models"},
+				{Name: "accounts", HostPath: filepath.Join(dir, "accounts"), ContainerPath: "/run/accounts",
+					SubpathsOnly: true, Writable: true, Restricted: true},
+				{Name: "cache", HostPath: filepath.Join(dir, "cache"), ContainerPath: "/cache", Writable: true, Restricted: true},
+				{Name: "secret", HostPath: filepath.Join(dir, "secret"), ContainerPath: "/secret", Restricted: true},
+			}}))
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["svc"], "capabilities": ["vm:launch", "host-share:attach"], "limits": {},
+		 "share_scope": {"shares": ["accounts/team-a", "accounts/team-c/x", "cache", "secret/sub"]}},
+		{"principals": ["ops"], "capabilities": ["host-share:attach"]},
+		{"principals": ["reader"], "capabilities": ["vm:read"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
+	health := app.NewHealthService()
+	t.Cleanup(health.Stop)
+	mux := http.NewServeMux()
+	httpapi.RegisterVMRoutes(mux, svc, health)
+
+	type row struct {
+		Name       string
+		Attachable bool
+		Subpaths   string
+	}
+	list := func(subject string) []row {
+		t.Helper()
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Subject: subject, AuthMethod: "apikey"}))
+			mux.ServeHTTP(w, r)
+		})
+		rec := doRequest(h, "GET", "/v1/host-shares", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: GET /v1/host-shares = %d %s", subject, rec.Code, rec.Body)
+		}
+		if strings.Contains(rec.Body.String(), dir) || strings.Contains(rec.Body.String(), "host_path") {
+			t.Errorf("%s: answer names a host path: %s", subject, rec.Body)
+		}
+		var got []domain.HostShareOffer
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		var rows []row
+		for _, o := range got {
+			rows = append(rows, row{o.Name, o.Attachable, strings.Join(o.AttachableSubpaths, ",")})
+		}
+		return rows
+	}
+	for subject, want := range map[string][]row{
+		"svc": {{"accounts", true, "team-a,team-c/x"}, {"cache", true, ""}, {"models", true, ""},
+			{"secret", false, ""}}, // secret allows no subpaths, so its subpath grant is useless
+		"ops":    {{"accounts", true, ""}, {"cache", true, ""}, {"models", true, ""}, {"secret", true, ""}},
+		"reader": {{"accounts", false, ""}, {"cache", false, ""}, {"models", true, ""}, {"secret", false, ""}},
+	} {
+		if got := list(subject); !slicesEqual(got, want) {
+			t.Errorf("%s: shares = %+v, want %+v", subject, got, want)
+		}
+	}
+}
+
+func slicesEqual[T comparable](a, b []T) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}

@@ -101,14 +101,20 @@ func (a HostShareAccess) Allows(entry string) bool {
 	})
 }
 
-// Shares lists the scoped grants, sorted, joined by ", ". Empty for All.
-func (a HostShareAccess) Shares() string {
+// Grants lists the scoped grants, "<share>" or "<share>/<subpath>", sorted and
+// without duplicates. Empty for All.
+func (a HostShareAccess) Grants() []string {
 	out := make([]string, 0, len(a.grants))
 	for _, g := range a.grants {
 		out = append(out, strings.Join(g, "/"))
 	}
 	slices.Sort(out)
-	return strings.Join(slices.Compact(out), ", ")
+	return slices.Compact(out)
+}
+
+// Shares lists the scoped grants, sorted, joined by ", ". Empty for All.
+func (a HostShareAccess) Shares() string {
+	return strings.Join(a.Grants(), ", ")
 }
 
 // HostShareAccess returns the restricted host share entries p may attach. A

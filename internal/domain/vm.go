@@ -48,6 +48,22 @@ type ShareMount struct {
 	Writable      bool   `json:"writable"`
 }
 
+// HostShareOffer describes one host share a node offers, as a caller sees it:
+// how it is configured and whether that caller may attach it. It never carries
+// the host path.
+type HostShareOffer struct {
+	Name          string `json:"name" doc:"Share name, as VMs attach it"`
+	ContainerPath string `json:"container_path" doc:"Where the share is mounted in a VM's container"`
+	Writable      bool   `json:"writable" doc:"Whether a VM can write to the host directory (the operator configured read_only: false); otherwise it is read-only"`
+	AllowSubpaths bool   `json:"allow_subpaths" doc:"Whether <share>/<subpath>, a directory below the share, may be attached"`
+	SubpathsOnly  bool   `json:"subpaths_only" doc:"Whether only <share>/<subpath> may be attached, never the share's root"`
+	AutoAttach    bool   `json:"auto_attach" doc:"Whether every VM on this node gets the share"`
+	Restricted    bool   `json:"restricted" doc:"Whether attaching the share needs the host-share:attach permission for it"`
+	Attachable    bool   `json:"attachable" doc:"Whether the caller may attach the share, or some subpaths of it (see attachable_subpaths). An unrestricted share is attachable by anyone with vm:launch on the VM"`
+	// AttachableSubpaths lists the subpaths a scoped grant limits the caller to.
+	AttachableSubpaths []string `json:"attachable_subpaths,omitempty" doc:"When a share_scope limits the caller to some subpaths of a restricted share, those subpaths (each attachable as <share>/<subpath>, with everything below it). Empty when the caller may attach the whole share or nothing"`
+}
+
 // Select returns the share that entry, "<name>" or "<name>/<subpath>", asks for.
 // s is the configured share called <name>. For a subpath the result is named
 // after the whole entry and both its paths are extended by the subpath. Select

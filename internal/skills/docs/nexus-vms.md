@@ -246,6 +246,11 @@ it attach it, plus `*`, `node:admin`, the local host and cluster peers. `share_s
   entry; unrestricted and `auto_attach` shares always pass. To clean up a stopped VM holding refused entries, remove
   all of them with `PUT`/`PATCH` (no `host-share:attach` needed); a change that keeps one is refused.
 
+To see what you may attach, run `nexus host-shares` (`GET /v1/host-shares`). It lists every share this node offers
+with `rw`/`ro`, its path in the VM, whether it is restricted, and whether you may attach it: `yes`, `no`, or the
+`<share>/<subpath>` entries a `share_scope` limits you to. In the API that is `attachable` and `attachable_subpaths`.
+It never shows host paths.
+
 Roll out in this order: grant every consumer `host-share:attach` (with a `share_scope`) first, then mark the share
 `restricted`, then run with `host-share-start-check: warn` and clear the warnings, then switch to `enforce`.
 

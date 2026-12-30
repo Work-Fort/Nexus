@@ -27,6 +27,9 @@ type DriveAccess interface {
 type HostShareAccess interface {
 	All() bool
 	Allows(entry string) bool
+	// Grants lists the scoped grants, "<share>" or "<share>/<subpath>". It is
+	// empty when All is true or nothing is granted.
+	Grants() []string
 }
 
 // ImageAccess is the set of image repositories a caller may use.
@@ -98,11 +101,13 @@ type openShares struct{}
 
 func (openShares) All() bool          { return true }
 func (openShares) Allows(string) bool { return true }
+func (openShares) Grants() []string   { return nil }
 
 type noShares struct{}
 
 func (noShares) All() bool          { return false }
 func (noShares) Allows(string) bool { return false }
+func (noShares) Grants() []string   { return nil }
 
 // Bound implements AppPolicy.
 func (OpenPolicy) Bound() bool { return false }
