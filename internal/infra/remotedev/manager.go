@@ -44,6 +44,8 @@ type VMNetwork struct {
 	Gateway string
 	// Owner is the VM's owner, if known.
 	Owner string
+	// RunsAs is the identity that runs inside the VM, if known.
+	RunsAs string
 	// InstanceID is the VM's live run instance, empty when it is not
 	// running.
 	InstanceID string
@@ -265,6 +267,15 @@ func (l *lease) view() domain.RemoteDeviceLease {
 	return v
 }
 
+// recipientOf is the verified principal a target runs as: its runs_as
+// identity when known, else its owner.
+func recipientOf(runsAs, owner string) string {
+	if runsAs != "" {
+		return runsAs
+	}
+	return owner
+}
+
 // grant is one lease request.
 type grant struct {
 	sel        domain.RemoteDeviceSelector
@@ -412,7 +423,7 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			g.jobID = req.RemoteVM.JobID
 		}
 		if g.ownerLend != "" {
-			g.lessee = req.RemoteVM.Owner
+			g.lessee = recipientOf(req.RemoteVM.RunsAs, req.RemoteVM.Owner)
 		}
 	} else if req.VMRef != "" {
 		m.mu.Lock()
@@ -433,16 +444,21 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 			}
 			g.vmID, g.remote = t.VMID, t
 			if g.ownerLend != "" {
-				g.lessee = t.Owner
+				g.lessee = recipientOf(t.RunsAs, t.Owner)
 			}
 		} else if err != nil {
 			return domain.RemoteDeviceLease{}, err
 		} else {
 			g.vmID, g.vmInst, g.bindIP, g.clientIP = vm.ID, vm.InstanceID, vm.Gateway, vm.IP
 			if g.ownerLend != "" {
-				g.lessee = vm.Owner
+				g.lessee = recipientOf(vm.RunsAs, vm.Owner)
 			}
 		}
+	}
+	if g.ownerLend != "" && g.lessee == "" {
+		// The verified recipient can't be resolved: no lease, and never
+		// the lender in its place.
+		return domain.RemoteDeviceLease{}, &domain.RemoteDeviceDeniedError{Reason: "owner-lend: the recipient of the lease can't be resolved"}
 	}
 	l, err := m.acquire(ctx, g)
 	if err != nil {
@@ -563,7 +579,7 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	tun := d.tun
 	view := l.view()
 	m.mu.Unlock()
-	tun.sendLeaseUpdated(d.id, &view)
+	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.notifyEndpoints(l)
 	m.opts.Log.Info("remote device lease extended", "device", d.id, "lease", l.id, "expires_at", exp)
 	return view, nil
@@ -667,15 +683,22 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 	var denied *domain.RemoteDeviceDeniedError
 	sawTaken := false
 	for _, d := range free {
-		if g.ownerLend != "" {
-			if d.owner != g.ownerLend {
-				denied = &domain.RemoteDeviceDeniedError{Reason: "only the device's owner may lend it"}
-				continue
-			}
-		} else if m.opts.Authz != nil {
-			ok, reason, err := m.opts.Authz.CheckDeviceUse(ctx, domain.RemoteDeviceAuthzRequest{
+		if g.ownerLend != "" && d.owner != g.ownerLend {
+			denied = &domain.RemoteDeviceDeniedError{Reason: "only the device's owner may lend it"}
+			continue
+		}
+		if m.opts.Authz != nil {
+			// An owner-lend checks the verified recipient's eligibility
+			// (owner_lend), never the lender; the owner's consent is this
+			// authenticated request. The mode is fixed here, before the
+			// check: a denied standing check is never retried as owner_lend.
+			areq := domain.RemoteDeviceAuthzRequest{
 				Principal: g.principal, Kind: d.kind, Serial: d.serial, Owner: d.owner, CallerAuthorization: g.callerAuth,
-			})
+			}
+			if g.ownerLend != "" {
+				areq = domain.RemoteDeviceAuthzRequest{Principal: g.lessee, Kind: d.kind, Serial: d.serial, Owner: d.owner, OwnerLend: true}
+			}
+			ok, reason, err := m.opts.Authz.CheckDeviceUse(ctx, areq)
 			if err != nil {
 				denied = &domain.RemoteDeviceDeniedError{Reason: err.Error()}
 				continue
@@ -803,7 +826,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 
 	go m.acceptLoop(l)
-	tun.sendLeaseUpdated(d.id, &view)
+	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.notifyEndpoints(l)
 	m.opts.Log.Info("remote device leased", "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
 	return l, nil
@@ -831,7 +854,7 @@ func (m *Manager) release(l *lease, reason string) {
 	m.teardown(l, reason)
 	m.notifyEndpoints(l)
 	if connected {
-		tun.sendLeaseUpdated(d.id, nil)
+		tun.sendLeaseUpdated(d.id, l.generation, nil)
 	}
 	go m.clearProjection(d)
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)

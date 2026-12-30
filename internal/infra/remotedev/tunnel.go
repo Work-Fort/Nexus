@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -466,11 +467,13 @@ func (t *tunnel) sendError(code, message string) {
 	_ = t.send(&nexusv1.RemoteDeviceTunnelErrorFrame{Type: msgError, Code: code, Message: message})
 }
 
-func (t *tunnel) sendLeaseUpdated(deviceID string, l *domain.RemoteDeviceLease) {
+// sendLeaseUpdated tells the client about the lease with generation gen,
+// or, when l is nil, that it ended. gen is from Nexus's own record.
+func (t *tunnel) sendLeaseUpdated(deviceID string, gen uint64, l *domain.RemoteDeviceLease) {
 	if t == nil {
 		return
 	}
-	f := &nexusv1.RemoteDeviceLeaseUpdatedFrame{Type: msgLeaseUpdated, DeviceId: deviceID}
+	f := &nexusv1.RemoteDeviceLeaseUpdatedFrame{Type: msgLeaseUpdated, DeviceId: deviceID, LeaseGeneration: gen}
 	if l != nil {
 		f.Lease = LeaseProto(*l)
 	}
@@ -622,6 +625,15 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	l.streams[s.id] = s
 	devID := l.dev.id
 	dev := l.dev
+	open, berr := streamBinding(s.id, l)
+	if berr != nil {
+		delete(t.streams, s.id)
+		delete(l.streams, s.id)
+		m.mu.Unlock()
+		m.opts.Log.Warn("remote device connection refused: no verified stream binding", "lease", l.id, "device", devID, "err", berr)
+		_ = c.Close()
+		return
+	}
 	// Counted under m.mu while the device is registered (checked above), so a
 	// cleanup that unregistered it first never misses this goroutine.
 	t.streamWG.Add(1)
@@ -630,7 +642,7 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	defer dev.streamWG.Done()
 	m.mu.Unlock()
 
-	if err := t.send(&nexusv1.RemoteDeviceStreamOpenFrame{Type: msgStreamOpen, StreamId: s.id, DeviceId: devID}); err != nil {
+	if err := t.send(open); err != nil {
 		s.close("tunnel write failed", sideBridge, false)
 		return
 	}
@@ -698,4 +710,28 @@ func (s *stream) pumpFromTCP() {
 			return
 		}
 	}
+}
+
+// streamBinding builds the stream_open frame of stream id on lease l, with
+// the binding (kind, device_id, recipient, lease_id, lease_generation) taken
+// only from Nexus's own record of the lease: never from the lease caller or
+// lender, and never from anything the guest says. Called under m.mu.
+//
+// A lease whose binding can't be filled in completely opens no stream,
+// except for a kind bridged before the binding existed ("adb"), which gets
+// the older frame without any binding: a binding is never sent in part.
+func streamBinding(id uint32, l *lease) (*nexusv1.RemoteDeviceStreamOpenFrame, error) {
+	f := &nexusv1.RemoteDeviceStreamOpenFrame{Type: msgStreamOpen, StreamId: id, DeviceId: l.dev.id}
+	recipient := l.lessee
+	if recipient != "" && recipient == l.lentBy {
+		return nil, fmt.Errorf("recipient is the lender")
+	}
+	if l.id == "" || l.generation == 0 || l.dev.kind == "" || l.dev.id == "" || recipient == "" {
+		if l.dev.kind == domain.RemoteDeviceKindADB {
+			return f, nil
+		}
+		return nil, fmt.Errorf("lease %q (generation %d, kind %q) has no verified recipient or generation", l.id, l.generation, l.dev.kind)
+	}
+	f.LeaseId, f.LeaseGeneration, f.Kind, f.Recipient = l.id, l.generation, l.dev.kind, recipient
+	return f, nil
 }

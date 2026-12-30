@@ -88,10 +88,14 @@ type authzResource struct {
 	Owner  string `json:"owner"`
 }
 
+// ReasonOwnerLend is Hive's reason for an allowed owner-lend check.
+const ReasonOwnerLend = "owner_lend"
+
 type authzRequest struct {
 	Capability string        `json:"capability"`
 	Principal  string        `json:"principal,omitempty"`
 	Resource   authzResource `json:"resource"`
+	OwnerLend  bool          `json:"owner_lend,omitempty"`
 }
 
 // CheckDeviceUse implements domain.RemoteDeviceAuthzChecker. A non-2xx answer
@@ -101,6 +105,7 @@ func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceA
 		Capability: CapabilityDeviceUse,
 		Principal:  req.Principal,
 		Resource:   authzResource{Type: "device", Kind: req.Kind, Serial: req.Serial, Owner: req.Owner},
+		OwnerLend:  req.OwnerLend,
 	})
 	if err != nil {
 		return false, "", err
@@ -145,6 +150,11 @@ func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceA
 	reason := out.GetReason()
 	if !out.GetAllowed() && reason == "" {
 		reason = "not allowed"
+	}
+	if req.OwnerLend && out.GetAllowed() && reason != ReasonOwnerLend {
+		// An older Hive ignores owner_lend and answers another question
+		// ("owner", "granted_agent"): only "owner_lend" accepts an owner-lend.
+		return false, fmt.Sprintf("authorizer did not answer the owner-lend check (reason %q)", reason), nil
 	}
 	return out.GetAllowed(), reason, nil
 }

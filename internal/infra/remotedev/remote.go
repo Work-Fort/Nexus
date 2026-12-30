@@ -32,6 +32,8 @@ type RemoteVMTarget struct {
 	VMID       string
 	InstanceID string
 	Owner      string
+	// RunsAs is the identity the target runs as, when its node knows it.
+	RunsAs string
 	// JobID and AttemptID, set instead of VMID and InstanceID, name the job
 	// attempt of a create-time attach on NodeID. Never both.
 	JobID     string
@@ -214,7 +216,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	tun := d.tun
 	view := l.view()
 	m.mu.Unlock()
-	tun.sendLeaseUpdated(d.id, &view)
+	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.opts.Log.Info("remote device leased to a vm on another node", "device", d.id, "lease", l.id, "generation", gen, "vm", g.vmID, "vm_node", rb.VMNodeID, "endpoint", endpoint)
 	return l, nil
 }

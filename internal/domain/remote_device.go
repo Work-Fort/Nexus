@@ -158,6 +158,12 @@ type RemoteDeviceAuthzRequest struct {
 	// CallerAuthorization is the caller's Authorization header, used when
 	// Principal is empty so the authorizer can check the caller itself.
 	CallerAuthorization string
+	// OwnerLend asks only whether Principal may be lent this device by its
+	// owner for one lease (Hive's owner_lend check): the owner's consent is
+	// proven by Nexus itself, and no standing grant is looked up or written.
+	// Set it before the first check from who made the request; a denied
+	// standing check is never retried with it.
+	OwnerLend bool
 }
 
 // RemoteDeviceAuthzChecker decides whether a lease may be granted. A nil

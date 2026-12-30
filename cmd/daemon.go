@@ -800,7 +800,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 				return remotedev.VMNetwork{}, fmt.Errorf("caller may not use vm %s: %w", ref, domain.ErrForbidden)
 			}
 		}
-		vmNet := remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}
+		vmNet := remotedev.VMNetwork{ID: vm.ID, IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner, RunsAs: vm.RunsAs}
 		if vm.State == domain.VMStateRunning && vm.StartedAt != nil {
 			vmNet.InstanceID = remotedev.VMInstanceID(vm.ID, *vm.StartedAt)
 		}
