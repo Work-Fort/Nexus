@@ -370,3 +370,38 @@ func TestBridgeHostPinnedCallsNeedVMIdentity(t *testing.T) {
 		t.Fatal("bridge torn down by an unfenced call")
 	}
 }
+
+// An UpdateDuration naming neither a deadline nor until_revoked keeps the
+// bridge's current duration instead of clearing the deadline.
+func TestBridgeHostUpdateDurationEmptyKeepsDeadline(t *testing.T) {
+	h, vms, _, a := newTestBridgeHost(t, "")
+	vms.set(BridgeVM{ID: "vm1", InstanceID: "i1", IP: "127.0.0.1", Gateway: "127.0.0.1"})
+	a.reserved["rdl_1"] = 1
+	ctx := context.Background()
+	spec := testSpec("rdl_1", 1, "vm1", "i1")
+	spec.ExpiresAt = time.Now().Add(time.Hour).Truncate(time.Second)
+	if _, err := h.Create(ctx, spec, "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.UpdateDuration(ctx, "rdl_1", 1, "vm1", "i1", time.Time{}, false, "node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.ExpiresAt.Equal(spec.ExpiresAt) || got.UntilRevoked {
+		t.Fatalf("empty update changed duration: expires %v until_revoked %v", got.ExpiresAt, got.UntilRevoked)
+	}
+	h.mu.Lock()
+	armed := h.bridges["rdl_1"] != nil && h.bridges["rdl_1"].timer != nil
+	h.mu.Unlock()
+	if !armed {
+		t.Fatal("empty update disarmed the expiry timer")
+	}
+	got, err = h.UpdateDuration(ctx, "rdl_1", 1, "vm1", "i1", time.Time{}, true, "node-a")
+	if err != nil || !got.ExpiresAt.IsZero() || !got.UntilRevoked {
+		t.Fatalf("until_revoked update: %+v %v", got, err)
+	}
+	got, err = h.UpdateDuration(ctx, "rdl_1", 1, "vm1", "i1", time.Time{}, false, "node-a")
+	if err != nil || !got.ExpiresAt.IsZero() || !got.UntilRevoked {
+		t.Fatalf("empty update after until_revoked: %+v %v", got, err)
+	}
+}

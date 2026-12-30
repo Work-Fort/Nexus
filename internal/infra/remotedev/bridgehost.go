@@ -524,11 +524,12 @@ func (h *BridgeHost) UpdateDuration(ctx context.Context, leaseID string, gen uin
 		h.mu.Unlock()
 		return BridgeSpec{}, ErrBridgeLeaseNotFound
 	}
-	b.spec.ExpiresAt = expiresAt
 	switch {
 	case untilRevoked:
+		b.spec.ExpiresAt = time.Time{}
 		b.spec.UntilRevoked = true
 	case !expiresAt.IsZero():
+		b.spec.ExpiresAt = expiresAt
 		b.spec.UntilRevoked = false
 	}
 	// A PATCH extends a lease; for a create-time bind it never proves the
