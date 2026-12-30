@@ -267,9 +267,12 @@ labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
 network, no OCI hooks, `no_new_privileges` and two mounts: the pinned
 `nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate`, and
 the generation's output directory at `/out` (`nosuid,nodev,noexec`). On the host
-that directory has mode `0777`, so a workload that does not run as root in the
-guest can write to it; its parents, the generation's scratch directory and the
-scratch root, are `0700`, so no other host user can reach it. The gate is
+that directory has mode `0733`, so a workload that does not run as root in the
+guest can create files in it but not list it. Its parents, the generation's
+scratch directory and the scratch root, are `0700`, so no other host user can
+reach it. Such a workload should write flat files directly under `/out` and make
+them readable to all (`0644`, set explicitly because a umask can narrow it): the
+daemon must be able to read them for the archive and remove them. The gate is
 the process argv. The image entrypoint is never used. The process environment is
 a minimal `PATH` plus the gate token; nothing is inherited from the image
 configuration.

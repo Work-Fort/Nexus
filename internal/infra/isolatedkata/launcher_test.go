@@ -7,12 +7,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,10 +222,19 @@ func passVerify(e isolatedverify.Expect) (isolatedverify.Result, error) {
 
 var step = Step{Name: "build", Image: "registry.example/app@sha256:" + strings.Repeat("a", 64), Argv: []string{"make", "test"}, Attempt: 1, Profile: 3, Final: true}
 
-// A guest workload that is not root writes to /out through virtiofsd: the directory is open to all
-// whatever the umask, while both of its parents keep other host users out.
+// A guest workload that is not root writes to /out through virtiofsd: everyone may create files in
+// the directory but not list it, whatever the umask, while both parents keep other host users out.
 func TestOutputDirWritableByNonRootGuest(t *testing.T) {
+	for _, umask := range []int{0o022, 0o077, 0} {
+		t.Run(fmt.Sprintf("umask %#o", umask), func(t *testing.T) { testOutputDirModes(t, umask) })
+	}
+}
+
+func testOutputDirModes(t *testing.T, umask int) {
 	l, rt, _ := newTest(t, "qemu", passVerify)
+	// The umask is process-wide: this test must not run in parallel with others.
+	old := syscall.Umask(umask)
+	defer syscall.Umask(old)
 	if err := os.MkdirAll(l.cfg.ScratchRoot, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -238,10 +249,17 @@ func TestOutputDirWritableByNonRootGuest(t *testing.T) {
 	if out != filepath.Join(sb.scratch, "out") {
 		t.Fatalf("output dir %s", out)
 	}
-	for dir, want := range map[string]os.FileMode{l.cfg.ScratchRoot: 0o700, sb.scratch: 0o700, out: 0o777} {
+	for dir, want := range map[string]os.FileMode{l.cfg.ScratchRoot: 0o700, sb.scratch: 0o700, out: 0o733} {
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != want {
 			t.Errorf("%s: %v %v, want %#o", dir, fi, err, want)
 		}
+	}
+	// Every generation has its own output directory; none is shared.
+	if _, err := l.Launch(context.Background(), "job-2", "g-2", step, "tok456"); err != nil {
+		t.Fatal(err)
+	}
+	if other := rt.specs[1].OutputHostDir; other == out || filepath.Dir(other) == filepath.Dir(out) {
+		t.Errorf("generations share an output directory: %s and %s", out, other)
 	}
 }
 

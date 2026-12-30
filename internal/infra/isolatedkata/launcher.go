@@ -282,9 +282,10 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	if err := os.Mkdir(outDir, 0o700); err != nil {
 		return sb, err
 	}
-	// A workload that is not root in the guest must be able to write to /out, whatever the
-	// daemon's umask. Other host users cannot reach it: both parents are 0700.
-	if err := os.Chmod(outDir, 0o777); err != nil {
+	// A workload that is not root in the guest must be able to create files in /out, whatever
+	// the daemon's umask; it gets no directory listing. Other host users cannot reach it: both
+	// parents are 0700.
+	if err := os.Chmod(outDir, 0o733); err != nil {
 		return sb, err
 	}
 	nsPath, err := l.cfg.NetNS.Path(gen)
