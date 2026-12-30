@@ -315,7 +315,12 @@ func membershipOf(t *testing.T, path string) (Membership, uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parents, err := QgroupParents(openDirFd(t, path), QgroupID(0, id))
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	parents, err := QgroupParents(fd, QgroupID(0, id))
 	if err != nil {
 		t.Fatal(err)
 	}
