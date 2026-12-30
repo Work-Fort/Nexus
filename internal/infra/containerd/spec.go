@@ -140,7 +140,7 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 			Destination: "/etc/resolv.conf",
 			Type:        "bind",
 			Source:      createCfg.ResolvConfPath,
-			Options:     []string{"rbind", "ro"},
+			Options:     resolvConfMountOptions(),
 		}}))
 	}
 
@@ -159,7 +159,7 @@ func buildSpecOptsWithCDI(imgCfg ocispec.ImageConfig, image string, createCfg do
 				Destination: "/nexus-init.sh",
 				Type:        "bind",
 				Source:      createCfg.InitScriptPath,
-				Options:     []string{"rbind", "ro"},
+				Options:     initScriptMountOptions(),
 			},
 			cgroupMount,
 		}))
@@ -551,7 +551,7 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 			Destination: "/etc/resolv.conf",
 			Type:        "bind",
 			Source:      cfg.ResolvConfPath,
-			Options:     []string{"rbind", "ro"},
+			Options:     resolvConfMountOptions(),
 		})
 	}
 	if cfg.InitScriptPath != "" {
@@ -559,7 +559,7 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 			Destination: "/nexus-init.sh",
 			Type:        "bind",
 			Source:      cfg.InitScriptPath,
-			Options:     []string{"rbind", "ro"},
+			Options:     initScriptMountOptions(),
 		})
 	}
 	if len(cfg.RemoveMounts) > 0 {
@@ -575,6 +575,18 @@ func refreshSpecOnStart(spec *specs.Spec, cfg domain.CreateConfig) {
 			Options:     bindMountOptions(m),
 		})
 	}
+}
+
+// resolvConfMountOptions returns the bind options for the daemon-managed
+// /etc/resolv.conf: read-only, with no setuid, device or exec semantics.
+func resolvConfMountOptions() []string {
+	return []string{"rbind", "ro", "nosuid", "nodev", "noexec"}
+}
+
+// initScriptMountOptions returns the bind options for the daemon-managed init
+// script: read-only, with no setuid or device semantics.
+func initScriptMountOptions() []string {
+	return []string{"rbind", "ro", "nosuid", "nodev"}
 }
 
 func bindMountOptions(m domain.Mount) []string {

@@ -753,6 +753,23 @@ func (s *VMService) syncDriveDeleted(ctx context.Context, id string) {
 	}
 }
 
+// nodeExporterContainerPath is where the node_exporter binary is bind-mounted
+// inside every VM.
+const nodeExporterContainerPath = "/usr/local/bin/node_exporter"
+
+// nodeExporterMount returns the bind mount of the host node_exporter binary
+// into a VM. It is always read-only, nosuid and nodev; it must stay
+// executable, so noexec is not set.
+func (s *VMService) nodeExporterMount() domain.Mount {
+	return domain.Mount{
+		HostPath:      s.config.Metrics.NodeExporterPath,
+		ContainerPath: nodeExporterContainerPath,
+		ReadOnly:      true,
+		NoSuid:        true,
+		NoDev:         true,
+	}
+}
+
 // MetricsPort returns the configured node_exporter listen port.
 func (s *VMService) MetricsPort() int {
 	if s.config.Metrics.ListenPort == 0 {
@@ -1097,12 +1114,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 
 	// Bind-mount node_exporter when metrics are configured.
 	if s.config.Metrics.NodeExporterPath != "" {
-		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{
-			{
-				HostPath:      s.config.Metrics.NodeExporterPath,
-				ContainerPath: "/usr/local/bin/node_exporter",
-			},
-		}))
+		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{s.nodeExporterMount()}))
 	}
 	if len(shareMounts) > 0 {
 		createOpts = append(createOpts, domain.WithMounts(shareMounts))
@@ -1524,12 +1536,7 @@ func (s *VMService) buildStartOptsAt(ctx context.Context, vm *domain.VM, first *
 		}
 	}
 	if s.config.Metrics.NodeExporterPath != "" {
-		startOpts = append(startOpts, domain.WithMounts([]domain.Mount{
-			{
-				HostPath:      s.config.Metrics.NodeExporterPath,
-				ContainerPath: "/usr/local/bin/node_exporter",
-			},
-		}))
+		startOpts = append(startOpts, domain.WithMounts([]domain.Mount{s.nodeExporterMount()}))
 	}
 	if len(shareMounts) > 0 {
 		startOpts = append(startOpts, domain.WithMounts(shareMounts))
@@ -2284,9 +2291,7 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 
 	// Bind-mount node_exporter when metrics are configured.
 	if s.config.Metrics.NodeExporterPath != "" {
-		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{
-			{HostPath: s.config.Metrics.NodeExporterPath, ContainerPath: "/usr/local/bin/node_exporter"},
-		}))
+		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{s.nodeExporterMount()}))
 	}
 	shareMounts, err := s.hostShareMountsForVM(vm)
 	if err != nil {
@@ -3259,10 +3264,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	}
 
 	if s.config.Metrics.NodeExporterPath != "" {
-		mounts = append(mounts, domain.Mount{
-			HostPath:      s.config.Metrics.NodeExporterPath,
-			ContainerPath: "/usr/local/bin/node_exporter",
-		})
+		mounts = append(mounts, s.nodeExporterMount())
 	}
 	shareMounts, err := s.hostShareMountsForVM(vm)
 	if err != nil {
