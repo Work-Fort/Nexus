@@ -3,8 +3,9 @@
 //go:build linux
 
 // Command nexus-isolated-netns creates, inspects and removes the child network namespaces of
-// isolated Kata sandboxes for a daemon that is not root. It carries CAP_SYS_ADMIN and nothing
-// else, and is installed root:nexus, mode 0750.
+// isolated Kata sandboxes for a daemon that is not root. It carries CAP_SYS_ADMIN (namespaces
+// and their mounts) and CAP_NET_ADMIN (the net.vsock sysctls of the namespaces it makes) and
+// nothing else, and is installed root:nexus, mode 0750.
 //
 //	nexus-isolated-netns [-root DIR] create <generation>
 //	nexus-isolated-netns [-root DIR] teardown <generation>
@@ -34,14 +35,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
-// buildOp is the helper's own child process in a new user namespace (vsockproof.BuildInUserNS).
-// Run by anyone else it only makes a namespace nobody can reach.
-const buildOp = "build-in-userns"
-
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == buildOp {
-		exit(vsockproof.ServeBuild())
-	}
 	h, args, err := parse(os.Args[1:])
 	if err != nil {
 		exit(err)
@@ -60,7 +54,7 @@ func exit(err error) {
 type helper struct {
 	roots vsockproof.Roots
 	// Replaced in tests, which cannot create or enter namespaces.
-	build    func() (*os.File, error)
+	newChild func(gen string) (*vsockproof.Child, error)
 	open     func(gen string) (*os.File, error)
 	verifyNS func(ns *os.File) error
 	listen   func(ns *os.File, port uint32) (*os.File, error)
@@ -87,8 +81,10 @@ func parse(argv []string) (helper, []string, error) {
 
 func newHelper(roots vsockproof.Roots) helper {
 	return helper{
-		roots:    roots,
-		build:    func() (*os.File, error) { return vsockproof.BuildInUserNS(buildOp) },
+		roots: roots,
+		newChild: func(gen string) (*vsockproof.Child, error) {
+			return vsockproof.CreateLocalChild(roots, gen, vsockproof.CreateOptions{})
+		},
 		open:     roots.OpenGeneration,
 		verifyNS: vsockproof.VerifyChildNS,
 		listen:   vsockproof.ListenHost,
@@ -148,7 +144,7 @@ func (h helper) run(args []string, out io.Writer) error {
 }
 
 func (h helper) create(gen string, out io.Writer) error {
-	c, err := vsockproof.CreateLocalChild(h.roots, gen, vsockproof.CreateOptions{Build: h.build})
+	c, err := h.newChild(gen)
 	if err != nil {
 		return err
 	}

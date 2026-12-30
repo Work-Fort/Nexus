@@ -66,7 +66,7 @@ func goodProcs() map[int]*fakeProc {
 		qemuPID: {ppid: shimPID, comm: "qemu-system-x86", ns: childNS,
 			fds: []string{"anon_inode:kvm-vm", "anon_inode:kvm-vcpu:0", "socket:[501]"}},
 		vfsPID:   {ppid: shimPID, comm: "virtiofsd", ns: vfsNS},
-		servePID: {ppid: vfsPID, comm: "virtiofsd", ns: vfsNS, extraFile: files},
+		servePID: {ppid: vfsPID, comm: "virtiofsd", ns: vfsNS, fds: []string{"/dev/null"}, extraFile: files},
 	}
 }
 

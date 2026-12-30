@@ -26,6 +26,9 @@ func fakePID(t *testing.T, files map[string]string, fds ...string) string {
 	if err := os.MkdirAll(filepath.Join(dir, "fd"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte("42 (x) S 1"+strings.Repeat(" 0", 17)+" 4242 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	for name, v := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0o644); err != nil {
 			t.Fatal(err)
@@ -122,7 +125,7 @@ func (f virtiofsFake) root(t *testing.T) string {
 	if f.mountinfo != "" {
 		files["mountinfo"] = f.mountinfo
 	}
-	root := fakePID(t, files, f.fds...)
+	root := fakePID(t, files, append(slices.Clone(f.fds), "/dev/null")...) // a live process holds some descriptor
 	for pid, ns := range map[string]string{"1": "net:[4026531840]", strconv.Itoa(hostPID): f.netns} {
 		dir := filepath.Join(root, pid, "ns")
 		if err := os.MkdirAll(dir, 0o755); err != nil {

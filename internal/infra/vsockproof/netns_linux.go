@@ -31,10 +31,40 @@ type Child struct {
 // CreateOptions control CreateLocalChild.
 type CreateOptions struct {
 	Listen bool // create the Nexus listener (inference mode)
-	// Build, if set, returns a handle to an already built C (see BuildInUserNS) instead of
-	// unsharing it on a thread of this process. C is verified before it is bind-mounted.
-	// It cannot be combined with Listen.
-	Build func() (*os.File, error)
+}
+
+// childKernel is what the P -> C sequence does to and asks of the kernel. Every function but
+// preflight and snapshot acts on the calling thread. Replaced in tests.
+type childKernel struct {
+	userNS    uint64 // inode of the user namespace that must own the host netns, P and C
+	preflight func() error
+	snapshot  func() (HostSnapshot, error)
+	identify  func() (netNSIdent, error)
+	unshare   func() error
+	write     func(name, value string) error
+	verify    func() error
+	bind      func(target string) error
+}
+
+func hostKernel() childKernel {
+	return childKernel{
+		userNS:    initUserNSIno,
+		preflight: func() error { return Preflight("/proc") },
+		snapshot:  func() (HostSnapshot, error) { return SnapshotHost("/proc") },
+		identify:  identifyThreadNetNS,
+		unshare:   func() error { return unix.Unshare(unix.CLONE_NEWNET) },
+		// /proc/sys/net resolves against the calling thread's netns.
+		write: func(name, value string) error { return WriteSysctl("/proc", name, value) },
+		verify: func() error {
+			if err := VerifyChildIsolated("/proc"); err != nil {
+				return err
+			}
+			return VerifyNoUplinks("/proc/thread-self")
+		},
+		bind: func(target string) error {
+			return unix.Mount("/proc/thread-self/ns/net", target, "none", unix.MS_BIND, "")
+		},
+	}
 }
 
 // CreateLocalChild runs the P -> C sequence on a locked OS thread that is
@@ -45,22 +75,35 @@ type CreateOptions struct {
 //	unshare(CLONE_NEWNET)            // fresh child C, ns_mode=local
 //	echo 0 > g2h_fallback            // inside C only
 //
+// It needs CAP_SYS_ADMIN, and CAP_NET_ADMIN to write the sysctls if it is not root. All
+// three namespaces must belong to the initial user namespace, so that no unprivileged process
+// of the caller's user can enter C. Owner and identity of P and C are verified before the
+// write in each, so a write can never reach the host.
+//
 // It verifies C (ns_mode local, g2h_fallback 0, loopback only, no routes),
-// optionally binds the AF_VSOCK listener inside C, bind-mounts C under the
-// confined root and checks the host root sysctls are unchanged. The calling
-// process must be in the host root netns.
+// optionally binds the AF_VSOCK listener inside C and bind-mounts C under the
+// confined root. Whether that succeeds or fails, it checks that the host root sysctls are
+// unchanged. The calling process must be in the host root netns.
 func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Child, error) {
-	if opts.Build != nil && opts.Listen {
-		return nil, fmt.Errorf("%w: a listener needs C built by this process", ErrRefused)
-	}
+	return createLocalChild(roots, generation, opts, hostKernel())
+}
+
+func createLocalChild(roots Roots, generation string, opts CreateOptions, k childKernel) (*Child, error) {
 	path, err := roots.NSPath(generation)
 	if err != nil {
 		return nil, err
 	}
-	if err := Preflight("/proc"); err != nil {
+	if err := k.preflight(); err != nil {
 		return nil, err
 	}
-	before, err := SnapshotHost("/proc")
+	host, err := k.identify()
+	if err != nil {
+		return nil, fmt.Errorf("vsockproof: host netns: %w", err)
+	}
+	if err := verifyOwner("the host netns", host, k.userNS); err != nil {
+		return nil, err
+	}
+	before, err := k.snapshot()
 	if err != nil {
 		return nil, err
 	}
@@ -71,8 +114,7 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 	defer closeFd(dirFd)
 	mp, err := unix.Openat(dirFd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		_ = unmountAndRemoveAt(dirFd, name)
-		return nil, fmt.Errorf("vsockproof: open mount point: %w", err)
+		return nil, errors.Join(fmt.Errorf("vsockproof: open mount point: %w", err), unmountAndRemoveAt(dirFd, name))
 	}
 	defer closeFd(mp)
 
@@ -81,49 +123,76 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 		err error
 	}
 	ch := make(chan result, 1)
-	if opts.Build != nil {
-		c, err := adoptChild(helperroots.FdPath(mp), opts.Build)
+	go func() {
+		runtime.LockOSThread()
+		// Never unlock: the thread is in P or C and exits with the goroutine.
+		c, err := buildChild(helperroots.FdPath(mp), opts, k, host)
 		ch <- result{c, err}
-	} else {
-		go func() {
-			runtime.LockOSThread()
-			// Never unlock: the thread is in C and exits with the goroutine.
-			c, err := buildChild(helperroots.FdPath(mp), opts)
-			ch <- result{c, err}
-		}()
-	}
+	}()
 	res := <-ch
+
+	// Checked after a failed build too: it may have failed at any step.
+	after, herr := k.snapshot()
+	if herr == nil {
+		herr = VerifyHostUnchanged(before, after)
+	}
 	if res.err != nil {
-		_ = unmountAndRemoveAt(dirFd, name)
-		return nil, res.err
+		return nil, errors.Join(res.err, herr, unmountAndRemoveAt(dirFd, name))
 	}
 	c := res.c
 	c.Generation, c.Path, c.Host, c.roots = generation, path, before, roots
-
-	after, err := SnapshotHost("/proc")
-	if err == nil {
-		err = VerifyHostUnchanged(before, after)
-	}
-	if err != nil {
-		_ = c.Close()
-		return nil, err
+	if herr != nil {
+		return nil, errors.Join(herr, c.Close())
 	}
 	return c, nil
 }
 
-// buildChild binds C onto target, a /proc/self/fd path of the confined
-// mount point opened through helperroots.
-func buildChild(target string, opts CreateOptions) (*Child, error) {
-	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
-		return nil, fmt.Errorf("vsockproof: unshare P: %w", err)
+// enterNew moves the calling thread into a new network namespace and proves that it is owned
+// by the expected user namespace and is none of others.
+func (k childKernel) enterNew(what string, others ...netNSIdent) (netNSIdent, error) {
+	if err := k.unshare(); err != nil {
+		return netNSIdent{}, fmt.Errorf("vsockproof: unshare %s: %w", what, err)
 	}
-	ns, err := unshareChild()
+	id, err := k.identify()
+	if err != nil {
+		return netNSIdent{}, fmt.Errorf("vsockproof: identify %s: %w", what, err)
+	}
+	if err := verifyOwner(what, id, k.userNS); err != nil {
+		return netNSIdent{}, err
+	}
+	for _, o := range others {
+		if id.net == o.net {
+			return netNSIdent{}, fmt.Errorf("%w: %s is not a new network namespace (net:[%d])", ErrRefused, what, id.net.ino)
+		}
+	}
+	return id, nil
+}
+
+// buildChild binds C onto target, a /proc/self/fd path of the confined
+// mount point opened through helperroots. The calling thread is left in P or C.
+func buildChild(target string, opts CreateOptions, k childKernel, host netNSIdent) (*Child, error) {
+	parent, err := k.enterNew("P", host)
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Mount("/proc/thread-self/ns/net", target, "none", unix.MS_BIND, ""); err != nil {
-		_ = ns.Close()
+	if err := k.write(SysctlChildNSMode, ModeLocal); err != nil {
+		return nil, fmt.Errorf("vsockproof: set child_ns_mode in P: %w", err)
+	}
+	if _, err := k.enterNew("C", host, parent); err != nil {
+		return nil, err
+	}
+	if err := k.write(SysctlG2HFallback, "0"); err != nil {
+		return nil, fmt.Errorf("vsockproof: set g2h_fallback in C: %w", err)
+	}
+	if err := k.verify(); err != nil {
+		return nil, err
+	}
+	if err := k.bind(target); err != nil {
 		return nil, fmt.Errorf("vsockproof: bind mount C: %w", err)
+	}
+	ns, err := os.Open("/proc/thread-self/ns/net")
+	if err != nil {
+		return nil, err
 	}
 	c := &Child{NS: ns}
 	if opts.Listen {
@@ -133,45 +202,6 @@ func buildChild(target string, opts CreateOptions) (*Child, error) {
 		}
 	}
 	return c, nil
-}
-
-// unshareChild makes and verifies C from the calling thread, which must be locked and in the
-// disposable parent P, and returns a handle to it. The thread is left in C.
-func unshareChild() (*os.File, error) {
-	// /proc/sys/net resolves against the calling thread's netns.
-	if err := WriteSysctl("/proc", SysctlChildNSMode, ModeLocal); err != nil {
-		return nil, fmt.Errorf("vsockproof: set child_ns_mode in P: %w", err)
-	}
-	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
-		return nil, fmt.Errorf("vsockproof: unshare C: %w", err)
-	}
-	if err := WriteSysctl("/proc", SysctlG2HFallback, "0"); err != nil {
-		return nil, fmt.Errorf("vsockproof: set g2h_fallback in C: %w", err)
-	}
-	if err := VerifyChildIsolated("/proc"); err != nil {
-		return nil, err
-	}
-	if err := VerifyNoUplinks("/proc/thread-self"); err != nil {
-		return nil, err
-	}
-	return os.Open("/proc/thread-self/ns/net")
-}
-
-// adoptChild verifies the C that build returns and bind-mounts it onto target.
-func adoptChild(target string, build func() (*os.File, error)) (*Child, error) {
-	ns, err := build()
-	if err != nil {
-		return nil, err
-	}
-	if err := VerifyChildNS(ns); err != nil {
-		_ = ns.Close()
-		return nil, err
-	}
-	if err := unix.Mount(helperroots.FdPath(int(ns.Fd())), target, "none", unix.MS_BIND, ""); err != nil {
-		_ = ns.Close()
-		return nil, fmt.Errorf("vsockproof: bind mount C: %w", err)
-	}
-	return &Child{NS: ns}, nil
 }
 
 // listen must run on a thread inside C.
@@ -324,9 +354,17 @@ func SocketInode(f *os.File) (uint64, error) {
 	return st.Ino, nil
 }
 
-// VerifyChildNS joins nsFD on a throwaway thread and checks the isolated
-// state (ns_mode local, g2h_fallback 0, no uplinks). Fails closed.
+// VerifyChildNS checks that the initial user namespace owns nsFD, then joins it on a
+// throwaway thread and checks the isolated state (ns_mode local, g2h_fallback 0, no
+// uplinks). Fails closed.
 func VerifyChildNS(nsFD *os.File) error {
+	id, err := identifyNetNS(nsFD)
+	if err != nil {
+		return err
+	}
+	if err := verifyOwner("the child netns", id, initUserNSIno); err != nil {
+		return err
+	}
 	return InNetNS(nsFD, func() error {
 		if err := VerifyChildIsolated("/proc"); err != nil {
 			return err

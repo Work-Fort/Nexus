@@ -315,7 +315,7 @@ A member that runs isolated jobs needs, besides Kata:
 |------|-------|
 | `nexus-isolated-gate` (`0755`) | next to the `nexus` binary |
 | `containerd-shim-kata-isolated-v2` (`0755`) | a directory in the `PATH` of both containerd and the daemon, such as `/usr/bin` |
-| `nexus-isolated-netns` (`0750 root:nexus`, `cap_sys_admin+ep`) | next to the `nexus` binary or in its `PATH`; only for a daemon that is not root |
+| `nexus-isolated-netns` (`0750 root:nexus`, `cap_sys_admin,cap_net_admin+ep`) | next to the `nexus` binary or in its `PATH`; only for a daemon that is not root |
 | `nexus-isolated-verify` (`0750 root:nexus`, `cap_sys_ptrace+ep`) | the same |
 | Kata's Rust shim | `/opt/kata/runtime-rs/bin/containerd-shim-kata-v2` |
 | the QEMU-only Kata configuration | `/etc/nexus/kata-isolated/configuration.toml` |
@@ -377,12 +377,13 @@ A daemon that runs as root does every step itself. Any other daemon (the
 dedicated `nexus` account or a personal install) holds no capability and runs
 two helpers. Both run only for root and group `nexus`:
 
-| Helper | Capability | Operations |
+| Helper | Capabilities | Operations |
 |---|---|---|
-| `nexus-isolated-netns` | `cap_sys_admin` | `create`, `teardown`, `list`, `inspect <generation>`, `listen <generation> <port>` |
+| `nexus-isolated-netns` | `cap_sys_admin`, `cap_net_admin` | `create`, `teardown`, `list`, `inspect <generation>`, `listen <generation> <port>` |
 | `nexus-isolated-verify` | `cap_sys_ptrace` | `verify-live`, `verify-teardown` (one JSON request on stdin) |
 
-Neither has a DAC capability, and no binary has both. They take a sandbox
+Neither has a DAC capability, and no binary has both `cap_sys_admin` and
+`cap_sys_ptrace`. They take a sandbox
 generation, never a path, a pid or a command: they derive the namespace path,
 the container id and the shim from it. The daemon keeps policy, release, the
 inference proxy, grants, output archives and cleanup.
@@ -395,6 +396,8 @@ inference proxy, grants, output archives and cleanup.
 - `verify-live` returns the pid and start time of the shim, VMM and
   `virtiofsd`. The channel is bound to exactly that VMM, and teardown must find
   exactly those processes gone. A missing or changed identity fails the job.
+- A process that opens and closes descriptors while `verify-live` lists them is
+  scanned again, up to three times. If no scan is complete, the job fails.
 - If a helper fails before the release, the workload never starts. If one fails
   during teardown, the node is quarantined.
 
@@ -409,11 +412,11 @@ the daemon's user with mode `0700`:
 
 **Host requirements** for a daemon that is not root:
 
-- User namespaces (`user.max_user_namespaces` above 0). Only root or the owner of
-  a network namespace's user namespace may write its `net.vsock.*` sysctls, so
-  `nexus-isolated-netns` builds the child namespace in a new user namespace. The
-  daemon's user owns that user namespace, so that user's other processes can
-  enter the child namespace too.
+- The daemon runs in the host's initial user namespace. `nexus-isolated-netns`
+  makes the child namespace there, so only a process with `cap_sys_admin` on the
+  host can enter it, and refuses a namespace that any other user namespace owns.
+  It needs `cap_net_admin` to write the `net.vsock.*` sysctls of the namespaces
+  it makes. It never writes the host's, and checks that they are unchanged.
 - `kernel.yama.ptrace_scope` below 3: `nexus-isolated-verify` inspects the
   descriptors of root's shim, VMM and `virtiofsd`.
 - The `vhost_vsock` module, for `KATA_INFERENCE`.

@@ -451,7 +451,7 @@ jobs:
           # helpers of isolated Kata sandboxes: only root and group nexus may run them
           getent group nexus >/dev/null || sudo groupadd --system nexus
           sudo install -o root -g nexus -m 0750 nexus-isolated-netns nexus-isolated-verify /usr/local/bin/
-          sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-isolated-netns
+          sudo setcap cap_sys_admin,cap_net_admin+ep /usr/local/bin/nexus-isolated-netns
           sudo setcap cap_sys_ptrace+ep /usr/local/bin/nexus-isolated-verify
           \`\`\`
 
@@ -471,7 +471,7 @@ jobs:
           # helpers of isolated Kata sandboxes: only root and group nexus may run them
           getent group nexus >/dev/null || sudo groupadd --system nexus
           sudo install -o root -g nexus -m 0750 nexus-isolated-netns nexus-isolated-verify /usr/local/bin/
-          sudo setcap cap_sys_admin+ep /usr/local/bin/nexus-isolated-netns
+          sudo setcap cap_sys_admin,cap_net_admin+ep /usr/local/bin/nexus-isolated-netns
           sudo setcap cap_sys_ptrace+ep /usr/local/bin/nexus-isolated-verify
           \`\`\`
 

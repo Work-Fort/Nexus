@@ -215,8 +215,9 @@ func Verify(e Expect) (Result, error) {
 	if e.GlobalVsockInodes == nil || e.ChildVsockInodes == nil {
 		return Result{}, fmt.Errorf("%w: vsock socket dumps missing", ErrForeignVsock)
 	}
-	for _, pid := range []int{e.Shim.PID, vmm} {
-		fds, err := vsockproof.ScanFDs(e.ProcRoot, pid)
+	for _, ref := range []procident.ProcRef{e.Shim, res.VMMProc} {
+		pid := ref.PID
+		fds, err := vsockproof.ScanInstanceFDs(e.ProcRoot, ref)
 		if err != nil {
 			return Result{}, fmt.Errorf("%w: scan fds of pid %d: %w", ErrForeignVsock, pid, err)
 		}

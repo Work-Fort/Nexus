@@ -6,6 +6,7 @@ package dist
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -143,13 +144,15 @@ func TestIsolatedBinariesArePackaged(t *testing.T) {
 }
 
 // The two helpers of isolated Kata sandboxes are installed root:nexus 0750 everywhere, with
-// exactly one capability each. No binary may ever hold both, or any DAC capability.
+// exactly these capabilities. No binary may hold both cap_sys_admin and cap_sys_ptrace, or any
+// DAC capability.
 func TestIsolatedHelpersArePackaged(t *testing.T) {
 	const release = "../.github/workflows/release.yaml"
-	for bin, caps := range map[string]string{
-		"nexus-isolated-netns":  "cap_sys_admin+ep",
+	helpers := map[string]string{
+		"nexus-isolated-netns":  "cap_sys_admin,cap_net_admin+ep",
 		"nexus-isolated-verify": "cap_sys_ptrace+ep",
-	} {
+	}
+	for bin, caps := range helpers {
 		for path, want := range map[string][]string{
 			"../aur/PKGBUILD":                {"-o " + bin + " ./cmd/" + bin + "/", "install -Dm750 " + bin + ` "${pkgdir}/usr/bin/` + bin + `"`},
 			"../aur/nexus-virt.install":      {"\n" + bin + " " + caps + "\n", `chown root:nexus "usr/bin/${bin}"`, `chmod 0750 "usr/bin/${bin}"`},
@@ -187,8 +190,10 @@ func TestIsolatedHelpersArePackaged(t *testing.T) {
 			if strings.Contains(caps, "cap_sys_admin") && strings.Contains(caps, "cap_sys_ptrace") {
 				t.Errorf("%s combines cap_sys_admin and cap_sys_ptrace: %q", path, l)
 			}
-			if strings.Contains(caps, "nexus-isolated-") && strings.Count(caps, "cap_") != 1 {
-				t.Errorf("%s: an isolated helper holds more than one capability: %q", path, l)
+			for bin, want := range helpers {
+				if strings.Contains(caps, bin) && !slices.Contains(strings.Fields(caps), want) {
+					t.Errorf("%s: %s must hold exactly %s: %q", path, bin, want, l)
+				}
 			}
 		}
 	}

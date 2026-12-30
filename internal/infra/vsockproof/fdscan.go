@@ -10,8 +10,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
 
 // VhostVsockDev is the device QEMU opens for a vhost-vsock guest.
@@ -24,32 +27,164 @@ type FDInfo struct {
 	SocketInode uint64 `json:"socket_inode,omitempty"`
 }
 
-// ScanFDs lists /proc/<pid>/fd under procRoot. That directory is readable only by the
-// process's own user, which CAP_SYS_PTRACE alone does not override; then the same
-// information is read through fdinfo and pidfd_getfd (scanFDsByPidfd).
+const (
+	// maxFDScanPasses bounds how often a process whose descriptors change is scanned afresh.
+	maxFDScanPasses = 3
+	fdScanPause     = 10 * time.Millisecond
+)
+
+// ErrFDChurn means that no pass saw a descriptor table that held still. The scan proves nothing.
+var ErrFDChurn = errors.New("vsockproof: descriptors changed during every scan")
+
+// errFDClosed is a descriptor that was listed and then gone.
+var errFDClosed = errors.New("descriptor closed while scanning")
+
+// ScanFDs is ScanInstanceFDs of the process that holds pid now.
 func ScanFDs(procRoot string, pid int) ([]FDInfo, error) {
-	dir := filepath.Join(procRoot, strconv.Itoa(pid), "fd")
-	ents, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrPermission) && filepath.Clean(procRoot) == "/proc" {
-		return scanFDsByPidfd(pid)
-	}
+	ref, err := procident.Observe(procRoot, pid)
 	if err != nil {
 		return nil, err
 	}
-	var out []FDInfo
-	for _, e := range ents {
-		fd, err := strconv.Atoi(e.Name())
+	return ScanInstanceFDs(procRoot, ref)
+}
+
+// ScanInstanceFDs lists the open descriptors of exactly the process ref. /proc/<pid>/fd is
+// readable only by the process's own user, which CAP_SYS_PTRACE alone does not override; then
+// the same is read through fdinfo and pidfd_getfd (pidfdFDs).
+//
+// The result is one complete pass during which ref lived and no listed descriptor went away. A
+// pass with a vanished descriptor is discarded, and ErrFDChurn returned after maxFDScanPasses.
+// Any other error, and an empty table (that of an exiting process), fails at once.
+func ScanInstanceFDs(procRoot string, ref procident.ProcRef) ([]FDInfo, error) {
+	if !ref.Valid() {
+		return nil, fmt.Errorf("%w: %+v", procident.ErrIdentity, ref)
+	}
+	dir := filepath.Join(procRoot, strconv.Itoa(ref.PID))
+	src := fdSource{
+		observe: func() (procident.ProcRef, error) { return procident.Observe(procRoot, ref.PID) },
+		exited:  func() error { return nil },
+		pass:    func() ([]FDInfo, error) { return readFDDir(filepath.Join(dir, "fd"), os.Readlink) },
+	}
+	if filepath.Clean(procRoot) == "/proc" {
+		pidfd, err := unix.PidfdOpen(ref.PID, 0)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("pidfd_open %d: %w", ref.PID, err)
 		}
-		t, err := os.Readlink(filepath.Join(dir, e.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // fd closed while scanning
+		defer func() { _ = unix.Close(pidfd) }()
+		src.exited = func() error { return pidfdExited(pidfd) }
+		if _, err := os.ReadDir(filepath.Join(dir, "fd")); errors.Is(err, fs.ErrPermission) {
+			src.pass = pidfdFDs{dir: filepath.Join(dir, "fdinfo"), pidfd: pidfd, getfd: unix.PidfdGetfd, readlink: os.Readlink}.read
+		}
+	}
+	return src.scan(ref)
+}
+
+// fdSource is how scan observes one process.
+type fdSource struct {
+	observe func() (procident.ProcRef, error)
+	exited  func() error // fails once the process has exited
+	pass    func() ([]FDInfo, error)
+}
+
+func (s fdSource) scan(ref procident.ProcRef) ([]FDInfo, error) {
+	for n := range maxFDScanPasses {
+		if n > 0 {
+			time.Sleep(fdScanPause)
+		}
+		if err := s.same(ref); err != nil {
+			return nil, err
+		}
+		fds, err := s.pass()
+		// Identity first: the descriptors of a process that exits vanish as well.
+		if ierr := s.same(ref); ierr != nil {
+			return nil, ierr
+		}
+		if errors.Is(err, errFDClosed) {
+			continue
 		}
 		if err != nil {
 			return nil, err
 		}
+		if len(fds) == 0 {
+			return nil, fmt.Errorf("pid %d has no descriptors, as an exiting process", ref.PID)
+		}
+		return fds, nil
+	}
+	return nil, fmt.Errorf("%w: pid %d, %d passes", ErrFDChurn, ref.PID, maxFDScanPasses)
+}
+
+// same requires the process to be ref and alive. An exited process that was not reaped yet
+// still has its start time, so both are checked.
+func (s fdSource) same(ref procident.ProcRef) error {
+	now, err := s.observe()
+	if err != nil {
+		return err
+	}
+	if now != ref {
+		return fmt.Errorf("%w: pid %d was reused", procident.ErrIdentity, ref.PID)
+	}
+	if err := s.exited(); err != nil {
+		return fmt.Errorf("%w: pid %d: %w", procident.ErrIdentity, ref.PID, err)
+	}
+	return nil
+}
+
+// pidfdExited fails if the process of pidfd has exited; a pidfd is readable from then on.
+func pidfdExited(pidfd int) error {
+	for {
+		n, err := unix.Poll([]unix.PollFd{{Fd: int32(pidfd), Events: unix.POLLIN}}, 0)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("poll pidfd: %w", err)
+		}
+		if n != 0 {
+			return errors.New("process exited")
+		}
+		return nil
+	}
+}
+
+// eachFD calls fn for every descriptor listed in dir. dir stays open meanwhile, so that a
+// process scanning itself does not see its own handle vanish.
+func eachFD(dir string, fn func(fd int) error) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil {
+			return fmt.Errorf("descriptor name %q: %w", name, err)
+		}
+		if err := fn(fd); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readFDDir(dir string, readlink func(string) (string, error)) ([]FDInfo, error) {
+	var out []FDInfo
+	err := eachFD(dir, func(fd int) error {
+		t, err := readlink(filepath.Join(dir, strconv.Itoa(fd)))
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: fd %d", errFDClosed, fd)
+		}
+		if err != nil {
+			return err
+		}
 		out = append(out, newFDInfo(fd, t))
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -64,45 +199,43 @@ func newFDInfo(fd int, target string) FDInfo {
 	return fi
 }
 
-// scanFDsByPidfd lists the fds of a live process with CAP_SYS_PTRACE alone. fdinfo is
-// world-searchable and guarded by a ptrace access check, and names every fd; each one is then
-// duplicated for the moment it takes to read what it refers to. Nothing is read from or
-// written to the duplicates. Any error but an fd closed meanwhile fails the scan.
-func scanFDsByPidfd(pid int) ([]FDInfo, error) {
-	pidfd, err := unix.PidfdOpen(pid, 0)
-	if err != nil {
-		return nil, fmt.Errorf("pidfd_open %d: %w", pid, err)
-	}
-	defer func() { _ = unix.Close(pidfd) }()
-	ents, err := os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fdinfo"))
+// pidfdFDs reads the descriptors of a live process with CAP_SYS_PTRACE alone. fdinfo is
+// world-searchable and guarded by a ptrace access check, and names every descriptor; each one
+// is then duplicated (close-on-exec) for the moment it takes to read what it refers to. Nothing
+// is read from or written to a duplicate, and none outlives its own read.
+type pidfdFDs struct {
+	dir      string // /proc/<pid>/fdinfo
+	pidfd    int
+	getfd    func(pidfd, fd, flags int) (int, error)
+	readlink func(string) (string, error)
+}
+
+func (p pidfdFDs) read() ([]FDInfo, error) {
+	var out []FDInfo
+	err := eachFD(p.dir, func(fd int) error {
+		t, err := p.target(fd)
+		if err != nil {
+			return err
+		}
+		out = append(out, newFDInfo(fd, t))
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]FDInfo, 0, len(ents))
-	for _, e := range ents {
-		fd, err := strconv.Atoi(e.Name())
-		if err != nil {
-			continue
-		}
-		dup, err := unix.PidfdGetfd(pidfd, fd, 0)
-		if errors.Is(err, unix.EBADF) {
-			continue // fd closed while scanning
-		}
-		if err != nil {
-			return nil, fmt.Errorf("pidfd_getfd %d of pid %d: %w", fd, pid, err)
-		}
-		t, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(dup))
-		_ = unix.Close(dup)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, newFDInfo(fd, t))
-	}
-	// The process must still be the one the pidfd was opened on, not a reused pid.
-	if err := unix.PidfdSendSignal(pidfd, 0, nil, 0); err != nil && !errors.Is(err, unix.EPERM) {
-		return nil, fmt.Errorf("pid %d exited while scanning: %w", pid, err)
-	}
 	return out, nil
+}
+
+func (p pidfdFDs) target(fd int) (string, error) {
+	dup, err := p.getfd(p.pidfd, fd, 0)
+	if errors.Is(err, unix.EBADF) {
+		return "", fmt.Errorf("%w: fd %d", errFDClosed, fd)
+	}
+	if err != nil {
+		return "", fmt.Errorf("pidfd_getfd %d: %w", fd, err)
+	}
+	defer func() { _ = unix.Close(dup) }()
+	return p.readlink("/proc/self/fd/" + strconv.Itoa(dup))
 }
 
 // NetNSInode returns the inode of /proc/<pid>/ns/net (e.g. "net:[4026531840]").

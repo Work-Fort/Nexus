@@ -7,10 +7,7 @@ package vsockproof
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
-	"syscall"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -140,57 +137,5 @@ func TestVerifyNetNSPathOwned(t *testing.T) {
 		if _, err := checkNetNSPath(p, st.Ino, int64(sfs.Type), accept); !errors.Is(err, ErrRefused) {
 			t.Errorf("mode %#o accepted: %v", mode, err)
 		}
-	}
-}
-
-const buildTestOp = "vsockproof-test-build"
-
-// The test binary is also the child half of BuildInUserNS. It sends its new namespace as is:
-// the vsock sysctls need a kernel that has them.
-func init() {
-	if len(os.Args) != 3 || os.Args[1] != buildTestOp {
-		return
-	}
-	err := serveBuild(func() (*os.File, error) {
-		if os.Args[2] == "fail" {
-			return nil, errors.New("no namespace today")
-		}
-		return os.Open("/proc/self/ns/net")
-	})
-	if err != nil {
-		_, _ = os.Stderr.WriteString(err.Error())
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
-func TestBuildInUserNS(t *testing.T) {
-	probe := exec.Command("/proc/self/exe", "-test.run=^$")
-	probe.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNET}
-	available := probe.Run() == nil
-	ns, err := BuildInUserNS(buildTestOp, "ok")
-	if !available {
-		if err == nil {
-			t.Fatal("built a namespace on a host without unprivileged user namespaces")
-		}
-		return
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ns.Close() }()
-	var own unix.Stat_t
-	if err := unix.Stat("/proc/self/ns/net", &own); err != nil {
-		t.Fatal(err)
-	}
-	var sfs unix.Statfs_t
-	if err := unix.Fstatfs(int(ns.Fd()), &sfs); err != nil || int64(sfs.Type) != unix.NSFS_MAGIC {
-		t.Fatalf("not a namespace: %#x %v", sfs.Type, err)
-	}
-	if ino, err := SocketInode(ns); err != nil || ino == own.Ino {
-		t.Fatalf("got the caller's own namespace: %d %v", ino, err)
-	}
-	if _, err := BuildInUserNS(buildTestOp, "fail"); err == nil || !strings.Contains(err.Error(), "no namespace today") {
-		t.Fatalf("failed build: %v", err)
 	}
 }

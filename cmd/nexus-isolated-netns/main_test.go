@@ -74,8 +74,11 @@ func TestRefusals(t *testing.T) {
 	if err := os.Symlink("/proc/self/ns/net", filepath.Join(h.roots.NetNS, "link")); err != nil {
 		t.Fatal(err)
 	}
-	h.build = func() (*os.File, error) { t.Error("built a namespace"); return nil, errors.New("unused") }
-	cases := [][]string{nil, {"exec", "g-1"}, {buildOp}, {"list", "g-1"}, {"create"}, {"create", "g-1", "/x"}, {"listen", "g-1"}, {"inspect"},
+	h.newChild = func(string) (*vsockproof.Child, error) {
+		t.Error("built a namespace")
+		return nil, errors.New("unused")
+	}
+	cases := [][]string{nil, {"exec", "g-1"}, {"build-in-userns"}, {"list", "g-1"}, {"create"}, {"create", "g-1", "/x"}, {"listen", "g-1"}, {"inspect"},
 		{"inspect", "stale"}, {"inspect", "plain"}, {"inspect", "link"}, {"teardown", "link"}}
 	for _, gen := range []string{"", ".", "..", "../x", "/proc/1/ns/net", "a/b", "G", "g_1", "1/ns/net"} {
 		for _, op := range []string{"create", "teardown", "inspect"} {
@@ -130,7 +133,7 @@ func TestListAndTeardown(t *testing.T) {
 
 func TestCreateFailureLeavesNothing(t *testing.T) {
 	h := testHelper(t)
-	h.build = func() (*os.File, error) { return nil, errors.New("no user namespaces") }
+	h.newChild = func(gen string) (*vsockproof.Child, error) { return nil, errors.New("no namespace " + gen) }
 	var out bytes.Buffer
 	if err := h.run([]string{"create", "g-1"}, &out); err == nil || out.Len() != 0 {
 		t.Fatalf("%v, output %q", err, out.String())

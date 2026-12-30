@@ -29,7 +29,7 @@ nexus-secrets cap_sys_admin,cap_chown+ep
 nexus-btrfs cap_sys_admin,cap_fowner+ep
 nexus-dns cap_net_bind_service+ep
 nexus-vmm-kill cap_kill+ep
-nexus-isolated-netns cap_sys_admin+ep
+nexus-isolated-netns cap_sys_admin,cap_net_admin+ep
 nexus-isolated-verify cap_sys_ptrace+ep
 HELPERS
 
