@@ -220,10 +220,11 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				})
 			},
 			ContainerdRuntime: vmRT.runtime,
-			// Startup reconciliation of offline isolated jobs runs against the real host backend;
-			// isolated capability advertisement and probing stay off.
+			// Startup reconciliation of isolated jobs runs against the real host backend. Probing,
+			// advertisement and execution stay off unless the trusted fixture harness is enabled.
 			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir),
 			IsolatedHostCheck:  isolatedHostCheck(),
+			IsolatedBackend:    isolatedBackend(vmRT.runtime, config.GlobalPaths.StateDir),
 			HiveClient:         hiveClientCredentials(),
 		}
 		if he := vmRT.firewall; he != nil {

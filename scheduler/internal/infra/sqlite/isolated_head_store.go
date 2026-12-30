@@ -32,6 +32,14 @@ func (s *Store) CreateIsolatedHeadJob(ctx context.Context, id string, raw []byte
 		} else if dup {
 			return fmt.Errorf("create isolated job %s: %w", id, domain.ErrAlreadyExists)
 		}
+		var n int
+		if err := c.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM isolated_jobs WHERE id = ?) +
+		  (SELECT COUNT(*) FROM isolated_placement_attempts WHERE member_job_id = ?)`, id, id).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return fmt.Errorf("create isolated job %s: %w", id, domain.ErrAlreadyExists)
+		}
 		isoJSON, _ := json.Marshal(iso)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		_, err := c.ExecContext(ctx, `INSERT INTO isolated_jobs (id, raw_job, job_digest, isolation_json, head_generation, version,
@@ -72,6 +80,13 @@ func (s *Store) CASIsolatedHeadIntent(ctx context.Context, id string, basedOn, n
 		}
 		if n, _ := r.RowsAffected(); n != 1 {
 			return domain.ErrIsolatedCASConflict
+		}
+		if next.HeadGeneration > basedOn.HeadGeneration {
+			// A requeue reopens the job under the same id; its next end makes job.finished due again.
+			if _, err := c.ExecContext(ctx, `UPDATE isolated_jobs SET state = ?, error = '', cleanup_status = ? WHERE id = ?`,
+				domain.JobPending.String(), domain.CleanupUnknown, id); err != nil {
+				return err
+			}
 		}
 		for _, e := range entries {
 			if e.Binding.HeadJob != id {

@@ -97,6 +97,7 @@ func (s *Service) AdmitIsolatedPlacement(ctx context.Context, peer string, b dom
 	}
 	res, err := l.AdmitIsolated(ctx, b, raw, replaySafe, check)
 	if err == nil {
+		wake(s.isoMemberWake)
 		s.log.Info("isolated placement", "head", b.Head, "head_job", b.HeadJob, "gen", b.HeadGeneration,
 			"attempt", b.Attempt, "job", b.MemberJobID, "outcome", res.Outcome, "aged", aged)
 	}
@@ -154,12 +155,18 @@ func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) er
 		return err
 	}
 	quarantined := s.isolatedQuarantined(ctx) // read before the ledger's write transaction
+	// So is the job's own stored document (immutable): under the harness its whole workload must
+	// still match a pinned fixture verbatim here, whatever the head or admission checked.
+	var mismatch error
+	if s.isoHarness != nil {
+		_, mismatch = s.matchStoredFixture(ctx, memberJobID)
+	}
 	return l.PreExecuteIsolated(ctx, memberJobID, func(req domain.IsolationReq) bool {
 		if s.isoProbe == nil || quarantined {
 			return false
 		}
-		if h := s.isoHarness; h != nil && !domain.FixturesEnableProfile(h.Fixtures, req) {
-			s.log.Warn("isolated job refused at start: no trusted fixture admits its isolation", "job", memberJobID)
+		if mismatch != nil {
+			s.log.Warn("isolated job refused at start", "job", memberJobID, "err", mismatch)
 			return false
 		}
 		if _, err := domain.PlanInferenceChannel(req, s.isoCeilings); err != nil {
@@ -183,10 +190,10 @@ func (s *Service) QuarantineIsolated(reason string) {
 	s.log.Error("isolated work quarantined on this machine", "reason", reason)
 }
 
-// isolatedQuarantined fails closed: a latched quarantine, a failed cleanup in the ledger or an
+// isolatedQuarantined fails closed: startup reconciliation still to run, a latched quarantine, a failed cleanup in the ledger or an
 // unreadable ledger all quarantine isolated admission, start and advertisement.
 func (s *Service) isolatedQuarantined(ctx context.Context) bool {
-	if s.isoQuarantine.Load() {
+	if s.isoQuarantine.Load() || s.isoHold.Load() {
 		return true
 	}
 	l, err := s.isolatedLedger()

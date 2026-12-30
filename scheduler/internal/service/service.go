@@ -334,6 +334,12 @@ type Service struct {
 	isoCeilings map[string]domain.InferenceCeiling
 	// isoQuarantine latches the isolated quarantine (orphan cleanup failed).
 	isoQuarantine atomic.Bool
+	// isoHold refuses isolated work until startup reconciliation ran (HoldIsolatedUntilReconciled).
+	isoHold atomic.Bool
+	// isoLoop is the store side of the member and head isolated loops (nil: the store has none).
+	isoLoop domain.IsolatedLoopStore
+	// isoMemberWake and isoHeadWake start a loop pass at once after an admission or a submit.
+	isoMemberWake, isoHeadWake chan struct{}
 	// isoRuns tracks the active offline isolated executions so CancelIsolated can interrupt them.
 	isoRunsMu sync.Mutex
 	isoRuns   map[string]*isolatedActiveRun
@@ -441,6 +447,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	isoLedger, _ := d.Store.(domain.IsolatedLedger) // before the wrappers, too
 	isoReader, _ := d.Store.(domain.IsolatedJobReader)
 	isoHeadJobs, _ := d.Store.(isolatedHeadJobCreator)
+	isoLoop, _ := d.Store.(domain.IsolatedLoopStore)
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
 	events := &jobEvents{sink: d.Events, ledger: ledger, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
@@ -491,7 +498,8 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	for name, u := range d.PeerURLs {
 		peerURLs[name] = strings.TrimRight(u, "/")
 	}
-	s := &Service{isoLedger: isoLedger, isoReader: isoReader, isoHeadJobs: isoHeadJobs,
+	s := &Service{isoLedger: isoLedger, isoReader: isoReader, isoHeadJobs: isoHeadJobs, isoLoop: isoLoop,
+		isoMemberWake: make(chan struct{}, 1), isoHeadWake: make(chan struct{}, 1),
 		cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes,
 		log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier,
 		outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d),

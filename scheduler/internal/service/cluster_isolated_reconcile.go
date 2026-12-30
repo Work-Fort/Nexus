@@ -64,6 +64,7 @@ type activeChannelGrantRevoker interface {
 }
 
 func (s *Service) ReconcileIsolated(ctx context.Context, ops IsolatedSandboxOps) error {
+	defer s.isoHold.Store(false) // reconciled, or quarantined below
 	l, err := s.isolatedLedger()
 	if err != nil {
 		return err

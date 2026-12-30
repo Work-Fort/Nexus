@@ -127,6 +127,7 @@ func (s *Service) SubmitIsolatedFixture(ctx context.Context, raw []byte) (string
 	if err := st.CreateIsolatedHeadJob(ctx, id, raw, iso, in, by); err != nil {
 		return "", err
 	}
+	wake(s.isoHeadWake)
 	s.log.Info("isolated fixture job submitted", "job", id, "submitted_by", by)
 	return id, nil
 }

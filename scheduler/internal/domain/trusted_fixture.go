@@ -98,6 +98,14 @@ func (f TrustedFixture) Validate() error {
 		if st.Image != "" && !DigestPinnedImage(st.Image) {
 			probs = append(probs, fmt.Sprintf("steps[%d].image: must be digest-pinned", i))
 		}
+		if st.Name != "" && !ValidSandboxGeneration(st.Name) {
+			probs = append(probs, fmt.Sprintf("steps[%d].name: must be lowercase letters, digits and dashes", i))
+		}
+		// The isolated executor starts a step with a fixed clean environment, in "/" and with no
+		// host input. A pin it cannot honor is refused rather than silently dropped at launch.
+		if len(st.Env) > 0 || st.Workdir != "" || len(st.Inputs) > 0 {
+			probs = append(probs, fmt.Sprintf("steps[%d]: env, workdir and inputs are not supported by the isolated executor", i))
+		}
 	}
 	if len(probs) > 0 {
 		return &ValidationError{Problems: probs}
@@ -106,14 +114,9 @@ func (f TrustedFixture) Validate() error {
 }
 
 // wireStep is the exact raw-job step object a fixture step expects (field absent when unset).
+// name and image are not part of it: see matchRawStep.
 func (st TrustedFixtureStep) wireStep() map[string]any {
 	m := map[string]any{"tool": st.Tool, "args": toAnySlice(st.Argv)}
-	if st.Name != "" {
-		m["name"] = st.Name
-	}
-	if st.Image != "" {
-		m["image"] = st.Image
-	}
 	if len(st.Env) > 0 {
 		env := make(map[string]any, len(st.Env))
 		for k, v := range st.Env {
@@ -130,6 +133,68 @@ func (st TrustedFixtureStep) wireStep() map[string]any {
 	return m
 }
 
+// matchRawStep reports whether raw-job step got is step i of f verbatim. A job may leave out the
+// step's name and image (they resolve to the fixture's own); one it does carry must be equal.
+func (f TrustedFixture) matchRawStep(i int, got any) bool {
+	m, ok := got.(map[string]any)
+	if !ok {
+		return false
+	}
+	want := f.Steps[i].wireStep()
+	for k, v := range map[string]string{"name": f.stepName(i), "image": f.stepImage(i)} {
+		if _, ok := m[k]; ok {
+			want[k] = v
+		}
+	}
+	return reflect.DeepEqual(want, m)
+}
+
+func (f TrustedFixture) stepImage(i int) string {
+	if img := f.Steps[i].Image; img != "" {
+		return img
+	}
+	return f.Image
+}
+
+func (f TrustedFixture) stepName(i int) string {
+	if n := f.Steps[i].Name; n != "" {
+		return n
+	}
+	return fmt.Sprintf("step-%d", i+1)
+}
+
+// LaunchSteps is the fixture's resolved launch plan: the only thing a member ever starts.
+func (f TrustedFixture) LaunchSteps() ([]FixtureLaunchStep, error) {
+	iso, err := f.Isolation()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]FixtureLaunchStep, len(f.Steps))
+	for i, st := range f.Steps {
+		out[i] = FixtureLaunchStep{Name: f.stepName(i), Image: f.stepImage(i), Argv: slices.Clone(st.Argv),
+			Profile: iso.Profile, InferenceEndpoint: iso.InferenceEndpoint}
+	}
+	return out, nil
+}
+
+// AmbiguousFixtures names two fixtures a job could not tell apart (same isolation, tools and
+// arguments, whatever their images and step names), or returns "", "".
+func AmbiguousFixtures(fixtures map[string]TrustedFixture) (string, string) {
+	names := slices.Sorted(maps.Keys(fixtures))
+	for i, a := range names {
+		for _, b := range names[i+1:] {
+			fa, fb := fixtures[a], fixtures[b]
+			if fa.Profile == fb.Profile && fa.InferenceEndpoint == fb.InferenceEndpoint &&
+				slices.EqualFunc(fa.Steps, fb.Steps, func(x, y TrustedFixtureStep) bool {
+					return reflect.DeepEqual(x.wireStep(), y.wireStep())
+				}) {
+				return a, b
+			}
+		}
+	}
+	return "", ""
+}
+
 func toAnySlice(s []string) []any {
 	out := make([]any, len(s))
 	for i, v := range s {
@@ -138,14 +203,28 @@ func toAnySlice(s []string) []any {
 	return out
 }
 
+// fixtureRawKeys are the only top-level keys a fixture job may carry: the pinned workload and
+// inert bookkeeping. Everything else an isolated job may otherwise name (guards, start_after,
+// capabilities, tolerations, output_sink, ...) changes how it runs, so it is not verbatim.
+var fixtureRawKeys = map[string]bool{"id": true, "isolation": true, "steps": true, "network": true,
+	"owner": true, "labels": true, "notes": true}
+
 // MatchTrustedFixtureRaw matches a raw isolated job (head submit or member admission) against the
 // fixtures: its isolation must equal a fixture's exactly and its "steps" array must equal the
 // fixture's ordered steps verbatim (no extra, missing or reordered step, no altered argument, no
 // extra field). It returns the matching fixture's name.
 func MatchTrustedFixtureRaw(raw []byte, fixtures map[string]TrustedFixture) (string, error) {
+	if err := CheckUniqueJSONKeys(raw); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrFixtureMismatch, err)
+	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &doc); err != nil || doc == nil {
 		return "", fmt.Errorf("%w: raw job is not a JSON object", ErrFixtureMismatch)
+	}
+	for _, k := range slices.Sorted(maps.Keys(doc)) {
+		if !fixtureRawKeys[k] {
+			return "", fmt.Errorf("%w: %s is not part of a fixture job", ErrFixtureMismatch, k)
+		}
 	}
 	isoRaw, ok := doc["isolation"]
 	if !ok {
@@ -167,8 +246,8 @@ func MatchTrustedFixtureRaw(raw []byte, fixtures map[string]TrustedFixture) (str
 			continue
 		}
 		match := true
-		for i, st := range f.Steps {
-			if !reflect.DeepEqual(st.wireStep(), steps[i]) {
+		for i := range f.Steps {
+			if !f.matchRawStep(i, steps[i]) {
 				match = false
 				break
 			}
@@ -203,12 +282,8 @@ func MatchTrustedFixtureLaunch(steps []FixtureLaunchStep, fixtures map[string]Tr
 		match := true
 		for i, st := range f.Steps {
 			got := steps[i]
-			img := st.Image
-			if img == "" {
-				img = f.Image
-			}
 			if got.Profile != iso.Profile || got.InferenceEndpoint != iso.InferenceEndpoint ||
-				got.Image != img || !slices.Equal(got.Argv, st.Argv) || (st.Name != "" && got.Name != st.Name) {
+				got.Image != f.stepImage(i) || !slices.Equal(got.Argv, st.Argv) || (st.Name != "" && got.Name != st.Name) {
 				match = false
 				break
 			}

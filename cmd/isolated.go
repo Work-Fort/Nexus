@@ -21,6 +21,40 @@ import (
 // (teardown with independent verification and orphan cleanup). It never advertises an
 // isolated capability; uploads fail closed until an output sink is bound.
 func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
+	return isolatedOpsWith(rt, stateDir, func(*isolatedkata.Config) {})
+}
+
+const (
+	// kataShimExe is the executable the wrapped handler execs once it joined the child netns; a
+	// live shim running anything else fails verification.
+	kataShimExe = "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
+	// kataSharedDir holds each sandbox's virtiofs share: rw on the host, bound read-only to ro in
+	// the shim's own mount namespace.
+	kataSharedDir = "/run/kata-containers/shared/sandboxes"
+)
+
+// isolatedBackend builds the executing isolated host backend. The scheduler calls it only when the
+// trusted fixture harness is enabled; bind serves the KATA_INFERENCE channel. Outputs are kept on
+// this node under the state directory.
+func isolatedBackend(rt *ctrd.Runtime, stateDir string) func(isolatedkata.BindInferenceFunc) isolatedkata.Ops {
+	return func(bind isolatedkata.BindInferenceFunc) isolatedkata.Ops {
+		ops := isolatedOpsWith(rt, stateDir, func(cfg *isolatedkata.Config) {
+			cfg.BindInference = bind
+			cfg.ShimExe = kataShimExe
+			cfg.VirtiofsExports = kataVirtiofsExports
+		})
+		ops.Sink = isolatedkata.FileSink{Root: filepath.Join(stateDir, "isolated-outputs")}
+		return ops
+	}
+}
+
+// kataVirtiofsExports is the one read-only split export of a sandbox (its id is the container's).
+func kataVirtiofsExports(containerID string) []string {
+	base := filepath.Join(kataSharedDir, containerID)
+	return []string{base + "/ro=" + base + "/rw:ro"}
+}
+
+func isolatedOpsWith(rt *ctrd.Runtime, stateDir string, extra func(*isolatedkata.Config)) isolatedkata.Ops {
 	cd := isolatedkata.Containerd{Client: rt.Client(), NS: rt.Namespace(), Snap: rt.Snapshotter()}
 	cfg := isolatedkata.Config{
 		NetNS:       isolatedkata.VsockNetNS{Roots: vsockproof.Roots{NetNS: isolatedkata.DefaultNetNSRoot}},
@@ -45,6 +79,7 @@ func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 			}
 		}
 	}
+	extra(&cfg)
 	l, _ := isolatedkata.New(cfg) // errors only on missing netns, runtime or roots, all set above
 	return isolatedkata.Ops{L: l, Verifier: isolatedteardown.Verifier{
 		CD:        isolatedteardown.Containerd{Client: rt.Client(), Namespace: rt.Namespace()},

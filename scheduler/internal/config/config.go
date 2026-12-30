@@ -738,6 +738,9 @@ func (c *Config) validateTrustedFixtureHarness() error {
 		}
 		h.Fixtures[name] = f
 	}
+	if a, b := domain.AmbiguousFixtures(h.Fixtures); a != "" {
+		probs = append(probs, fmt.Sprintf("fixtures.%s and fixtures.%s: a job cannot tell them apart", a, b))
+	}
 	if c.Cluster != nil && c.Cluster.Role == "auto" {
 		probs = append(probs, "cluster.role auto: the harness runs under a static head only (no Raft-elected isolated coordination)")
 	}
