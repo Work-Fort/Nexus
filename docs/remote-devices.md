@@ -337,6 +337,13 @@ ignores unknown fields. Clients must treat a missing field as its default
 | Nexus | `{"type":"stream_open","stream_id":N,"device_id":"rdev_..."}` | A TCP connection arrived at the device's lease listener. |
 | Nexus | `{"type":"error","code":"...","message":"..."}` | Reports an error. |
 
+Nexus sends control frames in the order it commits the changes they report:
+a device's `registered` comes before any `lease_updated` for it, a lease's
+`lease_updated` comes before any `stream_open` on it, concurrent changes to
+one lease arrive in commit order (the last `lease_updated` is the lease's
+current state), and nothing about a lease follows its ended `lease_updated`.
+This holds for leases bound to a VM on another node too.
+
 **Data frames (binary):** a 4-byte big-endian `stream_id`, then raw bytes, at
 most 256 KiB per frame. Nexus closes a stream that receives a larger frame.
 
