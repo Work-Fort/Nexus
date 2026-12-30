@@ -264,8 +264,14 @@ SQLite migration `035`, PostgreSQL `024`:
   it is idempotent and never rescans: when the kernel marks qgroups
   inconsistent, the operator runs one rescan per node after every unused
   group is detached, and first snapshot joins fail closed until then. At
-  start the daemon detaches every local drive that has no snapshots (older versions grouped drives at creation) and clears its
-  recorded group.
+  start, before the API listens, the daemon detaches every local drive that
+  has no snapshots (older versions grouped drives at creation) and clears its
+  recorded group. A drive that pass fails on (for example while a transient
+  clone volume still sits in its group) is retried after 5 s, 15 s and 60 s,
+  then on every snapshot space pass, until it is detached, gets a snapshot,
+  or is gone. Only those drives are retried: a drive whose snapshots are
+  deleted at runtime stays in its group, since detaching it would mark the
+  qgroups inconsistent without the operator asking.
 
 ## 5. API, CLI, MCP
 

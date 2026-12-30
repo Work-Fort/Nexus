@@ -646,3 +646,114 @@ func TestRestoreDeletedDriveSnapshotJudgedBySnapshot(t *testing.T) {
 		t.Fatalf("calls = %v", e.fs.calls[before:])
 	}
 }
+
+// flakyDetachStorage is detachingStorage whose detach of the volumes in
+// fail refuses, as the quota helper does while a transient clone still sits
+// in the group.
+type flakyDetachStorage struct {
+	*detachingStorage
+	fail map[string]bool
+}
+
+func (s *flakyDetachStorage) DetachSnapshotGroup(ctx context.Context, volume, driveID string) error {
+	if s.fail[volume] {
+		return errors.New("group has another member")
+	}
+	return s.detachingStorage.DetachSnapshotGroup(ctx, volume, driveID)
+}
+
+func newFlakyDetachEnv(t *testing.T) (driveSnapEnv, *flakyDetachStorage) {
+	t.Helper()
+	sp := newSpaceStorage()
+	fs := &flakyDetachStorage{detachingStorage: &detachingStorage{spaceStorage: sp}, fail: map[string]bool{}}
+	return newSpaceEnvWith(t, fs, sp), fs
+}
+
+// A drive the startup pass fails to detach (a transient clone was still in
+// its group) is retried, and detached once the clone is gone.
+func TestRetryFailedSnapshotGroupDetach(t *testing.T) {
+	e, fs := newFlakyDetachEnv(t)
+	ctx := context.Background()
+	e.drive(t, "seed", "me")
+	if err := e.store.SetDriveSnapshotQgroup(ctx, "id-seed", "1/id-seed"); err != nil {
+		t.Fatal(err)
+	}
+	fs.fail["seed"] = true
+	if n, err := e.svc.DetachUnusedSnapshotGroups(ctx); err != nil || n != 0 {
+		t.Fatalf("startup pass = %d, %v", n, err)
+	}
+	if n, left := e.svc.RetryFailedSnapshotGroupDetaches(ctx); n != 0 || left != 1 {
+		t.Fatalf("retry while still failing = %d detached, %d left", n, left)
+	}
+	fs.fail["seed"] = false
+	if n, left := e.svc.RetryFailedSnapshotGroupDetaches(ctx); n != 1 || left != 0 {
+		t.Fatalf("retry = %d detached, %d left", n, left)
+	}
+	if !slices.Equal(fs.detached, []string{"seed"}) {
+		t.Fatalf("detached = %v", fs.detached)
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-seed"); d.SnapshotQgroup != "" {
+		t.Fatalf("recorded group not cleared: %q", d.SnapshotQgroup)
+	}
+	if n, left := e.svc.RetryFailedSnapshotGroupDetaches(ctx); n != 0 || left != 0 || len(fs.detached) != 1 {
+		t.Fatalf("second retry = %d detached, %d left, detached %v", n, left, fs.detached)
+	}
+}
+
+// A drive that gets a real snapshot before its retry leaves the retry set
+// and keeps its group.
+func TestRetryFailedSnapshotGroupDetachDropsSnapshotted(t *testing.T) {
+	e, fs := newFlakyDetachEnv(t)
+	ctx := context.Background()
+	e.drive(t, "seed", "me", "state")
+	fs.fail["seed"] = true
+	if _, err := e.svc.DetachUnusedSnapshotGroups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "seed"}); err != nil {
+		t.Fatal(err)
+	}
+	fs.fail["seed"] = false
+	if n, left := e.svc.RetryFailedSnapshotGroupDetaches(ctx); n != 0 || left != 0 {
+		t.Fatalf("retry = %d detached, %d left", n, left)
+	}
+	if len(fs.detached) != 0 {
+		t.Fatalf("detached a drive with a snapshot: %v", fs.detached)
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-seed"); d.SnapshotQgroup != "1/id-seed" {
+		t.Fatalf("group = %q", d.SnapshotQgroup)
+	}
+}
+
+// A drive that had snapshots at startup and lost them at runtime is never
+// detached by the periodic passes: that would flip the quota numbers
+// inconsistent without the operator asking.
+func TestPeriodicPassLeavesRuntimeEmptiedDrive(t *testing.T) {
+	e, fs := newFlakyDetachEnv(t)
+	ctx := context.Background()
+	e.drive(t, "kept", "me", "state")
+	snap, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "kept"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.DetachUnusedSnapshotGroups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteDriveSnapshot(asCaller("root"), snap.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if n, left := e.svc.RetryFailedSnapshotGroupDetaches(ctx); n != 0 || left != 0 {
+			t.Fatalf("retry = %d detached, %d left", n, left)
+		}
+		if err := e.svc.RefreshDriveSnapshotSpace(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fs.detached) != 0 {
+		t.Fatalf("detached a drive emptied at runtime: %v", fs.detached)
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-kept"); d.SnapshotQgroup != "1/id-kept" {
+		t.Fatalf("group = %q", d.SnapshotQgroup)
+	}
+}
