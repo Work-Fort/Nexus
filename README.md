@@ -567,6 +567,7 @@ test without Podman.
 | `PUT` | `/v1/vms/{id}/resources` | Change a stopped VM's cores and memory (see [Changing cores and memory](#changing-cores-and-memory)) |
 | `PUT` | `/v1/vms/{id}/shares` | Replace a stopped VM's host shares (see [Host shares](#host-shares)) |
 | `PATCH` | `/v1/vms/{id}/shares` | Attach or detach individual host shares of a stopped VM |
+| `GET` | `/v1/host-shares` | List the host shares this node offers and whether the caller may attach each (see [Restricted shares](#restricted-shares)) |
 | `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
 | `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
@@ -1048,6 +1049,23 @@ When it is checked:
   unrestricted shares.
 - A running VM keeps its mounts until it stops; revoking a grant unmounts
   nothing. Stop the VM to take a share away at once.
+
+Which shares may I attach? `nexus host-shares` (`GET /v1/host-shares`, any
+caller with a `nexus` rule) lists every share this node offers, sorted by name,
+with `rw` or `ro`, its path in the VM, how it attaches (`auto`, `subpaths`,
+`subpaths-only`, `restricted`) and whether the caller may attach it: `yes`,
+`no`, or the `<share>/<subpath>` entries a `share_scope` limits it to. The API
+returns `name`, `container_path`, `writable`, `allow_subpaths`,
+`subpaths_only`, `auto_attach`, `restricted`, `attachable` and
+`attachable_subpaths`, never the host path. Attaching any share also needs
+`vm:launch` on the VM.
+
+```sh
+nexus host-shares
+NAME      MODE  PATH           ATTACH                    ATTACHABLE
+accounts  rw    /run/accounts  subpaths-only,restricted  accounts/team-a
+models    ro    /models        -                         yes
+```
 
 Rolling out, in this order:
 

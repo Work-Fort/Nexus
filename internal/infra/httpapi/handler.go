@@ -350,6 +350,11 @@ type UpdateSharesInput struct {
 	}
 }
 
+// HostShareListOutput is the response of GET /v1/host-shares.
+type HostShareListOutput struct {
+	Body []domain.HostShareOffer
+}
+
 type PatchSharesInput struct {
 	ID   string `path:"id" doc:"VM ID or name"`
 	Body struct {
@@ -1066,6 +1071,8 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 		"GET /v1/sd/prometheus",
 		// This node's endpoint publishing; never forwarded.
 		"/v1/node/publish",
+		// The host shares this node offers; never forwarded.
+		"GET /v1/host-shares",
 		"/health",
 	} {
 		mux.Handle(pat, vmHandler)
@@ -1496,6 +1503,20 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 		return &VMOutput{Body: vmToResponse(svc, vm)}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "list-host-shares",
+		Method:      http.MethodGet,
+		Path:        "/v1/host-shares",
+		Summary:     "List the host shares this node offers, and which the caller may attach",
+		Description: "Lists every host share in this node's configuration, sorted by name: its container path, " +
+			"whether VMs can write to it, whether subpaths may be attached, whether it is restricted, and whether " +
+			"the caller may attach it (attachable; attachable_subpaths when a share_scope limits the caller to some " +
+			"subpaths). Attaching any share also needs vm:launch on the VM. The host path is never shown.",
+		Tags: []string{"VMs"},
+	}, func(ctx context.Context, _ *struct{}) (*HostShareListOutput, error) {
+		return &HostShareListOutput{Body: svc.ListHostShares(ctx)}, nil
 	})
 
 	huma.Register(api, huma.Operation{

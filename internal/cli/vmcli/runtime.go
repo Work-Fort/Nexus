@@ -121,7 +121,8 @@ func formatBytes(b uint64) string {
 	}
 }
 
-// NewCommands returns the VM, console, drive, device, template, and network command trees.
+// NewCommands returns the VM, console, drive, device, template, network and
+// host-shares command trees.
 func NewCommands(rt *Runtime) []*cobra.Command {
 	return []*cobra.Command{
 		newVMCmd(rt),
@@ -130,5 +131,6 @@ func NewCommands(rt *Runtime) []*cobra.Command {
 		newDeviceCmd(rt),
 		newTemplateCmd(rt),
 		newNetworkCmd(rt),
+		newHostSharesCmd(rt),
 	}
 }

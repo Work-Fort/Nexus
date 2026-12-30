@@ -788,3 +788,37 @@ type VMEndpoint struct {
 	Roles    []string `json:"roles,omitempty"`
 	Path     string   `json:"path,omitempty"` // for the role metrics; default /metrics
 }
+
+// HostShare is one host share a node offers, as the caller sees it. The host
+// path is never returned.
+type HostShare struct {
+	Name          string `json:"name"`
+	ContainerPath string `json:"container_path"`
+	Writable      bool   `json:"writable"`
+	AllowSubpaths bool   `json:"allow_subpaths"`
+	SubpathsOnly  bool   `json:"subpaths_only"`
+	AutoAttach    bool   `json:"auto_attach"`
+	Restricted    bool   `json:"restricted"`
+	// Attachable reports whether the caller may attach the share, or the
+	// subpaths in AttachableSubpaths when a share_scope limits it to those.
+	Attachable         bool     `json:"attachable"`
+	AttachableSubpaths []string `json:"attachable_subpaths,omitempty"`
+}
+
+// ListHostShares lists the host shares the node offers and whether the caller
+// may attach each one.
+func (c *Client) ListHostShares(ctx context.Context) ([]HostShare, error) {
+	resp, err := c.get(ctx, "/v1/host-shares")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	out, err := decodeJSON[[]HostShare](resp)
+	if err != nil {
+		return nil, err
+	}
+	return *out, nil
+}

@@ -228,6 +228,7 @@ var ClientOnly = map[string]string{
 	"GET /v1/drive-snapshots/{id}":                  uiCLI,
 	"GET /v1/engine-states":                         uiCLI,
 	"GET /v1/engine-states/{name}":                  uiCLI,
+	"GET /v1/host-shares":                           uiCLI,
 	"GET /v1/images/tasks":                          uiCLI,
 	"GET /v1/images/tasks/{id}":                     uiCLI,
 	"GET /v1/job-format":                            uiCLI,
