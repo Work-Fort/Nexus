@@ -313,9 +313,10 @@ func TestJobAttemptsReattachPreservesIDVsRerun(t *testing.T) {
 			l := be.executions("b")
 			return len(l) == 1 && len(phasesOf(l[0], domain.PhaseCommand)) == 1
 		}, stop)
-		if _, err := be.svc.PauseJob(context.Background(), "b", domain.PauseNow, ""); err != nil {
-			t.Error(err)
-		}
+		be.await("the pause to be taken", func() bool { // the runner lists the step a little later
+			_, err := be.svc.PauseJob(context.Background(), "b", domain.PauseNow, "")
+			return err == nil
+		}, stop)
 		be.await("the pause", be.is("b", domain.JobPaused), stop)
 		held := be.oneExecution("b")
 		if held.State != domain.ExecutionRunning || held.OpenPhase() != nil {
