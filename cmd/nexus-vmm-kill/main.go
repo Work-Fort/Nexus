@@ -5,15 +5,19 @@
 // runs as root; this helper carries cap_kill+ep (via setcap) so that the main
 // nexus daemon can remain unprivileged.
 //
-// It only ever kills a process whose executable is a Kata hypervisor (QEMU,
-// Cloud Hypervisor or Firecracker) and whose arguments name the sandbox. It
-// holds a pidfd while checking, so a reused PID is never signalled.
+// It only ever kills a root process whose comm, argv[0] and (when readable)
+// executable are a Kata hypervisor (QEMU, Cloud Hypervisor or Firecracker)
+// and whose arguments name the sandbox with a Kata marker (sandbox-<id>,
+// /run/vc/vm/<id>/, ...). It tries <pid> first; if that is not the
+// hypervisor (a Kata task's PID may be the shim's) or is 0, it scans /proc.
+// Every candidate is pinned with a pidfd before it is checked, so a reused
+// PID is never signalled.
 //
 // Usage:
 //
-//	nexus-vmm-kill <pid> <sandbox-id>
+//	nexus-vmm-kill <pid|0> <sandbox-id>
 //
-// A process that is already gone is success.
+// A hypervisor that is already gone is success.
 package main
 
 import (
@@ -29,40 +33,39 @@ import (
 
 func main() {
 	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: nexus-vmm-kill <pid> <sandbox-id>")
+		fmt.Fprintln(os.Stderr, "usage: nexus-vmm-kill <pid|0> <sandbox-id>")
 		os.Exit(2)
 	}
 	pid, err := strconv.Atoi(os.Args[1])
-	if err != nil || pid <= 1 {
+	if err != nil || pid < 0 {
 		fail(fmt.Errorf("invalid pid %q", os.Args[1]))
 	}
-	if err := run(pid, os.Args[2]); err != nil {
+	killed, err := vmmkill.Reclaim("/proc", pid, os.Args[2], pin)
+	if err != nil {
 		fail(err)
+	}
+	for _, p := range killed {
+		fmt.Printf("killed %d\n", p)
 	}
 }
 
-func run(pid int, id string) error {
-	// Pin the process first: if it exits and its PID is reused while we
-	// check, the signal goes to the pinned (gone) process, not the new one.
+// pin opens a pidfd for pid.
+func pin(pid int) (func() error, func(), error) {
 	fd, err := unix.PidfdOpen(pid, 0)
 	if errors.Is(err, unix.ESRCH) {
-		return nil
+		return nil, nil, os.ErrNotExist
 	}
 	if err != nil {
-		return fmt.Errorf("pidfd_open %d: %w", pid, err)
+		return nil, nil, err
 	}
-	defer unix.Close(fd) //nolint:errcheck // read-only fd
-
-	if err := vmmkill.Check("/proc", pid, id); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	kill := func() error {
+		err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
+		if errors.Is(err, unix.ESRCH) {
+			return os.ErrNotExist
 		}
 		return err
 	}
-	if err := unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0); err != nil && !errors.Is(err, unix.ESRCH) {
-		return fmt.Errorf("kill %d: %w", pid, err)
-	}
-	return nil
+	return kill, func() { _ = unix.Close(fd) }, nil
 }
 
 func fail(err error) {

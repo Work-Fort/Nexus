@@ -5,7 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +20,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/containerd/ttrpc"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 )
@@ -115,13 +120,26 @@ func (r *Runtime) Stop(ctx context.Context, id string, opts ...domain.StopOpt) e
 }
 
 // hostKiller returns how to force-kill the host process of container id's
-// task. It kills directly when the daemon may; a Kata VMM runs as root, so on
-// EPERM it asks the VMM kill helper (cap_kill), which kills only a hypervisor
-// whose arguments name this sandbox.
+// task. It kills directly when the daemon may. A Kata VMM runs as root, and a
+// Kata task's PID may be its shim's or none at all, so on EPERM, for a shim
+// PID and for no PID it asks the VMM kill helper (cap_kill), which kills only
+// a hypervisor whose arguments name this sandbox, finding it in /proc when
+// pid is not it.
 func (r *Runtime) hostKiller(id string) func(pid int) error {
 	return func(pid int) error {
-		err := killHostProcess(pid)
-		if !errors.Is(err, syscall.EPERM) || r.vmmKiller == "" {
+		var err error
+		switch {
+		case pid <= 1:
+			pid, err = 0, errors.New("task has no host process")
+		case isShim(pid):
+			err = fmt.Errorf("pid %d is the task's shim", pid)
+		default:
+			err = killHostProcess(pid)
+			if !errors.Is(err, syscall.EPERM) {
+				return err
+			}
+		}
+		if r.vmmKiller == "" {
 			return err
 		}
 		helper, lerr := exec.LookPath(r.vmmKiller)
@@ -138,6 +156,18 @@ func (r *Runtime) hostKiller(id string) func(pid int) error {
 	}
 }
 
+// isShim reports whether pid runs a containerd shim, which must not be
+// killed in place of the VMM: that would orphan the hypervisor. Tests
+// replace it.
+var isShim = func(pid int) bool {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return false
+	}
+	argv0, _, _ := strings.Cut(string(raw), "\x00")
+	return strings.HasPrefix(filepath.Base(argv0), "containerd-shim")
+}
+
 // runVMMKiller runs the VMM kill helper. Tests replace it.
 var runVMMKiller = func(ctx context.Context, helper string, pid int, id string) ([]byte, error) {
 	return exec.CommandContext(ctx, helper, strconv.Itoa(pid), id).CombinedOutput()
@@ -146,7 +176,8 @@ var runVMMKiller = func(ctx context.Context, helper string, pid int, id string) 
 // deleteTask deletes t, killing what is left of it, within deleteTimeout. When
 // the shim fails to (a wedged Kata guest: the RPC times out or its stream
 // breaks), it kills the task's host process with kill, which for Kata is the
-// VMM, so the shim can reap the sandbox, and tries once more. It returns an
+// VMM (kill finds it when the PID is the shim's or 0), so the shim can reap
+// the sandbox, and tries once more. It returns an
 // error if the task may still exist.
 func deleteTask(cleanupCtx context.Context, t deletableTask, kill func(pid int) error) error {
 	try := func() error {
@@ -163,9 +194,6 @@ func deleteTask(cleanupCtx context.Context, t deletableTask, kill func(pid int) 
 		return nil
 	}
 	pid := int(t.Pid())
-	if pid <= 1 {
-		return fmt.Errorf("no host process to kill: %w", err)
-	}
 	log.Warn("task delete failed, killing its host process", "pid", pid, "err", err)
 	if kerr := kill(pid); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
 		return fmt.Errorf("%w, and killing host process %d failed: %v", err, pid, kerr)
@@ -174,6 +202,25 @@ func deleteTask(cleanupCtx context.Context, t deletableTask, kill func(pid int) 
 		return fmt.Errorf("delete failed even after killing host process %d: %w", pid, err2)
 	}
 	return nil
+}
+
+// shimBroken reports whether err means the shim did not answer: the RPC ran
+// out of time, or its connection or stream broke. Either way the guest can't
+// be trusted to act on a signal, so the caller forces it down.
+func shimBroken(err error) bool {
+	if timedOut(err) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, ttrpc.ErrClosed) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) ||
+		errdefs.IsUnavailable(err) || errdefs.IsUnavailable(errgrpc.ToNative(err)) {
+		return true
+	}
+	msg := err.Error()
+	for _, m := range []string{"ttrpc: closed", "stream error", "transport is closing", "connection reset", "broken pipe", "EOF"} {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
 }
 
 // timedOut reports whether err comes from an RPC that ran out of time.
@@ -199,7 +246,16 @@ func signalAndWait(ctx, cleanupCtx context.Context, t stopTask, sig syscall.Sign
 	defer cancel()
 	exit, err := t.Wait(waitCtx)
 	if err != nil {
-		return fmt.Errorf("wait: %w", err)
+		if errdefs.IsNotFound(err) {
+			return nil // already gone
+		}
+		if !shimBroken(err) {
+			return fmt.Errorf("wait: %w", err)
+		}
+		// Without a shim to wait on, there's no grace period to give:
+		// force it down and let deleteTask reap what is left.
+		log.Warn("wait on stopping task failed, killing", "err", err)
+		return forceKill(cleanupCtx, t, nil)
 	}
 
 	ctl := cfg.Control
@@ -211,10 +267,11 @@ func signalAndWait(ctx, cleanupCtx context.Context, t stopTask, sig syscall.Sign
 			}
 		case errdefs.IsNotFound(err):
 			return nil // already exited
-		case timedOut(err) && ctx.Err() == nil:
-			// The guest does not answer: waiting out a grace period it
-			// never heard of is pointless, so force it down.
-			log.Warn("stop signal timed out, killing", "err", err)
+		case shimBroken(err) && ctx.Err() == nil:
+			// The guest does not answer (the RPC timed out or its
+			// stream broke): waiting out a grace period it never heard
+			// of is pointless, so force it down.
+			log.Warn("stop signal failed, killing", "err", err)
 			return forceKill(cleanupCtx, t, exit)
 		default:
 			return fmt.Errorf("signal: %w", err)
@@ -269,11 +326,14 @@ wait:
 	return forceKill(cleanupCtx, t, exit)
 }
 
-// forceKill sends t SIGKILL and waits up to killWait for exit. Neither step
+// forceKill sends t SIGKILL and waits up to killWait for exit (if not nil). Neither step
 // can hang: the task's Delete, which follows, reaps what is left.
 func forceKill(cleanupCtx context.Context, t stopTask, exit <-chan client.ExitStatus) error {
 	if err := killTask(cleanupCtx, t, syscall.SIGKILL); err != nil && !errdefs.IsNotFound(err) {
 		log.Warn("SIGKILL failed, deleting the task anyway", "err", err)
+	}
+	if exit == nil {
+		return nil // nothing to wait on
 	}
 	select {
 	case <-exit:

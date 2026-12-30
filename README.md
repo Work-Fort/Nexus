@@ -252,8 +252,11 @@ sudo usermod -aG nexus <user>
 `nexus-vmm-kill` (`cap_kill`) reclaims a Kata VM whose guest stopped
 answering: when stopping or deleting the VM can't reap its task, the daemon
 asks it to `SIGKILL` the VM's hypervisor, which runs as root. It only kills a
-QEMU, Cloud Hypervisor or Firecracker process whose arguments name that VM's
-sandbox. Set `vmm-killer` to `""` to disable it.
+root-owned QEMU, Cloud Hypervisor or Firecracker process whose arguments name
+that VM's sandbox with a Kata marker (`sandbox-<id>`, `/run/vc/vm/<id>/`, ...).
+When the task's PID is the shim's, or there is none, it finds the hypervisor
+in `/proc`, holding a pidfd on each candidate while it checks it. Set
+`vmm-killer` to `""` to disable it.
 
 **Where the helpers may act.** `nexus-btrfs`, `nexus-quota`, `nexus-secrets`
 and `nexus-netns` only act on directories Nexus owns, opened without
