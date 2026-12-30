@@ -18,10 +18,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Work-Fort/Proto/wire"
@@ -601,13 +603,23 @@ func (d *Dispatcher) WebhookDeliveries(ctx context.Context, id string, limit int
 }
 
 // cause names a failed request's error without the URL: the notify causes, plus a connection
-// the receiver closed (EOF, reset) on a kept-alive connection.
+// the receiver closed under the request (EOF, reset, broken pipe, a closed idle connection),
+// which on a kept-alive connection shows as a read or a write that failed.
 func cause(err error) string {
-	if c := notify.Cause(err); c != "error" {
-		return c
-	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || strings.Contains(err.Error(), "connection reset") {
+	c := notify.Cause(err)
+	if (c == "error" || strings.HasPrefix(c, "network_error_")) && connectionClosed(err) {
 		return "connection_closed"
 	}
-	return "error"
+	return c
+}
+
+// connectionClosed says whether err is the other end closing or resetting the connection.
+func connectionClosed(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	m := err.Error()
+	return strings.Contains(m, "connection reset") || strings.Contains(m, "broken pipe") ||
+		strings.Contains(m, "server closed idle connection") || strings.Contains(m, "use of closed network connection")
 }

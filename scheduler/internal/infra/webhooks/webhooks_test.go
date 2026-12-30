@@ -5,12 +5,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -256,7 +261,10 @@ func TestRetryBackoffAndGiveUp(t *testing.T) {
 		t.Errorf("the last attempt promises a retry: %+v", ds[0])
 	}
 
-	// a transport failure retries too, and its cause names no host
+	// a transport failure retries too, and its cause names no host. The client's kept-alive
+	// connections are dropped first, so the next attempt dials and is refused, rather than
+	// racing the server's close on a connection it already holds.
+	d.http.CloseIdleConnections()
 	rcv.srv.Close()
 	if err := d.Emit(ctx, event(domain.EventJobSubmitted, nil, c.now())); err != nil {
 		t.Fatal(err)
@@ -264,8 +272,7 @@ func TestRetryBackoffAndGiveUp(t *testing.T) {
 	if done, wait := d.Deliver(ctx, w.ID, 2); done || wait != 5*time.Second {
 		t.Fatalf("refused connection: done %v wait %v", done, wait)
 	}
-	// refused, or a kept-alive connection closed under it: either way a named cause, no host
-	if ds, _ := d.WebhookDeliveries(ctx, w.ID, 1); ds[0].Error != "connection_refused" && ds[0].Error != "connection_closed" {
+	if ds, _ := d.WebhookDeliveries(ctx, w.ID, 1); ds[0].Error != "connection_refused" {
 		t.Errorf("transport failure cause: %q", ds[0].Error)
 	}
 }
@@ -383,5 +390,31 @@ func TestReplayStopsAtAFailureAndCarriesOn(t *testing.T) {
 	}
 	if e, _ := s.GetWebhookEvent(ctx, w.ID, 2); e.Status != domain.WebhookDelivered {
 		t.Errorf("a replay changed a delivered event: %+v", e)
+	}
+}
+
+// A connection the receiver closed or reset under a request is named as such, whichever way
+// the transport reports it; other failures keep their notify cause.
+func TestCauseNamesAClosedConnection(t *testing.T) {
+	op := func(o string, e error) error {
+		return fmt.Errorf("Post %q: %w", "http://127.0.0.1:1/hook", &net.OpError{Op: o, Net: "tcp", Err: os.NewSyscallError(o, e)})
+	}
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("Post %q: %w", "http://127.0.0.1:1/hook", io.EOF), "connection_closed"},
+		{fmt.Errorf("Post %q: %w", "http://127.0.0.1:1/hook", io.ErrUnexpectedEOF), "connection_closed"},
+		{op("write", syscall.EPIPE), "connection_closed"},
+		{op("read", syscall.ECONNRESET), "connection_closed"},
+		{errors.New(`Post "http://127.0.0.1:1/hook": http: server closed idle connection`), "connection_closed"},
+		{op("dial", syscall.ECONNREFUSED), "connection_refused"},
+		{op("read", syscall.EINVAL), "network_error_read"},
+		{context.DeadlineExceeded, "timeout"},
+		{errors.New("something else"), "error"},
+	} {
+		if got := cause(c.err); got != c.want {
+			t.Errorf("cause(%v) = %q, want %q", c.err, got, c.want)
+		}
 	}
 }

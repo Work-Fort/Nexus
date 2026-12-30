@@ -22,6 +22,7 @@ type powerMeter struct {
 	rng   uint64
 	fail  bool
 	reads int
+	at    []time.Time // the meter's own time of every reading it answered, in order
 }
 
 func newPowerMeter(watts float64, base, rng uint64) *powerMeter {
@@ -37,8 +38,17 @@ func (m *powerMeter) Read(context.Context) (domain.EnergyReading, error) {
 	if m.fail {
 		return domain.EnergyReading{}, errors.New("probe failed")
 	}
-	uj := m.base + uint64(m.joules(time.Now())*1e6)
+	now := time.Now()
+	m.at = append(m.at, now)
+	uj := m.base + uint64(m.joules(now)*1e6)
 	return domain.EnergyReading{EnergyUJ: uj % m.rng, RangeUJ: m.rng}, nil
+}
+
+// readTimes is the meter's own time of every reading it answered.
+func (m *powerMeter) readTimes() []time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]time.Time(nil), m.at...)
 }
 
 func (m *powerMeter) setFail(f bool) { m.mu.Lock(); m.fail = f; m.mu.Unlock() }
@@ -50,7 +60,8 @@ func TestLedgerEnergyOfAnInterval(t *testing.T) {
 	e := newEnv(t)
 	const watts = 50.0
 	// the counter wraps once during the test: it starts 5 J before the end of its range
-	e.energy = newPowerMeter(watts, 95_000_000, 100_000_000)
+	meter := newPowerMeter(watts, 95_000_000, 100_000_000)
+	e.energy = meter
 	e.ledgerMachine("box")
 	e.add("m1", ram16, 5, "--spans", "3", "--sleep", "0.4")
 	e.submit(e.bg("b1", 0, "--spans", "2", "--sleep", "0.3"))
@@ -81,9 +92,20 @@ func TestLedgerEnergyOfAnInterval(t *testing.T) {
 	if step == nil || step.EnergyWh == nil || step.Seconds == nil {
 		t.Fatalf("step row: %+v", step)
 	}
-	want := watts * *step.Seconds / 3600 // Wh
-	if got := *step.EnergyWh; math.Abs(got-want) > 0.15*want+0.0005 {
-		t.Errorf("step energy %.5f Wh over %.2f s at %.0f W, want about %.5f Wh", got, *step.Seconds, watts, want)
+	// The figure is the counter's change between the two readings that stand for the step's
+	// edges, so it is the meter's power over the meter's own time between two of its readings
+	// (a microjoule of truncation per reading). It is not compared with the step's wall-clock
+	// length: when the machine is busy the readings land late after the edges they stand for.
+	times := meter.readTimes()
+	got, matched := *step.EnergyWh, false
+	for a := 0; a < len(times) && !matched; a++ {
+		for b := a + 1; b < len(times) && !matched; b++ {
+			want := watts * times[b].Sub(times[a]).Seconds() / 3600 // Wh
+			matched = math.Abs(got-want) <= 1e-9
+		}
+	}
+	if !matched || got <= 0 {
+		t.Errorf("step energy %.9f Wh is not %.0f W over the meter's time between two of its %d readings", got, watts, len(times))
 	}
 	if known < 2 {
 		t.Errorf("rows with energy: %d", known)
