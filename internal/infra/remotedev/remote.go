@@ -201,7 +201,15 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	l.remote.committing = true
 	l.endpoint = endpoint
 	commit := l.remote.bind
+	// Queued under m.mu as the lease stops being pending, before any
+	// stream can open on it (AttachRemoteStream refuses pending leases),
+	// so stream_open always follows it. A failed commit releases the
+	// lease, whose ended frame follows this one.
+	tun := d.tun
+	view := l.view()
+	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
 	m.mu.Unlock()
+	tun.flush(seq)
 
 	// The commit evidence for the VM host: a PATCH it never gets for a
 	// pending reservation. Only then does it publish the endpoint to the VM.
@@ -215,10 +223,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		m.mu.Unlock()
 		return nil, fmt.Errorf("lease %s ended during bridge commit: %w", l.id, domain.ErrRemoteDeviceLeased)
 	}
-	tun := d.tun
-	view := l.view()
 	m.mu.Unlock()
-	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.opts.Log.Info("remote device leased to a vm on another node", "device", d.id, "lease", l.id, "generation", gen, "vm", g.vmID, "vm_node", rb.VMNodeID, "endpoint", endpoint)
 	return l, nil
 }

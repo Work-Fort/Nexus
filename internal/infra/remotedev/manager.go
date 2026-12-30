@@ -633,8 +633,11 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	}
 	tun := d.tun
 	view := l.view()
+	// Queued under m.mu, so concurrent extensions and the release reach
+	// the client in commit order.
+	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
 	m.mu.Unlock()
-	tun.sendLeaseUpdated(d.id, l.generation, &view)
+	tun.flush(seq)
 	m.notifyEndpoints(l)
 	m.opts.Log.Info("remote device lease extended", "device", d.id, "lease", l.id, "expires_at", expP, "until_revoked", expP == nil)
 	return view, nil
@@ -877,14 +880,17 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	tun := d.tun
 	view := l.view()
 	vmInst := l.vmInstance
+	// Queued under m.mu before any connection can be accepted, so the
+	// lease's stream_open frames always follow it.
+	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
 	m.mu.Unlock()
+	tun.flush(seq)
 	if l.vmID != "" {
 		// Not under m.mu: the writer calls its sources under its run lock.
 		w.MarkIssued(l.vmID, vmInst, l.endpoint)
 	}
 
 	go m.acceptLoop(l)
-	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.notifyEndpoints(l)
 	m.opts.Log.Info("remote device leased", "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
 	return l, nil
@@ -905,15 +911,19 @@ func (m *Manager) release(l *lease, reason string) {
 	}
 	_, connected := m.devices[d.id]
 	tun := d.tun
+	// Queued under m.mu: the ended frame follows every update committed
+	// before the release. It is written after the local teardown.
+	var seq uint64
+	if connected {
+		seq = tun.queueLeaseUpdated(d.id, l.generation, nil)
+	}
 	m.mu.Unlock()
 	// A create-time attach's request_id ends with its lease, so a repeat
 	// conflicts instead of returning a lease that is gone.
 	m.attachLedger.EndLease(l.id)
 	m.teardown(l, reason)
 	m.notifyEndpoints(l)
-	if connected {
-		tun.sendLeaseUpdated(d.id, l.generation, nil)
-	}
+	tun.flush(seq)
 	go m.clearProjection(d)
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
 }

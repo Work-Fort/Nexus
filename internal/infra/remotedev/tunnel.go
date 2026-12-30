@@ -118,6 +118,17 @@ type tunnel struct {
 
 	writeMu sync.Mutex
 
+	// Control frames leave in the order they were queued. Frames that
+	// report a commit (registered, lease_updated, stream_open) are queued
+	// while the commit's m.mu is held, so they go out in commit order;
+	// one flusher at a time writes them without holding m.mu over I/O.
+	ctrlMu    sync.Mutex
+	ctrlQ     []ctrlFrame
+	ctrlBusy  bool
+	ctrlSeq   uint64 // frames queued so far
+	ctrlSent  uint64 // frames written (or failed) so far
+	ctrlCond  *sync.Cond
+
 	// guarded by m.mu
 	devices map[string]*device // by kind + "\x00" + serial
 	streams map[uint32]*stream
@@ -139,6 +150,7 @@ func devKey(kind, serial string) string { return kind + "\x00" + serial }
 // their leases, before it returns.
 func (m *Manager) Serve(ws *websocket.Conn, owner string) {
 	t := &tunnel{m: m, ws: ws, owner: owner, session: newSessionID(), devices: make(map[string]*device), streams: make(map[uint32]*stream), done: make(chan struct{})}
+	t.ctrlCond = sync.NewCond(&t.ctrlMu)
 	m.mu.Lock()
 	m.conns[t] = struct{}{}
 	m.mu.Unlock()
@@ -438,23 +450,91 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		d.label, d.localID, d.busy = rd.Label, rd.LocalID, rd.Busy
 		reply = append(reply, &nexusv1.RegisteredRemoteDevice{Id: d.id, Kind: d.kind, Serial: d.serial, LocalId: d.localID})
 	}
+	// Queued under m.mu: no lease_updated for these devices can be queued
+	// before their registered frame.
+	seq := t.enqueue(&nexusv1.RemoteDevicesRegisteredFrame{Type: msgRegistered, Devices: reply}, nil)
 	m.mu.Unlock()
-	_ = t.send(&nexusv1.RemoteDevicesRegisteredFrame{Type: msgRegistered, Devices: reply})
+	t.flush(seq)
 }
 
-// send writes m as a text control frame.
+// ctrlFrame is one queued control frame and the result of its write.
+type ctrlFrame struct {
+	seq  uint64
+	data []byte
+	err  *error
+}
+
+// enqueue queues m as a control frame and returns its sequence number. It
+// never blocks on the connection, so it may be called under m.mu: frames
+// queued under one lock leave in that lock's order. Pair it with flush.
+func (t *tunnel) enqueue(m proto.Message, errOut *error) uint64 {
+	if t == nil {
+		return 0
+	}
+	b, err := wire.Marshal(m)
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	if t.ctrlCond == nil {
+		t.ctrlCond = sync.NewCond(&t.ctrlMu)
+	}
+	t.ctrlSeq++
+	if err != nil {
+		if errOut != nil {
+			*errOut = err
+		}
+		// keep the sequence dense; an unmarshalable frame is skipped
+		t.ctrlQ = append(t.ctrlQ, ctrlFrame{seq: t.ctrlSeq, err: errOut})
+		return t.ctrlSeq
+	}
+	t.ctrlQ = append(t.ctrlQ, ctrlFrame{seq: t.ctrlSeq, data: b, err: errOut})
+	return t.ctrlSeq
+}
+
+// flush writes queued control frames in FIFO order until frame seq is
+// written. Only one goroutine writes at a time; others wait for it. It must
+// not be called under m.mu.
+func (t *tunnel) flush(seq uint64) {
+	if t == nil || seq == 0 {
+		return
+	}
+	t.ctrlMu.Lock()
+	defer t.ctrlMu.Unlock()
+	for t.ctrlSent < seq {
+		if t.ctrlBusy {
+			t.ctrlCond.Wait()
+			continue
+		}
+		if len(t.ctrlQ) == 0 {
+			return
+		}
+		f := t.ctrlQ[0]
+		t.ctrlQ = t.ctrlQ[1:]
+		t.ctrlBusy = true
+		t.ctrlMu.Unlock()
+		if f.data != nil {
+			t.writeMu.Lock()
+			_ = t.ws.SetWriteDeadline(time.Now().Add(t.m.opts.WriteTimeout))
+			err := t.ws.WriteMessage(websocket.TextMessage, f.data)
+			t.writeMu.Unlock()
+			if err != nil && f.err != nil {
+				*f.err = err
+			}
+		}
+		t.ctrlMu.Lock()
+		t.ctrlBusy = false
+		t.ctrlSent = f.seq
+		t.ctrlCond.Broadcast()
+	}
+}
+
+// send writes m as a text control frame after every frame queued before it.
 func (t *tunnel) send(m proto.Message) error {
 	if t == nil {
 		return errors.New("no tunnel")
 	}
-	b, err := wire.Marshal(m)
-	if err != nil {
-		return err
-	}
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
-	_ = t.ws.SetWriteDeadline(time.Now().Add(t.m.opts.WriteTimeout))
-	return t.ws.WriteMessage(websocket.TextMessage, b)
+	var err error
+	t.flush(t.enqueue(m, &err))
+	return err
 }
 
 func (t *tunnel) sendBinary(streamID uint32, payload []byte) error {
@@ -474,14 +554,21 @@ func (t *tunnel) sendError(code, message string) {
 // sendLeaseUpdated tells the client about the lease with generation gen,
 // or, when l is nil, that it ended. gen is from Nexus's own record.
 func (t *tunnel) sendLeaseUpdated(deviceID string, gen uint64, l *domain.RemoteDeviceLease) {
+	t.flush(t.queueLeaseUpdated(deviceID, gen, l))
+}
+
+// queueLeaseUpdated queues the lease_updated frame of sendLeaseUpdated
+// without writing it; call it under m.mu in the commit's critical section
+// and flush the returned sequence after unlocking.
+func (t *tunnel) queueLeaseUpdated(deviceID string, gen uint64, l *domain.RemoteDeviceLease) uint64 {
 	if t == nil {
-		return
+		return 0
 	}
 	f := &nexusv1.RemoteDeviceLeaseUpdatedFrame{Type: msgLeaseUpdated, DeviceId: deviceID, LeaseGeneration: gen}
 	if l != nil {
 		f.Lease = LeaseProto(*l)
 	}
-	_ = t.send(f)
+	return t.enqueue(f, nil)
 }
 
 // stream is one TCP connection to a lease's listener, carried over the
@@ -644,9 +731,14 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	dev.streamWG.Add(1)
 	defer t.streamWG.Done()
 	defer dev.streamWG.Done()
+	// Queued under m.mu, after the lease's lease_updated (queued when the
+	// lease was committed under m.mu).
+	var werr error
+	seq := t.enqueue(open, &werr)
 	m.mu.Unlock()
 
-	if err := t.send(open); err != nil {
+	t.flush(seq)
+	if err := werr; err != nil {
 		s.close("tunnel write failed", sideBridge, false)
 		return
 	}
