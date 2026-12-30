@@ -6,6 +6,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,13 +314,13 @@ type bridgeAttacher struct {
 	host   *BridgeHost
 	ledger *AttachLedger
 	gen    uint64
-	stale  bool // the view shows every device as free
+	stale  atomic.Bool // the view shows every device as free
 }
 
 func (p *bridgeAttacher) Candidates(context.Context, domain.RemoteDeviceSelector) ([]CrossNodeCandidate, error) {
 	var out []CrossNodeCandidate
 	for _, d := range p.a.List() {
-		out = append(out, CrossNodeCandidate{NodeID: p.node, DeviceID: d.ID, Kind: d.Kind, Serial: d.Serial, Owner: d.Owner, Leased: d.Lease != nil && !p.stale})
+		out = append(out, CrossNodeCandidate{NodeID: p.node, DeviceID: d.ID, Kind: d.Kind, Serial: d.Serial, Owner: d.Owner, Leased: d.Lease != nil && !p.stale.Load()})
 	}
 	return out, nil
 }
@@ -391,7 +392,7 @@ func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
 		t.Fatalf("request = %+v", req)
 	}
 	// Holding it already, B asks for nothing, though the view is behind.
-	at.stale = true
+	at.stale.Store(true)
 	f.settle()
 	at.mu.Lock()
 	n := len(at.requests)

@@ -341,6 +341,34 @@ check; it needs `authz:check`). Turn it off with
   refused (503) and the lease is left as is; a denial ends the lease (403).
 - An owner using its own device is not authority-bound and is never suspended.
 
+### Standing grants attach by themselves
+
+With `authz.hive_url` set, nobody has to lend a device that a standing grant
+already covers. A running VM with `runs_as` gets every free connected device
+that identity may use, on this node or another, as an `until_revoked` lease,
+and sees it in `/run/nexus-devices/remote-devices.json`.
+
+- Only `runs_as` counts. A VM without it gets nothing, whoever owns the VM, and
+  the check is never an owner-lend.
+- Nexus looks again when a VM starts, a device connects, a grant changes, a
+  lease ends, or the cluster's device view changes. A failed attach is retried
+  with a backoff of up to a minute. Nothing polls.
+- A leased device is never taken. The VM that has run longest comes first.
+- The lease ends when the grant is removed, the device is unplugged or the VM
+  stops. `DELETE /v1/remote-devices/{id}/lease` ends it too, but the grant still
+  stands, so a VM that may use the device gets it again at once. Remove the
+  grant to keep the device free.
+- Without an authorizer, or while its invalidation stream is down, nothing is
+  attached.
+
+Between nodes, the VM's node sends the attach with the caller auth method
+`standing_grant`: the `runs_as` identity, asked for by the node itself. The
+device's node accepts it only from that node over its verified transport, for a
+VM run, without a deadline, and after its own check of the grant. The VM's node
+accepts the resulting bridge only while it is asking for exactly that device,
+VM run and identity. A node on an older version refuses the method, so devices
+are attached across nodes once both run this version.
+
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)
 
 The owner of the registered devices is the authenticated subject. Without
