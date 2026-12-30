@@ -91,6 +91,11 @@ type Options struct {
 	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
 	WorkloadEvictor  rootdomain.WorkloadEvictor
+	// HardwareClaims is the node-local hardware claim ledger shared with the VM service
+	// (nil: no VM service in this daemon). Job admission reserves its claims in it, running
+	// hardware VMs' memory is taken off usable memory, and its VM claims are published over
+	// gossip and on GET /v1/node/status.
+	HardwareClaims *rootdomain.HardwareClaimLedger
 	// ImagePull classifies possibly private images: a VM request forwarded to
 	// a peer may name one only within the caller's image_scope.
 	ImagePull rootdomain.ImagePullAuthorizer
@@ -760,10 +765,25 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil {
 		return fmt.Errorf("output sink: %w", err)
 	}
+	if hw := opts.HardwareClaims; hw != nil {
+		// the node's VM hardware claims are advisory observational state for a leader
+		// placing jobs on this node (each node still reserves locally on launch)
+		hwNode := cfg.Machine.Name
+		if hwNode == "" {
+			hwNode = "local"
+		}
+		publish := func([]rootdomain.HardwareClaimSummary) {
+			if err := service.PublishHardwareClaims(gossip, hwNode, hw); err != nil {
+				log.Warn("publish hardware claims to gossip", "error", err)
+			}
+		}
+		hw.OnChange(publish)
+		publish(nil)
+	}
 	deps := service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
 		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
-		Gossip: gossip, Router: router,
+		Gossip: gossip, Router: router, HardwareClaims: opts.HardwareClaims,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts,
 		NFSSpecs:      nfsSpecs,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,

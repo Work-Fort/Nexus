@@ -50,6 +50,9 @@ type NodeStatusSnapshot struct {
 	// CSRIssuer: whether this node can enroll drive credentials; unset when
 	// the node can't.
 	CSRIssuer *rootdomain.CSRIssuerCapability `json:"csr_issuer,omitempty"`
+	// HardwareClaims: the hardware VMs running on this node with their classes and bounded
+	// memory (never host paths or device numbers).
+	HardwareClaims []rootdomain.HardwareClaimSummary `json:"hardware_claims"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
@@ -121,6 +124,9 @@ type NodeControl struct {
 	diagPaths          []struct{ name, path string }
 	activeGangs        map[string]*ActiveRDMAGang
 	buildGroups        map[string]*JobGroupTracker
+	// hw: the node's hardware claim ledger (nil: none); its VM claims are published on
+	// gossip and GET /v1/node/status.
+	hw *rootdomain.HardwareClaimLedger
 }
 
 func newNodeControl(cfg Config, d Deps) *NodeControl {
@@ -181,6 +187,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		diagPaths:          diagPaths,
 		activeGangs:        make(map[string]*ActiveRDMAGang),
 		buildGroups:        make(map[string]*JobGroupTracker),
+		hw:                 d.HardwareClaims,
 	}
 }
 
@@ -332,7 +339,17 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 		Gossip:           gossip.Snapshot(),
 		ClusterLinks:     s.EffectiveClusterLinks(ctx),
 		RDMAObservations: rdmaObservations(gossip),
+		HardwareClaims:   nodeHardwareClaims(nc.hw),
 	}
+}
+
+// nodeHardwareClaims is the ledger's VM claims for GET /v1/node/status (an empty list
+// without a ledger or running hardware VM).
+func nodeHardwareClaims(l *rootdomain.HardwareClaimLedger) []rootdomain.HardwareClaimSummary {
+	if l == nil {
+		return []rootdomain.HardwareClaimSummary{}
+	}
+	return l.VMSummaries()
 }
 
 // SetNodeTaints validates and updates node taints, replicating through Raft when leader and
@@ -574,6 +591,20 @@ func (s *Service) SchedulePreview(req domain.ScheduleRequest, nodes []domain.Nod
 
 	cp := make([]domain.NodeCapacity, len(nodes))
 	copy(cp, nodes)
+	overlayHardwareClaims(cp, GossipHardwareClaims(nc.gossip))
+	if nc.hw != nil {
+		for i := range cp {
+			if cp[i].Name == localSched.Name && cp[i].HardwareVMs == 0 && cp[i].HardwareVMGiB == 0 {
+				// this node's own claims are read from its ledger, not gossip
+				sum := nc.hw.VMSummaries()
+				var mib int64
+				for _, c := range sum {
+					mib += c.MemoryMiB
+				}
+				cp[i].HardwareVMs, cp[i].HardwareVMGiB = len(sum), int((mib+1023)/1024)
+			}
+		}
+	}
 	for i := range cp {
 		if cp[i].Name == localSched.Name && len(cp[i].Schedule.Taints) == 0 && !cp[i].Schedule.Cordoned && !cp[i].Schedule.Ephemeral {
 			cp[i].Schedule = localSched

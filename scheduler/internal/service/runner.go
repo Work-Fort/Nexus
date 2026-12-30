@@ -54,10 +54,12 @@ type Runner struct {
 	events   *jobEvents // job events for webhook subscribers (a no-op without a sink)
 	steps    domain.StepRunner
 	inv      rootdomain.InventoryProvider // the host's devices and capabilities (nil: none known)
-	spans    domain.SpanSource
-	fsm      *transitions
-	log      *slog.Logger
-	rec      domain.Recorder
+	// hw: the node's hardware claim ledger shared with the VM service (nil: none).
+	hw    *rootdomain.HardwareClaimLedger
+	spans domain.SpanSource
+	fsm   *transitions
+	log   *slog.Logger
+	rec   domain.Recorder
 
 	// remoteDevices: the bridge holding the jobs' remote device leases (nil: none).
 	remoteDevices rootdomain.RemoteDeviceManager
@@ -217,6 +219,16 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, inv: d.Inventory, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		peerLine: d.Peers, bg: newBackgroundLane(domain.LaneBackground), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+	r.hw = d.HardwareClaims
+	r.syncHardwareUsable()
+	if m := r.policy().Memory; m != nil && r.hw != nil {
+		_ = r.reserveJobClaim(mainLaneClaimID, m.BaselineGiB) // the idle main lane holds the baseline server's claim
+	}
+	if r.hw != nil {
+		// a VM that stops (or starts) changes what the node can take: jobs held for its
+		// memory, its devices or the machine look again
+		r.hw.OnChange(func([]rootdomain.HardwareClaimSummary) { r.wake() })
+	}
 	r.led.onClose = func(iv domain.UsageInterval) {
 		if iv.EndMS != nil && *iv.EndMS > iv.StartMS {
 			lane := iv.Lane
@@ -2077,6 +2089,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
+	r.releaseJobClaim(job) // its memory is free in the node's hardware ledger
 	r.log.Info("job finished", "job", job.ID, "state", final.String(), "error", code)
 	r.rec.JobFinished(final.String())
 	exits, outcomes := map[string]any{}, map[string]any{}

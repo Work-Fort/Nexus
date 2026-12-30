@@ -162,6 +162,7 @@ type VMService struct {
 	health         *HealthService
 	hostMem        domain.HostMemoryProbe
 	headroom       HeadroomConfig
+	hwLedger       hardwareLedger
 	syncMu         sync.RWMutex
 	evictMu        sync.Mutex
 	clusterSync    ClusterStateSyncer
@@ -1326,6 +1327,18 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 			releaseMem()
 		}
 	}()
+	// The VM's bounded memory and exclusive devices are reserved in the
+	// node's hardware ledger (shared with the scheduler) until it stops.
+	releaseHW, err := s.reserveHardware(ctx, vm)
+	if err != nil {
+		return err
+	}
+	keepHW := false
+	defer func() {
+		if !keepHW {
+			releaseHW()
+		}
+	}()
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return err
 	}
@@ -1366,7 +1379,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	}
 	unrecorded := func() {
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
-			keepMem = true
+			keepMem, keepHW = true, true
 			log.Warn("start: stop unrecorded task, keeping its memory held", "id", vm.ID, "err", stopErr)
 			return
 		}
@@ -1393,6 +1406,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 		vm.LastExitCode, vm.ExitReason, vm.ExitDetail = nil, "", ""
 	}
 	vm.State = domain.VMStateRunning
+	keepHW = true
 	if vm.Health != (domain.HealthStatus{}) {
 		vm.Health = domain.HealthStatus{}
 		s.storeHealth(vm.ID, vm.Health)
@@ -1686,6 +1700,7 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 	}
 	// The VM is gone, so memory held for an unrecorded task of it is free.
 	s.dropHold(vm.ID)
+	s.releaseHardware(vm.ID)
 	s.dropSecrets(vm.ID)
 	s.releaseSecretMount(ctx, vm.ID)
 

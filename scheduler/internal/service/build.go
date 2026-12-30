@@ -1109,7 +1109,15 @@ func (r *Runner) admits(work context.Context, b *backgroundLane, job *domain.Job
 	case domain.LaneBuild:
 		return r.buildAdmits(work, job)
 	case domain.LaneBackground:
-		return !r.quietHeld(work, job)
+		if r.quietHeld(work, job) {
+			return false
+		}
+		// its devices (shared) and, quiet, the machine are reserved in the node's ledger
+		if err := r.reserveJobHardware(work, job, 0); err != nil {
+			r.holds.set(job.ID, "waiting for the node's hardware: "+err.Error(), r.now())
+			return false
+		}
+		return true
 	}
 	return true
 }

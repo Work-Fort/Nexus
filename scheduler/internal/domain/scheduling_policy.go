@@ -27,11 +27,16 @@ type NodeCapacity struct {
 	ExclusiveJob       string              `json:"exclusive_job,omitempty"`
 	RunningJobs        []RunningAssignment `json:"running_jobs,omitempty"`
 	Schedule           NodeScheduleState   `json:"schedule"`
+	// HardwareVMs counts the hardware VMs running on the node and HardwareVMGiB the bounded
+	// memory they hold (advisory, from gossip: the node still reserves locally on launch).
+	HardwareVMs   int `json:"hardware_vms,omitempty"`
+	HardwareVMGiB int `json:"hardware_vm_gib,omitempty"`
 }
 
-// BaseUsableGiB returns the unified node capacity available before any memory lent by an interactive node.
+// BaseUsableGiB returns the unified node capacity available before any memory lent by an
+// interactive node, less the memory running hardware VMs hold.
 func (n NodeCapacity) BaseUsableGiB() int {
-	return max(n.CapacityGiB-n.ReservedSystemGiB, 0)
+	return max(n.CapacityGiB-n.ReservedSystemGiB-n.HardwareVMGiB, 0)
 }
 
 // ScheduleAction indicates the planner's decision for a queued job.
@@ -113,6 +118,11 @@ func PlanScheduling(now time.Time, agedAfter time.Duration, nodes []NodeCapacity
 			admitted = false
 		}
 		if !admitted || n.ExclusiveJob != "" {
+			continue
+		}
+		// A machine-exclusive job (a benchmark) never takes a node a hardware VM runs on: the
+		// VM holds its hardware until it stops, so the node is not reservable either.
+		if req.Exclusive && n.HardwareVMs > 0 {
 			continue
 		}
 

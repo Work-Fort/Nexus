@@ -190,6 +190,11 @@ type Deps struct {
 	// Inventory probes host device classes (gpu, npu, rdma) and kernel capabilities; nil
 	// disables probing (status omits host inventory and hardware-gated jobs are rejected).
 	Inventory rootdomain.InventoryProvider
+	// HardwareClaims is the node-local hardware claim ledger shared with the VM service:
+	// running hardware VMs' bounded memory is subtracted from usable memory, job admission
+	// reserves its claim in it, and its VM claims are published over gossip and on
+	// GET /v1/node/status. nil: no VM claims are known.
+	HardwareClaims *rootdomain.HardwareClaimLedger
 	// Phase 6.2 cluster, interactive workstation, RDMA, and build-group wiring (all optional).
 	Raft     domain.ClusterCoordinator
 	Gossip   domain.ObservationStore
@@ -1127,6 +1132,9 @@ func (s *Service) cancelJob(ctx context.Context, id string) (*domain.Job, error)
 				return nil, err
 			}
 			s.log.Info("job cancelled", "job", id, "was", "pending")
+			if hw := s.runner.hw; hw != nil {
+				hw.Release(rootdomain.HardwareClaimJobPrefix + id) // a claim its admission reserved
+			}
 			s.events.finishedLate(ctx, job)
 			s.runner.sweepDependencies(ctx) // the jobs that wait for it end too
 			return job, nil

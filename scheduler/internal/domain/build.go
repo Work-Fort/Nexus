@@ -950,6 +950,10 @@ type MemoryClaims struct {
 	CapacityGiB float64 `json:"capacity_gib"`
 	ReservedGiB float64 `json:"reserved_gib"`
 	UsableGiB   float64 `json:"usable_gib"`
+	// HardwareVMsGiB: the bounded memory running hardware VMs hold, already taken off
+	// UsableGiB; HardwareVMs counts them.
+	HardwareVMsGiB float64 `json:"hardware_vms_gib,omitempty"`
+	HardwareVMs    int     `json:"hardware_vms,omitempty"`
 	// Main: the job that holds the main lane's claim, or "baseline"; MainGiB its claim.
 	Main    string  `json:"main"`
 	MainGiB float64 `json:"main_gib"`
