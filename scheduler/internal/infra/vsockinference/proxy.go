@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -77,6 +78,12 @@ type Config struct {
 	Upstream    *http.Client // from NewUpstreamClient
 	// UpstreamAuth is the host-side Authorization header value; it never enters the guest.
 	UpstreamAuth string
+	// JobID, Generation and Attempt name the channel in refusal logs.
+	JobID      string
+	Generation string
+	Attempt    int
+	// Log receives one metadata-only line per refusal; nil means slog.Default.
+	Log *slog.Logger
 }
 
 // Errors.
@@ -681,11 +688,29 @@ var routeSchemas = map[string]routeSchema{
 	}},
 }
 
-func deny(w http.ResponseWriter, code int, msg string) {
+// logRefusal logs one refusal. Everything logged is host-side metadata: route is the configured
+// route, never the requested one, and reason must not hold request, response or header content.
+func (s *Server) logRefusal(status int, reason string) {
+	log := s.cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Warn("isolated inference request refused", "job_id", s.cfg.JobID, "generation", s.cfg.Generation,
+		"attempt", s.cfg.Attempt, "route", s.cfg.Ceiling.Route, "status", status, "reason", reason)
+}
+
+// deny refuses the request, logging reason and sending it to the guest.
+func (s *Server) deny(w http.ResponseWriter, code int, reason string) {
+	s.denyDetail(w, code, reason, reason)
+}
+
+// denyDetail is deny for a guest message that may hold caller-supplied text: only reason is logged.
+func (s *Server) denyDetail(w http.ResponseWriter, code int, reason, guestMsg string) {
+	s.logRefusal(code, reason)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Connection", "close")
 	w.WriteHeader(code)
-	_, _ = io.WriteString(w, msg+"\n")
+	_, _ = io.WriteString(w, guestMsg+"\n")
 }
 
 // enter registers a running handler unless the channel is revoked.
@@ -730,7 +755,7 @@ func (b deadlineBody) Read(p []byte) (int, error) {
 
 func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if !s.enter() {
-		deny(w, http.StatusForbidden, "channel revoked")
+		s.deny(w, http.StatusForbidden, "channel revoked")
 		return
 	}
 	defer s.leave()
@@ -763,12 +788,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !s.liveTarget(peerOf(r)) {
-		deny(w, http.StatusForbidden, "channel not bound to this live sandbox")
+		s.deny(w, http.StatusForbidden, "channel not bound to this live sandbox")
 		return
 	}
 	g, err := s.cfg.Grant.Check(ctx)
 	if err != nil {
-		deny(w, http.StatusForbidden, "channel not authorized")
+		s.deny(w, http.StatusForbidden, "channel not authorized")
 		return
 	}
 	// exact origin-form route, POST only, synthetic host only
@@ -776,12 +801,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if !known || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Method != http.MethodPost || r.Host != domain.InferenceHost ||
 		r.RequestURI != g.Route || r.URL.Path != g.Route || r.URL.RawQuery != "" || r.URL.IsAbs() ||
 		g.Route != s.cfg.Ceiling.Route {
-		deny(w, http.StatusForbidden, "route not allowed")
+		s.deny(w, http.StatusForbidden, "route not allowed")
 		return
 	}
 	limitConc := min(g.MaxConcurrency, s.cfg.Ceiling.MaxConcurrency)
 	if !s.acquire(limitConc) {
-		deny(w, http.StatusTooManyRequests, "concurrency limit")
+		s.deny(w, http.StatusTooManyRequests, "concurrency limit")
 		return
 	}
 	defer s.release()
@@ -790,9 +815,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			deny(w, http.StatusRequestEntityTooLarge, "request too large")
+			s.deny(w, http.StatusRequestEntityTooLarge, "request too large")
 		} else {
-			deny(w, http.StatusRequestTimeout, "request body not received")
+			s.deny(w, http.StatusRequestTimeout, "request body not received")
 		}
 		return
 	}
@@ -800,16 +825,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(time.Time{})
 	obj, canon, err := strictJSONObject(body)
 	if err != nil {
-		deny(w, http.StatusBadRequest, "body must be exactly one JSON object without duplicate keys")
+		s.deny(w, http.StatusBadRequest, "body must be exactly one JSON object without duplicate keys")
 		return
 	}
 	model, _ := obj["model"].(string)
 	if !slices.Contains(g.Models, model) || !slices.Contains(s.cfg.Ceiling.Models, model) {
-		deny(w, http.StatusForbidden, "model not allowed")
+		s.deny(w, http.StatusForbidden, "model not allowed")
 		return
 	}
 	if err := schema.body.object("body", obj); err != nil {
-		deny(w, http.StatusBadRequest, err.Error())
+		// err can quote a caller-supplied key: the guest sees it, the log does not
+		s.denyDetail(w, http.StatusBadRequest, "body does not match the route schema", err.Error())
 		return
 	}
 	tokens, caps := 0, 0
@@ -820,13 +846,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if caps > 1 {
-		deny(w, http.StatusBadRequest, "exactly one token cap is allowed")
+		s.deny(w, http.StatusBadRequest, "exactly one token cap is allowed")
 		return
 	}
 	limit := min(g.MaxTokens, s.cfg.Ceiling.MaxTokens)
 	budget, _ := positiveInt(obj["reasoning_budget_tokens"]) // 0 when absent
 	if tokens == 0 || tokens > limit || budget > limit {
-		deny(w, http.StatusForbidden, "a token cap within "+strconv.Itoa(limit)+" is required")
+		s.deny(w, http.StatusForbidden, "a token cap within "+strconv.Itoa(limit)+" is required")
 		return
 	}
 	if err := s.cfg.Grant.Consume(ctx, tokens); err != nil {
@@ -837,7 +863,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 				_ = s.Revoke(rctx, "exhausted")
 			}()
 		}
-		deny(w, http.StatusForbidden, "budget exhausted or grant revoked")
+		s.deny(w, http.StatusForbidden, "budget exhausted or grant revoked")
 		return
 	}
 	s.forward(w, ctx, r.Header, g.Route, canon, total)
@@ -866,7 +892,7 @@ func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.
 	defer cancel()
 	up, err := http.NewRequestWithContext(ctx, http.MethodPost, s.cfg.Ceiling.Origin+route, bytes.NewReader(body))
 	if err != nil {
-		deny(w, http.StatusBadGateway, "upstream")
+		s.deny(w, http.StatusBadGateway, "upstream")
 		return
 	}
 	up.Header = http.Header{}
@@ -878,13 +904,16 @@ func (s *Server) forward(w http.ResponseWriter, parent context.Context, in http.
 	up.Header.Set("Authorization", s.cfg.UpstreamAuth)
 	resp, err := s.cfg.Upstream.Do(up)
 	if err != nil {
-		deny(w, http.StatusBadGateway, "upstream unavailable")
+		s.deny(w, http.StatusBadGateway, "upstream unavailable")
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		deny(w, http.StatusBadGateway, "upstream redirect refused")
+		s.deny(w, http.StatusBadGateway, "upstream redirect refused")
 		return
+	}
+	if resp.StatusCode >= 400 { // relayed to the guest below
+		s.logRefusal(resp.StatusCode, "upstream rejected the request")
 	}
 	for _, h := range []string{"Content-Type", "Cache-Control"} {
 		if v := resp.Header.Get(h); v != "" {
