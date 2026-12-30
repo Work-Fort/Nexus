@@ -48,6 +48,9 @@ func TestTmpfilesOwnerOnly(t *testing.T) {
 		"/var/lib/nexus/.local":        "0700 nexus nexus",
 		"/var/lib/nexus/.local/share":  "0700 nexus nexus",
 		"/var/lib/nexus/.local/state":  "0700 nexus nexus",
+		"/run/nexus":                   "0700 nexus nexus",
+		"/run/nexus/netns":             "0700 nexus nexus",
+		"/run/nexus/netns/isolated":    "0700 nexus nexus",
 	}
 	seen := map[string]bool{}
 	for _, l := range lines(read(t, "nexus.tmpfiles")) {
@@ -136,5 +139,57 @@ func TestIsolatedBinariesArePackaged(t *testing.T) {
 	if n := strings.Count(read(t, "../.github/workflows/release.yaml"),
 		"sudo install -m 0755 nexus-vm-logger nexus-isolated-gate containerd-shim-kata-isolated-v2 /usr/local/bin/"); n != 2 {
 		t.Errorf("the release notes install the isolated binaries in %d of 2 places", n)
+	}
+}
+
+// The two helpers of isolated Kata sandboxes are installed root:nexus 0750 everywhere, with
+// exactly one capability each. No binary may ever hold both, or any DAC capability.
+func TestIsolatedHelpersArePackaged(t *testing.T) {
+	const release = "../.github/workflows/release.yaml"
+	for bin, caps := range map[string]string{
+		"nexus-isolated-netns":  "cap_sys_admin+ep",
+		"nexus-isolated-verify": "cap_sys_ptrace+ep",
+	} {
+		for path, want := range map[string][]string{
+			"../aur/PKGBUILD":                {"-o " + bin + " ./cmd/" + bin + "/", "install -Dm750 " + bin + ` "${pkgdir}/usr/bin/` + bin + `"`},
+			"../aur/nexus-virt.install":      {"\n" + bin + " " + caps + "\n", `chown root:nexus "usr/bin/${bin}"`, `chmod 0750 "usr/bin/${bin}"`},
+			release:                          {"-o bin/" + bin + " ./cmd/" + bin + "/", "bin/" + bin + " "},
+			"../.mise/tasks/build.sh":        {"-o build/" + bin + " ./cmd/" + bin + "/"},
+			"../.mise/tasks/build/release":   {"-o build/" + bin + " ./cmd/" + bin + "/"},
+			"../.mise/tasks/clean":           {"build/" + bin + " "},
+			"../.mise/tasks/install/local":   {"\n" + bin + " " + caps + "\n", `install -o root -g nexus -m 0750 "build/$bin"`},
+			"../.mise/tasks/uninstall/local": {"~/.local/bin/" + bin + " "},
+			"../.mise/tasks/aur/test":        {`"$srcdir/` + bin + `" ./cmd/` + bin + "/", `install -Dm750 "$srcdir/` + bin + `"`},
+		} {
+			for _, w := range want {
+				if !strings.Contains(read(t, path), w) {
+					t.Errorf("%s lacks %q", path, w)
+				}
+			}
+		}
+		if n := strings.Count(read(t, release), "sudo setcap "+caps+" /usr/local/bin/"+bin+"\n"); n != 2 {
+			t.Errorf("the release notes set the capability of %s in %d of 2 places", bin, n)
+		}
+	}
+	if n := strings.Count(read(t, release),
+		"sudo install -o root -g nexus -m 0750 nexus-isolated-netns nexus-isolated-verify /usr/local/bin/"); n != 2 {
+		t.Errorf("the release notes install the isolated helpers in %d of 2 places", n)
+	}
+	for _, path := range []string{"../aur/nexus-virt.install", "../.mise/tasks/install/local", release} {
+		for _, l := range lines(read(t, path)) {
+			caps := strings.ToLower(l)
+			if !strings.Contains(caps, "+ep") {
+				continue
+			}
+			if strings.Contains(caps, "cap_dac_") {
+				t.Errorf("%s grants a DAC capability: %q", path, l)
+			}
+			if strings.Contains(caps, "cap_sys_admin") && strings.Contains(caps, "cap_sys_ptrace") {
+				t.Errorf("%s combines cap_sys_admin and cap_sys_ptrace: %q", path, l)
+			}
+			if strings.Contains(caps, "nexus-isolated-") && strings.Count(caps, "cap_") != 1 {
+				t.Errorf("%s: an isolated helper holds more than one capability: %q", path, l)
+			}
+		}
 	}
 }

@@ -236,7 +236,8 @@ sudo systemctl restart containerd
 The daemon itself runs unprivileged. Privileged operations go through small
 helper binaries that carry file capabilities: `nexus-netns`,
 `nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`,
-`nexus-nft` and `nexus-vmm-kill`.
+`nexus-nft`, `nexus-vmm-kill`, `nexus-isolated-netns` and
+`nexus-isolated-verify` (the last two for [isolated Kata sandboxes](docs/kata.md#privileged-helpers)).
 They are installed `root:nexus`, mode `0750`, so only root and members of
 the `nexus` group can execute them. The group is created by
 `/usr/lib/sysusers.d/nexus-virt.conf` (package) or `dist/nexus.sysusers`

@@ -15,6 +15,8 @@ go build -o build/nexus-quota ./cmd/nexus-quota/
 go build -o build/nexus-secrets ./cmd/nexus-secrets/
 # The isolated gate runs inside the guest: static, no cgo.
 CGO_ENABLED=0 go build -o build/nexus-isolated-gate ./cmd/nexus-isolated-gate/
+go build -o build/nexus-isolated-netns ./cmd/nexus-isolated-netns/
+go build -o build/nexus-isolated-verify ./cmd/nexus-isolated-verify/
 CGO_ENABLED=0 go build -o build/containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 go build -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -o build/nexus-dns ./cmd/nexus-dns/

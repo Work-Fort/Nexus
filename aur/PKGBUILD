@@ -60,6 +60,8 @@ build() {
     go build -trimpath -ldflags "-s -w" -o nexus-nft ./cmd/nexus-nft/
     go build -trimpath -ldflags "-s -w" -o nexus-vm-logger ./cmd/nexus-vm-logger/
     go build -trimpath -ldflags "-s -w" -o nexus-isolated-gate ./cmd/nexus-isolated-gate/
+    go build -trimpath -ldflags "-s -w" -o nexus-isolated-netns ./cmd/nexus-isolated-netns/
+    go build -trimpath -ldflags "-s -w" -o nexus-isolated-verify ./cmd/nexus-isolated-verify/
     go build -trimpath -ldflags "-s -w" -o containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 }
 
@@ -74,6 +76,8 @@ package() {
     install -Dm750 nexus-dns "${pkgdir}/usr/bin/nexus-dns"
     install -Dm750 nexus-vmm-kill "${pkgdir}/usr/bin/nexus-vmm-kill"
     install -Dm750 nexus-nft "${pkgdir}/usr/bin/nexus-nft"
+    install -Dm750 nexus-isolated-netns "${pkgdir}/usr/bin/nexus-isolated-netns"
+    install -Dm750 nexus-isolated-verify "${pkgdir}/usr/bin/nexus-isolated-verify"
     # run by the Kata shim, so it needs neither capabilities nor the nexus group
     install -Dm755 nexus-vm-logger "${pkgdir}/usr/bin/nexus-vm-logger"
     # the gate runs inside isolated guests; containerd finds the shim by its name on PATH

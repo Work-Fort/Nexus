@@ -12,3 +12,7 @@ d /var/lib/nexus/.config/nexus 0700 nexus nexus -
 d /var/lib/nexus/.local 0700 nexus nexus -
 d /var/lib/nexus/.local/share 0700 nexus nexus -
 d /var/lib/nexus/.local/state 0700 nexus nexus -
+# Child network namespaces of isolated Kata sandboxes (nexus-isolated-netns).
+d /run/nexus 0700 nexus nexus -
+d /run/nexus/netns 0700 nexus nexus -
+d /run/nexus/netns/isolated 0700 nexus nexus -
