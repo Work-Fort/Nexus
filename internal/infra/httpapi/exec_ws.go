@@ -114,12 +114,12 @@ func handleExecStreamWS(svc *app.VMService) http.HandlerFunc {
 		id := r.PathValue("id")
 		// A missing VM is reported in the stream, which has a code for it.
 		if err := svc.CheckExec(r.Context(), id); err != nil && !errors.Is(err, domain.ErrNotFound) {
-			writeDomainError(w, err)
+			writeDomainError(w, domain.ExecTokenError(r.Context(), err))
 			return
 		}
 		limits, err := svc.ExecLimits(r.Context())
 		if err != nil {
-			writeDomainError(w, err)
+			writeDomainError(w, domain.ExecTokenError(r.Context(), err))
 			return
 		}
 		ws, err := execUpgrader.Upgrade(w, r, nil) // answers a failure itself

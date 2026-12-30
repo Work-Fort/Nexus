@@ -41,3 +41,14 @@ func TestDriveCredentialConformance(t *testing.T) {
 		return s
 	})
 }
+
+func TestExecTokenConformance(t *testing.T) {
+	storetest.RunExecTokens(t, func(t *testing.T) domain.ExecTokenStore {
+		s, err := sqlite.Open(":memory:")
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	})
+}

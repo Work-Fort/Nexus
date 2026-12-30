@@ -1863,7 +1863,7 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 		run = s.execBuffered
 	}
 	result, err := run(ctx, vm.ID, cmd)
-	if ended := execEnded(ctx); ended != nil {
+	if ended := domain.ExecTokenError(ctx, nil); ended != nil {
 		return nil, ended
 	}
 	if err != nil {
@@ -1889,7 +1889,7 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 
 	s.touchActivity(vm.ID)
 	code, err := s.runtime.ExecStream(ctx, vm.ID, cmd, stdout, stderr)
-	if ended := execEnded(ctx); ended != nil {
+	if ended := domain.ExecTokenError(ctx, nil); ended != nil {
 		return -1, ended
 	}
 	if err != nil {
@@ -1942,7 +1942,7 @@ func (s *VMService) ExecStreamVMWithOptions(ctx context.Context, ref string, opt
 	s.touchActivity(vm.ID)
 	res, err := s.runtime.ExecStreamWithOptions(execCtx, vm.ID, opts, out.Writer(stdout), out.Writer(stderr))
 	res.Truncated = res.Truncated || out.Truncated()
-	if ended := execEnded(ctx); ended != nil {
+	if ended := domain.ExecTokenError(ctx, nil); ended != nil {
 		res.ExitCode = -1
 		return res, ended
 	}

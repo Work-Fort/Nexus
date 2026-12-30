@@ -28,6 +28,10 @@ nexus vm delete web
   `POST` endpoints carry text. Use the output as a complete file only after an `exit` with code 0, not `timed_out`, not
   `truncated`, on a call you did not cancel; otherwise it only explains the failure. A process left in the background
   keeps the stream open while it holds stdout or stderr, and may survive a timeout or cancel inside the VM.
+- To let a program run commands in one VM without giving it rights of its own, mint an exec token as the VM's creator:
+  `POST /v1/vms/{id}/exec-tokens` with `{"ttl_sec":600}`. The token (`nxe_...`) is shown once, works only as
+  `Authorization: Bearer` on the exec calls of that VM's ID, and ends with the VM's run at the latest.
+  `DELETE /v1/vms/{id}/exec-tokens` ends all of them.
 - For short-lived VMs use `--idle-timeout 30m`, `--max-duration 2h` and `--stopped-ttl 10m`.
   `nexus vm heartbeat web` resets the idle timer.
 - `nexus vm env web KEY=VALUE` sets variables for the next start. Values on the command line are visible to other

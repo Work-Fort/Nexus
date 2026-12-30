@@ -142,3 +142,13 @@ func CreatorIdentity(p Principal) string {
 	}
 	return p.Identity()
 }
+
+// ExecTokenError returns ErrExecTokenInvalid when the exec token that the
+// request of ctx was made with has ended, which is then why it failed, and
+// err otherwise.
+func ExecTokenError(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), ErrExecTokenInvalid) {
+		return ErrExecTokenInvalid
+	}
+	return err
+}

@@ -1406,7 +1406,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *ExecVMInput) (*ExecOutput, error) {
 		result, err := svc.ExecVM(ctx, input.ID, input.Body.Cmd)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, mapDomainError(domain.ExecTokenError(ctx, err))
 		}
 		return &ExecOutput{Body: execResponse{
 			ExitCode: result.ExitCode,
@@ -1687,6 +1687,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 
 		exitCode, err := svc.ExecStreamVM(ctx, input.ID, input.Body.Cmd, stdoutW, stderrW)
 		if err != nil {
+			err = domain.ExecTokenError(ctx, err)
 			exit := exitData{ExitCode: -1}
 			if ctx.Err() == nil || errors.Is(err, domain.ErrExecTokenInvalid) { // not just the caller giving up
 				exit.Error = mapDomainError(err).Error()

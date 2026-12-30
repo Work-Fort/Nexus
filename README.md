@@ -578,6 +578,9 @@ test without Podman.
 | `PUT` | `/v1/vms/{id}/restart-policy` | Set when a VM is restarted after it exited (see [Limiting restarts](#limiting-restarts)) |
 | `PUT` | `/v1/vms/{id}/health-check` | Set or remove a VM's health check (see [Health checks](#health-checks)) |
 | `POST` | `/v1/vms/{id}/exec` | Execute a command in a running VM |
+| `POST` | `/v1/vms/{id}/exec-tokens` | Mint a short-lived token for exec in this VM only (see [Exec tokens](#exec-tokens)) |
+| `DELETE` | `/v1/vms/{id}/exec-tokens/{token_id}` | End one exec token and what runs with it |
+| `DELETE` | `/v1/vms/{id}/exec-tokens` | End all exec tokens of a VM and what runs with them |
 | `POST` | `/v1/drives/{id}/attach` | Attach a drive to a stopped VM, optionally read-only (see [Sharing a drive between VMs](#sharing-a-drive-between-vms)) |
 | `POST` | `/v1/drives/{id}/detach` | Detach a drive from a stopped VM (`?vm_id=` with several attachments) |
 | `PUT` | `/v1/drives/{id}/owner` | Assign a drive's owner and tags, operators only (see [Who may use a drive](#who-may-use-a-drive)) |
@@ -592,6 +595,34 @@ test without Podman.
 | `GET`, `POST` | `/v1/drive-snapshot-schedules` | List or create snapshot schedules (creating: `drive:snapshot-admin`) |
 | `GET`, `PATCH`, `DELETE` | `/v1/drive-snapshot-schedules/{id}` | Get, change, pause, resume or delete a schedule (`?snapshots=keep\|delete`); changes: `drive:snapshot-admin` |
 | `POST` | `/webhooks/sharkfin` | Sharkfin webhook (find-or-create agent) |
+
+### Exec tokens
+
+An exec token lets a program run commands in one run of one VM, and do nothing
+else. `POST /v1/vms/{id}/exec-tokens` with `{"ttl_sec": 600}` returns `id`,
+`vm_id`, `token` and `expires_at`. The token is shown once and only its hash is
+stored. `POST /v1/keyed/vms` with `"exec_token": true` (and optionally
+`exec_token_ttl_sec`) also returns one as `exec_token` in its first answer; a
+replay with the same key doesn't. If that answer is lost, or carries no token,
+end all tokens of the VM and mint a new one.
+
+- **Use:** send `Authorization: Bearer nxe_...` to `POST /v1/vms/{id}/exec`,
+  `POST /v1/vms/{id}/exec/stream` or the WebSocket `GET /v1/vms/{id}/exec/stream`,
+  on any node of the cluster. `{id}` must be the VM's ID, not its name. Any other
+  call is a 403. A token that isn't valid, or is sent in any other way, such as in
+  the URL, is a 401. Other rights of the caller never count.
+- **Who:** only the authenticated identity that created the VM may mint, and it
+  needs `vm:launch` and `vm:exec` for the VM as it is now. To end tokens it needs
+  `vm:launch` only. The identity a VM `runs_as` may do neither. A VM made without
+  authentication, or before this version, has no creator and gets no tokens.
+- **Lifetime:** `ttl_sec` counts from the mint and is cut to what is left of the
+  VM's `max_duration_sec`, which is also the default. For a VM without one the
+  default is 15 minutes. A token minted while the VM isn't running is for its next
+  run, and the start doesn't extend it.
+- **End:** a token ends when its time is up, when it is revoked, when the VM's
+  process exits (also when the VM is restarted right away), when the VM gets
+  another owner and when it is deleted. Commands running with it are stopped. A
+  restart of the daemon alone, which the VM survives, doesn't end it.
 
 ### Labels
 
@@ -1644,7 +1675,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 
 | Capability | Actions limited by its scope |
 |------------|------------------------------|
-| `vm:launch` | create, import, clone, start, stop, env, image, cores and memory, host shares, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
+| `vm:launch` | create, import, clone, start, stop, end the [exec tokens](#exec-tokens) of a VM one created (minting also needs `vm:exec`), env, image, cores and memory, host shares, tags, restart policy, health check, shell, root size, take, restore or clone a snapshot, export, migrate |
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:read` | list and get VMs (`GET /v1/vms`, `GET /v1/vms/{id}`), endpoints included; read-only, see [below](#who-can-read-a-vms-environment-and-logs) |

@@ -441,14 +441,6 @@ func checkExecGrant(ctx context.Context, ref string, caps []string) error {
 	return fmt.Errorf("an exec token only allows exec in its own VM: %w", domain.ErrForbidden)
 }
 
-// execEnded returns an error when the exec token the command runs with ended.
-func execEnded(ctx context.Context) error {
-	if errors.Is(context.Cause(ctx), domain.ErrExecTokenInvalid) {
-		return domain.ErrExecTokenInvalid
-	}
-	return nil
-}
-
 // execBuffered is runtime.Exec for a command that must die with ctx.
 func (s *VMService) execBuffered(ctx context.Context, id string, cmd []string) (*domain.ExecResult, error) {
 	var stdout, stderr strings.Builder

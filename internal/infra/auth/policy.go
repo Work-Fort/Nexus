@@ -912,6 +912,6 @@ func (e *PolicyEngine) ExplicitCapabilitiesWithPrefix(p Principal, prefix string
 // isExecTokensPath reports whether vmRest is "{id}/exec-tokens" or
 // "{id}/exec-tokens/{token_id}", and not a snapshot that has that name.
 func isExecTokensPath(vmRest string) bool {
-	segs := strings.Split(vmRest, "/")
-	return (len(segs) == 2 || len(segs) == 3) && segs[1] == "exec-tokens"
+	id, rest, ok := strings.Cut(vmRest, "/exec-tokens")
+	return ok && (rest == "" || rest[0] == '/') && !strings.Contains(id+"/", "/snapshots/")
 }
