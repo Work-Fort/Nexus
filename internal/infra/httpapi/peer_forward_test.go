@@ -337,6 +337,27 @@ func TestVMListAggregateMiddleware(t *testing.T) {
 		t.Errorf("unexpected peer fetch calls: %v", calls)
 	}
 
+	// 1b. ?hardware=true drops local VMs holding no hardware and passes the
+	// filter to the peers, which filter their own.
+	resp, err = srv.Client().Get(srv.URL + "/v1/vms?tag=prod&hardware=true")
+	if err != nil {
+		t.Fatalf("GET /v1/vms?hardware=true: %v", err)
+	}
+	got = nil
+	_ = json.NewDecoder(resp.Body).Decode(&got)
+	_ = resp.Body.Close()
+	// (The stub peer ignores the query, so its entries come back as they are.)
+	for _, vm := range got {
+		if vm["name"] == "alpha-local" {
+			t.Errorf("hardware=true listed the local VM without hardware: %+v", got)
+		}
+	}
+	calls = fwd.resetFetchCalls()
+	slices.Sort(calls)
+	if !slices.Equal(calls, []string{"node-b?hardware=true&tag=prod", "node-c?hardware=true&tag=prod"}) {
+		t.Errorf("hardware peer fetch calls: %v", calls)
+	}
+
 	// 2. ?node_id=node-b queries only node-b (stripping node_id on peer fetch).
 	resp, err = srv.Client().Get(srv.URL + "/v1/vms?node_id=node-b&tag=prod")
 	if err != nil {
