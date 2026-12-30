@@ -68,6 +68,7 @@ type CreateVMInput struct {
 		RemoteDevices    []remoteDeviceSel   `json:"remote_devices,omitempty" doc:"Remote devices (bridged from client machines) to lease to the VM; each endpoint is injected as NEXUS_DEVICE_<KIND>. Distinct from host devices"`
 		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
 		SecretFilesOn    string              `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What a restart by the restart policy or health check does with the secret files: drop (default) starts the VM without them, labelled nexus.secrets=missing; keep reuses the daemon's in-memory copy while the daemon runs"`
+		DeviceClasses    []string            `json:"device_classes,omitempty" doc:"Host hardware classes the VM claims at each start: gpu, npu or rdma (duplicates dropped). Needs a bounded memory limit; not under Kata. The policy-only class device and unknown classes are refused with 400"`
 	}
 }
 
@@ -153,6 +154,7 @@ func toRemoteDeviceSelectors(in []remoteDeviceSel) []domain.RemoteDeviceSelector
 }
 
 type ListVMsInput struct {
+	Hardware bool     `query:"hardware" doc:"List only VMs that hold hardware: declared device_classes or attached host devices"`
 	NodeID   string   `query:"node_id" doc:"Filter by owning cluster node id"`
 	Tag      []string `query:"tag" doc:"Filter by tag (AND by default)"`
 	TagMatch string   `query:"tag_match" doc:"Tag match mode: all (default) or any"`
@@ -218,6 +220,8 @@ type PatchVMInput struct {
 		Shell        *string `json:"shell,omitempty" doc:"Default shell for console sessions"`
 		StopGraceSec *int    `json:"stop_grace_sec,omitempty" doc:"Seconds the VM has to exit after its stop signal before it is killed (0 = 10, max 3600)"`
 		RunsAs       *string `json:"runs_as,omitempty" doc:"Identity that runs inside the VM, which may then not stop, change or delete it; empty clears it. Applies at once, also to a running VM. That identity can't change it"`
+		// A pointer tells "not given" from an empty list (clear).
+		DeviceClasses *[]string `json:"device_classes,omitempty" doc:"Replace the hardware classes the VM claims (gpu, npu, rdma; an empty list clears them). The VM must be stopped (409 otherwise); its container is recreated"`
 	}
 }
 
@@ -323,6 +327,7 @@ type CreateDeviceInput struct {
 		ContainerPath string `json:"container_path" doc:"Device path in container"`
 		Permissions   string `json:"permissions" doc:"Permissions (r, w, m combination)"`
 		GID           uint32 `json:"gid,omitempty" doc:"Device group ID"`
+		Shared        bool   `json:"shared,omitempty" doc:"The mapping may be attached to several VMs at once (e.g. GPU render nodes, RDMA uverbs); default exclusive"`
 	}
 }
 
@@ -569,6 +574,45 @@ type vmResponse struct {
 	CreatedAt        string              `json:"created_at" doc:"Creation timestamp"`
 	StartedAt        *string             `json:"started_at,omitempty" doc:"Start timestamp"`
 	StoppedAt        *string             `json:"stopped_at,omitempty" doc:"Stop timestamp"`
+	Hardware         *vmHardwareJSON     `json:"hardware,omitempty" doc:"Hardware the VM claims and holds; absent when it holds none. Never shows raw host paths"`
+}
+
+// vmHardwareJSON is a VM's hardware, shaped as Proto's nexus.v1.VmHardware
+// (host_path is left unset).
+type vmHardwareJSON struct {
+	DeviceClasses []string               `json:"device_classes" doc:"Declared device classes: gpu, npu or rdma"`
+	Resolved      []vmResolvedDeviceJSON `json:"resolved,omitempty" doc:"Devices the classes resolved to; only while the VM is running"`
+	Devices       []vmHardwareDeviceJSON `json:"devices,omitempty" doc:"Host device mappings attached explicitly"`
+}
+
+type vmResolvedDeviceJSON struct {
+	Class  string `json:"class" doc:"Device class"`
+	Shared bool   `json:"shared" doc:"The device may be used by other VMs and jobs at the same time"`
+}
+
+type vmHardwareDeviceJSON struct {
+	ID     string `json:"id" doc:"Device mapping ID"`
+	Name   string `json:"name" doc:"Device mapping name"`
+	Class  string `json:"class" doc:"Hardware class: gpu, npu, rdma or device"`
+	Shared bool   `json:"shared" doc:"The mapping may be attached to several VMs at once"`
+}
+
+// hardwareToJSON renders a VM's hardware for the API (nil: none).
+func hardwareToJSON(hw *domain.VMHardware) *vmHardwareJSON {
+	if hw == nil {
+		return nil
+	}
+	out := &vmHardwareJSON{DeviceClasses: make([]string, len(hw.DeviceClasses))}
+	for i, c := range hw.DeviceClasses {
+		out.DeviceClasses[i] = string(c)
+	}
+	for _, r := range hw.Resolved {
+		out.Resolved = append(out.Resolved, vmResolvedDeviceJSON{Class: string(r.Class), Shared: r.Shared})
+	}
+	for _, d := range hw.Devices {
+		out.Devices = append(out.Devices, vmHardwareDeviceJSON{ID: d.ID, Name: d.Name, Class: string(d.Class), Shared: d.Shared})
+	}
+	return out
 }
 
 type driveResponse struct {
@@ -629,7 +673,9 @@ type deviceResponse struct {
 	ContainerPath string  `json:"container_path" doc:"Container device path"`
 	Permissions   string  `json:"permissions" doc:"Device permissions"`
 	GID           uint32  `json:"gid" doc:"Device group ID"`
-	VMID          *string `json:"vm_id,omitempty" doc:"Attached VM ID"`
+	VMID          *string `json:"vm_id,omitempty" doc:"Attached VM ID: the first attachment; a shared mapping may be attached to more VMs"`
+	Class         string  `json:"class,omitempty" doc:"Hardware class derived from the real host device: gpu, npu, rdma or device"`
+	Shared        bool    `json:"shared" doc:"The mapping may be attached to several VMs at once"`
 	CreatedAt     string  `json:"created_at" doc:"Creation timestamp"`
 }
 
@@ -766,6 +812,7 @@ func vmToResponse(svc *app.VMService, vm *domain.VM) vmResponse {
 	r.AllowRootReason = vm.AllowRootReason
 	r.Shares = vm.Shares
 	r.ShareMounts = svc.ShareMounts(vm)
+	r.Hardware = hardwareToJSON(svc.VMHardware(context.Background(), vm))
 	r.TemplateID = vm.TemplateID
 	r.ScriptOverride = vm.ScriptOverride
 	if vm.DNSConfig != nil {
@@ -846,6 +893,8 @@ func deviceToResponse(d *domain.Device) deviceResponse {
 		ContainerPath: d.ContainerPath,
 		Permissions:   d.Permissions,
 		GID:           d.GID,
+		Class:         string(d.Class),
+		Shared:        d.Shared,
 		CreatedAt:     d.CreatedAt.UTC().Format(timeFormatJSON),
 	}
 	if d.VMID != "" {
@@ -1161,9 +1210,13 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 			return nil, mapDomainError(err)
 		}
 
-		resp := make([]vmResponse, len(vms))
-		for i, vm := range vms {
-			resp[i] = vmToResponse(svc, vm)
+		resp := make([]vmResponse, 0, len(vms))
+		for _, vm := range vms {
+			r := vmToResponse(svc, vm)
+			if input.Hardware && r.Hardware == nil {
+				continue
+			}
+			resp = append(resp, r)
 		}
 		return &VMListOutput{Body: resp}, nil
 	})
@@ -1358,6 +1411,20 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *PatchVMInput) (*VMOutput, error) {
 		if input.Body.RunsAs != nil {
 			if err := domain.ValidateRunsAs(*input.Body.RunsAs); err != nil {
+				return nil, mapDomainError(err)
+			}
+		}
+		var deviceClasses []domain.DeviceClass
+		if input.Body.DeviceClasses != nil {
+			dc, err := app.NormalizeVMDeviceClasses(*input.Body.DeviceClasses)
+			if err != nil {
+				return nil, mapDomainError(err)
+			}
+			deviceClasses = dc
+		}
+		if input.Body.DeviceClasses != nil {
+			// Before the other settings, so a refusal (running VM) changes nothing.
+			if _, err := svc.SetVMDeviceClasses(ctx, input.ID, deviceClasses); err != nil {
 				return nil, mapDomainError(err)
 			}
 		}
@@ -1889,6 +1956,7 @@ func registerDeviceRoutes(api huma.API, svc *app.VMService) {
 			ContainerPath: input.Body.ContainerPath,
 			Permissions:   input.Body.Permissions,
 			GID:           input.Body.GID,
+			Shared:        input.Body.Shared,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)
@@ -2388,8 +2456,14 @@ func createVMFromInput(ctx context.Context, svc *app.VMService, input *CreateVMI
 	if resolved != nil {
 		memoryMiB = *resolved
 	}
+	deviceClasses, err := app.NormalizeVMDeviceClasses(input.Body.DeviceClasses)
+	if err != nil {
+		domain.WipeSecretFiles(secretFiles)
+		return nil, mapDomainError(err)
+	}
 
 	return svc.CreateVM(ctx, domain.CreateVMParams{
+		DeviceClasses:    deviceClasses,
 		Owner:            input.Body.Owner,
 		Name:             input.Body.Name,
 		Tags:             input.Body.Tags,

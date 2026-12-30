@@ -121,6 +121,31 @@ type VM struct {
 	CreatedAt        string       `json:"created_at"`
 	StartedAt        *string      `json:"started_at,omitempty"`
 	StoppedAt        *string      `json:"stopped_at,omitempty"`
+	// Hardware is the hardware the VM claims and holds; nil when it holds none.
+	Hardware *VMHardware `json:"hardware,omitempty"`
+}
+
+// VMHardware is a VM's hardware: declared device classes, the devices they
+// resolved to (only while running) and explicitly attached host devices. It
+// never carries raw host paths.
+type VMHardware struct {
+	DeviceClasses []string           `json:"device_classes"`
+	Resolved      []VMResolvedDevice `json:"resolved,omitempty"`
+	Devices       []VMHardwareDevice `json:"devices,omitempty"`
+}
+
+// VMResolvedDevice is a device a running VM's classes resolved to.
+type VMResolvedDevice struct {
+	Class  string `json:"class"`
+	Shared bool   `json:"shared"`
+}
+
+// VMHardwareDevice is an explicitly attached host device mapping.
+type VMHardwareDevice struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Class  string `json:"class"`
+	Shared bool   `json:"shared"`
 }
 
 // CreateVMParams holds parameters for creating a VM.
@@ -163,6 +188,8 @@ type CreateVMParams struct {
 	SecretFiles []SecretFile `json:"secret_files,omitempty"`
 	// SecretFilesOnRestart is "drop" (default) or "keep".
 	SecretFilesOnRestart string `json:"secret_files_on_restart,omitempty"`
+	// DeviceClasses are the host hardware classes the VM claims: gpu, npu, rdma.
+	DeviceClasses []string `json:"device_classes,omitempty"`
 }
 
 // SecretFile is a file for one run of a VM. Content is sent base64-encoded.
@@ -202,6 +229,8 @@ type ExecResult struct {
 type ListVMsFilter struct {
 	Tags     []string
 	TagMatch string
+	// Hardware lists only VMs holding hardware.
+	Hardware bool
 }
 
 // CreateVM creates a new virtual machine.
@@ -220,14 +249,19 @@ func (c *Client) CreateVM(ctx context.Context, params CreateVMParams) (*VM, erro
 // ListVMs returns all VMs, optionally filtered by tags.
 func (c *Client) ListVMs(ctx context.Context, filter ListVMsFilter) ([]VM, error) {
 	path := "/v1/vms"
+	q := url.Values{}
 	if len(filter.Tags) > 0 {
-		q := url.Values{}
 		for _, t := range filter.Tags {
 			q.Add("tag", t)
 		}
 		if filter.TagMatch != "" {
 			q.Set("tag_match", filter.TagMatch)
 		}
+	}
+	if filter.Hardware {
+		q.Set("hardware", "true")
+	}
+	if len(q) > 0 {
 		path += "?" + q.Encode()
 	}
 	resp, err := c.get(ctx, path)
@@ -411,6 +445,23 @@ func (c *Client) UpdateStopGrace(ctx context.Context, ref string, graceSec int) 
 // stop, change or delete it; empty clears it.
 func (c *Client) UpdateRunsAs(ctx context.Context, ref, runsAs string) (*VM, error) {
 	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref), map[string]string{"runs_as": runsAs})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if err := handleResponse(resp, http.StatusOK); err != nil {
+		return nil, err
+	}
+	return decodeJSON[VM](resp)
+}
+
+// SetDeviceClasses replaces the hardware classes a stopped VM claims (gpu,
+// npu, rdma; empty clears them). Its container is recreated.
+func (c *Client) SetDeviceClasses(ctx context.Context, ref string, classes []string) (*VM, error) {
+	if classes == nil {
+		classes = []string{}
+	}
+	resp, err := c.patch(ctx, "/v1/vms/"+url.PathEscape(ref), map[string][]string{"device_classes": classes})
 	if err != nil {
 		return nil, err
 	}

@@ -278,7 +278,15 @@ devices and delegated jobs.
 - `PATCH /v1/vms/{id}`: `device_classes` can change only while the VM is
   stopped, and the container is then recreated, as with `AttachDevice`.
 - `GET /v1/node/status`: `"hardware_claims": [{"vm": "<id>", "persistent": true,
-  "classes": ["gpu"], "memory_gib": 32}]`.
+  "classes": ["gpu"], "memory_gib": 32}]`, and
+  `"supports_vm_device_classes": true` on a node whose VM service takes
+  `device_classes` on `POST /v1/vms` and `POST /v1/keyed/vms` (the positive
+  capability check callers make before create).
+- `POST /v1/keyed/vms` normalizes `device_classes` (known classes, duplicates
+  dropped in first-seen order) before hashing the request, so a replay with
+  other classes, or the same classes in another order, is an idempotency conflict (409) and never deletes anything.
+- In `HostDevice` responses, `vm_id` is the first attachment; a shared mapping
+  may be attached to more VMs.
 - Errors use the existing sentinels: `ErrForbidden` (403) for policy refusals,
   `ErrValidation` (400) for Kata or unknown-class refusals,
   `ErrInsufficientCapacity` (409) when an exclusive device is busy.

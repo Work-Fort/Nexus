@@ -9,6 +9,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -187,6 +188,7 @@ func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPee
 		}
 		sort.Strings(targetPeers)
 
+		onlyHardware, _ := strconv.ParseBool(q.Get("hardware")) // invalid: list everything
 		localVMs, err := svc.ListVMs(r.Context(), domain.VMFilter{
 			NodeID:   wantNodeID,
 			Tags:     q["tag"],
@@ -231,6 +233,10 @@ func vmListAggregateMiddleware(local http.Handler, svc *app.VMService, fwd VMPee
 				item.NodeID = selfID
 			}
 			if wantNodeID != "" && item.NodeID != wantNodeID {
+				continue
+			}
+			// Peers get hardware=true in their query and filter themselves.
+			if onlyHardware && item.Hardware == nil {
 				continue
 			}
 			seenID[item.ID] = true

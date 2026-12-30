@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -42,6 +43,34 @@ func writeJSONOrLine(cmd *cobra.Command, raw []byte, asJSON bool, formatFn func(
 	}
 	_, err := fmt.Fprintln(out, formatFn())
 	return err
+}
+
+// hardwareClaimRow is one entry of GET /v1/node/status hardware_claims.
+type hardwareClaimRow struct {
+	VM         string   `json:"vm"`
+	Persistent bool     `json:"persistent"`
+	Classes    []string `json:"classes"`
+	MemoryMiB  int64    `json:"memory_mib"`
+}
+
+// formatHardwareClaims renders the node's hardware claims as a table below
+// the status line; empty when no hardware VM runs.
+func formatHardwareClaims(rows []hardwareClaimRow) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	w := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "\nHARDWARE CLAIMS\nVM\tPERSISTENT\tCLASSES\tMEMORY")
+	for _, r := range rows {
+		classes := strings.Join(r.Classes, ",")
+		if classes == "" {
+			classes = "-"
+		}
+		fmt.Fprintf(w, "%s\t%t\t%s\t%d MiB\n", r.VM, r.Persistent, classes, r.MemoryMiB)
+	}
+	w.Flush() //nolint:errcheck // a strings.Builder never fails
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func nodeCmd(c func() *api.Client) *cobra.Command {
@@ -83,6 +112,7 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 						Mode                   string `json:"mode"`
 						BorrowedPreemptibleGiB int    `json:"borrowed_preemptible_gib"`
 					} `json:"lend"`
+					HardwareClaims []hardwareClaimRow `json:"hardware_claims"`
 				}
 				if err := json.Unmarshal(b, &snap); err != nil {
 					return strings.TrimSpace(string(b))
@@ -97,7 +127,7 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				if snap.Lend != nil {
 					line += fmt.Sprintf(" memory=%s borrowed=%dGiB", snap.Lend.Mode, snap.Lend.BorrowedPreemptibleGiB)
 				}
-				return line
+				return line + formatHardwareClaims(snap.HardwareClaims)
 			})
 		},
 	}

@@ -62,6 +62,48 @@ func jsonResult(v any) (*mcp.CallToolResult, error) {
 type mcpVM struct {
 	*domain.VM
 	MemoryGiB int
+	// Hardware has the same shape as the HTTP API's hardware object; absent
+	// when the VM holds none. Never carries raw host paths.
+	Hardware *mcpHardware `json:"hardware,omitempty"`
+}
+
+type mcpHardware struct {
+	DeviceClasses []string            `json:"device_classes"`
+	Resolved      []mcpResolvedDevice `json:"resolved,omitempty"`
+	Devices       []mcpHardwareDevice `json:"devices,omitempty"`
+}
+
+type mcpResolvedDevice struct {
+	Class  string `json:"class"`
+	Shared bool   `json:"shared"`
+}
+
+type mcpHardwareDevice struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Class  string `json:"class"`
+	Shared bool   `json:"shared"`
+}
+
+// toMCPVMWithHardware is toMCPVM with the VM's hardware filled in.
+func toMCPVMWithHardware(ctx context.Context, svc *app.VMService, vm *domain.VM) mcpVM {
+	out := toMCPVM(vm)
+	hw := svc.VMHardware(ctx, vm)
+	if hw == nil {
+		return out
+	}
+	h := &mcpHardware{DeviceClasses: make([]string, len(hw.DeviceClasses))}
+	for i, c := range hw.DeviceClasses {
+		h.DeviceClasses[i] = string(c)
+	}
+	for _, r := range hw.Resolved {
+		h.Resolved = append(h.Resolved, mcpResolvedDevice{Class: string(r.Class), Shared: r.Shared})
+	}
+	for _, d := range hw.Devices {
+		h.Devices = append(h.Devices, mcpHardwareDevice{ID: d.ID, Name: d.Name, Class: string(d.Class), Shared: d.Shared})
+	}
+	out.Hardware = h
+	return out
 }
 
 func toMCPVM(vm *domain.VM) mcpVM {
@@ -154,6 +196,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("additional_gids", mcp.Description("Supplementary numeric group IDs as a JSON array (e.g. [44, 105])")),
 		mcp.WithBoolean("allow_root", mcp.Description("Allow the container to run as uid 0; without it a root image is refused. Needs allow_root_reason")),
 		mcp.WithString("allow_root_reason", mcp.Description("Why the VM must run as root; required with allow_root (audited)")),
+		mcp.WithArray("device_classes", mcp.WithStringItems(), mcp.Description("Host hardware classes the VM claims at each start: gpu, npu or rdma (needs a memory limit; not under Kata)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		name, errRes := requireString(req, "name")
 		if errRes != nil {
@@ -178,6 +221,11 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 			AllowRoot:        mcp.ParseBoolean(req, "allow_root", false),
 			AllowRootReason:  mcp.ParseString(req, "allow_root_reason", ""),
 		}
+		deviceClasses, err := app.NormalizeVMDeviceClasses(req.GetStringSlice("device_classes", nil))
+		if err != nil {
+			return errResult(err)
+		}
+		params.DeviceClasses = deviceClasses
 		if gidsStr := mcp.ParseString(req, "additional_gids", ""); gidsStr != "" {
 			if err := json.Unmarshal([]byte(gidsStr), &params.AdditionalGIDs); err != nil {
 				return errResult(fmt.Errorf("additional_gids must be a JSON array of numbers: %w", err))
@@ -236,14 +284,16 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return vmResult(vm)
+		return jsonResult(toMCPVMWithHardware(ctx, svc, vm))
 	})
 
 	// vm_list
 	s.AddTool(mcp.NewTool("vm_list",
 		mcp.WithDescription("List VMs"),
 		mcp.WithString("role", mcp.Description("Filter by VM role (agent or service)")),
+		mcp.WithBoolean("hardware", mcp.Description("List only VMs holding hardware (declared device classes or attached host devices)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		onlyHardware := mcp.ParseBoolean(req, "hardware", false)
 		filter := domain.VMFilter{}
 		if role := mcp.ParseString(req, "role", ""); role != "" {
 			filter.Tags = []string{role}
@@ -254,7 +304,11 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		}
 		out := make([]mcpVM, 0, len(vms))
 		for _, vm := range vms {
-			out = append(out, toMCPVM(vm))
+			v := toMCPVMWithHardware(ctx, svc, vm)
+			if onlyHardware && v.Hardware == nil {
+				continue
+			}
+			out = append(out, v)
 		}
 		return jsonResult(out)
 	})
@@ -272,7 +326,7 @@ func registerVMLifecycleTools(s *server.MCPServer, svc *app.VMService) {
 		if err != nil {
 			return errResult(err)
 		}
-		return vmResult(vm)
+		return jsonResult(toMCPVMWithHardware(ctx, svc, vm))
 	})
 
 	// vm_delete
