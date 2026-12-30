@@ -868,7 +868,22 @@ func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager,
 		opts.Authz = hive
 		log.Info("remote device leases checked by the external authorizer")
 	}
-	return remotedev.New(opts), nil
+	m := remotedev.New(opts)
+	if hive == nil || ac.InvalidationStreamOff {
+		return m, nil
+	}
+	feed, err := remotedev.NewInvalidationFeed(remotedev.InvalidationFeedConfig{
+		URL: ac.HiveURL, CAFile: ac.CAFile, CertFile: ac.CertFile, KeyFile: ac.KeyFile, TokenFile: ac.TokenFile,
+	}, m)
+	if err != nil {
+		return nil, fmt.Errorf("remote devices: %w", err)
+	}
+	m.EnableAuthorityFeed()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.OnClose(cancel)
+	go feed.Run(ctx)
+	log.Info("remote device leases follow the authorizer's invalidation feed")
+	return m, nil
 }
 
 // runVMService runs the standalone VM service until ctx ends. ready is closed once it listens.

@@ -118,6 +118,9 @@ type Manager struct {
 	// holds it shared across its claims, the backfill exclusively, so no
 	// registration lands unclaimed after a coverage barrier.
 	regMu sync.RWMutex
+	// auth is the authorization feed state (see authority.go).
+	auth    authorityState
+	onClose []func()
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -171,6 +174,9 @@ type lease struct {
 	lastClose    *domain.RemoteDeviceStreamClose
 	// remote is set for a lease bound to a VM on another node.
 	remote *remoteBinding
+	// authority, when set, is how the lease was authorized: it is rechecked
+	// on authorization invalidations (see authority.go).
+	authority *leaseAuthority
 }
 
 // New returns a Manager.
@@ -307,6 +313,8 @@ type grant struct {
 	// remote, when set, binds the lease to a VM on another node: no local
 	// listener, a pending reservation until the VM host's bridge commits.
 	remote *RemoteVMTarget
+	// authority is set by acquire when the authorizer allowed the grant.
+	authority *leaseAuthority
 }
 
 // Attach implements domain.RemoteDeviceManager.
@@ -747,7 +755,11 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 		}
 		// The owner using its own device has nobody else to check.
 		selfUse := g.ownerLend != "" && g.lessee == g.ownerLend
+		g.authority = nil
 		if m.opts.Authz != nil && !selfUse {
+			// Taken before the check: an invalidation after this point
+			// makes the lease recheck once it is registered.
+			tick := m.authorityTick()
 			// An owner-lend checks the verified recipient's eligibility
 			// (owner_lend), never the lender; the owner's consent is this
 			// authenticated request. The mode is fixed here, before the
@@ -766,6 +778,11 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 			if !ok {
 				denied = &domain.RemoteDeviceDeniedError{Reason: reason}
 				continue
+			}
+			g.authority = &leaseAuthority{principal: areq.Principal, ownerLend: areq.OwnerLend, checkedTick: tick}
+			if areq.Principal == "" {
+				// Checked as the caller: later rechecks ask for the lessee.
+				g.authority.principal = g.lessee
 			}
 		}
 		l, err := m.grantOn(ctx, d, g)
@@ -874,6 +891,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 	d.lease = l
 	m.leases[l.id] = l
+	recheck := m.registerAuthorityLocked(l, g.authority)
 	if g.ttl > 0 {
 		l.timer = time.AfterFunc(g.ttl, func() { m.release(l, "lease expired") })
 	}
@@ -891,6 +909,9 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 
 	go m.acceptLoop(l)
+	if recheck {
+		m.scheduleRecheck(l)
+	}
 	m.notifyEndpoints(l)
 	m.opts.Log.Info("remote device leased", "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
 	return l, nil
@@ -1030,9 +1051,20 @@ func (m *Manager) EnvForJob(jobID string) map[string]string {
 	return m.envWhere(func(l *lease) bool { return l.jobID == jobID }, func(x *crossLease) bool { return x.jobID == jobID })
 }
 
+// OnClose registers fn to run when the manager closes.
+func (m *Manager) OnClose(fn func()) {
+	m.mu.Lock()
+	m.onClose = append(m.onClose, fn)
+	m.mu.Unlock()
+}
+
 // Close ends every tunnel and lease.
 func (m *Manager) Close() {
 	m.mu.Lock()
+	for _, fn := range m.onClose {
+		fn()
+	}
+	m.onClose = nil
 	tuns := make([]*tunnel, 0, len(m.conns))
 	for t := range m.conns {
 		tuns = append(tuns, t)

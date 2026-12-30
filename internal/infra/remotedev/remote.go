@@ -182,10 +182,14 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	d.lease = l
 	m.leases[l.id] = l
+	recheck := m.registerAuthorityLocked(l, g.authority)
 	if g.ttl > 0 {
 		l.timer = time.AfterFunc(g.ttl, func() { m.release(l, "lease expired") })
 	}
 	m.mu.Unlock()
+	if recheck {
+		m.scheduleRecheck(l)
+	}
 
 	endpoint, err := br.Bind(ctx, rb)
 	if err != nil {

@@ -672,6 +672,10 @@ type AuthzConfig struct {
 	CertFile  string
 	KeyFile   string
 	TokenFile string
+	// InvalidationStreamOff turns off following Hive's authorization feed
+	// (authz.invalidation_stream: false). With the feed on (the default when
+	// HiveURL is set), leases fail closed whenever the feed is lost.
+	InvalidationStreamOff bool
 }
 
 // GetAuthzConfig reads the authz: section. Keys may be spelled with '_' (as
@@ -685,11 +689,12 @@ func GetAuthzConfig() AuthzConfig {
 		return strings.TrimSpace(GetString("authz." + strings.ReplaceAll(key, "_", "-")))
 	}
 	return AuthzConfig{
-		HiveURL:   get("hive_url"),
-		CAFile:    get("ca_file"),
-		CertFile:  get("cert_file"),
-		KeyFile:   get("key_file"),
-		TokenFile: get("token_file"),
+		HiveURL:               get("hive_url"),
+		CAFile:                get("ca_file"),
+		CertFile:              get("cert_file"),
+		KeyFile:               get("key_file"),
+		TokenFile:             get("token_file"),
+		InvalidationStreamOff: strings.EqualFold(get("invalidation_stream"), "false"),
 	}
 }
 

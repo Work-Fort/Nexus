@@ -305,6 +305,34 @@ each candidate device of a lease:
   Either way the authorizer never checks Nexus's own identity for the caller.
 - Without `hive_url`, every lease is allowed (the local trusted mode).
 
+### Revocation (`GET <hive_url>/v1/authz/invalidations/stream`)
+
+A lease granted on an authorizer answer holds only while that answer holds.
+With `hive_url` set, Nexus follows the authorizer's feed of authorization
+changes (server-sent events, with the same certificate and token as the
+check; it needs `authz:check`). Turn it off with
+`authz.invalidation_stream: false`; leases are then checked once, at grant.
+
+- Nexus resumes from the epoch and seq of the last event it took. A GAP (on
+  first connect, after a reset, or when events are gone) or an event that
+  breaks the order rechecks every lease; broken order also reconnects.
+- An event suspends the leases it matches (DEVICE_GRANT by owner, kind and
+  serial; AGENT_ACCESS and TEAM_MEMBERSHIP by agent; anything else matches
+  all) and rechecks them with `POST /v1/authz/check`. A lease granted as an
+  owner-lend is rechecked as one; a standing-grant lease never is.
+- A suspended lease carries no traffic: its streams are closed and new
+  connections are refused. That holds for local and peer-relayed leases.
+- A denied lease ends for good: its streams close, its firewall rule and any
+  peer bridge are torn down, and a later grant needs a new lease.
+- While the feed is down (refused, lost, or silent for 45 seconds), every
+  authority-bound lease is suspended, also leases granted meanwhile. After
+  reconnecting, each is rechecked and resumes only when its check began
+  after the last matching event or outage and allowed it. An event that
+  arrives while a check is out voids that answer: the lease is checked again.
+- A check that fails allows nothing: it is retried a few times, then the
+  lease stays suspended until the next event or reconnect.
+- An owner using its own device is not authority-bound and is never suspended.
+
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)
 
 The owner of the registered devices is the authenticated subject. Without
