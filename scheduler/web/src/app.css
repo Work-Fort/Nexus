@@ -2589,7 +2589,7 @@ void-table.ls-scroll {
 }
 
 /* ---------- row actions: at most three controls on one line, the rest in the row's menu ---------- */
-.ls-rowbar,
+.ls-actions-inline.ls-rowbar,
 [data-field="drive-schedules-table"] .ls-actions-inline {
   flex-wrap: nowrap;
   white-space: nowrap;
@@ -2608,6 +2608,7 @@ void-table.ls-scroll {
   /* a card's title line: no label, the first line, room for the actions at its right */
   .ls-cards td.ls-card-title {
     grid-row: 1;
+    min-height: 1.75rem; /* as tall as the buttons, so they touch no line below */
     padding-right: 8.5rem;
     font-weight: var(--void-weight-medium);
   }

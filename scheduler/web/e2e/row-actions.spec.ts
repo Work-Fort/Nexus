@@ -40,6 +40,12 @@ async function openTab(page: Page, route: string): Promise<string[]> {
   return calls;
 }
 
+// oneLine checks that a row's controls stand side by side, also on a phone.
+async function oneLine(controls: Locator) {
+  const tops = await controls.evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().top)));
+  expect(new Set(tops).size, `tops ${tops}`).toBe(1);
+}
+
 const vmRow = (page: Page, id: string) => page.locator(`tr[data-vm-id="${id}"]`);
 const driveRow = (page: Page, name: string) => page.locator("[data-field='drives-table'] tbody tr", { hasText: name }).first();
 const snapRow = (page: Page) => page.locator("tr[data-snapshot='before-upgrade']");
@@ -73,6 +79,7 @@ for (const viewport of sizes) {
       await openTab(page, "#/vms");
       for (const [id, names] of [["run", ["Stop", "Logs", ""]], ["stop", ["Start", "Logs", ""]], ["pause", ["Resume", "Logs", ""]], ["held", ["Resume", "Logs", ""]]] as const) {
         await expect(vmRow(page, id).locator("void-button")).toHaveText([...names]);
+        await oneLine(vmRow(page, id).locator("void-button"));
       }
       expect(await crowded(page)).toEqual([]);
     });
@@ -83,6 +90,7 @@ for (const viewport of sizes) {
         await expect(driveRow(page, name).locator(".ls-rowbar void-button")).toHaveText(["Attach…", ""]);
         await expect(driveRow(page, name).locator("input, select")).toHaveCount(0);
         await expect(more(driveRow(page, name))).toBeInViewport();
+        await oneLine(driveRow(page, name).locator(".ls-rowbar void-button"));
       }
       expect(await crowded(page)).toEqual([]);
     });
@@ -90,6 +98,7 @@ for (const viewport of sizes) {
     test("DriveSnapshots rows never show more than 4 controls on one line", async ({ page }) => {
       await openTab(page, "#/drives/drv-data");
       await expect(snapRow(page).locator("void-button")).toHaveText(["Restore…", ""]);
+      await oneLine(snapRow(page).locator("void-button"));
       await page.locator("void-button", { hasText: "Snapshot space…" }).click();
       expect(await crowded(page)).toEqual([]);
     });
