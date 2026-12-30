@@ -40,9 +40,13 @@ func TestIsolatedCancelClosesOpenInferenceStream(t *testing.T) {
 				Scan(&state); err != nil || state != string(domain.ChannelGrantRevoked) {
 				atKill = append(atKill, fmt.Sprintf("grant %q (%v)", state, err))
 			}
-			if c, err := net.DialTimeout("tcp", h.guest(), time.Second); err == nil {
-				_ = c.Close()
+			// Not a bare dial: a process that another test is forking holds a copy of the closed
+			// socket until it execs, and the kernel still connects to that.
+			if !h.lnClosed.Load() {
 				atKill = append(atKill, "listener")
+			}
+			if code := e2eRequest(t, h.guest(), `{"model":"small","max_tokens":10,"messages":[]}`); code != 0 {
+				atKill = append(atKill, fmt.Sprintf("channel (answered %d)", code))
 			}
 			select {
 			case <-closed:

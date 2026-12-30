@@ -52,6 +52,19 @@ type harnessE2E struct {
 	upstream   atomic.Int32
 	streaming  chan struct{} // one entry per upstream stream that has begun
 	guest      func() string // address of the guest's channel, "" without one
+	lnClosed   atomic.Bool   // the last channel's listener has been closed
+}
+
+// closeTrackedLn reports when Close has returned.
+type closeTrackedLn struct {
+	net.Listener
+	closed *atomic.Bool
+}
+
+func (l closeTrackedLn) Close() error {
+	err := l.Listener.Close()
+	l.closed.Store(true)
+	return err
 }
 
 func harnessFixtures(head string) *service.TrustedFixtureHarness {
@@ -141,7 +154,8 @@ func newHarnessE2E(t *testing.T) *harnessE2E {
 			guestMu.Lock()
 			guestAddr = l.Addr().String()
 			guestMu.Unlock()
-			return cidLn{Listener: l, cid: e2eGuestCID}, nil
+			h.lnClosed.Store(false)
+			return cidLn{Listener: closeTrackedLn{Listener: l, closed: &h.lnClosed}, cid: e2eGuestCID}, nil
 		}}
 	h.guest = func() string {
 		guestMu.Lock()
