@@ -278,6 +278,12 @@ function Files(props: { job: JobDetail }) {
           <div class="ls-row">
             <code class="ls-mono ls-break ls-small" data-field="file-view-path">{open()}</code>
             <span class="ls-grow" />
+            <CopyText what="the file" text={view} />
+            <void-button data-action="file-close" size="sm" ref={listen("void-click", () => setOpen(""))}>
+              Close
+            </void-button>
+          </div>
+          <div class="ls-row">
             <Show when={zst()}>
               <label class="ls-inline ls-small">
                 <input type="checkbox" data-busy-ignore data-field="file-plain" checked={plain()} onChange={(e) => { setPlain(e.currentTarget.checked); flush(); void loadFile(open()); }} />
@@ -291,10 +297,6 @@ function Files(props: { job: JobDetail }) {
             <a class="ls-small" data-action="file-raw" href={api.fileRawUrl(props.job.id, open())} download={open().split("/").pop()}>
               Download raw
             </a>
-            <CopyText what="the file" text={view} />
-            <void-button data-action="file-close" size="sm" ref={listen("void-click", () => setOpen(""))}>
-              Close
-            </void-button>
           </div>
           <Show when={viewError()}>
             <void-alert color="error"><span>{viewError()}</span></void-alert>

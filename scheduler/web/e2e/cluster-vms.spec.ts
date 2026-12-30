@@ -221,7 +221,7 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
         const spare = page.locator("void-tabs-content[value='drives'] tr", { hasText: "spare" });
         const narrow = vp.width < 761;
         if (narrow) {
-          // on a phone each drive is a compact card: its actions stay folded until asked for
+          // on a phone each drive is a compact card: its actions sit beside its name
           await expect(shared.locator("[data-field='drive-attachments']")).toBeVisible();
           // the snapshot count and a full snapshot space stay on the card
           await expect(shared.locator("[data-field='drive-snapshots']")).toContainText("space full");
@@ -229,28 +229,18 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
           await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}-compact.png`), fullPage: true });
           // a drive is a few lines tall: one per fact, one per attached VM, and the snapshot count (a small button, a taller line)
           for (const [row, lines] of [[shared, 6], [single, 4], [spare, 4]] as const) {
-            await expect(row.locator("select")).toBeHidden();
+            await expect(row.locator("[data-action='attach-drive']")).toBeInViewport();
             expect((await row.boundingBox())!.height).toBeLessThan(lines * 24 + 36 + 30);
           }
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-          for (const row of [shared, single, spare]) {
-            await row.locator("[data-action='row-actions']").click();
-            await expect(row.locator("[data-action='row-actions']")).toHaveAttribute("aria-expanded", "true");
-          }
-        } else {
-          await expect(shared.locator("[data-action='row-actions']")).toBeHidden();
         }
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("ci-runner-alpha ro");
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("dev-sandbox rw");
         await expect(shared.locator("[data-field='drive-attachments']")).toContainText("vm-gone ro");
-        await expect(shared.locator("void-button", { hasText: "Detach dev-sandbox" })).toBeVisible();
-        await expect(shared.locator("void-button", { hasText: "Delete" })).toHaveAttribute("disabled", /.*/);
-        // the attached VMs are not offered again, and a drive with a writer attaches read-only
-        await expect(shared.locator("select option")).toHaveCount(1);
-        await expect(shared.locator("input[type='checkbox']")).toBeChecked();
-        await expect(single.locator("void-button", { hasText: /^Detach$/ })).toBeVisible();
+        await expect(shared.locator("[data-action='detach-drive']")).toHaveText(["Detach from ci-runner-alpha", "Detach from dev-sandbox", "Detach from vm-gone"]);
+        await expect(shared.locator("[data-action='delete-drive']")).toHaveAttribute("disabled", /.*/);
+        await expect(single.locator("[data-action='detach-drive']")).toHaveText(["Detach from ci-runner-alpha"]);
         await expect(spare.locator("[data-field='drive-attachments']")).toHaveText("unattached");
-        await expect(spare.locator("input[type='checkbox']")).not.toBeChecked();
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `drives-shared-${vp.name}-${theme}.png`), fullPage: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -505,7 +495,7 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
 });
 
 // Interrupting an agent VM: the confirm dialog names the VM and who runs in it, the row then reads
-// paused and held with Resume, Stop and Release. Resume asks to continue the interrupted command;
+// paused and held with Resume, and Stop and Release hold in its menu. Resume asks to continue the interrupted command;
 // Release asks, then stops the VM and releases it.
 test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
@@ -531,6 +521,7 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         await page.locator('void-tabs-trigger[value="vms"]').click();
         const row = page.locator('tr[data-vm-id="vm-01"]');
         await expect(row).toContainText("running");
+        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="interrupt-vm"]').click();
 
         const dialog = page.locator('[data-card="vm-interrupt-confirm"]');
@@ -543,8 +534,8 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         await expect(row).toContainText("paused");
         await expect(row.locator('[data-field="vm-held"]')).toBeVisible();
         await expect(row.locator('[data-action="resume-vm"]')).toBeVisible();
-        await expect(row.locator('[data-action="stop-vm"]')).toBeVisible();
-        await expect(row.locator('[data-action="release-vm"]')).toBeVisible();
+        await expect(row.locator('[data-action="stop-vm"]')).toHaveCount(1);
+        await expect(row.locator('[data-action="release-vm"]')).toHaveCount(1);
         await expect(row.locator('[data-action="interrupt-vm"]')).toHaveCount(0);
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `vm-interrupt-2-held-${vp.name}-${theme}.png`), fullPage: true });
@@ -561,9 +552,11 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         await expect(row.locator('[data-field="vm-held"]')).toHaveCount(0);
 
         // Release of an interrupted VM stops it, after saying so.
+        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="interrupt-vm"]').click();
         await dialog.locator('[data-action="confirm-interrupt"]').click();
         await expect(row).toContainText("paused");
+        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="release-vm"]').click();
         await expect(ask.locator('[data-field="release-effect"]')).toContainText("stopped, never thawed");
         await expect(ask.locator('[data-action="confirm-release"]')).toHaveText("Stop and release");
@@ -678,8 +671,9 @@ test("drive snapshots panel: snapshots, schedules and admin-only changes", async
         await expect(panel.locator('tr[data-schedule="agent-state"]')).toContainText("paused");
         await panel.locator('tr[data-schedule="agent-state"]').getByText("Resume").click();
         await expect(panel.locator('tr[data-schedule="agent-state"]')).not.toContainText("paused");
-        await panel.locator(`tr[data-snapshot="e2e-${role}"]`).getByText("Delete").click();
-        await panel.locator(`tr[data-snapshot="e2e-${role}"]`).getByText("Confirm delete").click();
+        await panel.locator(`tr[data-snapshot="e2e-${role}"] [data-action="snapshot-menu"]`).click();
+        await panel.locator(`tr[data-snapshot="e2e-${role}"] [data-action="delete-snapshot"]`).click();
+        await page.locator('[data-card="snapshot-delete-confirm"] [data-action="dialog-submit"]').click();
         await expect(panel.locator('[data-field="drive-snapshots-table"]')).not.toContainText(`e2e-${role}`);
       }
       await ctx.close();

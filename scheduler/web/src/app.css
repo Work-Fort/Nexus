@@ -1955,6 +1955,11 @@ void-toast-container.ls-notes void-toast {
   padding: var(--void-space-3) 0 var(--void-space-4);
 }
 
+/* the presets, the dates and the downloads each keep to a line of their own */
+.ls-usage-controls > .ls-row {
+  flex-basis: 100%;
+}
+
 .ls-usage-date {
   display: flex;
   flex-direction: column;
@@ -2272,7 +2277,1335 @@ void-textarea,
 
 .ls-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  /* as many fields to a line as fit, at most four */
+  grid-template-columns: repeat(auto-fill, minmax(max(12rem, calc((100% - 3 * var(--void-space-3)) / 4)), 1fr));
+  gap: var(--void-space-3);
+  align-items: end;
+}
+
+.ls-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-form-field input,
+.ls-form-field select,
+.ls-actions-inline input,
+.ls-actions-inline select {
+  font: inherit;
+  font-size: var(--void-text-sm);
+  padding: var(--void-space-1) var(--void-space-2);
+  color: var(--void-color-text);
+  background: var(--void-color-bg);
+  border: 1px solid var(--void-color-border);
+  border-radius: var(--void-radius-sm, 4px);
+}
+
+.ls-subpanel {
+  padding: var(--void-space-3);
+  border-top: 1px solid var(--void-color-border);
+  border-bottom: 1px solid var(--void-color-border);
+  background: var(--void-color-surface-subtle, transparent);
+}
+
+.ls-actions-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
+/* ---------- cluster unified memory & 360px mobile safety ---------- */
+
+html,
+body,
+.ls-app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.ls-app[data-embedded="true"] {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ls-app,
+.ls-nav,
+.ls-main,
+.ls-panel,
+.ls-panel-body,
+.ls-stack {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.ls-main {
+  width: 100%;
+}
+
+void-tabs {
+  display: block;
+  max-width: 100%;
+  min-width: 0;
+}
+
+void-tabs-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1);
+  max-width: 100%;
+}
+
+@media (max-width: 760px) {
+  void-tabs-list {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  void-tabs-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  void-tabs-trigger {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+void-table.ls-scroll {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ls-form-field input,
+.ls-form-field select,
+.ls-actions-inline input,
+.ls-actions-inline select {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.ls-umem-bar {
+  display: flex;
+  width: 100%;
+  height: 1.1rem;
+  border-radius: var(--void-radius-md, 6px);
+  overflow: hidden;
+  border: var(--ls-hairline);
+  background: var(--void-color-bg-secondary);
+}
+
+.ls-umem-bar-sm {
+  height: 0.65rem;
+}
+
+.ls-umem-seg {
+  height: 100%;
+  min-width: 0;
+  transition: width 200ms ease;
+}
+
+.ls-umem-seg-inference {
+  background: var(--ls-running);
+}
+
+.ls-umem-seg-builds {
+  background: var(--ls-cancelled);
+}
+
+.ls-umem-seg-vms {
+  background: var(--ls-variant);
+}
+
+.ls-umem-seg-free {
+  background: transparent;
+}
+
+.ls-umem-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-umem-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--void-space-4);
+  align-items: start;
+}
+
+.ls-umem-card {
+  gap: var(--void-space-2);
+}
+
+.ls-umem-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+}
+
+.ls-umem-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+  padding-top: var(--void-space-1);
+  border-top: var(--ls-hairline);
+  min-width: 0;
+}
+
+.ls-umem-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.ls-umem-nodes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding-top: var(--void-space-2);
+  border-top: var(--ls-hairline);
+}
+
+.ls-umem-node-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+}
+
+.ls-umem-node-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .ls-umem-compare {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ls-panel-head {
+    flex-wrap: wrap;
+    gap: var(--void-space-2);
+  }
+}
+
+@media (max-width: 480px) {
+  .ls-resources,
+  .ls-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ls-machine-pick select,
+  .ls-mlabels-inline {
+    max-width: 100%;
+  }
+
+  .ls-navlinks a {
+    padding: var(--void-space-1) var(--void-space-2);
+    font-size: var(--void-text-xs);
+  }
+}
+
+@media (max-width: 420px) {
+  :root {
+    --ls-gutter: var(--void-space-3);
+  }
+
+  .ls-resource-facts,
+  .ls-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--void-space-1);
+  }
+}
+
+.ls-console-head {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  justify-content: space-between;
+  width: 100%;
+}
+
+.ls-console-err {
+  margin: 0 0 var(--void-space-2);
+  padding: var(--void-space-2) var(--void-space-3);
+  border-radius: var(--void-radius-sm, 4px);
+  background: color-mix(in srgb, var(--void-danger, #ef4444) 15%, transparent);
+  color: var(--void-danger, #ef4444);
+  font-size: var(--void-text-sm);
+}
+
+.ls-console-wrap {
+  background: #0d1117;
+  border: 1px solid var(--void-border, #2a2f3a);
+  border-radius: var(--void-radius-md, 6px);
+  padding: var(--void-space-2);
+  height: min(65vh, 520px);
+  min-height: 360px;
+  overflow: hidden;
+}
+
+.ls-console-term {
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- a VM row picked by a #/vms/<id> link ---------- */
+
+.ls-table tr[data-focused="true"] > td {
+  background: var(--void-color-bg-accent);
+}
+
+.ls-table tr[data-focused="true"] > td:first-child {
+  box-shadow: inset 3px 0 0 var(--void-color-accent);
+  padding-left: var(--void-space-3);
+  font-weight: var(--void-weight-semibold);
+}
+
+/* ---------- row actions: at most three controls on one line, the rest in the row's menu ---------- */
+.ls-rowbar,
+[data-field="drive-schedules-table"] .ls-actions-inline {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  /* in a table of cards the row's actions sit at the card's top right, beside its title */
+  .ls-cards td.ls-rowbar-cell {
+    position: absolute;
+    top: var(--void-space-2);
+    right: 0;
+    width: auto;
+    padding: 0;
+  }
+
+  /* a card's title line: no label, the first line, room for the actions at its right */
+  .ls-cards td.ls-card-title {
+    grid-row: 1;
+    padding-right: 8.5rem;
+    font-weight: var(--void-weight-medium);
+  }
+
+  /* short facts sit two to a line */
+  .ls-cards td[data-label="Order"],
+  .ls-cards td[data-label="Priority"],
+  .ls-cards td[data-label="Steps"],
+  .ls-cards td[data-label="State"],
+  .ls-cards td[data-label="Finished"],
+  .ls-cards td[data-label="Took"],
+  .ls-cards td[data-label="Exit codes"],
+  .ls-cards td[data-label="Outcome"],
+  .ls-cards td[data-label="Exit code"],
+  .ls-cards td[data-label="Spans"] {
+    grid-column: auto;
+  }
+
+  .ls-cards td[data-label]:not([data-label="Job"])::before {
+    content: attr(data-label);
+    font-family: var(--void-font-mono);
+    font-size: var(--void-text-2xs);
+    letter-spacing: var(--void-tracking-widest);
+    text-transform: uppercase;
+    color: var(--void-color-text-secondary);
+  }
+
+  /* the error's detail and engine note run the card's full width under the label row, not in the label column */
+  .ls-cards td[data-label="Error"] > .ls-sub {
+    grid-column: 1 / -1;
+  }
+
+  .ls-cards td:empty,
+  .ls-cards td.ls-col-grip {
+    display: none;
+  }
+
+  .ls-cards td[data-label="Job"] {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding-right: var(--void-space-10);
+  }
+
+  .ls-cards td.ls-col-menu {
+    position: absolute;
+    top: var(--void-space-3);
+    right: 0;
+    width: auto;
+  }
+
+  .ls-cards tr.ls-restart td {
+    padding: var(--void-space-1) 0;
+    height: auto;
+    border-bottom: var(--ls-hairline);
+    background: none;
+  }
+
+  .ls-restart-label {
+    left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+/* Voidable's coloured badge text is below AA contrast on the light theme's tints */
+[data-theme="light"] .ls-main void-badge {
+  color: var(--void-color-text);
+}
+
+.ls-same {
+  font-size: var(--void-text-xs);
+  font-style: italic;
+}
+
+/* "Show more" under a list */
+.ls-more {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0 0;
+}
+
+/* a name that opens its details: a button that looks like a link */
+.ls-linkbutton {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--void-color-border-strong, currentColor);
+  text-underline-offset: 3px;
+}
+
+.ls-linkbutton:focus-visible {
+  outline: 2px solid var(--void-color-focus, currentColor);
+  outline-offset: 2px;
+}
+
+.ls-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-3);
+  margin-top: var(--void-space-1);
+}
+
+.ls-state-detail > td {
+  padding-bottom: var(--void-space-5);
+}
+
+/* the details never widen the table: long ids wrap, the diff scrolls inside its box */
+.ls-state-detail p {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ls-state-detail .ls-code {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (min-width: 761px) {
+  .ls-state-detail > td {
+    max-width: 0;
+  }
+}
+
+.ls-states-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-4) var(--void-space-8);
+}
+
+.ls-states-facts {
+  margin: var(--void-space-4) 0;
+}
+
+.ls-headline-since {
+  font-size: var(--void-text-xl);
+}
+
+/* ---------- notes (toasts) ----------
+   In the page's flow, in a strip above the page's head: a note pushes the page down for the
+   few seconds it lives instead of lying over a heading or a figure. The strip is absent
+   while there is no note. */
+void-toast-container.ls-notes {
+  position: sticky;
+  top: calc(4rem + var(--void-space-2)); /* below the bar, which stays in sight as well */
+  z-index: var(--void-z-sticky);
+  inset-inline: auto;
+  bottom: auto;
+  transform: none;
+  width: auto;
+  align-items: flex-end;
+  padding: var(--void-space-3) 0 0;
+  margin-bottom: calc(-1 * var(--void-space-3));
+}
+
+/* raised above an open dialog (notesInFlow): in the corner of the window */
+void-toast-container.ls-notes:popover-open {
+  position: fixed;
+  inset: 0 0 auto auto;
+  padding: var(--void-space-4);
+  margin: 0;
+}
+
+void-toast-container.ls-notes:empty {
+  display: none;
+}
+
+void-toast-container.ls-notes void-toast {
+  max-width: min(40rem, 100%);
+  min-width: min(20rem, 100%);
+  padding-right: var(--void-space-8);
+}
+
+.ls-block {
+  display: block;
+}
+
+.ls-cards-only {
+  display: none;
+}
+
+/* the state a confirmation is about: its name, what it is for, its size */
+.ls-state-about {
+  display: grid;
+  gap: var(--void-space-1);
+  padding: var(--void-space-3);
+  border: 1px solid var(--void-color-border);
+  border-left: 3px solid var(--void-color-border-focus, currentColor);
+  border-radius: var(--void-radius-sm);
+}
+
+.ls-state-about p {
+  margin: 0;
+}
+
+.ls-state-about-name {
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-state-about-desc {
+  font-size: var(--void-text-base);
+  overflow-wrap: anywhere;
+}
+
+/* the States table: the description is the column that wraps, with room to be read */
+.ls-table td[data-label="Description"] {
+  white-space: normal;
+  min-width: 18rem;
+}
+
+.ls-table td[data-label="Edits"] {
+  white-space: normal;
+}
+
+/* a middle width: the four actions sit two and two instead of pushing past the edge */
+@media (min-width: 761px) and (max-width: 1200px) {
+  .ls-states-table td:last-child .ls-inline {
+    display: inline-grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: end;
+    justify-items: stretch;
+  }
+
+  .ls-states-table td[data-label="Description"] {
+    min-width: 12rem;
+  }
+}
+
+.ls-table tr[data-installed="true"] td:first-child {
+  box-shadow: inset 3px 0 0 var(--ls-running);
+  padding-left: var(--void-space-3);
+}
+
+.ls-table tr[data-installed="true"] {
+  background: color-mix(in srgb, var(--ls-running) 8%, transparent);
+}
+
+@media (max-width: 760px) {
+  /* a state's name is a heading line of its card, not half of a pair */
+  .ls-states-table td[data-label="State"] {
+    grid-column: 1 / -1;
+  }
+
+  .ls-states-table tr[data-installed="true"] td:first-child {
+    box-shadow: none;
+    padding-left: 0;
+  }
+
+  .ls-states-table tbody tr[data-installed="true"] {
+    box-shadow: inset 3px 0 0 var(--ls-running);
+    padding-left: var(--void-space-3);
+  }
+}
+
+/* the full edits of a state, in its detail: one per line, long paths and tags wrap */
+.ls-state-edits {
+  display: grid;
+  gap: var(--void-space-2);
+  margin-bottom: var(--void-space-3);
+}
+
+.ls-state-edits .ls-config {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  white-space: normal;
+}
+
+.ls-state-edits .ls-kv,
+.ls-state-edits .ls-k,
+.ls-state-edits .ls-v {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* ---------- a reservation of the main lane: the banner, the form, the waiting note ---------- */
+
+.ls-reserve {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--void-space-4);
+  margin: var(--void-space-3) 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: 1px solid var(--void-color-border-strong);
+  border-left: 3px solid var(--void-color-info);
+  border-radius: var(--void-radius-md, 6px);
+  background: var(--void-color-bg-accent);
+}
+
+.ls-reserve-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-reserve-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-3);
+  overflow-wrap: anywhere;
+}
+
+.ls-reserve-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+  align-items: end;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) 0;
+}
+
+.ls-reserve-form .ls-wide {
+  grid-column: 1 / -1;
+}
+
+.ls-reserve-hold {
+  min-height: 2.25rem;
+}
+
+.ls-engine-stop[data-how="failed"] {
+  color: var(--void-color-error);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-engine-stop[data-how="forced"] {
+  color: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+}
+
+.ls-engine-stop {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+.ls-reserved-wait,
+.ls-error-detail {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .ls-reserve {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ls-reserve > void-button {
+    align-self: flex-start;
+  }
+}
+
+.ls-reserve-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+}
+
+/* the reservation's note takes the form's whole width */
+.ls-reserve-field void-input,
+.ls-reserve-field void-number-input {
+  width: 100%;
+}
+
+/* ---------- disk: the compact line, the volume cards, the partials ---------- */
+
+/* warning as text: the warning hue, darkened (or lightened) towards the text colour until it reads */
+.ls-low,
+.ls-diskline-volume[data-status="low"],
+.ls-volume[data-status="low"] [data-field="volume-status"] {
+  --ls-warn-text: color-mix(in srgb, var(--void-color-warning) 45%, var(--void-color-text));
+  color: var(--ls-warn-text);
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--void-space-1) var(--void-space-5);
+  padding: var(--void-space-2) var(--void-space-3);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+  color: var(--void-color-text);
+  text-decoration: none;
+  font-size: var(--void-text-sm);
+}
+
+.ls-diskline:hover {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-diskline[data-low="true"] {
+  border-color: var(--void-color-warning);
+  border-left-width: 3px;
+}
+
+.ls-diskline-volume[data-status="low"] {
+  font-weight: var(--void-weight-medium);
+}
+
+.ls-diskline-low {
+  margin-inline-start: var(--void-space-2);
+  font-size: var(--void-text-xs);
+}
+
+.ls-volumes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: var(--void-space-4);
+  padding-top: var(--void-space-4);
+}
+
+.ls-volume {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-volume[data-status="low"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-volume-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-volume-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+}
+
+.ls-volume-path {
+  overflow-wrap: anywhere;
+}
+
+
+.ls-usage {
+  position: relative;
+  height: 0.75rem;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--void-color-bg-accent);
+  box-shadow: inset 0 0 0 1px var(--void-color-border);
+  overflow: visible;
+}
+
+.ls-usage-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: var(--void-radius-sm, 4px);
+  background: var(--ls-running);
+}
+
+.ls-volume[data-status="low"] .ls-usage-fill {
+  background: var(--void-color-warning);
+}
+
+.ls-usage-min {
+  position: absolute;
+  top: -0.25rem;
+  bottom: -0.25rem;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--void-color-text);
+}
+
+.ls-volume-free {
+  margin: 0;
+}
+
+.ls-volume-free .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-partials {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-2);
+  padding: var(--void-space-3) var(--void-space-4);
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-partials[data-heavy="true"] {
+  background: color-mix(in srgb, var(--void-color-warning) 12%, transparent);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-partials-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-1) var(--void-space-4);
+}
+
+.ls-partials .ls-table {
+  margin-top: var(--void-space-1);
+}
+
+.ls-disk-name {
+  overflow-wrap: anywhere;
+}
+
+.ls-disk-table td,
+.ls-disk-table th {
+  vertical-align: top;
+}
+
+.ls-disk-table td.ls-right {
+  white-space: nowrap;
+}
+
+.ls-disk-variant td:first-child {
+  padding-left: var(--void-space-6);
+}
+
+.ls-disk-variant {
+  background: var(--void-color-bg-accent);
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table td,
+  .ls-disk-table th {
+    padding-left: var(--void-space-2);
+    padding-right: var(--void-space-2);
+  }
+
+  .ls-partials,
+  .ls-diskline {
+    padding-left: var(--void-space-3);
+    padding-right: var(--void-space-3);
+  }
+}
+
+/* the disk tables keep their columns inside the page: the name wraps, the numbers do not */
+.ls-disk-table table {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.ls-disk-table th:nth-child(2) {
+  width: 6.5rem;
+}
+
+.ls-disk-table th:nth-child(3) {
+  width: 10rem;
+}
+
+.ls-disk-table .ls-linkbutton {
+  text-align: left;
+}
+
+@media (max-width: 760px) {
+  .ls-disk-table th:nth-child(2) {
+    width: 5rem;
+  }
+
+  .ls-disk-table th:nth-child(3) {
+    width: 5.5rem;
+  }
+
+  .ls-disk-table td.ls-right {
+    white-space: normal;
+  }
+}
+
+/* ---------- resources: external hosts that tools require ---------- */
+
+.ls-resources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr));
+  gap: var(--void-space-4);
+}
+
+.ls-resource {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+  min-width: 0;
+  padding: var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-resource[data-status="not_ready"] {
+  border-color: var(--void-color-warning);
+  border-left: 3px solid var(--void-color-warning);
+}
+
+.ls-resource-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--void-space-3);
+  min-width: 0;
+}
+
+.ls-resource-head h3 {
+  margin: 0;
+  font-size: var(--void-text-md);
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--void-space-1) var(--void-space-4);
+  margin: 0;
+  font-size: var(--void-text-sm);
+}
+
+.ls-resource-facts dt {
+  color: var(--void-color-text-secondary);
+}
+
+.ls-resource-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ls-resource-waiting {
+  list-style: none;
+  margin: 0;
+  padding: var(--void-space-2) 0 0;
+  border-top: var(--ls-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  font-size: var(--void-text-sm);
+}
+
+/* a lease on this machine's lane, and a job that waits for its worker */
+.ls-lease {
+  margin: var(--void-space-2) 0 0;
+  font-size: var(--void-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ls-worker-wait {
+  font-style: normal;
+  overflow-wrap: anywhere;
+}
+
+/* a job that waits for a resource, on its row */
+.ls-waiting-for {
+  font-weight: var(--void-weight-medium);
+  white-space: normal;
+}
+
+/* Usage: the machine-hours report */
+.ls-usage-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--void-space-4);
+  padding: var(--void-space-3) 0 var(--void-space-4);
+}
+
+.ls-usage-date {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+}
+
+.ls-usage-date input,
+.ls-usage-date select,
+.ls-tab select,
+.ls-panel-head select,
+.ls-machine-pick select {
+  font: inherit;
+  color: var(--void-color-text);
+  background: var(--void-color-bg);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-sm, 4px);
+  padding: var(--void-space-1) var(--void-space-2);
+  min-height: 2rem;
+}
+
+.ls-usage-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+  gap: var(--void-space-3);
+  padding: var(--void-space-2) 0 var(--void-space-3);
+}
+
+.ls-usage-tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-1);
+  min-width: 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-md, 6px);
+}
+
+.ls-usage-tile .ls-value {
+  font-size: var(--void-text-xl, 1.5rem);
+}
+
+.ls-usage-tile .ls-small {
+  overflow-wrap: anywhere;
+}
+
+.ls-usage-chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+}
+
+.ls-daybars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 9.5rem;
+  padding-bottom: 0.25rem;
+}
+
+.ls-daybar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 5rem;
+  height: 100%;
+}
+
+.ls-daybar-col {
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+  flex: 1;
+  border: 1px dashed var(--void-color-border);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.ls-daybar-day {
+  font-size: var(--void-text-xs, 0.7rem);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg {
+  display: block;
+  width: 100%;
+}
+
+.ls-seg-busy {
+  background: var(--ls-running);
+}
+
+.ls-seg-idle {
+  background: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down {
+  background: var(--void-color-warning);
+}
+
+.ls-seg-none {
+  background: transparent;
+}
+
+/* approximate records: the same colour, hatched */
+.ls-seg-busy-approx,
+.ls-seg-idle-approx,
+.ls-seg-down-approx,
+.ls-seg-hatch {
+  background-image: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--void-color-bg) 70%, transparent) 3px 5px);
+}
+
+.ls-seg-busy-approx {
+  background-color: var(--ls-running);
+}
+
+.ls-seg-idle-approx {
+  background-color: color-mix(in srgb, var(--void-color-text-secondary) 28%, transparent);
+}
+
+.ls-seg-down-approx {
+  background-color: var(--void-color-warning);
+}
+
+.ls-usage-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-seg-key {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.25rem;
+  vertical-align: -1px;
+  border: 1px solid var(--void-color-border);
+  border-radius: 2px;
+}
+
+.ls-usage-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+  gap: var(--void-space-4);
+  align-items: start;
+}
+
+.ls-usage-table .ls-sans {
+  font-family: inherit;
+}
+
+@media (max-width: 600px) {
+  .ls-usage-groups {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ls-daybars {
+    height: 7rem;
+  }
+}
+
+.ls-kind-field {
+  max-width: 34rem;
+}
+
+/* the usage tables become one card per row below the same breakpoint as the job lists:
+   the day, name or week is the title and the figures sit two to a line */
+@media (max-width: 760px) {
+  .ls-usage-table.ls-cards tbody tr:not(.ls-restart) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--void-space-1) var(--void-space-3);
+    padding: var(--void-space-2) 0;
+  }
+
+  .ls-usage-table.ls-cards td[data-label]:not(:empty) {
+    grid-column: auto;
+    grid-template-columns: 6.6rem minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .ls-usage-table.ls-cards td:not([data-label]) {
+    font-weight: var(--void-weight-semibold, 600);
+    overflow-wrap: anywhere;
+  }
+
+  /* the idle stretches: a time is wider than half a card, so its label sits above it */
+  .ls-usage-table.ls-cards.ls-usage-stack td[data-label]:not(:empty) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* the job's output: a log or a file in a scrolling frame, and the path above the files */
+.ls-outlog {
+  max-height: 24rem;
+  min-height: 6rem;
+  overflow: auto;
+}
+
+.ls-crumbs {
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-2);
+}
+
+.ls-tab input[type="checkbox"] {
+  accent-color: var(--void-color-primary, currentColor);
+}
+
+/* a name that opens a file or a folder keeps to the left, also where a table is shown as cards */
+.ls-cards td button.ls-linkbutton {
+  text-align: left;
+  justify-self: start;
+}
+
+/* ---------- machines: the selector in the menu, and the overview ---------- */
+
+.ls-machine-pick select {
+  font-family: var(--void-font-mono);
+  font-size: var(--void-text-xs);
+  font-weight: var(--void-weight-semibold, 600);
+  min-height: 1.75rem;
+  max-width: 14rem;
+}
+
+.ls-machine-card[data-current="true"] {
+  border-color: var(--void-color-border-accent, var(--void-color-text-secondary));
+  border-left: 3px solid var(--void-color-border-accent, var(--void-color-text-secondary));
+}
+
+.ls-machine-card[data-status="down"] {
+  border-color: var(--void-color-error, var(--ls-failed));
+  border-left: 3px solid var(--void-color-error, var(--ls-failed));
+}
+
+[data-field="machine-down"] {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- read-only: a peer shown through a proxy that refuses writes ----------
+   Nothing that changes the machine is offered, since it could only answer 403 (the page sets
+   data-readonly on the document, see App.tsx). The list is every control that sends a write. */
+html[data-readonly] .ls-write,
+html[data-readonly] .ls-col-menu,
+html[data-readonly] .ls-col-grip,
+html[data-readonly] [data-action="submit-a-job"],
+html[data-readonly] [data-action="new-job"],
+html[data-readonly] [data-action="cancel"],
+html[data-readonly] [data-action="cancel-background"],
+html[data-readonly] [data-action="requeue"],
+html[data-readonly] [data-action="clear-the-halt"],
+html[data-readonly] [data-action="priority"],
+html[data-readonly] [data-action="resume-job"],
+html[data-readonly] [data-action="reserve"],
+html[data-readonly] [data-action="cancel-reservation"],
+html[data-readonly] [data-action="new-state"],
+html[data-readonly] [data-action="apply-baseline"],
+html[data-readonly] [data-action="no-default"],
+html[data-readonly] [data-action="apply"],
+html[data-readonly] [data-action="make-default"],
+html[data-readonly] [data-action="edit"],
+html[data-readonly] [data-action="remove"],
+html[data-readonly] [data-action="new-engine-state"],
+html[data-readonly] [data-action="edit-engine-state"],
+html[data-readonly] [data-action="remove-engine-state"],
+html[data-readonly] [data-action="verify-engine-state"],
+html[data-readonly] [data-action="rescan"] {
+  display: none !important;
+}
+
+/* ---------- machine labels ---------- */
+
+.ls-mlabels {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-1) var(--void-space-2);
+}
+
+.ls-mlabel {
+  font-size: var(--void-text-xs);
+  padding: 0 var(--void-space-2);
+  border: 1px solid var(--void-color-border);
+  border-radius: 999px;
+  color: var(--void-color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.ls-mlabels-inline {
+  font-size: var(--void-text-xs);
+  color: var(--void-color-text-secondary);
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An expression is shown exactly as typed: no ligatures (== must not become a bar, >= must not become a single sign). */
+.ls-expr,
+.ls-expr input,
+void-textarea,
+[data-field="error-detail"],
+[data-field="start-when-input"] {
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+}
+
+/* ---------- forms & interactive subpanels ---------- */
+
+.ls-form-grid {
+  display: grid;
+  /* as many fields to a line as fit, at most four */
+  grid-template-columns: repeat(auto-fill, minmax(max(12rem, calc((100% - 3 * var(--void-space-3)) / 4)), 1fr));
   gap: var(--void-space-3);
   align-items: end;
 }

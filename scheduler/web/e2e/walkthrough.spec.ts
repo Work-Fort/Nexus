@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlin
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { crowded } from "./crowded";
 import { Daemon, RPC_SERVER, ENGINE_IMAGE, ENGINE_SERVER, ENV_ENGINE_IMAGE, ENV_ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
@@ -19,11 +20,13 @@ test.afterAll(async () => {
   await Daemon.stopAll(); // a daemon a failed test left behind
 });
 
-// shot takes the picture from the top of the page, after colour transitions have ended.
+// shot takes the picture from the top of the page, after colour transitions have ended. Every
+// screen pictured is also held to the rule of at most four controls on one line.
 async function shot(page: Page, name: string) {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
+  expect.soft(await crowded(page), `more than 4 controls on one line in ${name}`).toEqual([]);
 }
 
 // A note (toast) lies over nothing that is read: no heading, no card.

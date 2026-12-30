@@ -289,24 +289,71 @@ export function Diff(props: { text: string }) {
   );
 }
 
-// RowActions holds a row's controls. On a wide screen they sit inline, as before; on a narrow
-// one they fold behind a toggle, so a row stays one compact card and the controls open under it
-// when asked for. The open state is the caller's, so it survives rows that are made anew with
-// each load. Nothing in it knows about the table it sits in: it could move to @voidable/ui.
-export function RowActions(props: { label: string; open: boolean; onToggle: (open: boolean) => void; children: JSX.Element }) {
+// RowMenu is the "More actions" button at the end of a row and the menu it opens: a row shows at
+// most three controls, the rest go in here, a destructive one last after a separator. Render the
+// row in a <For> keyed by id, or each reload of the list closes the menu.
+export function RowMenu(props: { action: string; children: JSX.Element }) {
   return (
-    <div class="ls-rowactions" data-open={props.open ? "true" : undefined}>
-      <void-button
-        class="ls-rowactions-toggle"
-        size="sm"
-        data-action="row-actions"
-        aria-label={props.label}
-        aria-expanded={props.open ? "true" : "false"}
-        ref={listen("void-click", () => props.onToggle(!props.open))}
-      >
-        {props.open ? "Close" : "Actions"}
-      </void-button>
-      <div class="ls-rowactions-body">{props.children}</div>
-    </div>
+    <void-dropdown-menu side="bottom" align="end">
+      <void-dropdown-menu-trigger>
+        <void-button size="sm" variant="ghost" data-action={props.action} aria-label="More actions" title="More actions">
+          <Icons.dots />
+        </void-button>
+      </void-dropdown-menu-trigger>
+      <void-dropdown-menu-content>{props.children}</void-dropdown-menu-content>
+    </void-dropdown-menu>
+  );
+}
+
+// The item acts once the menu has closed and given the focus back to its button, so that a dialog
+// it opens returns the focus there too.
+export function RowMenuItem(props: { action: string; disabled?: boolean; destructive?: boolean; onSelect: () => void; children: JSX.Element }) {
+  return (
+    <void-dropdown-menu-item data-action={props.action} disabled={props.disabled} destructive={props.destructive} ref={listen("void-select", () => queueMicrotask(() => props.onSelect()))}>
+      {props.children}
+    </void-dropdown-menu-item>
+  );
+}
+
+// ActionDialog asks before an action: a question to confirm, or a field or two to fill in. Enter
+// in a field submits. Make a new one for every opening (inside a <Show>); onClose removes it.
+export function ActionDialog(props: {
+  card: string;
+  title: string;
+  submit: string;
+  color?: "error";
+  disabled?: boolean;
+  onSubmit: () => void;
+  onClose: () => void;
+  children: JSX.Element;
+}) {
+  const submit = () => {
+    if (props.disabled) return;
+    props.onSubmit();
+    props.onClose();
+  };
+  return (
+    <void-dialog open size="sm" data-card={props.card} ref={listen("void-close", () => props.onClose())}>
+      <void-dialog-title>{props.title}</void-dialog-title>
+      <void-dialog-body>
+        <form
+          class="ls-stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          {props.children}
+        </form>
+      </void-dialog-body>
+      <void-dialog-actions>
+        <void-button data-action="dialog-cancel" size="sm" ref={listen("void-click", () => props.onClose())}>
+          Cancel
+        </void-button>
+        <void-button data-action="dialog-submit" size="sm" variant="filled" color={props.color} disabled={props.disabled} ref={listen("void-click", submit)}>
+          {props.submit}
+        </void-button>
+      </void-dialog-actions>
+    </void-dialog>
   );
 }

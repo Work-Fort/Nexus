@@ -122,24 +122,25 @@ test("a firewall policy counts until it is saved", async ({ page }) => {
   await expect(editor).toBeVisible();
 });
 
-test("a drive's draft counts although its row is replaced with each load", async ({ page }) => {
+test("a drive's draft survives the reloads of the list behind it", async ({ page }) => {
   await page.route("**/v1/drives", (r) =>
     r.fulfill({ json: [{ id: "d1", name: "vol", size_bytes: 1 << 30, mount_path: "/data", node_id: "primary-node", created_at: "2026-12-10T08:00:00Z" }] }),
   );
   await embed(page, "/cluster");
   await page.locator("void-tabs-trigger[value='drives']").click();
-  await page.locator("void-button", { hasText: "Clone" }).click();
-  const name = page.locator("void-tabs-content[value='drives'] td input[type='text']");
-  await expect(name).toHaveValue("vol-clone");
   await expectStaysIdle(page);
+  await page.locator("[data-action='drive-menu']").click();
+  await page.locator("[data-action='clone-drive']").click();
+  const dialog = page.locator("[data-card='drive-clone']");
+  const name = dialog.locator("input");
+  await expect(name).toHaveValue("vol-clone");
+  await expectBusy(page);
   await name.fill("vol-copy");
-  await expectBusy(page);
-  const first = await name.elementHandle();
-  await expect.poll(() => first!.evaluate((el) => el.isConnected), { timeout: 10_000 }).toBe(false);
+  for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().endsWith("/v1/drives"));
+  await page.waitForTimeout(300);
   await expect(name).toHaveValue("vol-copy");
-  await page.waitForTimeout(700);
   await expectBusy(page);
-  await name.fill("vol-clone");
+  await dialog.locator("[data-action='dialog-cancel']").click();
   await expectIdle(page);
 });
 
@@ -148,7 +149,8 @@ test("a VM console marks it while it is open", async ({ page }) => {
   await embed(page, "/cluster");
   await page.locator("void-tabs-trigger[value='vms']").click();
   await expectStaysIdle(page);
-  await page.locator("void-button", { hasText: "Console" }).first().click();
+  await page.locator("[data-action='vm-menu']").first().click();
+  await page.locator("[data-action='vm-console']").first().click();
   const dialog = page.locator("[data-card='vm-console']");
   await expect(dialog.locator("[data-field='console-state']")).toHaveText("connected");
   await expectBusy(page);
