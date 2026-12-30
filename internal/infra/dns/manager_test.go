@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -110,6 +111,38 @@ func TestGenerateResolvConfDefault(t *testing.T) {
 	}
 	if !strings.Contains(content, "search nexus") {
 		t.Errorf("missing default search:\n%s", content)
+	}
+}
+
+// The umask is process-wide, so this test must not run in parallel.
+func TestGenerateResolvConfModeIgnoresUmask(t *testing.T) {
+	m := &Manager{cfg: Config{
+		GatewayIP:  "172.16.0.1",
+		Domains:    []string{"nexus"},
+		RuntimeDir: t.TempDir(),
+	}}
+	existing := filepath.Join(m.cfg.RuntimeDir, "vm-existing.resolv.conf")
+	if err := os.WriteFile(existing, []byte("stale\n"), 0o600); err != nil {
+		t.Fatalf("seed existing resolv.conf: %v", err)
+	}
+
+	oldMask := syscall.Umask(0o077)
+	defer syscall.Umask(oldMask)
+
+	for _, vmID := range []string{"vm-new", "vm-existing"} {
+		t.Run(vmID, func(t *testing.T) {
+			path, err := m.GenerateResolvConf(vmID, "", nil)
+			if err != nil {
+				t.Fatalf("GenerateResolvConf: %v", err)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("stat resolv.conf: %v", err)
+			}
+			if got := info.Mode().Perm(); got != 0o644 {
+				t.Errorf("mode = %o, want 644", got)
+			}
+		})
 	}
 }
 
