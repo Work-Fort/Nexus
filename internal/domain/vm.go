@@ -285,7 +285,10 @@ type VM struct {
 	DNSConfig       *DNSConfig
 	RootSize        int64 // bytes, 0 = unlimited
 	Cores           int
-	MemoryMiB       int    // memory limit in MiB, 0 = no limit
+	MemoryMiB       int // memory limit in MiB, 0 = no limit
+	// DeviceClasses are the hardware classes (gpu, npu, rdma) the VM claims,
+	// resolved through the host inventory whenever its container is made.
+	DeviceClasses   []DeviceClass
 	IdleTimeoutSec  int    // 0 = disabled
 	MaxDurationSec  int    // 0 = disabled
 	StoppedTTLSec   int    // delete this long after stopping; 0 = disabled
@@ -406,7 +409,8 @@ type CreateVMParams struct {
 	DNSConfig        *DNSConfig
 	RootSize         int64 // bytes, 0 = unlimited
 	Cores            int
-	MemoryMiB        int // memory limit in MiB, 0 = no limit
+	MemoryMiB        int           // memory limit in MiB, 0 = no limit
+	DeviceClasses    []DeviceClass // hardware classes the VM claims (gpu, npu, rdma)
 	IdleTimeoutSec   int
 	MaxDurationSec   int
 	StoppedTTLSec    int    // delete this long after stopping; 0 = default

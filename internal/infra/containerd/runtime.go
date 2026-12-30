@@ -708,6 +708,9 @@ func (r *Runtime) Start(ctx context.Context, id string, opts ...domain.CreateOpt
 		spec.Process.Env = env
 	}
 	refreshSpecOnStart(spec, cfg)
+	if err := applyDeviceRefresh(spec, cfg.RefreshDevices, cfg.Devices, statHostDevice, cdi.DefaultDirs); err != nil {
+		return fmt.Errorf("refresh devices %s: %w", id, err)
+	}
 
 	// Setting the limit again is harmless, and restores one that was lost.
 	if cfg.RootSize > 0 && hold.present {

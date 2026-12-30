@@ -22,7 +22,7 @@ func (m *mockRuntime) ops() []string {
 func TestAttachDetachKeepRootfs(t *testing.T) {
 	e := newQuotaEnv(t, 5)
 	e.openGate()
-	vm, err := e.svc.CreateVM(e.loopback, domain.CreateVMParams{Name: "vm"})
+	vm, err := e.svc.CreateVM(e.loopback, domain.CreateVMParams{MemoryMiB: 512, Name: "vm"})
 	if err != nil {
 		t.Fatal(err)
 	}

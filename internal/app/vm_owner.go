@@ -133,7 +133,8 @@ func (s *VMService) storeOwner(ctx context.Context, pe domain.AppPolicy, vm *dom
 			}
 		}
 		// The new owner must be granted the VM's hardware itself.
-		classes, err := s.vmHardwareClasses(ctx, vm.ID)
+		// Its declared device classes count as well as its attached devices.
+		classes, err := s.vmAllHardwareClasses(ctx, vm)
 		if err != nil {
 			return err
 		}

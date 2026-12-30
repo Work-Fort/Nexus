@@ -144,6 +144,14 @@ func (s *VMService) MigrateVM(ctx context.Context, ref, targetNode, targetURL st
 	exportCtx, cancelExport := context.WithCancel(ctx)
 	defer cancelExport()
 	exportDone := make(chan error, 1)
+	// Device classes travel in the manifest and the target checks them against
+	// its inventory and policy before the cutover; explicit device mappings
+	// are host-specific and stay behind.
+	if s.deviceStore != nil {
+		if devs, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID); err == nil && len(devs) > 0 {
+			log.Warn("migrate: explicit device mappings are not carried to the target", "id", vm.ID, "name", vm.Name, "devices", len(devs))
+		}
+	}
 	go func() {
 		err := s.exportVMLocked(exportCtx, vm.ID, false, true, pw)
 		pw.CloseWithError(err)

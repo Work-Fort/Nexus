@@ -175,7 +175,7 @@ func (n *scopeNode) addVM(t *testing.T, name, owner string, running bool, tags .
 			t.Fatal(err)
 		}
 	}
-	vm, err := n.svc.CreateVM(ctx, domain.CreateVMParams{Name: name, Owner: owner, Tags: tags,
+	vm, err := n.svc.CreateVM(ctx, domain.CreateVMParams{Name: name, Owner: owner, Tags: tags, MemoryMiB: 512,
 		RootSize: 1 << 30, Env: map[string]string{"TOKEN": scopeSecret}})
 	must(err)
 	for _, d := range []string{"-on", "-off"} {

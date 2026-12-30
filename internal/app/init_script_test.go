@@ -103,7 +103,7 @@ func TestInitScriptExecCgroup(t *testing.T) {
 func TestInitScriptExecCgroupOnEveryWrite(t *testing.T) {
 	ctx := context.Background()
 	e := newInitEnv(t, kataRuntime, "#!/bin/sh\nexec /sbin/init", app.MetricsConfig{})
-	vm := &domain.VM{ID: "vm-1", Name: "vm", Image: "alpine", Init: true, TemplateID: "tpl", State: domain.VMStateStopped}
+	vm := &domain.VM{ID: "vm-1", Name: "vm", Image: "alpine", Init: true, TemplateID: "tpl", State: domain.VMStateStopped, MemoryMiB: 512}
 	if err := e.store.Create(ctx, vm); err != nil {
 		t.Fatal(err)
 	}

@@ -229,7 +229,7 @@ func TestStoppedOps_StartWaits(t *testing.T) {
 	for _, op := range stoppedOps() {
 		t.Run(op.name, func(t *testing.T) {
 			e := newLockOpsEnv(t)
-			id := e.run(domain.CreateVMParams{})
+			id := e.run(domain.CreateVMParams{MemoryMiB: 512})
 			e.stopNow(id)
 			run := op.setup(e, id)
 

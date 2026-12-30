@@ -89,7 +89,7 @@ func newCrashEnvWith(t *testing.T, net domain.Network, configure func(*app.VMSer
 
 func (e *crashEnv) runAlways(name string, strategy domain.RestartStrategy) string {
 	e.t.Helper()
-	return e.run(domain.CreateVMParams{Name: name, RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: strategy})
+	return e.run(domain.CreateVMParams{Name: name, MemoryMiB: 512, RestartPolicy: domain.RestartPolicyAlways, RestartStrategy: strategy})
 }
 
 // crash makes VM id exit by itself and delivers the event.

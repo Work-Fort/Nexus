@@ -71,6 +71,9 @@ func RunAll(t *testing.T, newStore Factory) {
 		{"DriveSnapshotSpace", testDriveSnapshotSpace},
 		{"Templates", testTemplates},
 		{"Devices", testDevices},
+		{"DeviceSharedAttach", testDeviceSharedAttach},
+		{"DeviceExclusiveAliases", testDeviceExclusiveAliases},
+		{"VMDeviceClasses", testVMDeviceClasses},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1065,8 +1068,8 @@ func testDevices(t *testing.T, s Store) {
 	count(1)
 	got, err := s.GetDevice(ctx, "dev-1")
 	must(t, err)
-	if got.VMID != "vm-1" {
-		t.Fatalf("attached device VMID = %q", got.VMID)
+	if got.VMID != "vm-1" || !reflect.DeepEqual(got.VMIDs, []string{"vm-1"}) {
+		t.Fatalf("attached device VMID = %q, VMIDs = %v", got.VMID, got.VMIDs)
 	}
 	must(t, s.DetachDevice(ctx, "dev-1"))
 	count(0)
@@ -1084,4 +1087,86 @@ func testDevices(t *testing.T, s Store) {
 	must(t, s.DeleteDevice(ctx, "dev-1"))
 	_, err = s.GetDevice(ctx, "dev-1")
 	wantErr(t, "GetDevice after delete", err, domain.ErrNotFound)
+}
+
+// testDeviceSharedAttach: a shared mapping attaches to many VMs; detaching from
+// one VM keeps the others; deleting a VM's attachments releases only its own.
+func testDeviceSharedAttach(t *testing.T, s Store) {
+	ctx := context.Background()
+	must(t, s.Create(ctx, newVM("vm-1", "one")))
+	must(t, s.Create(ctx, newVM("vm-2", "two")))
+	must(t, s.CreateDevice(ctx, &domain.Device{
+		ID: "dev-s", Name: "render", HostPath: "/dev/dri/renderD128", ContainerPath: "/dev/dri/renderD128",
+		Permissions: "rw", Class: domain.DeviceClassGPU, Shared: true, PhysicalKey: "char:226:128", CreatedAt: now,
+	}))
+	must(t, s.AttachDevice(ctx, "dev-s", "vm-1"))
+	must(t, s.AttachDevice(ctx, "dev-s", "vm-2"))
+	must(t, s.AttachDevice(ctx, "dev-s", "vm-2")) // idempotent
+	got, err := s.GetDevice(ctx, "dev-s")
+	must(t, err)
+	if !reflect.DeepEqual(got.VMIDs, []string{"vm-1", "vm-2"}) || !got.Shared || got.Class != domain.DeviceClassGPU || got.PhysicalKey != "char:226:128" {
+		t.Fatalf("shared device = %+v", got)
+	}
+	must(t, s.DetachDeviceFromVM(ctx, "dev-s", "vm-1"))
+	if got, err = s.GetDevice(ctx, "dev-s"); err != nil || !reflect.DeepEqual(got.VMIDs, []string{"vm-2"}) || got.VMID != "vm-2" {
+		t.Fatalf("after detach from vm-1: %+v, %v", got, err)
+	}
+	must(t, s.DetachAllDevices(ctx, "vm-2"))
+	if got, err = s.GetDevice(ctx, "dev-s"); err != nil || len(got.VMIDs) != 0 || got.VMID != "" {
+		t.Fatalf("after detach all: %+v, %v", got, err)
+	}
+}
+
+// testDeviceExclusiveAliases: two mappings aliasing one physical device can't
+// double-book it when either is exclusive, whatever their IDs and paths.
+func testDeviceExclusiveAliases(t *testing.T, s Store) {
+	ctx := context.Background()
+	must(t, s.Create(ctx, newVM("vm-1", "one")))
+	must(t, s.Create(ctx, newVM("vm-2", "two")))
+	for _, d := range []*domain.Device{
+		{ID: "dev-a", Name: "npu-a", HostPath: "/dev/accel/accel0", PhysicalKey: "char:261:0"},
+		{ID: "dev-b", Name: "npu-b", HostPath: "/dev/char/261:0", PhysicalKey: "char:261:0"},
+		{ID: "dev-c", Name: "npu-c", HostPath: "/dev/char/261:0", PhysicalKey: "char:261:0", Shared: true},
+	} {
+		d.ContainerPath, d.Permissions, d.Class, d.CreatedAt = "/dev/accel/accel0", "rw", domain.DeviceClassNPU, now
+		must(t, s.CreateDevice(ctx, d))
+	}
+	must(t, s.AttachDevice(ctx, "dev-a", "vm-1"))
+	wantErr(t, "exclusive alias on another VM", s.AttachDevice(ctx, "dev-b", "vm-2"), domain.ErrDeviceAttached)
+	wantErr(t, "shared alias of an exclusive hold", s.AttachDevice(ctx, "dev-c", "vm-2"), domain.ErrDeviceAttached)
+	// The same VM may hold its own device through another alias.
+	must(t, s.AttachDevice(ctx, "dev-b", "vm-1"))
+	must(t, s.DetachAllDevices(ctx, "vm-1"))
+	must(t, s.AttachDevice(ctx, "dev-c", "vm-1"))
+	wantErr(t, "exclusive mapping of a shared hold", s.AttachDevice(ctx, "dev-a", "vm-2"), domain.ErrDeviceAttached)
+	if got, err := s.GetDevicesByVM(ctx, "vm-2"); err != nil || len(got) != 0 {
+		t.Fatalf("vm-2 devices = %+v, %v", got, err)
+	}
+	// A device created already attached is refused, and not left behind, on conflict.
+	err := s.CreateDevice(ctx, &domain.Device{ID: "dev-d", Name: "npu-d", HostPath: "/dev/accel/accel0", ContainerPath: "/x",
+		Permissions: "rw", PhysicalKey: "char:261:0", VMID: "vm-2", CreatedAt: now})
+	wantErr(t, "create attached on conflict", err, domain.ErrDeviceAttached)
+	_, err = s.GetDevice(ctx, "dev-d")
+	wantErr(t, "conflicting device left behind", err, domain.ErrNotFound)
+}
+
+// testVMDeviceClasses: a VM's device classes persist on create and on set.
+func testVMDeviceClasses(t *testing.T, s Store) {
+	ctx := context.Background()
+	vm := newVM("vm-1", "one")
+	vm.DeviceClasses = []domain.DeviceClass{domain.DeviceClassGPU, domain.DeviceClassRDMA}
+	must(t, s.Create(ctx, vm))
+	for _, got := range bothVM(t, s, "vm-1") {
+		if !reflect.DeepEqual(got.DeviceClasses, vm.DeviceClasses) {
+			t.Fatalf("device classes = %v, want %v", got.DeviceClasses, vm.DeviceClasses)
+		}
+	}
+	must(t, s.SetVMDeviceClasses(ctx, "vm-1", []domain.DeviceClass{domain.DeviceClassNPU}))
+	if got := getVM(t, s, "vm-1"); !reflect.DeepEqual(got.DeviceClasses, []domain.DeviceClass{domain.DeviceClassNPU}) {
+		t.Fatalf("after set: %v", got.DeviceClasses)
+	}
+	must(t, s.SetVMDeviceClasses(ctx, "vm-1", nil))
+	if got := getVM(t, s, "vm-1"); len(got.DeviceClasses) != 0 {
+		t.Fatalf("after clear: %v", got.DeviceClasses)
+	}
 }

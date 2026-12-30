@@ -123,6 +123,8 @@ type MetricsConfig struct {
 
 // VMService orchestrates VM lifecycle operations.
 type VMService struct {
+	// inventory resolves VM device classes to host devices (nil = none).
+	inventory domain.InventoryProvider
 	// advertised is the operator-set host:port other machines reach this
 	// node at; empty when unset (see SetAdvertisedAddress).
 	advertised     atomic.Pointer[string]
@@ -853,6 +855,14 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := domain.ValidateNestedContainers(params.Runtime, params.NestedContainers); err != nil {
 		return nil, err
 	}
+	deviceClasses, err := normalizeVMDeviceClasses(params.DeviceClasses)
+	if err != nil {
+		return nil, err
+	}
+	params.DeviceClasses = deviceClasses
+	if err := validateVMHardware(params.Runtime, params.MemoryMiB, params.DeviceClasses, nil); err != nil {
+		return nil, err
+	}
 	if len(params.RemoteDevices) > 0 {
 		if s.remoteDevices == nil {
 			return nil, fmt.Errorf("remote_devices: the remote device bridge is not enabled: %w", domain.ErrValidation)
@@ -901,6 +911,16 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 	if err := s.authorizePrivileged(ctx, owner, params.Tags, params.Runtime, params.Init, params.NestedContainers); err != nil {
 		return nil, err
+	}
+	if len(params.DeviceClasses) > 0 {
+		if err := s.checkHardwarePolicy(ctx, pe, hardwareCheck{
+			owner: owner, persistent: domain.HasTag(params.Tags, domain.TagDoNotReap), classes: params.DeviceClasses,
+		}); err != nil {
+			return nil, err
+		}
+		if _, err := s.resolveVMDeviceClasses(ctx, &domain.VM{Name: params.Name, DeviceClasses: params.DeviceClasses}); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.authorizeHealthCommand(ctx, params.Name, owner, params.Tags, params.HealthCheck); err != nil {
 		return nil, err
@@ -979,6 +999,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		RootSize:         params.RootSize,
 		Cores:            params.Cores,
 		MemoryMiB:        params.MemoryMiB,
+		DeviceClasses:    params.DeviceClasses,
 		IdleTimeoutSec:   idleTimeoutSec,
 		MaxDurationSec:   maxDurationSec,
 		StoppedTTLSec:    stoppedTTLSec,
@@ -1126,6 +1147,17 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	}
 
 	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), vm, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
+	classDevices, err := s.resolveVMDeviceClasses(ctx, vm)
+	if err != nil {
+		s.releaseRemoteDevices(ctx, vm.ID)
+		s.dns.RemoveRecord(ctx, vm.Name) //nolint:errcheck
+		s.dns.CleanupResolvConf(vm.ID)   //nolint:errcheck
+		s.network.Teardown(ctx, vm.ID)   //nolint:errcheck
+		return nil, err
+	}
+	if len(classDevices) > 0 {
+		createOpts = append(createOpts, domain.WithDevices(classDevices))
+	}
 
 	if err := s.runtime.Create(ctx, vm.ID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.releaseRemoteDevices(ctx, vm.ID)
@@ -1495,10 +1527,21 @@ func (s *VMService) buildStartOptsAt(ctx context.Context, vm *domain.VM, first *
 	slices.Sort(envSlice)
 	startOpts = append(startOpts, domain.WithEnv(envSlice))
 	// CDI devices contribute env of their own, which the rebuild must keep.
-	if s.deviceStore != nil {
-		devices, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
+	// Device classes resolve again on every start: a class gone from the host
+	// fails the start (ErrUnavailable) and keeps the declared claim.
+	// Their freshly resolved device nodes replace those the container's spec
+	// was created with, so a renumbered or replaced device is what the VM gets.
+	classDevices, err := s.resolveVMDeviceClasses(ctx, vm)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if s.deviceStore != nil || len(vm.DeviceClasses) > 0 {
+		devices, err := s.vmDeviceInfos(ctx, vm)
 		if err != nil {
 			log.Warn("start: get devices", "id", vm.ID, "err", err)
+		}
+		if err == nil && len(vm.DeviceClasses) > 0 {
+			startOpts = append(startOpts, domain.WithDeviceRefresh(classDeviceRefresh(vm.DeviceClasses, devices, classDevices)))
 		}
 		var cdiDevices []domain.DeviceInfo
 		for _, d := range devices {
@@ -2253,24 +2296,13 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 		}
 	}
 
-	// Devices — get attached devices.
-	if s.deviceStore != nil {
-		devices, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
-		if err != nil {
-			return nil, fmt.Errorf("get devices: %w", err)
-		}
-		if len(devices) > 0 {
-			var devInfos []domain.DeviceInfo
-			for _, d := range devices {
-				devInfos = append(devInfos, domain.DeviceInfo{
-					HostPath:      d.HostPath,
-					ContainerPath: d.ContainerPath,
-					Permissions:   d.Permissions,
-					GID:           d.GID,
-				})
-			}
-			createOpts = append(createOpts, domain.WithDevices(devInfos))
-		}
+	// Devices: attached mappings plus the devices the VM's classes resolve to.
+	devInfos, err := s.vmDeviceInfos(ctx, vm)
+	if err != nil {
+		return nil, err
+	}
+	if len(devInfos) > 0 {
+		createOpts = append(createOpts, domain.WithDevices(devInfos))
 	}
 
 	createOpts = append(createOpts, s.containerUserOpts(next.ContainerUser(), &next, policyDenied)...)
@@ -2398,6 +2430,17 @@ func (s *VMService) storeResources(ctx context.Context, id string, cores, memory
 		return nil, err
 	}
 	if err := domain.ValidateMemoryForRuntime(vm.Runtime, newMemMiB); err != nil {
+		return nil, err
+	}
+	// A VM holding hardware keeps a bounded memory limit: clearing it to 0
+	// would count its claim as nothing.
+	var devices []*domain.Device
+	if s.deviceStore != nil {
+		if devices, err = s.deviceStore.GetDevicesByVM(ctx, vm.ID); err != nil {
+			return nil, fmt.Errorf("get devices: %w", err)
+		}
+	}
+	if err := validateVMHardware(vm.Runtime, newMemMiB, vm.DeviceClasses, devices); err != nil {
 		return nil, err
 	}
 	if p, pe := s.CallerPolicy(ctx); pe.Bound() {
@@ -2958,15 +3001,7 @@ func (s *VMService) CreateDevice(ctx context.Context, params domain.CreateDevice
 		}
 	}
 
-	d := &domain.Device{
-		ID:            nxid.New(),
-		Name:          params.Name,
-		HostPath:      params.HostPath,
-		ContainerPath: params.ContainerPath,
-		Permissions:   params.Permissions,
-		GID:           params.GID,
-		CreatedAt:     time.Now().UTC(),
-	}
+	d := newDeviceMapping(params)
 
 	if err := s.deviceStore.CreateDevice(ctx, d); err != nil {
 		return nil, fmt.Errorf("store create device: %w", err)
@@ -3041,8 +3076,18 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	if err != nil {
 		return err
 	}
-	if d.VMID != "" {
+	if slices.Contains(d.VMIDs, vm.ID) {
+		return nil // already attached to this VM, idempotent
+	}
+	if d.VMID != "" && !d.Shared {
 		return fmt.Errorf("device already attached to VM %s: %w", d.VMID, domain.ErrDeviceAttached)
+	}
+	attached, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
+	if err != nil {
+		return fmt.Errorf("get devices: %w", err)
+	}
+	if err := validateVMHardware(vm.Runtime, vm.MemoryMiB, vm.DeviceClasses, append(attached, d)); err != nil {
+		return err
 	}
 	// A mapping defined before the guard, or whose allowlist entry was since
 	// removed, is not attached.
@@ -3050,7 +3095,7 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 		return err
 	}
 	if pe := s.currentPolicy(); pe.Bound() {
-		classes, err := s.vmHardwareClasses(ctx, vm.ID, d.HostPath)
+		classes, err := s.vmAllHardwareClasses(ctx, vm, d.HostPath)
 		if err != nil {
 			return err
 		}
@@ -3066,7 +3111,7 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 	}
 
 	if err := s.recreateContainer(ctx, vm); err != nil {
-		s.deviceStore.DetachDevice(ctx, d.ID) //nolint:errcheck // best-effort rollback
+		s.deviceStore.DetachDeviceFromVM(ctx, d.ID, vm.ID) //nolint:errcheck // best-effort rollback
 		return fmt.Errorf("recreate container: %w", err)
 	}
 
@@ -3111,7 +3156,7 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 	if d, err = s.deviceStore.GetDevice(ctx, d.ID); err != nil {
 		return err
 	}
-	if d.VMID != vm.ID {
+	if !slices.Contains(d.VMIDs, vm.ID) {
 		// Detached, or moved to another VM, meanwhile.
 		if d.VMID == "" {
 			return nil
@@ -3122,7 +3167,8 @@ func (s *VMService) DetachDevice(ctx context.Context, deviceRef string) error {
 		return fmt.Errorf("VM must be stopped to detach devices: %w", domain.ErrInvalidState)
 	}
 
-	if err := s.deviceStore.DetachDevice(ctx, d.ID); err != nil {
+	// A shared mapping held by several VMs is detached from this one only.
+	if err := s.deviceStore.DetachDeviceFromVM(ctx, d.ID, vm.ID); err != nil {
 		return fmt.Errorf("store detach: %w", err)
 	}
 
@@ -3206,20 +3252,9 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	}
 	mounts = append(mounts, shareMounts...)
 
-	var deviceInfos []domain.DeviceInfo
-	if s.deviceStore != nil {
-		devices, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
-		if err != nil {
-			return fmt.Errorf("get devices: %w", err)
-		}
-		for _, dev := range devices {
-			deviceInfos = append(deviceInfos, domain.DeviceInfo{
-				HostPath:      dev.HostPath,
-				ContainerPath: dev.ContainerPath,
-				Permissions:   dev.Permissions,
-				GID:           dev.GID,
-			})
-		}
+	deviceInfos, err := s.vmDeviceInfos(ctx, vm)
+	if err != nil {
+		return err
 	}
 
 	if vm.Gateway != "" {

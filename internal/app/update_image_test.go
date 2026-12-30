@@ -242,7 +242,7 @@ func TestUpdateImage_InitTemplate(t *testing.T) {
 			}
 			id := "vm-1"
 			if err := e.store.Create(ctx, &domain.VM{
-				ID: id, Name: "vm", Image: "alpine", Init: true, State: domain.VMStateStopped,
+				ID: id, Name: "vm", Image: "alpine", Init: true, State: domain.VMStateStopped, MemoryMiB: 512,
 				TemplateID: tc.template, ScriptOverride: tc.override,
 			}); err != nil {
 				t.Fatal(err)

@@ -429,6 +429,7 @@ type mockRuntime struct {
 	lastStartEnv       []string
 	lastCreateEnv      []string
 	lastStartLimits    []int64 // CPU quota, CPU period, memory bytes; nil = kept
+	lastStartRefresh   *domain.DeviceRefresh
 	lastStartDevs      []domain.DeviceInfo
 	lastStartNetNS     string
 	lastStartLogPath   string
@@ -565,6 +566,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.lastStartRemoved = cfg.RemoveMounts
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
+	m.lastStartRefresh = cfg.RefreshDevices
 	m.lastStartNetNS = cfg.NetNSPath
 	m.lastStartLogPath = cfg.LogPath
 	m.lastStartLogReport = cfg.OnLogCapture
@@ -945,6 +947,8 @@ func (m *mockDriveStore) UpdateDriveOwner(_ context.Context, id, owner string, t
 
 type mockDeviceStore struct {
 	devices map[string]*domain.Device
+	// vms, when set, receives SetVMDeviceClasses.
+	vms *mockStore
 }
 
 func newMockDeviceStore() *mockDeviceStore {
@@ -956,6 +960,9 @@ func (m *mockDeviceStore) CreateDevice(_ context.Context, d *domain.Device) erro
 		return domain.ErrAlreadyExists
 	}
 	m.devices[d.ID] = d
+	if d.VMID != "" && len(d.VMIDs) == 0 {
+		d.VMIDs = []string{d.VMID}
+	}
 	return nil
 }
 
@@ -1001,8 +1008,35 @@ func (m *mockDeviceStore) AttachDevice(_ context.Context, deviceID, vmID string)
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = vmID
+	key := func(x *domain.Device) string {
+		if x.PhysicalKey != "" {
+			return x.PhysicalKey
+		}
+		return x.HostPath
+	}
+	for _, o := range m.devices {
+		if key(o) != key(d) || (o.Shared && d.Shared) {
+			continue
+		}
+		for _, v := range o.VMIDs {
+			if v != vmID {
+				return fmt.Errorf("physical device %s held by VM %s: %w", key(d), v, domain.ErrDeviceAttached)
+			}
+		}
+	}
+	if !slices.Contains(d.VMIDs, vmID) {
+		d.VMIDs = append(d.VMIDs, vmID)
+	}
+	d.VMID = d.VMIDs[0]
 	return nil
+}
+
+func (m *mockDeviceStore) detach(d *domain.Device, vmID string) {
+	d.VMIDs = slices.DeleteFunc(d.VMIDs, func(v string) bool { return vmID == "" || v == vmID })
+	d.VMID = ""
+	if len(d.VMIDs) > 0 {
+		d.VMID = d.VMIDs[0]
+	}
 }
 
 func (m *mockDeviceStore) DetachDevice(_ context.Context, deviceID string) error {
@@ -1010,15 +1044,22 @@ func (m *mockDeviceStore) DetachDevice(_ context.Context, deviceID string) error
 	if !ok {
 		return domain.ErrNotFound
 	}
-	d.VMID = ""
+	m.detach(d, "")
+	return nil
+}
+
+func (m *mockDeviceStore) DetachDeviceFromVM(_ context.Context, deviceID, vmID string) error {
+	d, ok := m.devices[deviceID]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	m.detach(d, vmID)
 	return nil
 }
 
 func (m *mockDeviceStore) DetachAllDevices(_ context.Context, vmID string) error {
 	for _, d := range m.devices {
-		if d.VMID == vmID {
-			d.VMID = ""
-		}
+		m.detach(d, vmID)
 	}
 	return nil
 }
@@ -1026,11 +1067,22 @@ func (m *mockDeviceStore) DetachAllDevices(_ context.Context, vmID string) error
 func (m *mockDeviceStore) GetDevicesByVM(_ context.Context, vmID string) ([]*domain.Device, error) {
 	var result []*domain.Device
 	for _, d := range m.devices {
-		if d.VMID == vmID {
+		if slices.Contains(d.VMIDs, vmID) || (len(d.VMIDs) == 0 && d.VMID == vmID && vmID != "") {
 			result = append(result, d)
 		}
 	}
 	return result, nil
+}
+
+func (m *mockDeviceStore) SetVMDeviceClasses(_ context.Context, vmID string, classes []domain.DeviceClass) error {
+	if m.vms != nil {
+		m.vms.mu.Lock()
+		if vm, ok := m.vms.vms[vmID]; ok {
+			vm.DeviceClasses = slices.Clone(classes)
+		}
+		m.vms.mu.Unlock()
+	}
+	return nil
 }
 
 func (m *mockDeviceStore) DeleteDevice(_ context.Context, id string) error {
@@ -1915,7 +1967,7 @@ func TestDeleteDeviceAttached(t *testing.T) {
 	d, _ := svc.CreateDevice(context.Background(), domain.CreateDeviceParams{
 		Name: "attached-dev", HostPath: "/dev/null", ContainerPath: "/dev/null", Permissions: "rw",
 	})
-	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{
+	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{MemoryMiB: 512,
 		Name: "vm1", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc",
 	})
 	svc.AttachDevice(context.Background(), d.ID, vm.ID)
@@ -1932,7 +1984,7 @@ func TestAttachDetachDevice(t *testing.T) {
 	d, _ := svc.CreateDevice(context.Background(), domain.CreateDeviceParams{
 		Name: "attach-dev", HostPath: "/dev/null", ContainerPath: "/dev/null", Permissions: "rw",
 	})
-	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{
+	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{MemoryMiB: 512,
 		Name: "worker", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc",
 	})
 
@@ -2232,10 +2284,10 @@ func TestAttachDeviceAlreadyAttached(t *testing.T) {
 	d, _ := svc.CreateDevice(context.Background(), domain.CreateDeviceParams{
 		Name: "double-attach", HostPath: "/dev/null", ContainerPath: "/dev/null", Permissions: "rw",
 	})
-	vmA, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{
+	vmA, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{MemoryMiB: 512,
 		Name: "vm-a", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc",
 	})
-	vmB, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{
+	vmB, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{MemoryMiB: 512,
 		Name: "vm-b", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc",
 	})
 	svc.AttachDevice(context.Background(), d.ID, vmA.ID)
@@ -2267,7 +2319,7 @@ func TestDetachDeviceRunningVMFails(t *testing.T) {
 	d, _ := svc.CreateDevice(context.Background(), domain.CreateDeviceParams{
 		Name: "detach-run", HostPath: "/dev/null", ContainerPath: "/dev/null", Permissions: "rw",
 	})
-	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{
+	vm, _ := svc.CreateVM(context.Background(), domain.CreateVMParams{MemoryMiB: 512,
 		Name: "running-vm", Tags: []string{"agent"}, Image: "alpine:latest", Runtime: "runc",
 	})
 	svc.AttachDevice(context.Background(), d.ID, vm.ID)
@@ -3312,7 +3364,7 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	}
 
 	// 4. Exceeds max_storage_gib (4 + 8 > 10 GiB) -> ErrForbidden.
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-over-disk", RootSize: 8 << 30}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "build-over-disk", RootSize: 8 << 30}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on storage overflow, got %v", err)
 	}
 
@@ -3320,7 +3372,7 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-2", Cores: 2, MemoryMiB: 4 << 10, RootSize: 2 << 30}); err != nil {
 		t.Fatalf("CreateVM build-2: %v", err)
 	}
-	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "build-3"}); !errors.Is(err, domain.ErrForbidden) {
+	if _, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "build-3"}); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("expected ErrForbidden on max_vms overflow, got %v", err)
 	}
 
@@ -3339,7 +3391,7 @@ func TestVMService_PolicyQuotasAndGPU(t *testing.T) {
 		Subject:    "agent-gpu",
 		AuthMethod: "apikey",
 	})
-	gpuVM, err := svc.CreateVM(gpuCtx, domain.CreateVMParams{Name: "gpu-vm"})
+	gpuVM, err := svc.CreateVM(gpuCtx, domain.CreateVMParams{MemoryMiB: 512, Name: "gpu-vm"})
 	if err != nil {
 		t.Fatalf("CreateVM gpu-vm: %v", err)
 	}
@@ -4201,7 +4253,7 @@ func TestVMService_AttachPredefinedDevice(t *testing.T) {
 	svc, _, _, devStore := newSvcWithDevices()
 	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
 	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "agent-attach", AuthMethod: "apikey"})
-	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "attach-vm"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "attach-vm"})
 	if err != nil {
 		t.Fatalf("CreateVM: %v", err)
 	}

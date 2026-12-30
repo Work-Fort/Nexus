@@ -183,6 +183,9 @@ type CreateConfig struct {
 	CPUPeriod        uint64
 	CPUWeight        uint64
 	ReplaceLimits    bool // Start takes the memory and CPU limits from here
+	// RefreshDevices, when set, makes Start replace the device-class devices
+	// of a reused spec with freshly resolved ones.
+	RefreshDevices   *DeviceRefresh
 	MemlockUnlimited bool
 	HostNetwork      bool
 	// IsolatedNetwork gives the container a private network namespace of its own with only
@@ -289,6 +292,28 @@ func WithCPULimit(quota int64, period, weight uint64) CreateOpt {
 func WithReplaceLimits() CreateOpt {
 	return func(c *CreateConfig) {
 		c.ReplaceLimits = true
+	}
+}
+
+// DeviceRefresh replaces the hardware-class devices of a reused container spec
+// on Start, so a VM's device classes resolve to the host's current device
+// nodes on every start instead of those found when its container was created.
+type DeviceRefresh struct {
+	// Classes are the hardware classes whose devices Start replaces: every
+	// device of one of them in the spec is dropped, unless Keep names its
+	// container path or a CDI device being started provides it.
+	Classes []DeviceClass
+	// Keep are container paths of explicitly attached devices, which stay.
+	Keep []string
+	// Devices are the freshly resolved device nodes, added after the drop.
+	Devices []DeviceInfo
+}
+
+// WithDeviceRefresh makes Runtime.Start replace the container's device-class
+// devices as r describes.
+func WithDeviceRefresh(r DeviceRefresh) CreateOpt {
+	return func(c *CreateConfig) {
+		c.RefreshDevices = &r
 	}
 }
 
@@ -538,8 +563,16 @@ type DeviceStore interface {
 	GetDeviceByName(ctx context.Context, name string) (*Device, error)
 	ResolveDevice(ctx context.Context, ref string) (*Device, error)
 	ListDevices(ctx context.Context) ([]*Device, error)
+	// AttachDevice attaches deviceID to vmID in one transaction, refusing with
+	// ErrDeviceAttached when the physical device (PhysicalKey) is held
+	// exclusively, or the device is exclusive and the physical device is held.
 	AttachDevice(ctx context.Context, deviceID, vmID string) error
+	// DetachDevice removes every attachment of deviceID.
 	DetachDevice(ctx context.Context, deviceID string) error
+	// DetachDeviceFromVM removes deviceID's attachment to vmID only.
+	DetachDeviceFromVM(ctx context.Context, deviceID, vmID string) error
+	// SetVMDeviceClasses stores the hardware classes a VM claims.
+	SetVMDeviceClasses(ctx context.Context, vmID string, classes []DeviceClass) error
 	DetachAllDevices(ctx context.Context, vmID string) error
 	GetDevicesByVM(ctx context.Context, vmID string) ([]*Device, error)
 	DeleteDevice(ctx context.Context, id string) error

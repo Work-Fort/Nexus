@@ -40,6 +40,8 @@ type ExportManifest struct {
 
 type ManifestVM struct {
 	Name string `json:"name"`
+	// DeviceClasses are the hardware classes the VM claims; always written.
+	DeviceClasses []domain.DeviceClass `json:"device_classes"`
 	// Owner is the VM's owner on the node that wrote the archive. An import
 	// keeps it only from a cluster peer, which sends it on a migration; any
 	// other importer becomes the owner, as for a new VM.
@@ -103,6 +105,7 @@ type ManifestDevice struct {
 	ContainerPath string `json:"container_path"`
 	Permissions   string `json:"permissions"`
 	GID           uint32 `json:"gid,omitempty"`
+	Shared        bool   `json:"shared,omitempty"`
 }
 
 // Validate checks that the manifest has all required fields.
@@ -212,6 +215,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 			Cores:            vm.Cores,
 			MemoryMiB:        vm.MemoryMiB,
 			MemoryGiB:        domain.MiBToGiBCeil(vm.MemoryMiB),
+			DeviceClasses:    append([]domain.DeviceClass{}, vm.DeviceClasses...),
 			Shell:            vm.Shell,
 			Init:             vm.Init,
 			NestedContainers: vm.NestedContainers,
@@ -282,6 +286,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 				ContainerPath: d.ContainerPath,
 				Permissions:   d.Permissions,
 				GID:           d.GID,
+				Shared:        d.Shared,
 			})
 		}
 	}
@@ -461,10 +466,26 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 
 	// Authorize and validate the devices before anything is created.
 	principal, remote, pe := s.policyCaller(ctx)
-	devices, deviceWarnings, err := s.checkImportDevices(pe, principal,
-		importedOwner(principal, remote, manifest.VM.Owner), manifest.VM.Tags, manifest.Devices, strictDevices)
+	importClasses, err := normalizeVMDeviceClasses(manifest.VM.DeviceClasses)
 	if err != nil {
 		return nil, err
+	}
+	devices, deviceWarnings, err := s.checkImportDevices(pe, principal,
+		importedOwner(principal, remote, manifest.VM.Owner), manifest.VM.Tags, manifest.Devices, strictDevices, importClasses...)
+	if err != nil {
+		return nil, err
+	}
+	{
+		mapped := make([]*domain.Device, 0, len(devices))
+		for _, d := range devices {
+			mapped = append(mapped, &domain.Device{HostPath: d.HostPath, Shared: d.Shared})
+		}
+		if err := validateVMHardware(runtime, manifest.VM.MemoryMiB, importClasses, mapped); err != nil {
+			return nil, err
+		}
+		if _, err := s.resolveVMDeviceClasses(ctx, &domain.VM{Name: manifest.VM.Name, DeviceClasses: importClasses}); err != nil {
+			return nil, err
+		}
 	}
 
 	// Shares that this host doesn't have are skipped, but one that the VM may
@@ -649,6 +670,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		RootSize:         rootSize,
 		Cores:            manifest.VM.Cores,
 		MemoryMiB:        manifest.VM.MemoryMiB,
+		DeviceClasses:    importClasses,
 		Shell:            manifest.VM.Shell,
 		Init:             manifest.VM.Init,
 		NestedContainers: manifest.VM.NestedContainers,
@@ -750,16 +772,8 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		Moved: manifest.VM.Migrated && (!remote || domain.RunsAsExempt(principal))}
 	if s.deviceStore != nil {
 		for _, d := range devices {
-			device := &domain.Device{
-				ID:            nxid.New(),
-				Name:          d.Name,
-				HostPath:      d.HostPath,
-				ContainerPath: d.ContainerPath,
-				Permissions:   d.Permissions,
-				GID:           d.GID,
-				VMID:          vm.ID,
-				CreatedAt:     time.Now().UTC(),
-			}
+			device := newDeviceMapping(d)
+			device.VMID = vm.ID
 			if err := s.deviceStore.CreateDevice(ctx, device); err != nil {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("device %s: %v", d.Name, err))
 			} else {
@@ -800,20 +814,12 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	}
 
 	// Wire up devices.
-	if s.deviceStore != nil {
-		devices, _ := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
-		var devInfos []domain.DeviceInfo
-		for _, d := range devices {
-			devInfos = append(devInfos, domain.DeviceInfo{
-				HostPath:      d.HostPath,
-				ContainerPath: d.ContainerPath,
-				Permissions:   d.Permissions,
-				GID:           d.GID,
-			})
-		}
-		if len(devInfos) > 0 {
-			createOpts = append(createOpts, domain.WithDevices(devInfos))
-		}
+	devInfos, err := s.vmDeviceInfos(ctx, vm)
+	if err != nil {
+		return nil, err
+	}
+	if len(devInfos) > 0 {
+		createOpts = append(createOpts, domain.WithDevices(devInfos))
 	}
 
 	// DNS resolv.conf.
@@ -980,8 +986,8 @@ func (s *VMService) removeImportedVM(ctx context.Context, id string) error {
 // checkImportDevices authorizes and validates the manifest's devices. It returns
 // the ones present on this host, with a warning for each missing one; a missing
 // device is an error when strict.
-func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, owner string, tags []string, devices []ManifestDevice, strict bool) ([]domain.CreateDeviceParams, []string, error) {
-	if len(devices) == 0 {
+func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, owner string, tags []string, devices []ManifestDevice, strict bool, classes ...domain.DeviceClass) ([]domain.CreateDeviceParams, []string, error) {
+	if len(devices) == 0 && len(classes) == 0 {
 		return nil, nil, nil
 	}
 	if pe.Bound() {
@@ -995,7 +1001,7 @@ func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, 
 	for _, d := range devices {
 		params, err := normalizeDevice(domain.CreateDeviceParams{
 			Name: d.Name, HostPath: d.HostPath, ContainerPath: d.ContainerPath,
-			Permissions: d.Permissions, GID: d.GID,
+			Permissions: d.Permissions, GID: d.GID, Shared: d.Shared,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("device %q: %w", d.Name, err)
@@ -1011,8 +1017,14 @@ func (s *VMService) checkImportDevices(pe domain.AppPolicy, p domain.Principal, 
 		for _, d := range all {
 			paths = append(paths, d.HostPath)
 		}
+		hw := hardwareClassesOf(paths...)
+		for _, c := range classes {
+			if !domain.HasDeviceClass(hw, c) {
+				hw = append(hw, c)
+			}
+		}
 		if err := s.checkHardwarePolicy(domain.WithPrincipal(context.Background(), p), pe, hardwareCheck{
-			owner: owner, persistent: domain.HasTag(tags, domain.TagDoNotReap), classes: hardwareClassesOf(paths...),
+			owner: owner, persistent: domain.HasTag(tags, domain.TagDoNotReap), classes: hw,
 		}); err != nil {
 			return nil, nil, err
 		}
