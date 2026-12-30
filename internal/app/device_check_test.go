@@ -23,18 +23,18 @@ func TestHardwareClassOfFollowsLinks(t *testing.T) {
 		return "", os.ErrNotExist
 	}
 	for path, want := range map[string]domain.DeviceClass{
-		"/dev/char/226:128":         domain.DeviceClassGPU,
-		"/dev/my-gpu":               domain.DeviceClassGPU,
-		"/dev/char/1:3":             domain.DeviceClassHost,
-		"/dev/../dev/kfd":           domain.DeviceClassGPU,
-		"/dev/null":                 domain.DeviceClassHost,
-		"/dev/nvidia0":              domain.DeviceClassGPU,
-		"/dev/accel/accel0":         domain.DeviceClassNPU,
-		"/dev/infiniband/uverbs0":   domain.DeviceClassRDMA,
-		"/dev/ttyUSB0":              domain.DeviceClassHost,
-		"vendor.example/gpu=0":      domain.DeviceClassGPU,
-		"vendor.example/npu=0":      domain.DeviceClassNPU,
-		"vendor.example/fpga=0":     domain.DeviceClassHost,
+		"/dev/char/226:128":        domain.DeviceClassGPU,
+		"/dev/my-gpu":              domain.DeviceClassGPU,
+		"/dev/char/1:3":            domain.DeviceClassHost,
+		"/dev/../dev/kfd":          domain.DeviceClassGPU,
+		"/dev/null":                domain.DeviceClassHost,
+		"/dev/nvidia0":             domain.DeviceClassGPU,
+		"/dev/accel/accel0":        domain.DeviceClassNPU,
+		"/dev/infiniband/uverbs0":  domain.DeviceClassRDMA,
+		"/dev/ttyUSB0":             domain.DeviceClassHost,
+		"vendor.example/gpu=0":     domain.DeviceClassGPU,
+		"vendor.example/npu=0":     domain.DeviceClassNPU,
+		"vendor.example/fpga=0":    domain.DeviceClassHost,
 		" /dev/dri/renderD128 \n ": domain.DeviceClassGPU,
 	} {
 		if got := HardwareClassOf(path); got != want {

@@ -77,7 +77,6 @@ func (s *VMService) cdiPresent(name string) bool {
 // evalSymlinks is replaced in tests.
 var evalSymlinks = filepath.EvalSymlinks
 
-
 // dangerousDevicePaths are host device nodes that hand a VM the host's memory,
 // I/O ports, firmware or CPU registers. No one may define them unless the
 // bootstrap config allowlists them by path (devices-allow-dangerous).
