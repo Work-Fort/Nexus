@@ -95,9 +95,6 @@ func (s *VMService) checkHardwarePolicy(ctx context.Context, pe domain.AppPolicy
 // countPersistentHardwareVMs counts owner's do-not-reap VMs, other than
 // excludeID, holding any hardware. Each VM counts once, whatever its classes.
 func (s *VMService) countPersistentHardwareVMs(ctx context.Context, owner, excludeID string) (int, error) {
-	if s.deviceStore == nil {
-		return 0, nil
-	}
 	vms, err := s.store.List(ctx, domain.VMFilter{})
 	if err != nil {
 		return 0, fmt.Errorf("list VMs for persistent hardware quota: %w", err)
@@ -107,11 +104,18 @@ func (s *VMService) countPersistentHardwareVMs(ctx context.Context, owner, exclu
 		if vm.ID == excludeID || strings.TrimSpace(vm.Owner) != owner || !domain.HasTag(vm.Tags, domain.TagDoNotReap) {
 			continue
 		}
+		if len(vm.DeviceClasses) > 0 {
+			n++
+			continue
+		}
+		if s.deviceStore == nil {
+			continue
+		}
 		devs, err := s.deviceStore.GetDevicesByVM(ctx, vm.ID)
 		if err != nil {
 			return 0, fmt.Errorf("devices of VM %s: %w", vm.ID, err)
 		}
-		if len(devs) > 0 || len(vm.DeviceClasses) > 0 {
+		if len(devs) > 0 {
 			n++
 		}
 	}
