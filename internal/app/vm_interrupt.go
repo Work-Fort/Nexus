@@ -279,11 +279,16 @@ func (s *VMService) emitLifecycleEvent(ctx context.Context, typ string, vm *doma
 // delete. Each path calls it once per transition; the crash monitor ignores
 // exits of VMs the API is stopping, so a stop is not announced twice.
 func (s *VMService) emitStopped(ctx context.Context, vm *domain.VM) {
+	if vm != nil {
+		// A stopped VM no longer holds its hardware.
+		s.releaseHardware(vm.ID)
+	}
 	s.emitLifecycleEvent(ctx, domain.EventVMStopped, vm)
 }
 
 // emitStoppedByID is emitStopped for VM id, read from the store.
 func (s *VMService) emitStoppedByID(ctx context.Context, id string) {
+	s.releaseHardware(id)
 	if s.webhookEmitter() == nil {
 		return
 	}

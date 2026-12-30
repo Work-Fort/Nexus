@@ -134,6 +134,14 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			log.Warn("reconcile published endpoints at start failed", "err", err)
 		}
 
+		// One node-local hardware claim ledger, shared by VM starts and the
+		// scheduler's job admission; rebuilt from the running VMs at start.
+		hwClaims := domain.NewHardwareClaimLedger(0)
+		vmRT.svc.SetHardwareClaimLedger(hwClaims)
+		if err := vmRT.svc.ReconcileHardwareClaims(ctx); err != nil {
+			log.Warn("reconcile hardware claims at start failed", "err", err)
+		}
+
 		var peerRT http.RoundTripper
 		var policyFn func() *auth.PolicyEngine
 		vmForwarder := newClusterVMForwarder()
@@ -184,6 +192,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				vmRT.svc.StartClusterOutbox(ctx)
 			},
 			WorkloadEvictor: vmRT.svc,
+			HardwareClaims:  hwClaims,
 			CSRIssuer:       vmRT.svc.CSRIssuer,
 			OnPeerPoolReady: func(pool *transport.EndpointPool) {
 				var hc *http.Client

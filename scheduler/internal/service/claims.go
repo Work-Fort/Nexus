@@ -106,6 +106,13 @@ func (r *Runner) claimsBut(ctx context.Context, but string) (domain.MemoryClaims
 	m := r.policy().Memory
 	c := domain.MemoryClaims{CapacityGiB: m.CapacityGiB, ReservedGiB: m.ReservedGiB, UsableGiB: m.Usable(),
 		ModelsPoolGiB: m.ModelsPool, BuildsPoolGiB: m.BuildsPool}
+	if r.hw != nil {
+		// running hardware VMs hold their bounded memory: it is not usable by jobs
+		r.syncHardwareUsable()
+		c.HardwareVMs = r.hw.HardwareVMs()
+		c.HardwareVMsGiB = float64(r.hw.VMMemoryBytes()) / bytesPerGiB
+		c.UsableGiB = max(c.UsableGiB-c.HardwareVMsGiB, 0)
+	}
 	// the main lane: the job that runs, or a paused one that holds the server, else the
 	// baseline server
 	c.Main, c.MainGiB = "baseline", m.BaselineGiB
@@ -344,6 +351,13 @@ func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
 			}
 		}
 	}
+	if r.policy().Memory != nil && job.Spec.Build != nil {
+		// the claim is reserved in the node's hardware ledger in the same step, so a VM
+		// start competing for the last memory cannot also take it
+		if err := r.reserveJobClaim(job.ID, float64(job.Spec.Build.MemoryGiB)); err != nil {
+			return hold("memory", "waiting for memory: "+err.Error())
+		}
+	}
 	h.mu.Lock()
 	changed := h.builds != ""
 	h.builds = ""
@@ -375,6 +389,12 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 			return true
 		}
 	}
+	if j.Spec.Quiet {
+		if why := r.hardwareVMHold(); why != "" {
+			h.set(j.ID, why, now)
+			return true
+		}
+	}
 	if r.policy().Memory != nil && j.Spec.LaneName() == domain.LaneMain {
 		need := r.mainClaimOf(j)
 		c, kept := r.claimsBut(ctx, j.ID)
@@ -395,6 +415,17 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 				return true
 			}
 		}
+		if short <= 0 {
+			// the main lane's claim is reserved in the node's hardware ledger in the same
+			// step, so a VM start competing for the last memory cannot also take it
+			if err := r.reserveJobClaim(mainLaneClaimID, need); err != nil {
+				h.mu.Lock()
+				h.memWait = holdNote{id: j.ID, at: now}
+				h.mu.Unlock()
+				h.set(j.ID, "waiting for memory: "+err.Error(), now)
+				return true
+			}
+		}
 	}
 	h.mu.Lock()
 	if h.quietWait.id == j.ID {
@@ -410,10 +441,17 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 
 // quietHeld: a quiet background job waits while builds run, as a quiet main job does.
 func (r *Runner) quietHeld(_ context.Context, j *domain.Job) bool {
-	if !j.Spec.Quiet || r.bl == nil {
+	if !j.Spec.Quiet {
 		return false
 	}
 	now := r.now()
+	if why := r.hardwareVMHold(); why != "" {
+		r.holds.set(j.ID, why, now)
+		return true
+	}
+	if r.bl == nil {
+		return false
+	}
 	if n := r.bl.count(); n > 0 {
 		r.holds.mu.Lock()
 		r.holds.quietWait = holdNote{id: j.ID, at: now}

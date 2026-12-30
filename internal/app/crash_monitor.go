@@ -475,6 +475,17 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.runtime.Stop(ctx, vm.ID); err != nil {
 		log.Debug("crash monitor: cleanup exited task before restart", "id", vm.ID, "err", err)
 	}
+	// The restart reserves the VM's hardware again (it replaces its claim).
+	releaseHW, err := s.reserveHardware(ctx, vm)
+	if err != nil {
+		return err
+	}
+	keepHW := false
+	defer func() {
+		if !keepHW {
+			releaseHW()
+		}
+	}()
 	if err := s.refreshNetworkForStart(ctx, vm); err != nil {
 		return fmt.Errorf("refresh network: %w", err)
 	}
@@ -496,13 +507,14 @@ func (s *VMService) startAgain(ctx context.Context, vm *domain.VM) error {
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateRunning, startedAt); err != nil {
 		// Don't leave a task running that the store has as stopped.
 		if stopErr := s.runtime.Stop(ctx, vm.ID); stopErr != nil {
-			keepMem = true
+			keepMem, keepHW = true, true
 			log.Warn("crash monitor: stop unrecorded task", "id", vm.ID, "err", stopErr)
 		} else {
 			s.removeRemoteDeviceRuntime(vm.ID)
 		}
 		return fmt.Errorf("store update: %w", err)
 	}
+	keepHW = true
 	return nil
 }
 
