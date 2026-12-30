@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -167,6 +168,7 @@ func TestVerifyVirtiofsExportsKataSplit(t *testing.T) {
 	goodVFS := vfsRoot(sub+"/rw", "ro,nosuid") + proc + overlay
 	nested := []ExpectedNestedMount{{Point: point, FSType: "overlay", SnapshotDir: snaps, Upper: "3", Lowers: []string{"2", "1"}}}
 
+	var binds []ExpectedBindMount
 	verify := func(shimMI, vfsMI string, nsPID int, expected ...string) error {
 		f := virtiofsFake{
 			args:          []string{"virtiofsd", "--shared-dir", base + "/ro"},
@@ -185,7 +187,7 @@ func TestVerifyVirtiofsExportsKataSplit(t *testing.T) {
 		if expected == nil {
 			expected = []string{export}
 		}
-		ex, err := VerifyVirtiofsExportsWith(root, hostPID, expected, VirtiofsOptions{Nested: nested, ExportNSPID: nsPID})
+		ex, err := VerifyVirtiofsExportsWith(root, hostPID, expected, VirtiofsOptions{Nested: nested, Binds: binds, ExportNSPID: nsPID})
 		if err == nil && ex.RootExport != base+"/ro" {
 			t.Errorf("root export %q", ex.RootExport)
 		}
@@ -199,6 +201,68 @@ func TestVerifyVirtiofsExportsKataSplit(t *testing.T) {
 	if err := verify(goodShim, goodVFS, 0, base+"/ro:ro"); !errors.Is(err, ErrRefused) {
 		t.Errorf("unsplit export: got %v", err)
 	}
+
+	// The live layout: the overlay rootfs, a writable output bind and a read-only gate bind.
+	const (
+		gateSrc = "/usr/bin/nexus-isolated-gate"
+		outSrc  = "/var/lib/nexus/isolated-scratch/g-1/out"
+		gateAt  = "/passthrough/sandbox-0a1b2c3d-nexus-isolated-gate"
+		outAt   = "/passthrough/sandbox-4e5f6a7b-out"
+	)
+	bind := func(root, point, opts string) string {
+		return "33 30 8:1 " + root + " " + point + " " + opts + " - ext4 src rw\n"
+	}
+	binds = []ExpectedBindMount{{Source: gateSrc, ReadOnly: true}, {Source: outSrc}}
+	gate, out := bind(gateSrc, gateAt, "ro,nosuid,nodev"), bind(outSrc, outAt, "rw,relatime")
+	if err := verify(goodShim, goodVFS+gate+out, shimPID); err != nil {
+		t.Fatalf("three mounts: %v", err)
+	}
+	for name, vfs := range map[string]string{
+		"writable gate":               goodVFS + bind(gateSrc, gateAt, "rw,nosuid,nodev") + out,
+		"writable private copy":       goodVFS + bind("/var/lib/nexus/isolated-scratch/g-1/gate/nexus-isolated-gate", gateAt, "rw") + out,
+		"read-only copy":              goodVFS + bind("/tmp/nexus-isolated-gate", gateAt, "ro") + out,
+		"replaced gate":               goodVFS + bind(gateSrc+"//deleted", gateAt, "ro") + out,
+		"gate on another device":      goodVFS + strings.Replace(gate, " 8:1 ", " 8:2 ", 1) + out,
+		"writable alias":              goodVFS + gate + out + bind(gateSrc, "/alias", "rw"),
+		"read-only alias":             goodVFS + gate + out + bind(gateSrc, "/alias", "ro"),
+		"writable alias of its dir":   goodVFS + gate + out + bind("/usr/bin", "/alias", "rw"),
+		"duplicate gate":              goodVFS + gate + out + strings.Replace(gate, "0a1b2c3d", "00000000", 1),
+		"stacked gate":                goodVFS + gate + gate + out,
+		"no gate":                     goodVFS + out,
+		"out of another generation":   goodVFS + gate + bind("/var/lib/nexus/isolated-scratch/g-2/out", outAt, "rw"),
+		"out by suffix only":          goodVFS + gate + bind("/etc/out", outAt, "rw"),
+		"out is its parent":           goodVFS + gate + bind("/var/lib/nexus/isolated-scratch/g-1", outAt, "rw"),
+		"read-only out":               goodVFS + gate + bind(outSrc, outAt, "ro"),
+		"stacked out":                 goodVFS + gate + out + out,
+		"no out":                      goodVFS + gate,
+		"swapped backings":            goodVFS + bind(outSrc, gateAt, "ro") + bind(gateSrc, outAt, "rw"),
+		"gate outside passthrough":    goodVFS + bind(gateSrc, "/sandbox-0a1b2c3d-nexus-isolated-gate", "ro") + out,
+		"gate at another name":        goodVFS + bind(gateSrc, "/passthrough/nexus-isolated-gate", "ro") + out,
+		"mount beneath out":           goodVFS + gate + out + bind(outSrc+"/x", outAt+"/x", "rw"),
+		"extra read-only share child": goodVFS + gate + out + "34 30 0:5 " + sub + "/rw/x /x ro - tmpfs tmpfs rw\n",
+		"no rootfs":                   vfsRoot(sub+"/rw", "ro,nosuid") + proc + gate + out,
+		"stacked rootfs":              goodVFS + overlay + gate + out,
+	} {
+		if err := verify(goodShim, vfs, shimPID); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		} else if strings.Contains(err.Error(), "/var/") || strings.Contains(err.Error(), "passthrough") {
+			t.Errorf("%s: host path leaked: %v", name, err)
+		}
+	}
+	// The rules hold for the configuration too: an output directory that holds the gate is an alias.
+	for name, bs := range map[string][]ExpectedBindMount{
+		"out holds the gate": {{Source: gateSrc, ReadOnly: true}, {Source: "/usr/bin"}},
+		"same name twice":    {{Source: gateSrc, ReadOnly: true}, {Source: "/x/nexus-isolated-gate"}},
+		"relative source":    {{Source: "out"}},
+		"root source":        {{Source: "/"}},
+		"whole mount":        {{Source: gateSrc, ReadOnly: true}, {Source: "/run"}},
+	} {
+		binds = bs
+		if err := verify(goodShim, goodVFS+gate+bind("/usr/bin", "/passthrough/sandbox-4e5f6a7b-bin", "rw"), shimPID); !errors.Is(err, ErrRefused) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+	binds = nil
 
 	for name, c := range map[string]struct {
 		shim, vfs string

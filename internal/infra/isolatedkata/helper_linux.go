@@ -99,6 +99,9 @@ type HelperNetNS struct {
 	// Identify reads the identity of a received socket; default vsockproof.IdentifySocket.
 	// Overridable for tests.
 	Identify func(*os.File) (vsockproof.SocketIdentity, error)
+	// VerifyGate checks the gate mount at path against the pinned gate at source; default
+	// vsockproof.VerifyGateBind. Overridable for tests, which cannot mount.
+	VerifyGate func(path, source string) error
 
 	mu        sync.Mutex
 	permitted map[string]uint32 // generation -> port of a listener not yet transferred
@@ -132,6 +135,30 @@ func (n *HelperNetNS) Create(gen string) (ChildNS, error) {
 		return nil, errors.Join(fmt.Errorf("isolated kata: helper created %+v, want generation %s at %s", info, gen, path), n.Teardown(gen))
 	}
 	return &helperChild{n: n, gen: gen, path: path, inode: info.Inode}, nil
+}
+
+// BindGate has the helper mount its pinned gate read-only for gen. That must be the same file as
+// source, this daemon's own pinned gate.
+func (n *HelperNetNS) BindGate(gen, source string) (string, error) {
+	want, err := vsockproof.Roots{NetNS: n.Root}.GatePath(gen)
+	if err != nil {
+		return "", err
+	}
+	var m isolatedproto.GateMount
+	if err := n.run(context.Background(), &m, nil, "gate", gen); err != nil {
+		return "", err
+	}
+	if m.Generation != gen || m.Path != want {
+		return "", fmt.Errorf("isolated kata: helper mounted the gate of %q at %s, want %s at %s", m.Generation, m.Path, gen, want)
+	}
+	verify := n.VerifyGate
+	if verify == nil {
+		verify = vsockproof.VerifyGateBind
+	}
+	if err := verify(want, source); err != nil {
+		return "", fmt.Errorf("isolated kata: gate mount: %w", err)
+	}
+	return want, nil
 }
 
 func (n *HelperNetNS) Teardown(gen string) error {
@@ -331,10 +358,11 @@ func (c *helperChild) ListenerInode() uint64 {
 // HelperVerifier verifies live sandboxes and their teardown through nexus-isolated-verify.
 type HelperVerifier struct{ Bin string }
 
-// VerifyLive implements Config.VerifyLive.
-func (v HelperVerifier) VerifyLive(ctx context.Context, r isolatedproto.LiveRequest) (isolatedverify.Result, error) {
+// VerifyLive implements Config.VerifyLive. The helper inherits output as OutputFD, the first
+// descriptor after stderr.
+func (v HelperVerifier) VerifyLive(ctx context.Context, r isolatedproto.LiveRequest, output *os.File) (isolatedverify.Result, error) {
 	var res isolatedverify.Result
-	if err := runHelper(ctx, v.Bin, r, &res, nil, "verify-live"); err != nil {
+	if err := runHelper(ctx, v.Bin, r, &res, []*os.File{output}, "verify-live"); err != nil {
 		return isolatedverify.Result{}, err
 	}
 	return res, nil

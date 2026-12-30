@@ -74,7 +74,7 @@ func (r Roots) NSPath(generation string) (string, error) {
 	return p, nil
 }
 
-// Orphans lists generations bind-mounted under the root that are not in
+// Orphans lists generations with a namespace or gate mount under the root that are not in
 // live. Crash reconciliation tears these down.
 func (r Roots) Orphans(live map[string]bool) ([]string, error) {
 	dirFd, err := r.openRootDir(false)
@@ -90,12 +90,14 @@ func (r Roots) Orphans(live map[string]bool) ([]string, error) {
 		return nil, err
 	}
 	var out []string
+	seen := map[string]bool{}
 	for _, e := range ents {
-		name := e.Name()
+		name := strings.TrimSuffix(e.Name(), gateSuffix)
 		if strings.HasPrefix(name, ".") || !generationRE.MatchString(name) {
 			continue
 		}
-		if !live[name] {
+		if !live[name] && !seen[name] {
+			seen[name] = true
 			out = append(out, name)
 		}
 	}

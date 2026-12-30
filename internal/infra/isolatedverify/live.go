@@ -23,12 +23,21 @@ type Host struct {
 	HostVsock func() ([]vsockproof.VsockSocket, error)
 	// SocketDomain reads the address family of a process's socket fd.
 	SocketDomain func(pid, fd int) (int, error)
+	// Gate is the pinned gate binary; it must belong to GateOwner (root).
+	Gate      string
+	GateOwner uint32
+	// Output is the generation's output directory, opened by the caller (VerifyLive only).
+	Output *os.File
 }
 
-// LiveHost observes the real host.
+// LiveHost observes the real host. The pinned gate is the one installed next to this program.
 func LiveHost() Host {
-	return Host{ProcRoot: "/proc", SocketDomain: vsockproof.PidfdSocketDomain,
+	h := Host{ProcRoot: "/proc", SocketDomain: vsockproof.PidfdSocketDomain,
 		HostVsock: func() ([]vsockproof.VsockSocket, error) { return vsockproof.DumpVsock(nil) }}
+	if exe, err := os.Executable(); err == nil {
+		h.Gate = filepath.Join(filepath.Dir(exe), vsockproof.GateName)
+	}
+	return h
 }
 
 func refuse(format string, a ...any) error {
@@ -106,8 +115,32 @@ func (h Host) VerifyLive(r isolatedproto.LiveRequest) (Result, error) {
 		ShimPID: e.Shim.PID, ExpectedExe: isolatedproto.KataShimExe}); err != nil {
 		return Result{}, err
 	}
-	e.VirtiofsOpts = vsockproof.VirtiofsOptions{ChildUnixTable: r.ChildUnix, SocketDomain: h.SocketDomain, ExportNSPID: e.Shim.PID}
+	if e.VirtiofsOpts, err = h.mountProofs(r, id); err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrVirtiofs, err)
+	}
+	e.VirtiofsOpts.ChildUnixTable, e.VirtiofsOpts.SocketDomain, e.VirtiofsOpts.ExportNSPID = r.ChildUnix, h.SocketDomain, e.Shim.PID
 	return Verify(e)
+}
+
+// mountProofs derives what may be mounted in the sandbox's virtiofs share: the pinned gate from
+// this program's own location, the output directory from the descriptor the caller holds, and
+// the rootfs from snapshot ids beneath the fixed snapshot directory.
+func (h Host) mountProofs(r isolatedproto.LiveRequest, id string) (vsockproof.VirtiofsOptions, error) {
+	var none vsockproof.VirtiofsOptions
+	if err := vsockproof.CheckGateFile(h.Gate, h.GateOwner); err != nil {
+		return none, err
+	}
+	if h.Output == nil {
+		return none, refuse("no output directory descriptor")
+	}
+	out, err := vsockproof.OwnedDirPath(h.Output)
+	if err != nil {
+		return none, err
+	}
+	if filepath.Base(out) != isolatedproto.OutputDirName || filepath.Base(filepath.Dir(out)) != r.Generation {
+		return none, refuse("the output directory is not this generation's")
+	}
+	return MountProofs(id, r.Rootfs, h.Gate, out), nil
 }
 
 // findShim returns the one shim of container id. No match and several matches both refuse.
@@ -160,7 +193,7 @@ func (h Host) VerifyTeardown(r isolatedproto.TeardownRequest) error {
 }
 
 // noMounts fails if a mount of the sandbox is visible to process who: one with the container id
-// in its path, the generation's own namespace mount, or one at or beneath the scratch dir.
+// in its path, the generation's own namespace or gate mount, or one at or beneath the scratch dir.
 func (h Host) noMounts(who, gen, id, scratch string) error {
 	ms, err := vsockproof.ReadMounts(filepath.Join(h.ProcRoot, who, "mountinfo"))
 	if err != nil {
@@ -173,6 +206,7 @@ func (h Host) noMounts(who, gen, id, scratch string) error {
 	for _, m := range ms {
 		m.Point = strings.TrimSuffix(m.Point, "//deleted") // the mount point was unlinked meanwhile
 		if slices.Contains(strings.Split(m.Point, "/"), id) || m.FSType == "nsfs" && filepath.Base(m.Point) == gen ||
+			filepath.Base(m.Point) == vsockproof.GateName && filepath.Base(filepath.Dir(m.Point)) == vsockproof.GateDir(gen) ||
 			m.Point == scratch || strings.HasPrefix(m.Point, scratch+"/") {
 			errs = append(errs, fmt.Errorf("%s is still mounted (%s)", m.Point, m.FSType))
 		}

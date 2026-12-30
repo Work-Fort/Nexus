@@ -8,12 +8,15 @@
 // nothing else, and is installed root:nexus, mode 0750.
 //
 //	nexus-isolated-netns [-root DIR] create <generation>
+//	nexus-isolated-netns [-root DIR] gate <generation>
 //	nexus-isolated-netns [-root DIR] teardown <generation>
 //	nexus-isolated-netns [-root DIR] list
 //	nexus-isolated-netns [-root DIR] inspect <generation>
 //	nexus-isolated-netns [-root DIR] listen <generation> <port>
 //
-// Every operation is confined to <root>/<generation>. DIR only selects one of the directories
+// Every operation is confined to <root>/<generation> and <root>/<generation>.gate. gate mounts
+// the pinned nexus-isolated-gate installed next to this program there, read-only; teardown
+// removes both. DIR only selects one of the directories
 // that may hold isolated namespaces (vsockproof.ParseIsolatedRoot), which must belong to the
 // calling user and be closed to everyone else. listen sends exactly one AF_VSOCK listener over
 // SCM_RIGHTS on the SOCK_SEQPACKET socket inherited as fd 3, and exits.
@@ -26,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -57,6 +61,7 @@ type helper struct {
 	newChild func(gen string) (*vsockproof.Child, error)
 	open     func(gen string) (*os.File, error)
 	verifyNS func(ns *os.File) error
+	bindGate func(gen string) (string, error)
 	listen   func(ns *os.File, port uint32) (*os.File, error)
 	control  func() (*os.File, error)
 }
@@ -85,7 +90,15 @@ func newHelper(roots vsockproof.Roots) helper {
 		newChild: func(gen string) (*vsockproof.Child, error) {
 			return vsockproof.CreateLocalChild(roots, gen, vsockproof.CreateOptions{})
 		},
-		open:     roots.OpenGeneration,
+		open: roots.OpenGeneration,
+		bindGate: func(gen string) (string, error) {
+			// Never named by the caller: only root can install a file it accepts.
+			exe, err := os.Executable()
+			if err != nil {
+				return "", err
+			}
+			return roots.BindGate(gen, filepath.Join(filepath.Dir(exe), vsockproof.GateName))
+		},
 		verifyNS: vsockproof.VerifyChildNS,
 		listen:   vsockproof.ListenHost,
 		control:  controlSocket,
@@ -108,7 +121,7 @@ func (h helper) run(args []string, out io.Writer) error {
 		return fmt.Errorf("%w: no operation", isolatedproto.ErrRefused)
 	}
 	op, args := args[0], args[1:]
-	want := map[string]int{"create": 1, "teardown": 1, "list": 0, "inspect": 1, "listen": 2}
+	want := map[string]int{"create": 1, "gate": 1, "teardown": 1, "list": 0, "inspect": 1, "listen": 2}
 	n, ok := want[op]
 	if !ok {
 		return fmt.Errorf("%w: unknown operation %q", isolatedproto.ErrRefused, op)
@@ -130,6 +143,12 @@ func (h helper) run(args []string, out io.Writer) error {
 	switch op {
 	case "create":
 		return h.create(gen, out)
+	case "gate":
+		path, err := h.bindGate(gen)
+		if err != nil {
+			return err
+		}
+		return isolatedproto.Encode(out, isolatedproto.GateMount{Generation: gen, Path: path})
 	case "teardown":
 		return h.roots.Teardown(gen)
 	case "inspect":

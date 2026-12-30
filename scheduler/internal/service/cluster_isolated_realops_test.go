@@ -25,6 +25,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
 	ik "github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -142,6 +143,9 @@ func (n e2eNetNS) Teardown(gen string) error {
 	}
 	return err
 }
+func (n e2eNetNS) BindGate(gen, _ string) (string, error) {
+	return n.h.nsPath(gen) + ".gate/nexus-isolated-gate", nil
+}
 func (n e2eNetNS) Path(gen string) (string, error)                      { return n.h.nsPath(gen), nil }
 func (n e2eNetNS) DumpVsockAt(string) ([]vsockproof.VsockSocket, error) { return nil, nil }
 func (n e2eNetNS) Orphans(live map[string]bool) ([]string, error) {
@@ -207,6 +211,9 @@ type e2eRuntime struct {
 	started []ik.TaskSpec // every sandbox ever started
 }
 
+func (r *e2eRuntime) RootfsLayers(context.Context, string) (isolatedproto.RootfsLayers, error) {
+	return isolatedproto.RootfsLayers{Upper: "2", Lowers: []string{"1"}}, nil
+}
 func (r *e2eRuntime) ShimPIDFile(id string) string { return filepath.Join(r.shimDir, id, "shim.pid") }
 func (r *e2eRuntime) Start(_ context.Context, s ik.TaskSpec) (ik.Task, error) {
 	framed, err := isogate.FrameReport(e2eGuestReport)
