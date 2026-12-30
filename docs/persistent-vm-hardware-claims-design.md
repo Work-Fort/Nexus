@@ -314,10 +314,119 @@ old archives import with an empty list). `ManifestDevice` gains `class` and
 
 ### 4.8 Proto
 
-The current master has no Nexus VM proto messages for devices or policy. If the
-Proto repository has a VM message when this is implemented, it gets
-`repeated string device_classes` and a `Hardware` message with the JSON shape
-above, as an additive field. No field is renumbered.
+Nexus already has Proto bindings for the VM routes that Flow and Hive call.
+The first version of this doc said it had none. That was wrong.
+`internal/servicecalls/servicecalls.go` (`Typed`) maps them to
+`github.com/Work-Fort/Proto` (pinned at `v0.140.0` in `go.mod`,
+`proto/workfort/nexus/v1/vm_api.proto`):
+
+| Route | Request | Response | Writer today |
+|---|---|---|---|
+| `POST /v1/vms` | `workfort.nexus.v1.CreateVmRequest` | `workfort.nexus.v1.Vm` | hand-built (`vmResponse`, `internal/infra/httpapi/handler.go`) |
+| `POST /v1/keyed/vms` | `CreateVmRequest` | `CreateVmResponse` | hand-built |
+| `GET /v1/vms`, `GET /v1/vms/{id}` | none | `Vm` (bare array for the list) | hand-built |
+| `PUT /v1/vms/{id}/owner`, `/image`, `PATCH .../env`, `.../shares`, `POST .../hold`, `.../interrupt`, `.../pause`, `.../resume`, `DELETE .../hold` | per route | `Vm` | hand-built |
+
+How these bindings work today:
+
+- `internal/infra/typedbody.Middleware` decodes each typed request body with
+  the generated type (`wire.Unmarshal`), then passes it on to the handler as
+  snake_case JSON. `normalizeBody` keeps keys that the handler's huma schema
+  declares but the message doesn't have. Keys that neither knows are dropped.
+- `TestTypedRequestsMatchHandlerSchemas`
+  (`internal/infra/httpapi/typed_bodies_test.go`) fails when a request field
+  in Proto isn't read by its handler, unless that field is listed in
+  `pendingRequestFields`.
+- `CreateVmRequest` has fields 1–38 and `Vm` has fields 1–61. Neither has
+  host-device or device-class fields. `remote_devices` (`CreateVmRequest` 33,
+  `Vm` 59) is a separate thing: client devices lent through a bridge.
+- The routes that only the UI or CLI use stay untyped. These are
+  `PATCH /v1/vms/{id}`, `POST /v1/devices`, `POST /v1/devices/{id}/attach`
+  and `/detach`, and `GET /v1/node/status` (all `uiCLI` in `servicecalls.go`).
+  `HostDevice`, `CreateHostDeviceRequest` and `AttachHostDeviceRequest`
+  (`device_api.proto`) exist in Proto, but Nexus doesn't bind them. No
+  `NexusPolicyLimits` message exists in Proto.
+
+**Changes (all additive; no field is renumbered or removed):**
+
+```proto
+// vm_api.proto
+message CreateVmRequest {
+  // ... fields 1-38 unchanged
+  // Device classes the VM claims at each start: "gpu", "npu", "rdma".
+  repeated string device_classes = 39;
+}
+
+message Vm {
+  // ... fields 1-61 unchanged
+  // Hardware the VM holds. Unset when it holds none.
+  VmHardware hardware = 62;
+}
+
+// VmHardware is the hardware a VM claims and, while it runs, holds.
+message VmHardware {
+  repeated string device_classes = 1;
+  // Devices resolved from device_classes. Only while the VM is running.
+  repeated VmResolvedDevice resolved = 2;
+  // Host devices attached explicitly (POST /v1/devices/{id}/attach).
+  repeated VmHardwareDevice devices = 3;
+}
+
+message VmResolvedDevice {
+  string class = 1;
+  string host_path = 2;
+  bool shared = 3;
+}
+
+message VmHardwareDevice {
+  string id = 1;
+  string name = 2;
+  // "gpu", "npu", "rdma" or "device".
+  string class = 3;
+  bool shared = 4;
+}
+
+// device_api.proto (kept in step for when the device routes get typed)
+message HostDevice             { /* 1-8 unchanged */ string class = 9;  bool shared = 10; }
+message CreateHostDeviceRequest { /* 1-5 unchanged */ string class = 6; bool shared = 7; }
+```
+
+**Order, following Proto's adoption rule (the side that reads a body adopts
+its type first; Proto `docs/service-calls.md`):**
+
+1. **Nexus reads `device_classes` first.** Add `DeviceClasses` to
+   `CreateVMInput.Body` (`json:"device_classes,omitempty"`) in the same change
+   that implements it. Until Proto has field 39, `normalizeBody` keeps the key
+   because the handler's schema declares it. So the CLI, the UI and the MCP
+   can use it straight away. Flow and Hive can't, because their generated
+   writers don't have the field yet.
+2. **Proto release:** add the fields above (`CreateVmRequest.device_classes`,
+   `Vm.hardware` and the three new messages). Proto's own checks run as usual.
+3. **Nexus bumps `github.com/Work-Fort/Proto`** in `go.mod`. With the bump,
+   `TestTypedRequestsMatchHandlerSchemas` passes with no
+   `pendingRequestFields` entry, because the handler already reads
+   `device_classes`. `TestTypedRoutesNameRealMessages` and
+   `TestServiceRoutesHaveTypes` (`internal/servicecalls/servicecalls_test.go`)
+   don't change, because no route is added or retyped.
+4. **Responses:** `vmResponse` (hand-built) gains
+   `Hardware *vmHardwareJSON json:"hardware,omitempty"`, with the same keys as
+   `VmHardware`. Writing it before callers read it is safe. Generated readers
+   in Flow and Hive ignore keys they don't know, and a key is left out when
+   the VM holds no hardware. Flow and Hive read `Vm.hardware` once the Proto
+   release has it. The writer stays hand-built here. Moving `Vm` to
+   `WriterWire` is a separate change.
+5. **Not bound in this work:** the device routes, `PATCH /v1/vms/{id}` and
+   `GET /v1/node/status` stay `uiCLI`. The device fields in `device_api.proto`
+   only keep Proto true to Nexus's JSON. Policy limits stay in Nexus's
+   DB-backed policy, with no Proto message.
+
+The ordering also holds the other way. An older Nexus that gets
+`device_classes` from a newer Flow or Hive drops it: the old handler schema
+doesn't declare the key, and the old message doesn't have the field. The VM
+would then start with no hardware and no error. To stop that being silent,
+callers send `device_classes` only to nodes that report it in `Vm.hardware`.
+Otherwise they check that the answer's `hardware.device_classes` matches
+what they asked for. See open question Q7.
 
 ## 5. Mutation paths
 
@@ -455,8 +564,25 @@ e2e (the existing e2e suites, with fake device nodes created under a test
 4. **VM device classes:** `CreateVMParams.DeviceClasses`, validation
    including Kata, resolution through `HostInventory` at start, restart and
    recreate, the set-classes operation, export, import, clone and migrate.
-5. **API, CLI and MCP surface:** the `hardware` object, `--device-class`,
-   `--hardware`, and the list and inspect columns. Updated generated API docs.
+5. **API, CLI and MCP surface, and Proto (section 4.8):**
+   - **5a (Nexus):** add `device_classes` to `CreateVMInput.Body`. It is
+     already used by `POST /v1/vms` and `POST /v1/keyed/vms`, both typed as
+     `workfort.nexus.v1.CreateVmRequest` in `internal/servicecalls`, and kept
+     by `typedbody.normalizeBody` because the handler declares it. Add the
+     `hardware` object to the hand-built `vmResponse`, using the `VmHardware`
+     keys, on every route that answers `workfort.nexus.v1.Vm`. Also add
+     `--device-class`, `--hardware`, the list and inspect columns, the MCP
+     fields and updated generated API docs. Tests: a typed-body test that
+     `device_classes` gets through the middleware on both create routes.
+   - **5b (Proto, with @workfort):** an additive Proto release with
+     `CreateVmRequest.device_classes = 39`, `Vm.hardware = 62`, `VmHardware`,
+     `VmResolvedDevice` and `VmHardwareDevice`, plus `class` and `shared` on
+     `HostDevice` and `CreateHostDeviceRequest`.
+   - **5c (Nexus):** bump `github.com/Work-Fort/Proto` in `go.mod`.
+     `TestTypedRequestsMatchHandlerSchemas` passes with no
+     `pendingRequestFields` entry. `servicecalls.Typed` doesn't change.
+   - **5d (Flow and Hive, their own items):** read `Vm.hardware` and send
+     `device_classes` only after 5c is deployed (Q7).
 6. **Scheduler accounting:** the `VMClaimSource` port, local placement
    subtraction, exclusive path conflicts, gossip to peers, and
    `/v1/node/status` `hardware_claims`.
@@ -490,3 +616,9 @@ technical guarantee before the rest lands.
 - **Q6:** should `MaxPersistentHardwareVMs` be per class (for example 1 GPU VM
   and 2 RDMA VMs) instead of one total? Recommendation: one total now, per
   class later if it's needed.
+- **Q7:** how should Flow and Hive avoid sending `device_classes` to an
+  older Nexus? It drops the key without an error. Options: (a) compare the
+  answer's `hardware.device_classes` with the request and delete the VM if
+  they differ; (b) Nexus refuses unknown top-level keys on `POST /v1/vms`
+  from then on, as it already does for jobs. Recommendation: (a) now,
+  because (b) changes what today's callers get back.
