@@ -26,8 +26,8 @@ func timeOfMS(v sql.NullInt64) *time.Time {
 	return &t
 }
 
-// SaveExecution inserts the attempt or updates how it went on; the columns that identify it
-// are only written once.
+// SaveExecution inserts the attempt or updates how it went on. The columns that identify it
+// are only written once, and an attempt that ended never changes again.
 func (s *Store) SaveExecution(ctx context.Context, a *domain.ExecutionAttempt) error {
 	phases := a.Phases
 	if phases == nil {
@@ -55,9 +55,11 @@ func (s *Store) SaveExecution(ctx context.Context, a *domain.ExecutionAttempt) e
 		member_job_id, node_id, state, started_ms, finished_ms, evidence, evidence_reason, memory_mib, vcpus, device_classes, phases)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(attempt_id) DO UPDATE SET state = excluded.state, finished_ms = excluded.finished_ms, evidence = excluded.evidence,
-		evidence_reason = excluded.evidence_reason, phases = excluded.phases`,
+		evidence_reason = excluded.evidence_reason, phases = excluded.phases
+		WHERE execution_attempts.state = ?`,
 		a.ID, a.JobID, a.Attempt, a.RetryOf, string(a.Role), a.HeadJobID, a.Member, a.MemberJobID, a.NodeID, string(a.State),
-		msOrNil(a.StartedAt), msOrNil(a.FinishedAt), string(a.Evidence), a.Reason, mem, vcpus, classes, string(ph)); err != nil {
+		msOrNil(a.StartedAt), msOrNil(a.FinishedAt), string(a.Evidence), a.Reason, mem, vcpus, classes, string(ph),
+		string(domain.ExecutionRunning)); err != nil {
 		return fmt.Errorf("save execution %s: %w", a.ID, err)
 	}
 	return nil
