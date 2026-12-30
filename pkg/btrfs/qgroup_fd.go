@@ -174,27 +174,50 @@ func QgroupParents(fd int, q uint64) ([]uint64, error) {
 	}
 }
 
-// parseRelationItems decodes n search results from buf, returning the
-// offsets (parents) of the relation items of child and the last offset seen.
-func parseRelationItems(buf []byte, n int, child uint64) (parents []uint64, last uint64, err error) {
+// treeItem is one result of BTRFS_IOC_TREE_SEARCH.
+type treeItem struct {
+	objectid, offset uint64
+	typ              uint32
+	data             []byte
+}
+
+// forEachTreeItem calls fn for each of the n search results in buf.
+func forEachTreeItem(buf []byte, n int, fn func(treeItem) error) error {
 	off := 0
 	for i := 0; i < n; i++ {
 		if off+searchHeaderSize > len(buf) {
-			return nil, 0, fmt.Errorf("btrfs: truncated tree search result")
+			return fmt.Errorf("btrfs: truncated tree search result")
 		}
 		h := buf[off : off+searchHeaderSize]
-		objectid := binary.LittleEndian.Uint64(h[8:])
-		offset := binary.LittleEndian.Uint64(h[16:])
-		typ := binary.LittleEndian.Uint32(h[24:])
-		l := int(binary.LittleEndian.Uint32(h[28:]))
-		off += searchHeaderSize + l
+		start := off + searchHeaderSize
+		off = start + int(binary.LittleEndian.Uint32(h[28:]))
 		if off > len(buf) {
-			return nil, 0, fmt.Errorf("btrfs: truncated tree search item")
+			return fmt.Errorf("btrfs: truncated tree search item")
 		}
-		last = offset
-		if typ == qgroupRelationKeyType && objectid == child {
-			parents = append(parents, offset)
+		if err := fn(treeItem{
+			objectid: binary.LittleEndian.Uint64(h[8:]),
+			offset:   binary.LittleEndian.Uint64(h[16:]),
+			typ:      binary.LittleEndian.Uint32(h[24:]),
+			data:     buf[start:off],
+		}); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// parseRelationItems decodes n search results from buf, returning the
+// offsets (parents) of the relation items of child and the last offset seen.
+func parseRelationItems(buf []byte, n int, child uint64) (parents []uint64, last uint64, err error) {
+	err = forEachTreeItem(buf, n, func(it treeItem) error {
+		last = it.offset
+		if it.typ == qgroupRelationKeyType && it.objectid == child {
+			parents = append(parents, it.offset)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
 	}
 	return parents, last, nil
 }
