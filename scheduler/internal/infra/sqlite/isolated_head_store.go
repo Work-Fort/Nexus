@@ -61,6 +61,9 @@ func (s *Store) IsolatedHeadIntent(ctx context.Context, id string) (domain.Isola
 	if err != nil {
 		return in, err
 	}
+	if raw == "" {
+		return in, fmt.Errorf("isolated job %s: %w", id, domain.ErrIsolatedNotHeadJob)
+	}
 	return in, json.Unmarshal([]byte(raw), &in)
 }
 

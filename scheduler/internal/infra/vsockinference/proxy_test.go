@@ -803,3 +803,47 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// slowCloseListener blocks in Close until told to go on.
+type slowCloseListener struct {
+	net.Listener
+	closing, proceed chan struct{}
+	closed           atomic.Bool
+}
+
+func (l *slowCloseListener) Close() error {
+	close(l.closing)
+	<-l.proceed
+	defer l.closed.Store(true)
+	return l.Listener.Close()
+}
+
+// Every Revoke, also one that overlaps another, returns only once the listener is closed: its
+// caller kills the task next.
+func TestConcurrentRevokeWaitsForListenerClose(t *testing.T) {
+	f := newFixture(t, func(http.ResponseWriter, *http.Request) {})
+	tl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := &slowCloseListener{Listener: tl, closing: make(chan struct{}), proceed: make(chan struct{})}
+	s, err := New(f.srv.cfg, ln)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- s.Revoke(context.Background(), "cancel") }()
+	<-ln.closing
+	go func() { second <- s.Revoke(context.Background(), "killed") }()
+	select {
+	case <-second:
+		t.Fatal("the second Revoke returned with the listener open")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(ln.proceed)
+	for _, c := range []chan error{first, second} {
+		if err := <-c; err != nil || !ln.closed.Load() {
+			t.Fatalf("revoke: %v, listener closed %t", err, ln.closed.Load())
+		}
+	}
+}

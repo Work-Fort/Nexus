@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/containerd/containerd/api/types/runtimeoptions/v1"
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/pkg/cio"
@@ -18,6 +19,8 @@ import (
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+
+	"github.com/Work-Fort/Nexus/internal/infra/kataconf"
 )
 
 const defaultPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -28,6 +31,9 @@ type Containerd struct {
 	NS      string
 	Snap    string
 	TaskDir string // default /run/containerd/io.containerd.runtime.v2.task
+	// KataConfigPath is the explicit QEMU-only Kata configuration of every sandbox. Start refuses
+	// without it: Kata would silently use a default file.
+	KataConfigPath string
 }
 
 func (c Containerd) Namespace() string   { return c.NS }
@@ -87,6 +93,9 @@ func (t *ctrTask) Wait(ctx context.Context) (int, error) {
 // Start creates the container (image must already be present, pinned by digest),
 // with no CNI, the gate as argv, the gate binary read-only and one writable output dir.
 func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
+	if err := kataconf.RequireQEMU(c.KataConfigPath); err != nil {
+		return nil, err
+	}
 	ctx = namespaces.WithNamespace(ctx, c.NS)
 	img, err := c.Client.GetImage(ctx, s.Image)
 	if err != nil {
@@ -105,7 +114,7 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 		containerd.WithImage(img),
 		containerd.WithSnapshotter(c.Snap),
 		containerd.WithNewSnapshot(s.ID, img),
-		containerd.WithRuntime(s.RuntimeHandler, nil),
+		containerd.WithRuntime(s.RuntimeHandler, &runtimeoptions.Options{ConfigPath: c.KataConfigPath}),
 		containerd.WithContainerLabels(s.Labels),
 		containerd.WithNewSpec(
 			oci.WithImageConfig(img),
@@ -119,6 +128,8 @@ func (c Containerd) Start(ctx context.Context, s TaskSpec) (Task, error) {
 			}),
 			func(_ context.Context, _ oci.Client, _ *containers.Container, sp *oci.Spec) error {
 				sp.Hooks = nil // never run image or user hooks
+				// The isolated shim reads the path here, and refuses to start without it.
+				sp.Annotations = map[string]string{kataconf.PathAnnotation: c.KataConfigPath}
 				// A clean environment: never inherit the image's proxy, preload or
 				// other variables from WithImageConfig.
 				sp.Process.Env = append([]string{defaultPath}, s.Env...)

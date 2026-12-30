@@ -84,11 +84,13 @@ var ErrForeignPeer = errors.New("vsock inference: foreign peer")
 
 // Server is one prepared channel.
 type Server struct {
-	cfg    Config
-	srv    *http.Server
-	ln     net.Listener
-	ctx    context.Context
-	cancel context.CancelFunc
+	cfg Config
+	srv *http.Server
+	ln  net.Listener
+	// closeLn closes ln once; every caller returns only when it is closed.
+	closeLn func() error
+	ctx     context.Context
+	cancel  context.CancelFunc
 
 	mu       sync.Mutex
 	conns    map[net.Conn]struct{}
@@ -134,6 +136,12 @@ func New(cfg Config, ln net.Listener) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, ln: ln, ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{},
 		cid: cfg.ExpectedCID}
+	s.closeLn = sync.OnceValue(func() error {
+		if err := ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		return nil
+	})
 	s.srv = &http.Server{
 		Handler:           http.HandlerFunc(s.handle),
 		ReadHeaderTimeout: cfg.Ceiling.IdleTimeout,
@@ -202,15 +210,11 @@ func (s *Server) liveTarget(peer uint32) bool {
 func (s *Server) Revoke(ctx context.Context, reason string) error {
 	grantErr := s.cfg.Grant.Revoke(ctx, reason)
 	s.mu.Lock()
-	first := !s.revoked
 	s.revoked = true // from here no handler is added to wg
 	s.mu.Unlock()
-	var lnErr error
-	if first {
-		if err := s.ln.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			lnErr = err
-		}
-	}
+	// Not only the first call: a concurrent one must not return, and let its caller kill the
+	// task, while the listener is still open.
+	lnErr := s.closeLn()
 	s.cancel()
 	s.mu.Lock()
 	for c := range s.conns {

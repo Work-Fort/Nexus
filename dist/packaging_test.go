@@ -113,3 +113,28 @@ func TestHelpersCarryNoDACCapabilities(t *testing.T) {
 		t.Error("PKGBUILD does not install the tmpfiles config")
 	}
 }
+
+// The isolated runtime needs both binaries wherever Nexus is built or installed: the gate next to
+// the daemon, and the shim under the name by which containerd finds it on PATH.
+func TestIsolatedBinariesArePackaged(t *testing.T) {
+	for _, bin := range []string{"nexus-isolated-gate", "containerd-shim-kata-isolated-v2"} {
+		for path, want := range map[string][]string{
+			"../aur/PKGBUILD":                   {"-o " + bin + " ./cmd/" + bin + "/", "install -Dm755 " + bin + ` "${pkgdir}/usr/bin/` + bin + `"`},
+			"../.github/workflows/release.yaml": {"-o bin/" + bin + " ./cmd/" + bin + "/", "bin/" + bin + " "},
+			"../.mise/tasks/build.sh":           {"-o build/" + bin + " ./cmd/" + bin + "/"},
+			"../.mise/tasks/build/release":      {"-o build/" + bin + " ./cmd/" + bin + "/"},
+			"../.mise/tasks/clean":              {"build/" + bin},
+			"../.mise/tasks/install/local":      {"-m 0755 build/" + bin},
+		} {
+			for _, w := range want {
+				if !strings.Contains(read(t, path), w) {
+					t.Errorf("%s lacks %q", path, w)
+				}
+			}
+		}
+	}
+	if n := strings.Count(read(t, "../.github/workflows/release.yaml"),
+		"sudo install -m 0755 nexus-vm-logger nexus-isolated-gate containerd-shim-kata-isolated-v2 /usr/local/bin/"); n != 2 {
+		t.Errorf("the release notes install the isolated binaries in %d of 2 places", n)
+	}
+}

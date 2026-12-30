@@ -59,6 +59,8 @@ build() {
     go build -trimpath -ldflags "-s -w" -o nexus-vmm-kill ./cmd/nexus-vmm-kill/
     go build -trimpath -ldflags "-s -w" -o nexus-nft ./cmd/nexus-nft/
     go build -trimpath -ldflags "-s -w" -o nexus-vm-logger ./cmd/nexus-vm-logger/
+    go build -trimpath -ldflags "-s -w" -o nexus-isolated-gate ./cmd/nexus-isolated-gate/
+    go build -trimpath -ldflags "-s -w" -o containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 }
 
 package() {
@@ -74,6 +76,9 @@ package() {
     install -Dm750 nexus-nft "${pkgdir}/usr/bin/nexus-nft"
     # run by the Kata shim, so it needs neither capabilities nor the nexus group
     install -Dm755 nexus-vm-logger "${pkgdir}/usr/bin/nexus-vm-logger"
+    # the gate runs inside isolated guests; containerd finds the shim by its name on PATH
+    install -Dm755 nexus-isolated-gate "${pkgdir}/usr/bin/nexus-isolated-gate"
+    install -Dm755 containerd-shim-kata-isolated-v2 "${pkgdir}/usr/bin/containerd-shim-kata-isolated-v2"
     install -Dm644 dist/nexus.service "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

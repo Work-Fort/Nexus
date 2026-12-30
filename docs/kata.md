@@ -266,7 +266,13 @@ labels `nexus.isolated=true`, `nexus.member_job_id`, `nexus.attempt`,
 `nexus.step` and `nexus.sandbox_generation`. Each container gets no CNI
 network, no OCI hooks, `no_new_privileges` and two mounts: the pinned
 `nexus-isolated-gate` binary, read-only, at `/.nexus/nexus-isolated-gate`, and
-the generation's output directory at `/out` (`nosuid,nodev,noexec`). The gate is
+the generation's output directory at `/out` (`nosuid,nodev,noexec`). On the host
+that directory has mode `0733`, so a workload that does not run as root in the
+guest can create files in it but not list it. Its parents, the generation's
+scratch directory and the scratch root, are `0700`, so no other host user can
+reach it. Such a workload should write flat files directly under `/out` and make
+them readable to all (`0644`, set explicitly because a umask can narrow it): the
+daemon must be able to read them for the archive and remove them. The gate is
 the process argv. The image entrypoint is never used. The process environment is
 a minimal `PATH` plus the gate token; nothing is inherited from the image
 configuration.
@@ -296,9 +302,80 @@ the shim already gone) is still verified rather than assumed clean.
 
 The daemon wires this backend into startup reconciliation whenever the
 containerd runtime is available. It needs no Kata configuration for teardown
-and orphan cleanup. Launching refuses unless the handler's Kata configuration
-names QEMU. Uploads and upload reconciliation fail closed until an output sink
+and orphan cleanup. Launching refuses unless the handler's explicit Kata
+configuration is QEMU-only (see [Isolated runtime setup](#isolated-runtime-setup)). Uploads and upload reconciliation fail closed until an output sink
 is bound.
+
+### Isolated runtime setup
+
+A member that runs isolated jobs needs, besides Kata:
+
+| File | Place |
+|------|-------|
+| `nexus-isolated-gate` (`0755`) | next to the `nexus` binary |
+| `containerd-shim-kata-isolated-v2` (`0755`) | a directory in the `PATH` of both containerd and the daemon, such as `/usr/bin` |
+| Kata's Rust shim | `/opt/kata/runtime-rs/bin/containerd-shim-kata-v2` |
+| the QEMU-only Kata configuration | `/etc/nexus/kata-isolated/configuration.toml` |
+
+The `nexus-virt` package installs the first two. The release archive has them
+too. The configuration is yours to create.
+
+**Kata configuration.** Kata's own shims fall back to a default file when no
+path is given. The isolated runtime never does: it uses exactly
+`/etc/nexus/kata-isolated/configuration.toml` (and `config.d` next to it).
+Both the daemon and the isolated shim refuse when that file is missing or does
+not parse, when it has any `[hypervisor.*]` table other than
+`[hypervisor.qemu]`, or when `hypervisor_name` in `[runtime]` is not `qemu`.
+Start from Kata's QEMU file:
+
+```bash
+sudo install -d -m 0755 /etc/nexus/kata-isolated
+sudo install -m 0644 \
+  /opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml \
+  /etc/nexus/kata-isolated/configuration.toml
+```
+
+The file must be a copy, not a symlink: Kata reads `config.d` next to the real
+file. The daemon's user must be able to read it, so check `/etc/nexus` too.
+
+**containerd.** containerd v2 finds the shim by its name
+(`io.containerd.kata-isolated.v2` is `containerd-shim-kata-isolated-v2`), and
+the daemon names the configuration in each container's runtime options and in
+its `io.katacontainers.config_path` annotation. So containerd needs no
+configuration. To also start sandboxes through CRI with this handler, name the
+same file there:
+
+```toml
+# /etc/containerd/config.toml (version = 3)
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.kata-isolated]
+  runtime_type = 'io.containerd.kata-isolated.v2'
+  [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.kata-isolated.options]
+    ConfigPath = '/etc/nexus/kata-isolated/configuration.toml'
+```
+
+The shim still refuses a sandbox whose bundle has no such annotation or no
+verified child network namespace, so ordinary CRI pods do not start with it.
+
+**What the shim does.** On `start` it reads the bundle's `config.json` and
+requires a network namespace directly beneath `/run/nexus/netns/isolated`, named
+after a sandbox generation. That must be a namespace file in a directory that
+only root can use, and the namespace itself must be isolated
+(`ns_mode = local`, `g2h_fallback = 0`, loopback only). It then checks the Kata
+configuration, sets `KATA_CONF_FILE` to it, joins the namespace and execs Kata's
+shim, which keeps the arguments, stdin, stdout and stderr. Anything else is an
+error, and nothing starts.
+
+**Verify.** Kata's shim logs the path it uses. After the first sandbox:
+
+```bash
+containerd-shim-kata-isolated-v2 --version     # prints "... (Rust) ..."
+journalctl -u containerd --since -10min | grep 'get config path'
+```
+
+Each line of an isolated sandbox must show
+`get config path "/etc/nexus/kata-isolated/configuration.toml"`. A line with
+`get config path ""` means a shim fell back to Kata's default file: check that it
+belongs to an ordinary `io.containerd.kata.v2` VM.
 
 ## Inference channel (`ISOLATION_PROFILE_KATA_INFERENCE`)
 
@@ -488,3 +565,58 @@ per generation, so a delayed event may describe an earlier generation. Treat it
 as a trigger only, and read `GET /v1/jobs/{id}` as the recorded submitter for
 the authoritative state, receipt and isolation evidence. The job reads
 `pending` until it ends.
+
+### Cancelling a job
+
+`POST /v1/jobs/{id}/cancel` on the head cancels an isolated job. The caller must
+be one who may read it: the recorded submitter or `node:admin`. Forwarded
+requests get `403`. The answer is the job, as `GET /v1/jobs/{id}` returns it.
+
+The head stores the cancel first and then sends it to the member. The member
+revokes the inference grant, closes the listener and every open stream, and only
+then kills the sandbox. If the member cannot be reached, the head sends the
+cancel again until the attempt has ended. The job then reads `cancelled` and one
+`job.finished` is sent. A job whose final step already succeeded finishes
+`done`. A finished job, and a member's own attempt id, get `409`.
+
+### Testing with two processes
+
+This runs a static head and one member as separate daemons. The member needs KVM
+and the [isolated runtime setup](#isolated-runtime-setup); the head needs
+neither. They can share a machine if each has its own configuration, state
+directory, database and listen address.
+
+1. Give each daemon a peer certificate from the same CA. The head's identity
+   must be its machine name, which is what the member lists in
+   `allowed_discovery_peers`. The v2 placement routes refuse peers without one.
+2. Set `cluster.role: head` on the head, with the member in `cluster.members`,
+   whose URL is in `peers.list`, and `cluster.role: member` on the member.
+   `role: auto` is refused.
+3. Put the same `isolated.trusted_fixture_harness` section on both, and the
+   `isolated.inference_endpoints` ceiling for an inference fixture on both too.
+   The credential named by `auth_env` is needed on the member only.
+4. Pull the fixture's image, by digest, into the member's containerd namespace.
+   The member never pulls it itself.
+5. Start the member, then the head. Each logs
+   `isolated trusted fixture harness enabled`.
+6. Submit a fixture job to the head as an allowed submitter, and read it back:
+
+   ```bash
+   curl -X POST "$HEAD/v1/jobs" -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' \
+     -d '{"id":"unit-1","isolation":{"profile":"ISOLATION_PROFILE_KATA_OFFLINE"},
+          "steps":[{"tool":"make","args":["make"]},{"tool":"make","args":["make","test"]}]}'
+   curl "$HEAD/v1/jobs/unit-1" -H "Authorization: Bearer $KEY"
+   ```
+
+7. On the member, check the shim's `get config path` log lines as above.
+8. To test a live cancel, submit an inference fixture that streams, wait until
+   the stream is open, and cancel it:
+
+   ```bash
+   curl -X POST "$HEAD/v1/jobs/eval-1/cancel" -H "Authorization: Bearer $KEY"
+   ```
+
+   The stream ends at once and the job reads `cancelled`.
+
+A job that fails with `isolation_unavailable` found no member that advertises the
+capability: check the gate, the shim, the Kata configuration and the member's log.

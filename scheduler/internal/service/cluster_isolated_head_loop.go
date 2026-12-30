@@ -96,7 +96,13 @@ func (s *Service) advanceIsolatedHeadJob(ctx context.Context, st domain.Isolated
 	}
 	cur := currentIsolatedAttempt(in, hist)
 	if in.Binding != nil && !isolatedAttemptSettled(in, cur) {
-		if in, err = c.Resolve(ctx, j.ID); err != nil {
+		// An operator cancel is sent again until the attempt has ended (cancels are idempotent), so
+		// one that did not reach the member is never lost.
+		ask := c.Resolve
+		if in.CancelRequested {
+			ask = c.Cancel
+		}
+		if in, err = ask(ctx, j.ID); err != nil {
 			return err
 		}
 		if hist, err = c.store.IsolatedHistory(ctx, j.ID, in.HeadGeneration); err != nil {

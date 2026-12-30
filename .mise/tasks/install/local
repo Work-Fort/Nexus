@@ -35,6 +35,10 @@ HELPERS
 # install replaces the file, where cp would fail with "text file busy".
 sudo install -o root -g root -m 0755 build/nexus-vm-logger ~/.local/bin/nexus-vm-logger
 
+# The gate must sit next to the daemon. containerd looks the isolated shim up on its own PATH.
+sudo install -o root -g root -m 0755 build/nexus-isolated-gate ~/.local/bin/nexus-isolated-gate
+sudo install -o root -g root -m 0755 build/containerd-shim-kata-isolated-v2 /usr/local/bin/containerd-shim-kata-isolated-v2
+
 if ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx nexus; then
   echo "NOTE: $(id -un) is not in the 'nexus' group and cannot run the helpers yet:" >&2
   echo "      sudo usermod -aG nexus $(id -un)" >&2
