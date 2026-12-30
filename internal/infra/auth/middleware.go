@@ -152,11 +152,7 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			// Fail closed until the first policy revision is seeded: with bootstrap admins
 			// configured, an empty policy admits only them, loopback, the shared peer token
 			// and explicitly allowlisted mTLS node peers, never any other valid credential.
-			allowed := emptyPolicyAllowed(cfg, p)
-			if !allowed && webhookOwnerRoute(r.Method, r.URL.Path) && strings.TrimSpace(p.Subject) != "" {
-				allowed, ctx = true, withWebhookOwnerCheck(ctx, p.Subject)
-			}
-			if !allowed {
+			if !emptyPolicyAllowed(cfg, p) {
 				writeAuthError(rw, http.StatusForbidden, "forbidden", "no access policy is set yet: only bootstrap admins may call the API until one is seeded")
 				return
 			}
