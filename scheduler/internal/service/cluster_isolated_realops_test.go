@@ -166,6 +166,7 @@ type e2eTask struct {
 	stdout io.Reader
 	outDir string
 	pid    string
+	rt     *e2eRuntime
 }
 
 func (t *e2eTask) Stdin() io.WriteCloser       { return e2eNop{t.stdin} }
@@ -177,13 +178,23 @@ func (t *e2eTask) Kill(context.Context) error {
 }
 func (t *e2eTask) Close() error { return nil }
 func (t *e2eTask) Wait(context.Context) (int, error) {
-	return 0, os.WriteFile(filepath.Join(t.outDir, "result.txt"), []byte("ok"), 0o600)
+	t.rt.mu.Lock()
+	code, onWait := t.rt.exit, t.rt.onWait
+	t.rt.mu.Unlock()
+	if onWait != nil {
+		onWait()
+	}
+	return code, os.WriteFile(filepath.Join(t.outDir, "result.txt"), []byte("ok"), 0o600)
 }
 
 type e2eRuntime struct {
 	mu      sync.Mutex
 	live    map[string]map[string]string
 	shimDir string
+	exit    int           // the workload's exit code
+	onWait  func()        // runs as the released workload
+	stuck   bool          // Delete reports success but leaves the container behind
+	started []ik.TaskSpec // every sandbox ever started
 }
 
 func (r *e2eRuntime) ShimPIDFile(id string) string { return filepath.Join(r.shimDir, id, "shim.pid") }
@@ -194,12 +205,15 @@ func (r *e2eRuntime) Start(_ context.Context, s ik.TaskSpec) (ik.Task, error) {
 	}
 	r.mu.Lock()
 	r.live[s.ID] = s.Labels
+	r.started = append(r.started, s)
 	r.mu.Unlock()
-	return &e2eTask{stdin: &bytes.Buffer{}, stdout: strings.NewReader(framed), outDir: s.OutputHostDir, pid: r.ShimPIDFile(s.ID)}, nil
+	return &e2eTask{stdin: &bytes.Buffer{}, stdout: strings.NewReader(framed), outDir: s.OutputHostDir, pid: r.ShimPIDFile(s.ID), rt: r}, nil
 }
 func (r *e2eRuntime) Delete(_ context.Context, id string) error {
 	r.mu.Lock()
-	delete(r.live, id)
+	if !r.stuck {
+		delete(r.live, id)
+	}
 	r.mu.Unlock()
 	return nil
 }
@@ -280,9 +294,9 @@ type e2eStack struct {
 	ops ik.Ops
 }
 
-func newE2EStack(t *testing.T, h *e2eHost, sink *e2eSink) e2eStack {
+func newE2EStack(t *testing.T, h *e2eHost, sink *e2eSink, opts ...func(*ik.Config)) e2eStack {
 	t.Helper()
-	l, err := ik.New(ik.Config{
+	cfg := ik.Config{
 		NetNS: e2eNetNS{h}, Runtime: h.rt, ScratchRoot: h.scratch, StagedRoot: h.staged, NetNSStateRoot: h.state,
 		GateHostPath: "/usr/lib/nexus/nexus-isolated-gate", ShimExe: "/usr/bin/containerd-shim-kata-isolated-v2",
 		ConfiguredVMM: "qemu", HostKernel: "6.18.0", ProcRoot: h.proc, ReportTimeout: 5 * time.Second,
@@ -292,7 +306,11 @@ func newE2EStack(t *testing.T, h *e2eHost, sink *e2eSink) e2eStack {
 			return isolatedverify.Result{VMMPID: 101, VirtiofsdPID: 102, VMM: "qemu", GuestKernel: "6.12.1-kata"}, nil
 		},
 		StartTime: func(_ string, pid int) (uint64, error) { return uint64(pid * 10), nil },
-	})
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	l, err := ik.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

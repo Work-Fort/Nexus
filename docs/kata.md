@@ -414,3 +414,77 @@ Concurrency is limited to the smaller of the grant and the ceiling. The
 upstream request carries only an explicit header allowlist (`Content-Type`,
 `Accept`) plus the host-side `Authorization`; the upstream CA and origin are
 pinned and redirects are refused.
+
+## Trusted fixture harness
+
+The harness is the only way isolated jobs are advertised, submitted and
+executed. It is off by default: with no `trusted_fixture_harness` section no
+isolated capability is probed or advertised, no isolated loop runs, and
+`POST /v1/jobs` with `isolation` is refused. It never falls back to an
+ordinary job.
+
+```yaml
+scheduler:
+  isolated:
+    trusted_fixture_harness:
+      enabled: true
+      allowed_submitters: [apikey:fixture-runner]  # who a head accepts jobs from
+      allowed_discovery_peers: [head-a]            # who a member advertises to
+      fixtures:
+        unit:
+          profile: kata_offline
+          image: registry.example/fixture@sha256:<64 hex>
+          steps:
+            - {name: build, tool: make, argv: [make]}
+            - {name: test, tool: make, argv: [make, test]}
+        eval:
+          profile: kata_inference
+          inference_endpoint: local                # a configured ceiling
+          image: registry.example/eval@sha256:<64 hex>
+          steps:
+            - {name: eval, tool: eval, argv: [eval, --n, "1"]}
+```
+
+Configure the same fixtures on the static head and on its members.
+`enabled: true` alone fails config load: submitters, discovery peers and
+fixtures must all be non-empty and every image digest-pinned. Load also refuses
+`cluster.role: auto`, two fixtures with the same isolation, tools and arguments,
+and a fixture that pins `env`, `workdir` or `inputs`, which the isolated
+executor cannot honor.
+
+### What a job may contain
+
+A job must match one fixture verbatim: the same isolation and the same ordered
+steps, each with the exact `tool` and `args`. A step may leave out `name` and
+`image`; if present they must equal the fixture's. The only top-level keys are
+`id`, `isolation`, `steps`, `network`, `owner`, `labels` and `notes`; any other
+key, including `source_commit`, `guards`, `start_after` and `output_sink`, is
+refused. The match is made at head submit, at member admission (also for a peer
+that calls `/v1/cluster/placements/v2/isolated` directly) and again at member
+start. What starts is the fixture's own plan, never values copied from the job.
+
+```json
+{"id": "unit-1", "isolation": {"profile": "ISOLATION_PROFILE_KATA_OFFLINE"},
+ "steps": [{"tool": "make", "args": ["make"]}, {"tool": "make", "args": ["make", "test"]}]}
+```
+
+### Execution
+
+- The static head keeps the job in its own isolated storage (no Raft writes)
+  and offers it to its members over the v2 placement routes. A job that no
+  member can take for 2 minutes, or that members refuse 5 times in one
+  generation, fails with `isolation_unavailable`.
+- A member runs its admitted jobs one at a time, each for at most 1 hour. It
+  neither admits, starts nor advertises isolated work until startup
+  reconciliation has run, nor while it is quarantined.
+- Outputs are kept on the member under `<state>/isolated-outputs`. The receipt
+  names the object and its digest.
+
+### Following a job
+
+`job.finished` carries the submitted job id, but no receipt or evidence, and a
+redacted error. Delivery is at least once and a requeued job sends one event
+per generation, so a delayed event may describe an earlier generation. Treat it
+as a trigger only, and read `GET /v1/jobs/{id}` as the recorded submitter for
+the authoritative state, receipt and isolation evidence. The job reads
+`pending` until it ends.

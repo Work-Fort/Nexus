@@ -52,6 +52,9 @@ func TestTrustedFixtureHarnessInvalidFailsLoad(t *testing.T) {
 		"no tool":              strings.Replace(harnessDoc, "tool: make", "tool: \"\"", 1),
 		"unknown profile":      strings.Replace(harnessDoc, "kata_offline", "runc", 1),
 		"inference no ceiling": strings.Replace(harnessDoc, "profile: kata_offline", "profile: kata_inference\n          inference_endpoint: main", 1),
+		"pinned env":           strings.Replace(harnessDoc, "argv: [make]", "argv: [make]\n              env: {A: b}", 1),
+		"pinned inputs":        strings.Replace(harnessDoc, "argv: [make]", "argv: [make]\n              inputs: [src]", 1),
+		"ambiguous fixtures":   harnessDoc + "        ci-2:\n" + harnessDoc[strings.Index(harnessDoc, "        ci:\n")+len("        ci:\n"):],
 		"auto head":            harnessDoc + "  cluster:\n    role: auto\n",
 	} {
 		t.Run(name, func(t *testing.T) {
