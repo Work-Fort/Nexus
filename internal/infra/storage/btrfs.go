@@ -6,6 +6,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -196,7 +197,13 @@ func (s *BtrfsStorage) SendVolume(ctx context.Context, name string, w io.Writer)
 	srcPath := filepath.Join(s.basePath, name)
 	snapPath := srcPath + ".export-snap"
 
-	if err := createSnapshot(srcPath, snapPath, true); err != nil {
+	// A volume in a snapshot group exports through a snapshot that joins
+	// the same group, so the export never leaves qgroups inconsistent.
+	group, inGroup, err := s.snapshotGroupMembership(ctx, srcPath, 0)
+	if err != nil {
+		return fmt.Errorf("create export snapshot %s: %w", name, err)
+	}
+	if err := s.snapshotInGroup(ctx, srcPath, snapPath, true, group, inGroup); err != nil {
 		return fmt.Errorf("create export snapshot %s: %w", name, err)
 	}
 	defer s.removeSubvolume(context.WithoutCancel(ctx), snapPath) //nolint:errcheck // best-effort cleanup
@@ -570,31 +577,14 @@ func (s *BtrfsStorage) SnapshotDrive(ctx context.Context, volumeName, driveID, s
 		return fmt.Errorf("create drive snapshots dir: %w", err)
 	}
 	src := filepath.Join(s.basePath, volumeName)
-	group, ok := s.existingSnapshotGroup(driveID)
-	if !ok {
-		if err := btrfs.CreateSnapshot(src, dest, true); err != nil {
-			return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
-		}
-		return nil
-	}
-	// The snapshot joins the drive's snapshot group as it is created, which
-	// needs no rescan.
-	err = btrfs.CreateSnapshotInherit(src, dest, true, []uint64{group})
-	if err == nil {
-		return nil
-	}
-	if !errors.Is(err, unix.EPERM) && !errors.Is(err, unix.EACCES) {
+	// A drive in its snapshot group snapshots into the group as the snapshot
+	// is created (no rescan). There is no fallback to a snapshot made outside
+	// the group: a denied or failed inherit fails the snapshot.
+	group, inGroup, err := s.snapshotGroupMembership(ctx, src, snapshotGroupID(driveID))
+	if err != nil {
 		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
 	}
-	// A kernel that keeps qgroup inheritance to CAP_SYS_ADMIN: snapshot,
-	// then let the helper put the snapshot into the group (with a rescan).
-	if err := btrfs.CreateSnapshot(src, dest, true); err != nil {
-		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
-	}
-	if err := s.runQuotaHelper(ctx, "group-assign", dest, btrfs.FormatQgroupID(group)); err != nil {
-		if derr := s.removeSubvolume(context.WithoutCancel(ctx), dest); derr != nil {
-			err = errors.Join(err, fmt.Errorf("remove the snapshot again: %w", derr))
-		}
+	if err := s.snapshotInGroup(ctx, src, dest, true, group, inGroup); err != nil {
 		return fmt.Errorf("snapshot drive %s: %w", volumeName, err)
 	}
 	return nil
@@ -613,15 +603,76 @@ func snapshotGroupID(driveID string) uint64 {
 	return btrfs.QgroupID(1, id)
 }
 
-// existingSnapshotGroup returns the drive's snapshot group when quotas are
-// enforced and the group exists.
-func (s *BtrfsStorage) existingSnapshotGroup(driveID string) (uint64, bool) {
+// groupMembership is what the quota helper's group-membership prints.
+type groupMembership struct {
+	Qgroup  string   `json:"qgroup"`
+	Parents []string `json:"parents"`
+}
+
+// snapshotGroupMembership reads which level-1 qgroup the subvolume at path is
+// in, through the quota helper (reading qgroup relations needs
+// CAP_SYS_ADMIN). expected names the group it may be in (0: any single
+// group). It reports the group and whether path is in it; being in another
+// group or in several is an error, and so is any failure to read the
+// membership — an error is never taken to mean "in no group". Without the
+// quota helper nothing is enforced and path is in no group.
+func (s *BtrfsStorage) snapshotGroupMembership(ctx context.Context, path string, expected uint64) (uint64, bool, error) {
 	if s.quotaHelper == "" {
-		return 0, false
+		return 0, false, nil
 	}
-	q := snapshotGroupID(driveID)
-	ok, err := btrfs.QgroupExists(s.basePath, q)
-	return q, err == nil && ok
+	out, err := s.quotaHelperOutput(ctx, "group-membership", path)
+	if err != nil {
+		return 0, false, err
+	}
+	var m groupMembership
+	dec := json.NewDecoder(bytes.NewReader(out))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&m); err != nil {
+		return 0, false, fmt.Errorf("qgroup membership of %s: %w", path, err)
+	}
+	if m.Parents == nil {
+		return 0, false, fmt.Errorf("qgroup membership of %s: no parents list", path)
+	}
+	parents := make([]uint64, 0, len(m.Parents))
+	for _, p := range m.Parents {
+		q, err := btrfs.ParseQgroupID(p)
+		if err != nil {
+			return 0, false, fmt.Errorf("qgroup membership of %s: %w", path, err)
+		}
+		parents = append(parents, q)
+	}
+	state, group, err := btrfs.ClassifyMembership(parents, expected)
+	if err != nil {
+		return 0, false, fmt.Errorf("qgroup membership of %s: %w", path, err)
+	}
+	return group, state == btrfs.MemberExpected, nil
+}
+
+// snapshotInGroup snapshots src as dest. When src is in a snapshot group the
+// quota helper makes the snapshot, joining the group as it is created; there
+// is no fallback to a snapshot outside the group.
+func (s *BtrfsStorage) snapshotInGroup(ctx context.Context, src, dest string, readOnly bool, group uint64, inGroup bool) error {
+	if !inGroup {
+		return createSnapshot(src, dest, readOnly)
+	}
+	mode := "rw"
+	if readOnly {
+		mode = "ro"
+	}
+	return s.runQuotaHelper(ctx, "snapshot-inherit", src, filepath.Dir(dest), filepath.Base(dest),
+		btrfs.FormatQgroupID(group), mode)
+}
+
+// quotaHelperOutput runs the quota helper with args and returns its stdout.
+func (s *BtrfsStorage) quotaHelperOutput(ctx context.Context, args ...string) ([]byte, error) {
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, s.quotaHelper, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("nexus-quota %s: %w: %s", args[0], err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return out, nil
 }
 
 // runQuotaHelper runs the quota helper with args.
@@ -746,7 +797,13 @@ func (s *BtrfsStorage) RollbackFromDriveSnapshot(ctx context.Context, driveID, s
 			return fmt.Errorf("remove leftover rollback copy of %s: %w", volumeName, err)
 		}
 	}
-	if err := createSnapshot(snapPath, tmpPath, false); err != nil {
+	// The writable copy of a snapshot in the drive's group joins the group
+	// as it is created, so a rollback never needs a rescan.
+	group, inGroup, err := s.snapshotGroupMembership(ctx, snapPath, snapshotGroupID(driveID))
+	if err != nil {
+		return fmt.Errorf("copy drive snapshot %s/%s for rollback: %w", driveID, snapID, err)
+	}
+	if err := s.snapshotInGroup(ctx, snapPath, tmpPath, false, group, inGroup); err != nil {
 		return fmt.Errorf("copy drive snapshot %s/%s for rollback: %w", driveID, snapID, err)
 	}
 	if err := s.removeSubvolume(ctx, volPath); err != nil {

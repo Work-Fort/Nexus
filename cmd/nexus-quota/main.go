@@ -21,6 +21,13 @@
 //	                                       — put the subvolume at path into the
 //	                                         qgroup; rescans (and waits) when the
 //	                                         kernel asks for it
+//	nexus-quota group-membership <path>    — print the level-1 qgroups the
+//	                                         subvolume at path is in, as JSON
+//	nexus-quota snapshot-inherit <src> <dest-dir> <name> <level-1 id> <ro|rw>
+//	                                       — snapshot the subvolume src, which
+//	                                         must be in the qgroup, as
+//	                                         dest-dir/name, joining the qgroup
+//	                                         as it is created (no rescan)
 //	nexus-quota usage <path> [<qgroup id>] — print the subvolume's (or the
 //	                                         qgroup's) usage and limits as JSON
 package main
@@ -54,7 +61,7 @@ func confine(path string) (string, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|usage> ...\n")
+		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|group-membership|snapshot-inherit|usage> ...\n")
 		os.Exit(1)
 	}
 
@@ -74,6 +81,10 @@ func main() {
 		exitOn(groupEnsure(os.Args[2:]))
 	case "group-assign":
 		exitOn(groupAssign(os.Args[2:]))
+	case "group-membership":
+		exitOn(groupMembership(os.Args[2:]))
+	case "snapshot-inherit":
+		exitOn(snapshotInherit(os.Args[2:]))
 	case "usage":
 		exitOn(usage(os.Args[2:]))
 	default:
@@ -327,4 +338,132 @@ func usage(args []string) error {
 		Qgroup: btrfs.FormatQgroupID(q), Referenced: u.Referenced, Exclusive: u.Exclusive,
 		MaxReferenced: u.MaxReferenced, MaxExclusive: u.MaxExclusive,
 	})
+}
+
+// membershipJSON is what group-membership prints.
+type membershipJSON struct {
+	Qgroup  string   `json:"qgroup"`
+	Parents []string `json:"parents"`
+}
+
+// openSubvolume opens path (an allowed root or beneath one) for reading,
+// without following symlinks, and checks that it is a btrfs subvolume root.
+func openSubvolume(path string) (int, error) {
+	fd, err := roots.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, false)
+	if err != nil {
+		return -1, err
+	}
+	ok, err := btrfs.IsSubvolume(helperroots.FdDirPath(fd))
+	if err == nil && !ok {
+		err = fmt.Errorf("%s is not a btrfs subvolume", path)
+	}
+	if err != nil {
+		unix.Close(fd) //nolint:errcheck // already failing
+		return -1, err
+	}
+	return fd, nil
+}
+
+// subvolParents returns the subvolume's level-0 qgroup and its parents.
+func subvolParents(fd int) (uint64, []uint64, error) {
+	id, err := btrfs.SubvolumeID(helperroots.FdDirPath(fd))
+	if err != nil {
+		return 0, nil, err
+	}
+	q := btrfs.QgroupID(0, id)
+	parents, err := btrfs.QgroupParents(fd, q)
+	if errors.Is(err, btrfs.ErrQuotaNotEnabled) {
+		return q, nil, nil // quotas off: in no group
+	}
+	return q, parents, err
+}
+
+// groupMembership prints the subvolume's qgroup and the qgroups it is in.
+// Any failure to read them is an error, never an empty list.
+func groupMembership(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: nexus-quota group-membership <path>")
+	}
+	fd, err := openSubvolume(args[0])
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd) //nolint:errcheck // read-only fd
+	q, parents, err := subvolParents(fd)
+	if err != nil {
+		return err
+	}
+	out := membershipJSON{Qgroup: btrfs.FormatQgroupID(q), Parents: []string{}}
+	for _, p := range parents {
+		out.Parents = append(out.Parents, btrfs.FormatQgroupID(p))
+	}
+	return json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// snapshotArgs are the parsed arguments of snapshot-inherit.
+type snapshotArgs struct {
+	src, destDir, name string
+	group              uint64
+	readOnly           bool
+}
+
+// parseSnapshotArgs validates the arguments of snapshot-inherit.
+func parseSnapshotArgs(args []string) (snapshotArgs, error) {
+	if len(args) != 5 {
+		return snapshotArgs{}, errors.New("usage: nexus-quota snapshot-inherit <src> <dest-dir> <name> <level-1 id> <ro|rw>")
+	}
+	a := snapshotArgs{src: args[0], destDir: args[1], name: args[2]}
+	if err := btrfs.ValidateSnapshotName(a.name); err != nil {
+		return snapshotArgs{}, err
+	}
+	g, err := btrfs.ParseGroupQgroupID(args[3])
+	if err != nil {
+		return snapshotArgs{}, err
+	}
+	if g>>48 != 1 {
+		return snapshotArgs{}, fmt.Errorf("%w: %q: want a level-1 qgroup", btrfs.ErrInvalidQgroupID, args[3])
+	}
+	a.group = g
+	switch args[4] {
+	case "ro":
+		a.readOnly = true
+	case "rw":
+	default:
+		return snapshotArgs{}, fmt.Errorf("mode %q: want ro or rw", args[4])
+	}
+	return a, nil
+}
+
+// snapshotInherit snapshots a subvolume that is in a level-1 qgroup so that
+// the snapshot joins the same qgroup as it is created. The source and the
+// destination directory are opened once, beneath the allowed roots, and the
+// snapshot is made on those descriptors. A source that is not in exactly the
+// named qgroup is refused.
+func snapshotInherit(args []string) error {
+	a, err := parseSnapshotArgs(args)
+	if err != nil {
+		return err
+	}
+	srcFd, err := openSubvolume(a.src)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(srcFd) //nolint:errcheck // read-only fd
+	dstFd, err := roots.Open(a.destDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, false)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(dstFd) //nolint:errcheck // read-only fd
+	_, parents, err := subvolParents(srcFd)
+	if err != nil {
+		return err
+	}
+	m, _, err := btrfs.ClassifyMembership(parents, a.group)
+	if err != nil {
+		return fmt.Errorf("%s: %w", a.src, err)
+	}
+	if m != btrfs.MemberExpected {
+		return fmt.Errorf("%s: %w: in no level-1 qgroup, want %s", a.src, btrfs.ErrQgroupMembership, btrfs.FormatQgroupID(a.group))
+	}
+	return btrfs.CreateSnapshotInheritFD(srcFd, dstFd, a.name, a.readOnly, a.group)
 }
