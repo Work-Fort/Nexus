@@ -80,11 +80,11 @@ func TestLeaseExpiryValidation(t *testing.T) {
 	s, _, id := lendServer(t)
 	path := "/v1/remote-devices/" + id + "/lease"
 	for name, b := range map[string]map[string]any{
-		"both":     {"ttl_sec": 60, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
-		"past":     {"expires_at": time.Now().Add(-time.Hour).Format(time.RFC3339)},
+		"both":                         {"ttl_sec": 60, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
+		"past":                         {"expires_at": time.Now().Add(-time.Hour).Format(time.RFC3339)},
 		"until_revoked and ttl":        {"until_revoked": true, "ttl_sec": 60},
 		"until_revoked and expires_at": {"until_revoked": true, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
-		"bad":      {"expires_at": "tomorrow"},
+		"bad":                          {"expires_at": "tomorrow"},
 	} {
 		if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPost, path, b); resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%s: %d %v", name, resp.StatusCode, body)
