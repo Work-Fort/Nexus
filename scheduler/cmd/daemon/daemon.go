@@ -35,6 +35,7 @@ import (
 	rdhttp "github.com/Work-Fort/Nexus/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/internal/infra/interactive"
 	"github.com/Work-Fort/Nexus/internal/infra/inventory"
+	ik "github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
 	"github.com/Work-Fort/Nexus/internal/infra/podman"
 	"github.com/Work-Fort/Nexus/internal/infra/rdma"
 	"github.com/Work-Fort/Nexus/internal/infra/registryauth"
@@ -56,6 +57,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/hivedir"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/httpapi"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/images"
+	schedik "github.com/Work-Fort/Nexus/scheduler/internal/infra/isolatedkata"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/machine"
 	mcpapi "github.com/Work-Fort/Nexus/scheduler/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/metrics"
@@ -103,6 +105,13 @@ type Options struct {
 	// uses (teardown + independent verification, upload reconciliation, orphan cleanup). Nil:
 	// no isolated backend; any isolated row left to reconcile quarantines isolated work.
 	IsolatedSandboxOps service.IsolatedSandboxOps
+	// IsolatedHostCheck is the live host check of the isolated runtime. It is used only when
+	// isolated.trusted_fixture_harness is enabled; otherwise no capability is probed or advertised.
+	IsolatedHostCheck service.IsolatedHostCheck
+	// IsolatedBackend builds the executing isolated host backend around the inference channel
+	// binder. It is called only when isolated.trusted_fixture_harness is enabled, and then replaces
+	// IsolatedSandboxOps. Nil: this node executes no isolated job.
+	IsolatedBackend func(ik.BindInferenceFunc) ik.Ops
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
 	CSRIssuer            func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady      func(pool *transport.EndpointPool)
@@ -868,6 +877,29 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	// KATA_INFERENCE is admitted and started only within the bootstrap endpoint ceilings
 	svc.SetInferenceCeilings(cfg.Isolated.InferenceEndpoints)
+	// Default off: the isolated probe and advertiser stay nil unless the restricted trusted
+	// fixture harness is enabled (validated at config load: explicit allowlists, pinned
+	// fixtures, static head only) and a host check is wired.
+	var isolatedRun *service.IsolatedRun
+	if h := cfg.Isolated.TrustedFixtureHarness; h.Enabled {
+		harness := &service.TrustedFixtureHarness{AllowedSubmitters: h.AllowedSubmitters,
+			AllowedDiscoveryPeers: h.AllowedDiscoveryPeers, Fixtures: h.Fixtures}
+		svc.SetTrustedFixtureHarness(harness)
+		// The listeners serve before reconciliation: hold isolated work until it has run.
+		svc.HoldIsolatedUntilReconciled()
+		if opts.IsolatedBackend != nil {
+			binder := schedik.InferenceBinder{Ceilings: cfg.Isolated.InferenceEndpoints, Grants: store}
+			ops := opts.IsolatedBackend(binder.Bind)
+			opts.IsolatedSandboxOps = ops
+			isolatedRun = &service.IsolatedRun{Launcher: schedik.Launcher{L: ops.L}, Ops: ops, Sink: ops}
+		}
+		// A node that cannot execute never advertises or admits.
+		if opts.IsolatedHostCheck != nil && isolatedRun != nil {
+			svc.SetIsolatedCapabilityProbe(service.HarnessCapabilityProbe(harness, cfg.Isolated.InferenceEndpoints, opts.IsolatedHostCheck))
+			svc.SetIsolatedCapabilityAdvertiser(service.HarnessCapabilityAdvertiser(harness, cfg.Isolated.InferenceEndpoints, opts.IsolatedHostCheck))
+		}
+		log.Warn("isolated trusted fixture harness enabled", "fixtures", len(h.Fixtures))
+	}
 	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
 	// apply or snapshot restore) without a restart
 	svc.OnCloudPoolsChange(func(pools domain.CloudPools) {
@@ -1110,8 +1142,14 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		// is retried on the next start and does not quarantine.
 		log.Error("isolated reconciliation incomplete", "err", err)
 	}
+	// Both loops return at once unless the harness is enabled (and, for the head, static).
+	var isolatedLoops sync.WaitGroup
+	if isolatedRun != nil {
+		isolatedLoops.Go(func() { svc.RunIsolatedMember(runnerCtx, *isolatedRun, 0) })
+	}
+	isolatedLoops.Go(func() { svc.RunIsolatedHead(runnerCtx, service.IsolatedHeadLoop{}) })
 	runnerDone := make(chan struct{})
-	go func() { runner.Run(runnerCtx); close(runnerDone) }()
+	go func() { runner.Run(runnerCtx); isolatedLoops.Wait(); close(runnerDone) }()
 	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
 
 	// Start-up (migrations, API schemas) leaves garbage behind; hand it back to the system
