@@ -271,6 +271,8 @@ var vmRoutes = []scopeRoute{
 	{op: "attach-device", method: "POST", path: "/v1/devices/V-dev-off/attach", body: `{"vm_id":"V"}`, localOnly: true},
 	{op: "detach-device", method: "POST", path: "/v1/devices/V-dev-on/detach", localOnly: true},
 	{op: "", method: "GET", path: "/v1/vms/V/console", running: true, fails: true},
+	// Not an upgrade, so an admitted request fails.
+	{op: "", method: "GET", path: "/v1/vms/V/exec/stream", running: true, fails: true},
 	{op: "", method: "GET", path: "/v1/vms/V/logs"},
 	{op: "", method: "GET", path: "/v1/vms/V/logs?follow=true"},
 }

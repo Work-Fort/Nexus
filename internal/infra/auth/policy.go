@@ -561,7 +561,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		if reqPath == "/v1/sd/prometheus" || (vmRest != reqPath && isEndpointMetricsPath(vmRest)) {
 			return []string{CapVMMetrics, "node:admin"}, false
 		}
-		if vmRest != reqPath && strings.HasSuffix(vmRest, "/console") {
+		// Both upgrade to a WebSocket that runs commands.
+		if vmRest != reqPath && (strings.HasSuffix(vmRest, "/console") || strings.HasSuffix(vmRest, "/exec/stream")) {
 			return []string{"vm:exec"}, false
 		}
 		// Every other read: any nexus rule with a capability, CapVMRead

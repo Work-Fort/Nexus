@@ -37,6 +37,7 @@ var routeCapabilities = map[string][]string{
 	"GET /v1/host-shares":                        {read},
 	"POST /v1/vms/{id}/exec":                     {"vm:exec"},
 	"POST /v1/vms/{id}/exec/stream":              {"vm:exec"},
+	"GET /v1/vms/{id}/exec/stream":               {"vm:exec"},
 	"POST /v1/vms/{id}/export":                   {"vm:launch"},
 	"POST /v1/vms/{id}/heartbeat":                {"vm:exec", "vm:launch"},
 	"PUT /v1/vms/{id}/image":                     {"vm:launch"},

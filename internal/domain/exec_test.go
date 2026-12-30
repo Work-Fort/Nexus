@@ -28,6 +28,10 @@ func TestExecStreamOptionsValidate(t *testing.T) {
 		"= in env key":   {ExecStreamOptions{Cmd: cmd, Env: map[string]string{"A=B": "v"}}, false},
 		"NUL in env key": {ExecStreamOptions{Cmd: cmd, Env: map[string]string{"A\x00": "v"}}, false},
 		"NUL in value":   {ExecStreamOptions{Cmd: cmd, Env: map[string]string{"A": "secret\x00"}}, false},
+		"limits":         {ExecStreamOptions{Cmd: cmd, Timeout: 1, MaxInputBytes: 1, MaxOutputBytes: 1}, true},
+		"timeout < 0":    {ExecStreamOptions{Cmd: cmd, Timeout: -1}, false},
+		"input < 0":      {ExecStreamOptions{Cmd: cmd, MaxInputBytes: -1}, false},
+		"output < 0":     {ExecStreamOptions{Cmd: cmd, MaxOutputBytes: -1}, false},
 	} {
 		err := c.opts.Validate()
 		if (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrValidation)) {
@@ -45,12 +49,15 @@ func TestParseExecLimits(t *testing.T) {
 		"":                                    def,
 		"{}":                                  def,
 		`{"max_output_bytes":7,"later":true}`: {MaxInputBytes: 1 << 30, MaxOutputBytes: 7, MaxMessageBytes: 4 << 20},
+		// strings as in ProtoJSON, exact beyond 2^53
+		`{"max_input_bytes":"9007199254740993"}`: {MaxInputBytes: 1<<53 + 1, MaxOutputBytes: 1 << 30, MaxMessageBytes: 4 << 20},
 	} {
 		if got, err := ParseExecLimits(json.RawMessage(raw)); err != nil || got != want {
 			t.Errorf("%q = %+v, %v; want %+v", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{`{"max_input_bytes":0}`, `{"max_output_bytes":-1}`, `{"max_message_bytes":0}`, `{"max_input_bytes":"1"}`, `[]`} {
+	for _, raw := range []string{`{"max_input_bytes":0}`, `{"max_output_bytes":-1}`, `{"max_message_bytes":0}`, `{"max_input_bytes":"0"}`,
+		`{"max_input_bytes":"x"}`, `{"max_input_bytes":""}`, `{"max_input_bytes":1.5}`, `[]`} {
 		if _, err := ParseExecLimits(json.RawMessage(raw)); !errors.Is(err, ErrValidation) {
 			t.Errorf("%s: err = %v, want ErrValidation", raw, err)
 		}

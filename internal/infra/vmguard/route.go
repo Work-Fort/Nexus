@@ -38,7 +38,8 @@ type Route struct {
 	// for the caller (rolling a drive back changes the data of the VMs it
 	// is attached to).
 	launchAll bool
-	console   bool
+	// console marks a read that runs commands.
+	console bool
 	// opaque responses are passed on unread: they carry no VM record.
 	opaque bool
 	// creates says where the settings of the VM that r creates are, if any.
@@ -143,7 +144,7 @@ func ParseRoute(method, path string) Route {
 
 	is := func(want ...string) bool { return slices.Equal(r.rest, want) }
 	switch {
-	case is("console"):
+	case is("console"), read && is("exec", "stream"): // WebSockets that run commands
 		r.kind, r.caps, r.console, r.opaque = routeAction, []string{"vm:exec"}, true, true
 	case is("logs") && read:
 		r.kind, r.opaque = routeLogs, true

@@ -31,7 +31,8 @@ type Caller struct {
 	Principal auth.Principal
 	Policy    *auth.PolicyEngine
 	// PathUnchecked marks a request whose capability was not checked against
-	// the forwarded path. Console access then needs an explicit vm:exec rule.
+	// the forwarded path. A WebSocket that runs commands (console, exec/stream)
+	// then needs an explicit vm:exec rule.
 	PathUnchecked bool
 	// ImagePull classifies possibly private images. The peer runs a forwarded
 	// request as this host, which no image_scope limits, so the caller's

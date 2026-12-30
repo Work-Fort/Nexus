@@ -1062,6 +1062,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 
 	// WebSocket endpoints (not supported by huma).
 	mux.HandleFunc("GET /v1/vms/{id}/console", handleConsole(svc))
+	mux.HandleFunc("GET /v1/vms/{id}/exec/stream", handleExecStreamWS(svc))
 
 	// Streaming endpoints (plain text or SSE) use raw handlers.
 	mux.HandleFunc("GET /v1/vms/{id}/logs", handleVMLogs(svc))
@@ -1089,7 +1090,7 @@ func RegisterVMRoutes(mux *http.ServeMux, svc *app.VMService, health *app.Health
 
 // RegisterVMRoutesWithForwarder mounts the VM service's HTTP routes onto mux and,
 // when fwd is non-nil, transparently proxies non-local /v1/vms/{ref}... requests
-// (HTTP, SSE, and WebSocket console) to the owning cluster node.
+// (HTTP, SSE, and WebSocket) to the owning cluster node.
 func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, health *app.HealthService, fwd VMPeerResolver) {
 	vmHandler := NewHandler(svc, health)
 	vmRefHandler := vmPeerForwardMiddleware(vmHandler, svc, fwd)
