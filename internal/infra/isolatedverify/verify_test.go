@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
@@ -69,12 +70,16 @@ func goodProcs() map[int]*fakeProc {
 	}
 }
 
+func startOf(pid int) uint64 { return uint64(pid) * 10 }
+
+func ref(pid int) procident.ProcRef { return procident.ProcRef{PID: pid, StartTime: startOf(pid)} }
+
 func procTree(t *testing.T, procs map[int]*fakeProc) string {
 	t.Helper()
 	root := t.TempDir()
 	for pid, p := range procs {
 		dir := filepath.Join(root, strconv.Itoa(pid))
-		write(t, filepath.Join(dir, "stat"), fmt.Sprintf("%d (%s) S %d 0 0\n", pid, p.comm, p.ppid))
+		write(t, filepath.Join(dir, "stat"), fmt.Sprintf("%d (%s) S %d%s %d 0\n", pid, p.comm, p.ppid, strings.Repeat(" 0", 17), startOf(pid)))
 		write(t, filepath.Join(dir, "comm"), p.comm+"\n")
 		link(t, p.ns, filepath.Join(dir, "ns", "net"))
 		if err := os.MkdirAll(filepath.Join(dir, "fd"), 0o755); err != nil {
@@ -125,7 +130,7 @@ func TestVerify(t *testing.T) {
 	}
 	run := func(t *testing.T, edit func(*fixture)) (Result, error) {
 		f := &fixture{procs: goodProcs(), guest: goodGuest(), e: Expect{
-			ShimPID: shimPID, ChildNetNS: childNS, HostNetNS: hostNS,
+			Shim: ref(shimPID), ChildNetNS: childNS, HostNetNS: hostNS,
 			ConfiguredVMM: "qemu", RequiredVMM: "qemu",
 			VirtiofsExports: []string{exportAt}, HostKernel: "6.18.62", ChannelMode: "NONE",
 			GlobalVsockInodes: map[uint64]bool{}, ChildVsockInodes: map[uint64]bool{},
@@ -141,7 +146,7 @@ func TestVerify(t *testing.T) {
 	}
 
 	got, err := run(t, nil)
-	want := Result{VMMPID: qemuPID, VirtiofsdPID: servePID, VMM: "qemu", KVM: vsockproof.KVMState{VM: true, VCPUs: 1}, GuestKernel: "6.12.1-guest"}
+	want := Result{Shim: ref(shimPID), VMMProc: ref(qemuPID), Virtiofsd: ref(servePID), VMM: "qemu", KVM: vsockproof.KVMState{VM: true, VCPUs: 1}, GuestKernel: "6.12.1-guest"}
 	if err != nil || got != want {
 		t.Fatalf("got %+v, %v", got, err)
 	}
@@ -181,6 +186,8 @@ func TestVerify(t *testing.T) {
 		"guest error":      {func(f *fixture) { f.e.GuestReport = isogate.Report(t.TempDir()) }, ErrGuestNetwork},
 		"truncated report": {func(f *fixture) { f.e.GuestReport = "== /proc/version\nLinux version 1\n" }, ErrGuestNetwork},
 		"channel mode":     {func(f *fixture) { f.e.ChannelMode = "VSOCK" }, ErrChannel},
+		"no shim identity": {func(f *fixture) { f.e.Shim.StartTime = 0 }, ErrIdentity},
+		"shim pid reused":  {func(f *fixture) { f.e.Shim.StartTime++ }, ErrIdentity},
 		"listening socket": {func(f *fixture) {
 			f.e.HostListeners = []vsockproof.VsockSocket{{State: vsockproof.VsockStateListen}}
 		}, ErrChannel},
@@ -216,15 +223,17 @@ func TestVerify(t *testing.T) {
 			inference(nil)(f)
 			f.e.InferenceProfile = false
 		},
-		"offline with port":      func(f *fixture) { f.e.InferencePort = 1025 },
-		"inference mode none":    inference(func(f *fixture) { f.e.ChannelMode = "NONE" }),
-		"inference no listener":  inference(func(f *fixture) { f.e.HostListeners = nil }),
-		"inference port 1024":    inference(func(f *fixture) { f.e.InferencePort = 1024; f.e.HostListeners[0].SrcPort = 1024 }),
-		"inference extra":        inference(func(f *fixture) { f.e.HostListeners = append(f.e.HostListeners, listener(1026)) }),
-		"inference wrong port":   inference(func(f *fixture) { f.e.HostListeners[0].SrcPort = 1026 }),
-		"inference no sysctls":   inference(func(f *fixture) { f.e.HostSysctls = nil }),
-		"inference sysctl drift": inference(func(f *fixture) { f.e.HostSysctls.G2HFallback = 0 }),
-		"inference no guest cid": inference(func(f *fixture) { f.procs[qemuPID].extraFile = map[string]string{"cmdline": "qemu\x00"} }),
+		"offline with port":        func(f *fixture) { f.e.InferencePort = 1025 },
+		"inference mode none":      inference(func(f *fixture) { f.e.ChannelMode = "NONE" }),
+		"inference no listener":    inference(func(f *fixture) { f.e.HostListeners = nil }),
+		"inference other listener": inference(func(f *fixture) { f.e.ListenerInode = 7 }),
+		"offline listener inode":   func(f *fixture) { f.e.ListenerInode = 7 },
+		"inference port 1024":      inference(func(f *fixture) { f.e.InferencePort = 1024; f.e.HostListeners[0].SrcPort = 1024 }),
+		"inference extra":          inference(func(f *fixture) { f.e.HostListeners = append(f.e.HostListeners, listener(1026)) }),
+		"inference wrong port":     inference(func(f *fixture) { f.e.HostListeners[0].SrcPort = 1026 }),
+		"inference no sysctls":     inference(func(f *fixture) { f.e.HostSysctls = nil }),
+		"inference sysctl drift":   inference(func(f *fixture) { f.e.HostSysctls.G2HFallback = 0 }),
+		"inference no guest cid":   inference(func(f *fixture) { f.procs[qemuPID].extraFile = map[string]string{"cmdline": "qemu\x00"} }),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if got, err := run(t, edit); !errors.Is(err, ErrChannel) || got != (Result{}) {

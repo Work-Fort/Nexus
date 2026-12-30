@@ -18,34 +18,36 @@ import (
 )
 
 const (
-	EnvPrefix                = "NEXUS"
-	ConfigFileName           = "config"
-	ConfigType               = "yaml"
-	DefaultListenAddr        = "127.0.0.1:8377"
-	DefaultSocketPath        = "/run/containerd/containerd.sock"
-	DefaultRuntime           = "io.containerd.runc.v2"
-	DefaultNamespace         = "nexus"
-	DefaultAgentImage        = "docker.io/library/alpine:latest"
-	DefaultCNIBinDir         = "/opt/cni/bin"
-	DefaultNetSubnet         = "172.16.0.0/12"
-	DefaultBridgeName        = "nexus0"
-	DefaultNetNSHelper       = "nexus-netns"
-	DefaultCNIExecBin        = "nexus-cni-exec"
-	DefaultDrivesDir         = "" // empty = auto-detect ($XDG_STATE_HOME/nexus/drives)
-	DefaultQuotaHelper       = "nexus-quota"
-	DefaultBtrfsHelper       = "nexus-btrfs"
-	DefaultSecretsHelper     = "nexus-secrets"
-	DefaultVMLogger          = "nexus-vm-logger"
-	DefaultVMMKiller         = "nexus-vmm-kill"
-	DefaultSnapshotter       = "" // empty = overlayfs; root_size needs btrfs, see README "Snapshotter"
-	DefaultCoreDNSBin        = "coredns"
-	DefaultDNSHelper         = "nexus-dns"
-	DefaultNFTHelper         = "nexus-nft"
-	DefaultDNSLoopback       = "127.0.0.100"
-	DefaultDNSDomains        = "nexus"
-	DefaultNodeExporterPath  = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
-	DefaultMetricsPort       = 9100
-	DefaultKataKernelVersion = "6.19.6"
+	EnvPrefix                   = "NEXUS"
+	ConfigFileName              = "config"
+	ConfigType                  = "yaml"
+	DefaultListenAddr           = "127.0.0.1:8377"
+	DefaultSocketPath           = "/run/containerd/containerd.sock"
+	DefaultRuntime              = "io.containerd.runc.v2"
+	DefaultNamespace            = "nexus"
+	DefaultAgentImage           = "docker.io/library/alpine:latest"
+	DefaultCNIBinDir            = "/opt/cni/bin"
+	DefaultNetSubnet            = "172.16.0.0/12"
+	DefaultBridgeName           = "nexus0"
+	DefaultNetNSHelper          = "nexus-netns"
+	DefaultCNIExecBin           = "nexus-cni-exec"
+	DefaultDrivesDir            = "" // empty = auto-detect ($XDG_STATE_HOME/nexus/drives)
+	DefaultQuotaHelper          = "nexus-quota"
+	DefaultBtrfsHelper          = "nexus-btrfs"
+	DefaultSecretsHelper        = "nexus-secrets"
+	DefaultVMLogger             = "nexus-vm-logger"
+	DefaultVMMKiller            = "nexus-vmm-kill"
+	DefaultIsolatedNetNSHelper  = "nexus-isolated-netns"
+	DefaultIsolatedVerifyHelper = "nexus-isolated-verify"
+	DefaultSnapshotter          = "" // empty = overlayfs; root_size needs btrfs, see README "Snapshotter"
+	DefaultCoreDNSBin           = "coredns"
+	DefaultDNSHelper            = "nexus-dns"
+	DefaultNFTHelper            = "nexus-nft"
+	DefaultDNSLoopback          = "127.0.0.100"
+	DefaultDNSDomains           = "nexus"
+	DefaultNodeExporterPath     = "node_exporter" // resolved via PATH; install:local puts it in ~/.local/bin
+	DefaultMetricsPort          = 9100
+	DefaultKataKernelVersion    = "6.19.6"
 	// DefaultMinShmFree is the free /dev/shm a Kata VM needs to be created or
 	// started: auto = min(2 GiB, 10% of /dev/shm).
 	DefaultMinShmFree = "auto"
@@ -156,6 +158,9 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"secrets-allow-swap":      false,
 		"vm-logger":               DefaultVMLogger,
 		"vmm-killer":              DefaultVMMKiller,
+		"isolated-netns-helper":   DefaultIsolatedNetNSHelper,
+		"isolated-verify-helper":  DefaultIsolatedVerifyHelper,
+		"isolated-netns-root":     "",
 		"dns-enabled":             true,
 		"coredns-bin":             DefaultCoreDNSBin,
 		"dns-helper":              DefaultDNSHelper,

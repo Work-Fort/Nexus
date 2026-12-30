@@ -45,6 +45,24 @@ func ListenInNetNS(nsFD *os.File, port uint32) (net.Listener, error) {
 	return &vsockListener{fd: fd, port: port, done: make(chan struct{})}, nil
 }
 
+// ListenerFromFile serves a listener that was bound on port inside C by someone else (the
+// nexus-isolated-netns helper) and verified by the caller. It takes over f.
+func ListenerFromFile(f *os.File, port uint32) (net.Listener, error) {
+	defer func() { _ = f.Close() }()
+	if err := domain.ValidateInferencePort(port); err != nil {
+		return nil, err
+	}
+	fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("vsock inference: listener: %w", err)
+	}
+	if err := unix.SetNonblock(fd, true); err != nil { // f.Fd made it blocking
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("vsock inference: listener: %w", err)
+	}
+	return &vsockListener{fd: fd, port: port, done: make(chan struct{})}, nil
+}
+
 // VsockAddr is an AF_VSOCK address.
 type VsockAddr struct{ CID, Port uint32 }
 

@@ -112,6 +112,9 @@ type Options struct {
 	// binder. It is called only when isolated.trusted_fixture_harness is enabled, and then replaces
 	// IsolatedSandboxOps. Nil: this node executes no isolated job.
 	IsolatedBackend func(ik.BindInferenceFunc) ik.Ops
+	// IsolatedListen returns the bound and verified AF_VSOCK listener of the child netns at
+	// nsPath, for a daemon that cannot enter it. Nil: the daemon binds it itself.
+	IsolatedListen func(nsPath string, port uint32) (*os.File, error)
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
 	CSRIssuer            func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady      func(pool *transport.EndpointPool)
@@ -888,7 +891,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		// The listeners serve before reconciliation: hold isolated work until it has run.
 		svc.HoldIsolatedUntilReconciled()
 		if opts.IsolatedBackend != nil {
-			binder := schedik.InferenceBinder{Ceilings: cfg.Isolated.InferenceEndpoints, Grants: store}
+			binder := schedik.InferenceBinder{Ceilings: cfg.Isolated.InferenceEndpoints, Grants: store,
+				Listen: schedik.ListenVia(opts.IsolatedListen)}
 			ops := opts.IsolatedBackend(binder.Bind)
 			opts.IsolatedSandboxOps = ops
 			isolatedRun = &service.IsolatedRun{Launcher: schedik.Launcher{L: ops.L}, Ops: ops, Sink: ops}

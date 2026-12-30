@@ -263,7 +263,11 @@ func helperCmd(argv []string, generation, mode, control string) *exec.Cmd {
 // selftestRun receives C's fds over the control channel and runs the checks.
 func selftestRun(mine *os.File, generation, token, modeS string, hostBefore vsockproof.HostSnapshot) error {
 	mode := &modeS
-	msg, files, err := vsockproof.RecvFDs(mine, 2)
+	want := 1 // C's netns fd, and in inference mode its listener
+	if vsockproof.Mode(modeS) == vsockproof.ModeInference {
+		want = 2
+	}
+	msg, files, err := vsockproof.RecvFDs(mine, want)
 	if err != nil {
 		return err
 	}

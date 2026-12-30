@@ -473,21 +473,41 @@ var mountEscapes = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", 
 
 // readMountinfo parses /proc/<pid>/mountinfo, refusing any malformed line.
 func readMountinfo(procRoot string, pid int) ([]mountEntry, error) {
-	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "mountinfo"))
+	return parseMountinfo(filepath.Join(procRoot, strconv.Itoa(pid), "mountinfo"), "pid "+strconv.Itoa(pid))
+}
+
+// Mount is one mount of a mountinfo file.
+type Mount struct{ Point, FSType string }
+
+// ReadMounts lists the mounts in a mountinfo file, refusing any malformed line.
+func ReadMounts(path string) ([]Mount, error) {
+	ms, err := parseMountinfo(path, path)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read mountinfo of pid %d: %w", ErrRefused, pid, stripPath(err))
+		return nil, err
+	}
+	out := make([]Mount, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, Mount{Point: m.point, FSType: m.fstype})
+	}
+	return out, nil
+}
+
+func parseMountinfo(path, who string) ([]mountEntry, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read mountinfo of %s: %w", ErrRefused, who, stripPath(err))
 	}
 	var out []mountEntry
 	for _, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
 		f := strings.Fields(line)
 		sep := slices.Index(f, "-")
 		if sep < 6 || sep+1 >= len(f) {
-			return nil, fmt.Errorf("%w: pid %d has a malformed mountinfo line", ErrRefused, pid)
+			return nil, fmt.Errorf("%w: %s has a malformed mountinfo line", ErrRefused, who)
 		}
 		opts := strings.Split(f[5], ",")
 		ro := slices.Contains(opts, "ro")
 		if ro == slices.Contains(opts, "rw") {
-			return nil, fmt.Errorf("%w: pid %d has a mount of unknown writability", ErrRefused, pid)
+			return nil, fmt.Errorf("%w: %s has a mount of unknown writability", ErrRefused, who)
 		}
 		m := mountEntry{dev: f[2], root: mountEscapes.Replace(f[3]), point: mountEscapes.Replace(f[4]), fstype: f[sep+1], ro: ro}
 		if len(f) > sep+3 {

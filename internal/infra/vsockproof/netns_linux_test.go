@@ -28,7 +28,7 @@ func TestSCMRightsRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
-	msg, files, err := RecvFDs(b, 2)
+	msg, files, err := RecvFDs(b, 1)
 	if err != nil || string(msg) != "listener" || len(files) != 1 {
 		t.Fatalf("msg=%q files=%d err=%v", msg, len(files), err)
 	}

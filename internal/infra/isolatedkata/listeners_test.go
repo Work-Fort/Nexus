@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,7 +75,12 @@ func TestListenersRestartDumpsBeforeUnmount(t *testing.T) {
 		}
 		ok, err := e.ops.Teardown(context.Background(), "job-1", "g-1")
 		nsPath, _ := e.ns.Path("g-1")
-		if len(e.ns.atDumps) != 1 || e.ns.atDumps[0] != nsPath {
+		// A dump that shows a socket is repeated a few times; closure needs one that shows none.
+		want := 1
+		if open {
+			want = dumpAttempts
+		}
+		if len(e.ns.atDumps) != want || slices.ContainsFunc(e.ns.atDumps, func(p string) bool { return p != nsPath }) {
 			t.Fatalf("dumps %v", e.ns.atDumps)
 		}
 		if open != (!ok || err != nil) {

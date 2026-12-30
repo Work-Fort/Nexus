@@ -31,6 +31,10 @@ type Child struct {
 // CreateOptions control CreateLocalChild.
 type CreateOptions struct {
 	Listen bool // create the Nexus listener (inference mode)
+	// Build, if set, returns a handle to an already built C (see BuildInUserNS) instead of
+	// unsharing it on a thread of this process. C is verified before it is bind-mounted.
+	// It cannot be combined with Listen.
+	Build func() (*os.File, error)
 }
 
 // CreateLocalChild runs the P -> C sequence on a locked OS thread that is
@@ -46,6 +50,9 @@ type CreateOptions struct {
 // confined root and checks the host root sysctls are unchanged. The calling
 // process must be in the host root netns.
 func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Child, error) {
+	if opts.Build != nil && opts.Listen {
+		return nil, fmt.Errorf("%w: a listener needs C built by this process", ErrRefused)
+	}
 	path, err := roots.NSPath(generation)
 	if err != nil {
 		return nil, err
@@ -74,12 +81,17 @@ func CreateLocalChild(roots Roots, generation string, opts CreateOptions) (*Chil
 		err error
 	}
 	ch := make(chan result, 1)
-	go func() {
-		runtime.LockOSThread()
-		// Never unlock: the thread is in C and exits with the goroutine.
-		c, err := buildChild(helperroots.FdPath(mp), opts)
+	if opts.Build != nil {
+		c, err := adoptChild(helperroots.FdPath(mp), opts.Build)
 		ch <- result{c, err}
-	}()
+	} else {
+		go func() {
+			runtime.LockOSThread()
+			// Never unlock: the thread is in C and exits with the goroutine.
+			c, err := buildChild(helperroots.FdPath(mp), opts)
+			ch <- result{c, err}
+		}()
+	}
 	res := <-ch
 	if res.err != nil {
 		_ = unmountAndRemoveAt(dirFd, name)
@@ -105,6 +117,27 @@ func buildChild(target string, opts CreateOptions) (*Child, error) {
 	if err := unix.Unshare(unix.CLONE_NEWNET); err != nil {
 		return nil, fmt.Errorf("vsockproof: unshare P: %w", err)
 	}
+	ns, err := unshareChild()
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Mount("/proc/thread-self/ns/net", target, "none", unix.MS_BIND, ""); err != nil {
+		_ = ns.Close()
+		return nil, fmt.Errorf("vsockproof: bind mount C: %w", err)
+	}
+	c := &Child{NS: ns}
+	if opts.Listen {
+		if err := c.listen(); err != nil {
+			_ = ns.Close()
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+// unshareChild makes and verifies C from the calling thread, which must be locked and in the
+// disposable parent P, and returns a handle to it. The thread is left in C.
+func unshareChild() (*os.File, error) {
 	// /proc/sys/net resolves against the calling thread's netns.
 	if err := WriteSysctl("/proc", SysctlChildNSMode, ModeLocal); err != nil {
 		return nil, fmt.Errorf("vsockproof: set child_ns_mode in P: %w", err)
@@ -121,22 +154,24 @@ func buildChild(target string, opts CreateOptions) (*Child, error) {
 	if err := VerifyNoUplinks("/proc/thread-self"); err != nil {
 		return nil, err
 	}
-	ns, err := os.Open("/proc/thread-self/ns/net")
+	return os.Open("/proc/thread-self/ns/net")
+}
+
+// adoptChild verifies the C that build returns and bind-mounts it onto target.
+func adoptChild(target string, build func() (*os.File, error)) (*Child, error) {
+	ns, err := build()
 	if err != nil {
 		return nil, err
 	}
-	if err := unix.Mount("/proc/thread-self/ns/net", target, "none", unix.MS_BIND, ""); err != nil {
+	if err := VerifyChildNS(ns); err != nil {
+		_ = ns.Close()
+		return nil, err
+	}
+	if err := unix.Mount(helperroots.FdPath(int(ns.Fd())), target, "none", unix.MS_BIND, ""); err != nil {
 		_ = ns.Close()
 		return nil, fmt.Errorf("vsockproof: bind mount C: %w", err)
 	}
-	c := &Child{NS: ns}
-	if opts.Listen {
-		if err := c.listen(); err != nil {
-			_ = ns.Close()
-			return nil, err
-		}
-	}
-	return c, nil
+	return &Child{NS: ns}, nil
 }
 
 // listen must run on a thread inside C.
@@ -278,31 +313,6 @@ func SendFDs(sock *os.File, msg []byte, fds ...*os.File) error {
 		msg = []byte{0}
 	}
 	return unix.Sendmsg(int(sock.Fd()), msg, unix.UnixRights(raw...), nil, 0)
-}
-
-// RecvFDs receives up to max fds sent with SendFDs.
-func RecvFDs(sock *os.File, max int) ([]byte, []*os.File, error) {
-	buf := make([]byte, 4096)
-	oob := make([]byte, unix.CmsgSpace(4*max))
-	n, oobn, _, _, err := unix.Recvmsg(int(sock.Fd()), buf, oob, unix.MSG_CMSG_CLOEXEC)
-	if err != nil {
-		return nil, nil, err
-	}
-	msgs, err := unix.ParseSocketControlMessage(oob[:oobn])
-	if err != nil {
-		return nil, nil, err
-	}
-	var files []*os.File
-	for _, m := range msgs {
-		fds, err := unix.ParseUnixRights(&m)
-		if err != nil {
-			continue
-		}
-		for _, fd := range fds {
-			files = append(files, os.NewFile(uintptr(fd), "scm-rights"))
-		}
-	}
-	return buf[:n], files, nil
 }
 
 // SocketInode returns the inode of an fd (the sock_diag vdiag_ino).

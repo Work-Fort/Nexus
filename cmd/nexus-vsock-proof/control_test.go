@@ -45,7 +45,7 @@ func TestControlSocketCarriesFDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mine.Close()
-	msg, files, err := vsockproof.RecvFDs(mine, 2)
+	msg, files, err := vsockproof.RecvFDs(mine, 1)
 	if err != nil || string(msg) != `{"generation":"g"}` || len(files) != 1 {
 		t.Fatalf("recv: %q %d %v", msg, len(files), err)
 	}

@@ -155,6 +155,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			vmRT.attemptPreparer = &remotedev.LazyAttemptPreparer{}
 			attemptPrep = vmRT.attemptPreparer
 		}
+		isoPriv := newIsolatedPrivilege()
 		opts := schedcmd.DaemonOptions{
 			ExtraRoutes: func(mux *http.ServeMux) {
 				httpapi.RegisterVMRoutesWithForwarder(mux, vmRT.svc, vmRT.health, vmForwarder)
@@ -222,9 +223,10 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			ContainerdRuntime: vmRT.runtime,
 			// Startup reconciliation of isolated jobs runs against the real host backend. Probing,
 			// advertisement and execution stay off unless the trusted fixture harness is enabled.
-			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir),
-			IsolatedHostCheck:  isolatedHostCheck(),
-			IsolatedBackend:    isolatedBackend(vmRT.runtime, config.GlobalPaths.StateDir),
+			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir, isoPriv),
+			IsolatedHostCheck:  isolatedHostCheck(isoPriv),
+			IsolatedBackend:    isolatedBackend(vmRT.runtime, config.GlobalPaths.StateDir, isoPriv),
+			IsolatedListen:     isoPriv.listen(),
 			HiveClient:         hiveClientCredentials(),
 		}
 		if he := vmRT.firewall; he != nil {
@@ -1039,6 +1041,9 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("registry-key-file", "", "Key for --registry-cert-file")
 	cmd.Flags().StringSlice("registry-trusted-origins", nil, "Registry origins and token realms (host[:port] or scheme://host[:port]) allowed to receive credentials")
 	cmd.Flags().String("registry-hosts-dir", "", "containerd certs.d style directory (<host>/hosts.toml, ca.crt) for registry hosts")
+	cmd.Flags().String("isolated-netns-helper", config.DefaultIsolatedNetNSHelper, "Path to nexus-isolated-netns helper binary (cap_sys_admin), used for isolated sandboxes when the daemon is not root")
+	cmd.Flags().String("isolated-verify-helper", config.DefaultIsolatedVerifyHelper, "Path to nexus-isolated-verify helper binary (cap_sys_ptrace), used for isolated sandboxes when the daemon is not root")
+	cmd.Flags().String("isolated-netns-root", "", "Directory of isolated sandboxes' network namespaces (default: /run/nexus/netns/isolated for root and its owner, else /run/user/<uid>/nexus/netns/isolated)")
 	cmd.Flags().String("nft-helper", config.DefaultNFTHelper, "Path to nexus-nft helper binary (cap_net_admin, empty to disable)")
 	cmd.Flags().String("vpn-provider", "", "VPN provider plugin name (e.g. tailscale; empty or none to disable)")
 	cmd.Flags().String("vpn-helper", "", "Override path to nexus-vpn-<provider> plugin binary")

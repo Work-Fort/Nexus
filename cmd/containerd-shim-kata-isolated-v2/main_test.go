@@ -25,8 +25,8 @@ import (
 func TestMain(m *testing.M) {
 	if real := os.Getenv("TEST_REAL_SHIM"); real != "" {
 		s := newShim()
-		s.real, s.netnsRoot = real, os.Getenv("TEST_NETNS_ROOT")
-		s.verifyPath = func(p string, _ uint64) (string, error) { return p, nil }
+		s.real, s.parseRoot = real, onlyRoot(os.Getenv("TEST_NETNS_ROOT"))
+		s.verifyPath = acceptPath
 		s.verifyNS = func(*os.File) error { return nil }
 		s.execInNS = func(_ *os.File, argv []string) error { return s.exec(argv) }
 		if err := s.run(os.Args[1:]); err != nil {
@@ -37,6 +37,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// onlyRoot accepts one netns root, in place of the fixed ones a test cannot create.
+func onlyRoot(root string) func(string) (vsockproof.IsolatedRoot, error) {
+	return func(dir string) (vsockproof.IsolatedRoot, error) {
+		if dir != root {
+			return vsockproof.IsolatedRoot{}, vsockproof.ErrRefused
+		}
+		return vsockproof.IsolatedRoot{Dir: dir}, nil
+	}
+}
+
+func acceptPath(p string, _ uint64, _ func(uint32) error) (string, error) { return p, nil }
+
 var startArgs = []string{"-namespace", "nexus", "-address", "/a.sock", "-publish-binary", "/usr/bin/containerd", "-id", "nexus-iso-g-1", "start"}
 
 func deleteArgs() []string { return append(slices.Clone(startArgs[:len(startArgs)-1]), "delete") }
@@ -46,6 +58,7 @@ type env struct {
 	t        *testing.T
 	s        shim
 	conf, ns string
+	root     string   // the accepted netns root
 	execs    []string // "host" or the path of the namespace file joined
 	argv     []string
 	confEnv  string
@@ -55,6 +68,7 @@ func newEnv(t *testing.T) *env {
 	t.Helper()
 	dir := t.TempDir()
 	e := &env{t: t, conf: filepath.Join(dir, "configuration.toml"), ns: filepath.Join(dir, "netns", "g-1")}
+	e.root = filepath.Dir(e.ns)
 	t.Setenv(kataconf.PathEnv, "/from/containerd.toml")
 	e.write(e.conf, "[hypervisor.qemu]\npath = \"/q\"\n")
 	e.write(e.ns, "")
@@ -63,8 +77,9 @@ func newEnv(t *testing.T) *env {
 		return nil
 	}
 	e.s = shim{
-		real: "/real/shim", bundle: filepath.Join(dir, "bundle"), netnsRoot: filepath.Dir(e.ns),
-		verifyPath: func(p string, _ uint64) (string, error) { return p, nil },
+		real: "/real/shim", bundle: filepath.Join(dir, "bundle"), parseRoot: onlyRoot(e.root),
+		inGroup:    func(uint32) (bool, error) { return false, nil },
+		verifyPath: acceptPath,
 		verifyNS:   func(*os.File) error { return nil },
 		exec:       func(argv []string) error { return record("host", argv) },
 		execInNS:   func(f *os.File, argv []string) error { return record(f.Name(), argv) },
@@ -139,13 +154,13 @@ func TestStartRefusesNetNSPaths(t *testing.T) {
 		"host":       func(*env) string { return "/proc/1/ns/net" },
 		"own":        func(*env) string { return "/proc/self/ns/net" },
 		"elsewhere":  func(e *env) string { return filepath.Join(e.t.TempDir(), "g-1") },
-		"escape":     func(e *env) string { return e.s.netnsRoot + "/../netns/g-1" },
-		"the root":   func(e *env) string { return e.s.netnsRoot },
-		"nested":     func(e *env) string { return e.s.netnsRoot + "/sub/g-1" },
+		"escape":     func(e *env) string { return e.root + "/../netns/g-1" },
+		"the root":   func(e *env) string { return e.root },
+		"nested":     func(e *env) string { return e.root + "/sub/g-1" },
 		"relative":   func(*env) string { return "g-1" },
-		"dot-dot":    func(e *env) string { return e.s.netnsRoot + "/.." },
-		"bad name":   func(e *env) string { return e.s.netnsRoot + "/G_1" },
-		"missing":    func(e *env) string { return e.s.netnsRoot + "/g-2" },
+		"dot-dot":    func(e *env) string { return e.root + "/.." },
+		"bad name":   func(e *env) string { return e.root + "/G_1" },
+		"missing":    func(e *env) string { return e.root + "/g-2" },
 		"symlink to": func(e *env) string { return e.symlink("/proc/self/ns/net") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -158,7 +173,7 @@ func TestStartRefusesNetNSPaths(t *testing.T) {
 
 func (e *env) symlink(to string) string {
 	e.t.Helper()
-	p := filepath.Join(e.s.netnsRoot, "g-link")
+	p := filepath.Join(e.root, "g-link")
 	if err := os.Symlink(to, p); err != nil {
 		e.t.Fatal(err)
 	}
@@ -170,8 +185,17 @@ func (e *env) symlink(to string) string {
 func TestProductionVerifiers(t *testing.T) {
 	e := newEnv(t)
 	p := newShim()
-	if p.real != kataShim || p.netnsRoot != "/run/nexus/netns/isolated" || p.bundle != "." {
+	if p.real != kataShim || p.bundle != "." {
 		t.Fatalf("production shim: %+v", p)
+	}
+	for dir, ok := range map[string]bool{
+		"/run/nexus/netns/isolated": true, "/run/user/1000/nexus/netns/isolated": true,
+		e.root: false, "/run/nexus/netns": false, "/run/user/1000/nexus/netns": false, "/run/user/x/nexus/netns/isolated": false,
+		"/tmp/nexus-netns-1000/isolated": false,
+	} {
+		if _, err := p.parseRoot(dir); (err == nil) != ok {
+			t.Errorf("production root %s: %v", dir, err)
+		}
 	}
 	e.s.verifyPath, e.s.verifyNS = p.verifyPath, p.verifyNS
 	if err := e.refused(startArgs); !errors.Is(err, vsockproof.ErrRefused) {
@@ -197,7 +221,7 @@ func TestStartRefusesUnverifiedNetNS(t *testing.T) {
 		}
 	}
 	e = newEnv(t)
-	e.s.verifyPath = func(string, uint64) (string, error) { return "", bad }
+	e.s.verifyPath = func(string, uint64, func(uint32) error) (string, error) { return "", bad }
 	if err := e.refused(startArgs); !errors.Is(err, bad) {
 		t.Fatal(err)
 	}
@@ -274,7 +298,7 @@ func TestRelay(t *testing.T) {
 	run := func(dir string, args ...string) (stdout, stderr string, code int) {
 		cmd := exec.Command(self, args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "TEST_REAL_SHIM="+real, "TEST_NETNS_ROOT="+e.s.netnsRoot)
+		cmd.Env = append(os.Environ(), "TEST_REAL_SHIM="+real, "TEST_NETNS_ROOT="+e.root)
 		cmd.Stdin = strings.NewReader("runtime options")
 		var o, r bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &o, &r
@@ -290,5 +314,46 @@ func TestRelay(t *testing.T) {
 	}
 	if out, stderr, code := run(t.TempDir(), startArgs...); out != "" || stderr == "" || code != 1 {
 		t.Fatalf("without a bundle: stdout %q, stderr %q, exit %d", out, stderr, code)
+	}
+}
+
+// The directory of a namespace belongs to root or to a member of group nexus; one in a user's
+// runtime directory to that user.
+func TestNetNSRootOwner(t *testing.T) {
+	const member, other = 1000, 1001
+	s := shim{inGroup: func(uid uint32) (bool, error) {
+		if uid == 9 {
+			return false, errors.New("no such user")
+		}
+		return uid == member || uid == 1002, nil
+	}}
+	system := vsockproof.IsolatedRoot{Dir: vsockproof.IsolatedNetNSRoot}
+	personal := vsockproof.IsolatedRoot{Dir: vsockproof.UserIsolatedNetNSRoot(member), UID: member, PerUser: true}
+	for _, c := range []struct {
+		root vsockproof.IsolatedRoot
+		uid  uint32
+		ok   bool
+	}{
+		{system, 0, true}, {system, member, true}, {system, other, false}, {system, 9, false},
+		{personal, 0, true}, {personal, member, true}, {personal, other, false}, {personal, 1002, false},
+		{vsockproof.IsolatedRoot{Dir: vsockproof.UserIsolatedNetNSRoot(other), UID: other, PerUser: true}, other, false},
+	} {
+		if err := s.ownerOK(c.root)(c.uid); (err == nil) != c.ok {
+			t.Errorf("%s owned by %d: %v", c.root.Dir, c.uid, err)
+		}
+	}
+}
+
+// The shim hands the owner policy to the path verifier and refuses what it refuses.
+func TestStartEnforcesNetNSOwner(t *testing.T) {
+	for _, inGroup := range []bool{true, false} {
+		e := newEnv(t)
+		e.s.inGroup = func(uid uint32) (bool, error) { return inGroup && uid == 4242, nil }
+		e.s.verifyPath = func(p string, _ uint64, ownerOK func(uint32) error) (string, error) { return p, ownerOK(4242) }
+		if inGroup {
+			e.execed(startArgs, e.ns, e.conf)
+		} else {
+			e.refused(startArgs)
+		}
 	}
 }

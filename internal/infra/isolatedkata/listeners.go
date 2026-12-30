@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 )
 
 // Listeners observes what may still be listening for a sandbox generation; it
@@ -20,7 +22,7 @@ type Listeners struct{ L *Launcher }
 // is revoked, any inference channel is revoked with no open stream, and the netns
 // path is now gone. Everything else fails closed.
 func (o Listeners) OpenListeners(_ context.Context, gen string) (int, error) {
-	if o.L == nil || !genRe.MatchString(gen) {
+	if o.L == nil || !isolatedproto.ValidSandboxGeneration(gen) {
 		return 0, fmt.Errorf("isolated kata: cannot observe listeners of %q", gen)
 	}
 	o.L.mu.Lock()

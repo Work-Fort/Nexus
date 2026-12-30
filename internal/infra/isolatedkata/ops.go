@@ -17,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
+	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
 
 // ArchiveOutput writes a deterministic tar of dir (sorted names, zeroed times and
@@ -85,26 +87,27 @@ func ArchiveOutput(dir, dst string) (string, error) {
 // live descendant with its start time. A missing shim.pid means no task was ever
 // started (or it already exited); the verifier's marker scan covers that case.
 func (l *Launcher) discoverProcs(id string) ([]isolatedteardown.ProcRef, error) {
-	b, err := os.ReadFile(l.cfg.Runtime.ShimPIDFile(id))
-	if errors.Is(err, fs.ErrNotExist) {
+	root := l.cfg.ProcRoot
+	shims, err := l.shimPIDs(id)
+	if err != nil {
+		return nil, err
+	}
+	var out []isolatedteardown.ProcRef
+	isShim := map[int]bool{}
+	for _, shim := range shims {
+		st, err := l.cfg.StartTime(root, shim)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // shim gone; the marker scan still checks for leftovers
+		}
+		if err != nil {
+			return nil, fmt.Errorf("isolated kata: shim %d: %w", shim, err)
+		}
+		isShim[shim] = true
+		out = append(out, isolatedteardown.ProcRef{PID: shim, StartTime: st})
+	}
+	if len(out) == 0 {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("isolated kata: shim pid: %w", err)
-	}
-	shim, err := strconv.Atoi(strings.TrimSpace(string(b)))
-	if err != nil || shim <= 1 {
-		return nil, fmt.Errorf("isolated kata: shim pid %q is invalid", strings.TrimSpace(string(b)))
-	}
-	root := l.cfg.ProcRoot
-	st, err := l.cfg.StartTime(root, shim)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil // shim gone; the marker scan still checks for leftovers
-	}
-	if err != nil {
-		return nil, fmt.Errorf("isolated kata: shim %d: %w", shim, err)
-	}
-	out := []isolatedteardown.ProcRef{{PID: shim, StartTime: st}}
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		return nil, err
@@ -124,10 +127,13 @@ func (l *Launcher) discoverProcs(id string) ([]isolatedteardown.ProcRef, error) 
 		}
 	}
 	for pid := range parent {
+		if isShim[pid] {
+			continue
+		}
 		seen := map[int]bool{}
 		for p := parent[pid]; p > 1 && !seen[p]; p = parent[p] {
 			seen[p] = true
-			if p == shim {
+			if isShim[p] {
 				if t, err := l.cfg.StartTime(root, pid); err == nil {
 					out = append(out, isolatedteardown.ProcRef{PID: pid, StartTime: t})
 				}
@@ -136,6 +142,29 @@ func (l *Launcher) discoverProcs(id string) ([]isolatedteardown.ProcRef, error) 
 		}
 	}
 	return out, nil
+}
+
+// shimPIDs reads the shim's pid from containerd's shim.pid. That file is root's: a daemon that
+// may not read it finds the shims of id by their command lines, which everyone may read.
+func (l *Launcher) shimPIDs(id string) ([]int, error) {
+	b, err := os.ReadFile(l.cfg.Runtime.ShimPIDFile(id))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, fs.ErrPermission):
+		pids, err := procident.FindShims(l.cfg.ProcRoot, l.cfg.Runtime.Namespace(), id)
+		if err != nil {
+			return nil, fmt.Errorf("isolated kata: %w", err)
+		}
+		return pids, nil
+	case err != nil:
+		return nil, fmt.Errorf("isolated kata: shim pid: %w", err)
+	}
+	shim, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || shim <= 1 {
+		return nil, fmt.Errorf("isolated kata: shim pid %q is invalid", strings.TrimSpace(string(b)))
+	}
+	return []int{shim}, nil
 }
 
 // parsePPID returns field 4 of a /proc/<pid>/stat line.
@@ -161,14 +190,6 @@ func mergeProcs(a, b []isolatedteardown.ProcRef) []isolatedteardown.ProcRef {
 		}
 	}
 	return out
-}
-
-func procStartTime(procRoot string, pid int) (uint64, error) {
-	b, err := os.ReadFile(filepath.Join(procRoot, fmt.Sprint(pid), "stat"))
-	if err != nil {
-		return 0, err
-	}
-	return isolatedteardown.ParseStartTime(string(b))
 }
 
 // TeardownVerifier is isolatedteardown.Verifier's Verify.
@@ -209,7 +230,7 @@ func (o Ops) teardown(ctx context.Context, gen string, nsExisted bool) (bool, er
 	if gen == "" {
 		return true, nil // nothing was created
 	}
-	if !genRe.MatchString(gen) {
+	if !isolatedproto.ValidSandboxGeneration(gen) {
 		return false, fmt.Errorf("isolated kata: invalid sandbox generation %q", gen)
 	}
 	l := o.L
@@ -313,7 +334,7 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 	var errs []error
 	for _, c := range ctrs {
 		g := c.Labels[LabelGeneration]
-		if !genRe.MatchString(g) || c.ID != ContainerID(g) {
+		if !isolatedproto.ValidSandboxGeneration(g) || c.ID != ContainerID(g) {
 			errs = append(errs, o.removeUnowned(ctx, c.ID))
 			continue
 		}
@@ -334,7 +355,7 @@ func (o Ops) CleanOrphans(ctx context.Context) error {
 	}
 	for _, e := range ents {
 		if !live[e.Name()] {
-			if !genRe.MatchString(e.Name()) {
+			if !isolatedproto.ValidSandboxGeneration(e.Name()) {
 				errs = append(errs, os.RemoveAll(filepath.Join(l.cfg.ScratchRoot, e.Name())),
 					fmt.Errorf("isolated kata: unprovable ownership of scratch entry %q", e.Name()))
 				continue

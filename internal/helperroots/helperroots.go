@@ -99,6 +99,12 @@ func Load(kind Kind) (*Roots, error) {
 	})
 }
 
+// Allowlisted returns only the roots of kind that the operator lists in the root-owned
+// allowlist file.
+func Allowlisted(kind Kind) ([]string, error) {
+	return readAllowlist(DefaultAllowlistPath, 0, kind)
+}
+
 func systemDefaults(kind Kind) []string {
 	if kind == NetNS {
 		return []string{"/run/nexus/netns"}

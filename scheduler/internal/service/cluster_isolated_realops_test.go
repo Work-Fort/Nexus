@@ -24,6 +24,7 @@ import (
 
 	"github.com/Work-Fort/Nexus/internal/infra/isogate"
 	ik "github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
+	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedverify"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
@@ -42,10 +43,12 @@ type e2eHost struct {
 	t                                    *testing.T
 	nsRoot, scratch, staged, state, proc string
 	rt                                   *e2eRuntime
-	mu                                   sync.Mutex
-	stateAtClose                         map[string]string // gen -> netns state when the retained handle was closed
-	dumpedBeforeClose                    map[string]bool
-	created                              []string
+	// hostVerify is the teardown verification of the split helpers, nil in process.
+	hostVerify        func(context.Context, isolatedteardown.Target) error
+	mu                sync.Mutex
+	stateAtClose      map[string]string // gen -> netns state when the retained handle was closed
+	dumpedBeforeClose map[string]bool
+	created           []string
 }
 
 func newE2EHost(t *testing.T) *e2eHost {
@@ -310,7 +313,7 @@ func newE2EStack(t *testing.T, h *e2eHost, sink *e2eSink, opts ...func(*ik.Confi
 		VirtiofsExports: func(string) []string { return []string{"/run/kata/ro:ro"} },
 		VerifyShim:      func(string, vsockproof.ShimProcessOptions) (int, error) { return 100, nil },
 		Verify: func(isolatedverify.Expect) (isolatedverify.Result, error) {
-			return isolatedverify.Result{VMMPID: 101, VirtiofsdPID: 102, VMM: "qemu", GuestKernel: "6.12.1-kata"}, nil
+			return isolatedverify.Result{Shim: helpertest.Shim, VMMProc: helpertest.VMM, Virtiofsd: helpertest.Virtiofsd, VMM: "qemu", GuestKernel: "6.12.1-kata"}, nil
 		},
 		StartTime: func(_ string, pid int) (uint64, error) { return uint64(pid * 10), nil },
 	}
@@ -321,7 +324,8 @@ func newE2EStack(t *testing.T, h *e2eHost, sink *e2eSink, opts ...func(*ik.Confi
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := isolatedteardown.Verifier{ProcRoot: h.proc, CD: e2eCD{h.rt}, Listeners: ik.Listeners{L: l}, Sysctls: e2eSysctls{}}
+	v := isolatedteardown.Verifier{ProcRoot: h.proc, CD: e2eCD{h.rt}, Listeners: ik.Listeners{L: l}, Sysctls: e2eSysctls{},
+		Host: h.hostVerify}
 	ops := ik.Ops{L: l, Verifier: v}
 	if sink != nil {
 		ops.Sink = sink
