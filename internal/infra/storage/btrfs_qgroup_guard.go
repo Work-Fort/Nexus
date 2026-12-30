@@ -112,6 +112,17 @@ func (s *BtrfsStorage) VolumeInSnapshotGroup(ctx context.Context, volumeName str
 	return in, err
 }
 
+// DriveSnapshotInSnapshotGroup reports whether the drive snapshot's own
+// subvolume is in a snapshot group. Without the quota helper none is.
+func (s *BtrfsStorage) DriveSnapshotInSnapshotGroup(ctx context.Context, driveID, snapID string) (bool, error) {
+	snapPath, err := s.driveSnapshotPath(driveID, snapID)
+	if err != nil {
+		return false, err
+	}
+	_, in, err := s.snapshotGroupMembership(ctx, snapPath, 0)
+	return in, err
+}
+
 // copyReservations is the bytes full copies in flight will still write, per
 // drives filesystem (keyed by base path). It is shared by every owner and
 // drive on that filesystem.

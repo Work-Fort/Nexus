@@ -105,6 +105,32 @@ func TestCloneVolumeRefusesGroupedSource(t *testing.T) {
 	}
 }
 
+// A drive snapshot is judged by its own subvolume's group membership, which
+// needs no live drive volume.
+func TestDriveSnapshotInSnapshotGroupReadsTheSnapshot(t *testing.T) {
+	helper, calls := membershipHelper(t, `{"qgroup":"0/301","parents":["1/77"]}`, "none")
+	s := &BtrfsStorage{basePath: "/drives", quotaHelper: helper}
+	in, err := s.DriveSnapshotInSnapshotGroup(context.Background(), "drv", "snap1")
+	if err != nil || !in {
+		t.Fatalf("DriveSnapshotInSnapshotGroup = %v, %v", in, err)
+	}
+	if got := readCalls(t, calls); !hasCallContaining(got, "/drives/"+DriveSnapshotsDir+"/drv/snap1") {
+		t.Fatalf("calls = %q, want the snapshot path", got)
+	}
+	if _, err := s.DriveSnapshotInSnapshotGroup(context.Background(), "../x", "snap1"); !errors.Is(err, domain.ErrValidation) {
+		t.Fatalf("bad drive id: err = %v", err)
+	}
+}
+
+func hasCallContaining(calls []string, sub string) bool {
+	for _, c := range calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
 func stubSpace(t *testing.T, avail, total uint64) {
 	t.Helper()
 	orig := filesystemSpace

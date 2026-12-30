@@ -25,6 +25,10 @@ func (s *groupedStorage) VolumeInSnapshotGroup(_ context.Context, name string) (
 	return s.grouped[name], nil
 }
 
+func (s *groupedStorage) DriveSnapshotInSnapshotGroup(_ context.Context, driveID, snapID string) (bool, error) {
+	return s.grouped[".drive-snapshots/"+driveID+"/"+snapID], nil
+}
+
 func (s *groupedStorage) FullCopyVolume(_ context.Context, src, dest string, maxBytes, size uint64) error {
 	s.calls = append(s.calls, fmt.Sprintf("FullCopyVolume:%s->%s max=%d size=%d", src, dest, maxBytes, size))
 	if s.copyErr != nil {

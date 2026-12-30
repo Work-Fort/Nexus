@@ -386,13 +386,15 @@ func (s *VMService) RestoreDriveSnapshot(ctx context.Context, p RestoreDriveSnap
 	fc, canCopy := s.storage.(domain.VolumeFullCopier)
 	grouped := false
 	if canCopy {
-		if grouped, err = fc.VolumeInSnapshotGroup(ctx, src.Name); err != nil {
-			return nil, fmt.Errorf("snapshot group of drive %q: %w", src.Name, err)
+		// Judge the snapshot's own subvolume: its drive may be deleted, or
+		// its name reused by another drive.
+		if grouped, err = fc.DriveSnapshotInSnapshotGroup(ctx, snap.DriveID, snap.ID); err != nil {
+			return nil, fmt.Errorf("snapshot group of drive snapshot %s: %w", snap.ID, err)
 		}
 	}
 	if grouped && !p.AllowFullCopy {
 		return nil, fmt.Errorf("snapshot %s is in the snapshot group of drive %q, so a copy-on-write restore would share data with it; "+
-			"set allow_full_copy to restore it as a full copy: %w", snap.ID, src.Name, domain.ErrInvalidState)
+			"set allow_full_copy to restore it as a full copy: %w", snap.ID, snap.DriveName, domain.ErrInvalidState)
 	}
 	if grouped {
 		err = fc.FullCopyFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name, sizeBytes, sizeBytes)

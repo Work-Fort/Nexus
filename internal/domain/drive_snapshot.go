@@ -166,6 +166,10 @@ type VolumeFullCopier interface {
 	// VolumeInSnapshotGroup reports whether the volume is in a snapshot
 	// group.
 	VolumeInSnapshotGroup(ctx context.Context, volumeName string) (bool, error)
+	// DriveSnapshotInSnapshotGroup reports whether the drive snapshot's own
+	// subvolume is in a snapshot group. It is judged on the snapshot, not
+	// its drive, which may be deleted or replaced by another of that name.
+	DriveSnapshotInSnapshotGroup(ctx context.Context, driveID, snapID string) (bool, error)
 	// FullCopyVolume copies volume src into a new volume dest that shares
 	// no data with it, materialising at most maxBytes and limited to
 	// sizeBytes. It fails with ErrInvalidState when the filesystem lacks
