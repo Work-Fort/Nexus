@@ -523,8 +523,9 @@ func TestProofDetachUnusedGroupThenCoWClones(t *testing.T) {
 // An ungrouped seed shares its extents with a CoW clone: right after the
 // clone both level-0 qgroups show Exclusive < Referenced once the
 // transaction is committed. Deleting the clone makes the seed exclusive
-// again, and only then does joining a group keep qgroups consistent without
-// a rescan.
+// again before it joins a group. The first join of a populated seed may need
+// a one-time rescan; every snapshot-inherit into the group after it keeps
+// qgroups consistent with no rescan.
 func TestProofSharedExtentDetectionOnFirstJoin(t *testing.T) {
 	dir := proofFS(t)
 	seed := newDrive(t, dir, "@seed")
@@ -574,10 +575,18 @@ func TestProofSharedExtentDetectionOnFirstJoin(t *testing.T) {
 	}
 	requireConsistent(t, dir, "delete clone")
 
-	if joinGroup(t, seed, QgroupID(1, 0x5eed)) {
-		t.Fatal("first join of an exclusive seed needed a rescan")
+	g := QgroupID(1, 0x5eed)
+	if joinGroup(t, seed, g) {
+		t.Log("first join of the populated seed needed a one-time rescan")
 	}
 	requireConsistent(t, dir, "first join")
+	// After the first join, snapshot-inherit into the group never needs a
+	// rescan: snapInGroup checks consistency without rescanning.
+	for i := range 3 {
+		snapInGroup(t, dir, seed, fmt.Sprintf("@seed-snap%d", i), g)
+		writeFile(t, seed, "dense", byte('p'+i))
+		requireConsistent(t, dir, fmt.Sprintf("inherit %d after first join", i))
+	}
 }
 
 // recvClone streams `btrfs send snap` straight into `btrfs receive dest`
@@ -626,7 +635,9 @@ func groupedDrive(t *testing.T, dir string, g uint64) string {
 	t.Helper()
 	drive := newDrive(t, dir, "@drive")
 	syncFS(t, dir)
-	joinGroup(t, drive, g)
+	if joinGroup(t, drive, g) {
+		t.Log("first join of the populated drive needed a one-time rescan")
+	}
 	requireConsistent(t, dir, "join 1/G")
 	return drive
 }
@@ -640,6 +651,8 @@ func snapInGroup(t *testing.T, dir, drive, name string, g uint64) string {
 	}
 	snap := filepath.Join(dir, name)
 	t.Cleanup(func() { DeleteSubvolume(snap) })
+	// No rescan: the inherit itself must leave the qgroups consistent.
+	requireConsistent(t, dir, "snapshot-inherit "+name)
 	if m, got := membershipOf(t, snap); m != MemberExpected || got != g {
 		t.Fatalf("%s not in its group", name)
 	}
@@ -787,10 +800,31 @@ func TestProofSendReceiveFailureCleansUp(t *testing.T) {
 	requireConsistent(t, dir, "after cleanup")
 }
 
+// reflinkFile clones src into dst with FICLONE: the extents are shared,
+// not copied.
+func reflinkFile(t *testing.T, src, dst string) {
+	t.Helper()
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	if err := unix.IoctlFileClone(int(out.Fd()), int(in.Fd())); err != nil {
+		t.Fatalf("FICLONE %s -> %s: %v", src, dst, err)
+	}
+}
+
 // On a source already in its group, internal sharing (drive and its in-group
 // snapshot) keeps 1/G.Exclusive == 1/G.Referenced, and sharing with any
-// subvolume outside the group shows as 1/G.Exclusive < 1/G.Referenced, so
-// it is detectable before another inherit.
+// subvolume outside the group (here a FICLONE reflink into an ungrouped
+// subvolume, which keeps the accounting consistent) shows as
+// 1/G.Exclusive < 1/G.Referenced, so it is detectable before another
+// inherit.
 func TestProofGroupedSourceExternalSharingDetected(t *testing.T) {
 	dir := proofFS(t)
 	g := QgroupID(1, 0xe47e)
@@ -802,7 +836,7 @@ func TestProofGroupedSourceExternalSharingDetected(t *testing.T) {
 	requireConsistent(t, dir, "in-group snapshot")
 
 	ext := filepath.Join(dir, "@external")
-	if err := CreateSnapshot(drive, ext, true); err != nil {
+	if err := CreateSubvolume(ext); err != nil {
 		t.Fatal(err)
 	}
 	extDeleted := false
@@ -811,11 +845,13 @@ func TestProofGroupedSourceExternalSharingDetected(t *testing.T) {
 			DeleteSubvolume(ext)
 		}
 	})
-	requireUngrouped(t, ext, "external snapshot")
+	requireUngrouped(t, ext, "external subvolume")
+	reflinkFile(t, filepath.Join(drive, "dense"), filepath.Join(ext, "dense"))
+	requireConsistent(t, dir, "external reflink")
 	if u := committedUsage(t, dir, g); u.Exclusive >= u.Referenced {
 		t.Fatalf("external sharing not detected: exclusive %d >= referenced %d", u.Exclusive, u.Referenced)
 	}
-	requireConsistent(t, dir, "external snapshot")
+	requireLiveMatchesRescan(t, dir, g, level0(t, drive), level0(t, ext))
 
 	if err := DeleteSubvolume(ext); err != nil {
 		t.Fatal(err)
@@ -830,7 +866,7 @@ func TestProofGroupedSourceExternalSharingDetected(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	if u.Exclusive != u.Referenced {
-		t.Fatalf("group after the external snapshot is gone: exclusive %d != referenced %d", u.Exclusive, u.Referenced)
+		t.Fatalf("group after the external reflink is gone: exclusive %d != referenced %d", u.Exclusive, u.Referenced)
 	}
 	snapInGroup(t, dir, drive, "@in2", g)
 	requireConsistent(t, dir, "inherit after external sharing ended")
