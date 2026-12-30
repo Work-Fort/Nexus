@@ -204,9 +204,9 @@ func TestVerifyLiveRefusals(t *testing.T) {
 		"gate mounted twice": {want: ErrVirtiofs, edit: func(l *live) {
 			l.mounts(goodRootfs(), l.gateMount(), l.gateMount(), l.outMount())
 		}},
-		"no gate mount":                {want: ErrVirtiofs, edit: func(l *live) { l.mounts(goodRootfs(), l.outMount()) }},
-		"pinned gate of another owner": {want: ErrVirtiofs, edit: func(l *live) { l.gate = "/nonexistent/nexus-isolated-gate" }},
-		"group-writable pinned gate":   {want: ErrVirtiofs, edit: func(l *live) { _ = os.Chmod(l.gate, 0o775) }},
+		"no gate mount":              {want: ErrVirtiofs, edit: func(l *live) { l.mounts(goodRootfs(), l.outMount()) }},
+		"missing pinned gate":        {want: ErrVirtiofs, edit: func(l *live) { l.gate = "/nonexistent/nexus-isolated-gate" }},
+		"group-writable pinned gate": {want: ErrVirtiofs, edit: func(l *live) { _ = os.Chmod(l.gate, 0o775) }},
 		"output of another generation": {want: ErrVirtiofs, edit: func(l *live) {
 			l.mounts(goodRootfs(), l.gateMount(), bindMount(strings.Replace(l.out, "/g-1/", "/g-2/", 1), outAt, "rw"))
 		}},

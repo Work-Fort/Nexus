@@ -132,6 +132,10 @@ func TestVerify(t *testing.T) {
 			write(t, e.v.ProcRoot+"/self/mountinfo", baseMounts+"30 1 0:4 net:[1] "+e.t.NetNSPath+" rw - nsfs nsfs rw\n")
 		}},
 		{"netns path left", CheckNetNS, func(t *testing.T, e *env) { write(t, e.t.NetNSPath, "") }},
+		{"gate mounted", CheckNetNS, func(t *testing.T, e *env) {
+			write(t, e.v.ProcRoot+"/self/mountinfo", baseMounts+"30 1 8:1 /usr/bin/nexus-isolated-gate "+e.t.NetNSPath+".gate/nexus-isolated-gate ro - ext4 src rw\n")
+		}},
+		{"gate path left", CheckNetNS, func(t *testing.T, e *env) { write(t, e.t.NetNSPath+".gate/nexus-isolated-gate", "") }},
 		{"no mountinfo", CheckNetNS, func(_ *testing.T, e *env) { e.v.MountInfoPath = "/nonexistent/mountinfo" }},
 		{"empty netns", CheckNetNS, func(_ *testing.T, e *env) { e.t.NetNSPath = "" }},
 		{"listener", CheckListeners, func(_ *testing.T, e *env) { e.listeners.n = 1 }},
