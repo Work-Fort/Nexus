@@ -264,15 +264,9 @@ const (
 	NodeTaintCloudBroker = "cloud-broker"
 )
 
-// CheckNodeAdmitsVM reports whether a VM with tags may be created or started
-// on the node described by node. It applies the same rules as PeerAdmitsVM
-// (an ephemeral node carries an implicit ephemeral=true:NoSchedule taint) and
-// returns an ErrNodeUnschedulable naming the reason when it may not:
-// cordoned, draining, the no-local-workloads system taint (refused whatever
-// the VM tolerates), or the first untolerated NoSchedule/NoExecute taint. The
-// cloud-broker system taint is ignored.
-// PreferNoSchedule is a soft preference and never refuses.
-func CheckNodeAdmitsVM(node EvictionPeer, tags []string) error {
+// CheckNodeNotCordoned returns an ErrNodeUnschedulable when node is
+// cordoned or draining. Unlike CheckNodeAdmitsVM it ignores taints.
+func CheckNodeNotCordoned(node EvictionPeer) error {
 	name := node.Name
 	if name == "" {
 		name = "this node"
@@ -284,6 +278,27 @@ func CheckNodeAdmitsVM(node EvictionPeer, tags []string) error {
 	}
 	if node.Draining {
 		return fmt.Errorf("%s is draining: %w", name, ErrNodeUnschedulable)
+	}
+	return nil
+}
+
+// CheckNodeAdmitsVM reports whether a VM with tags may be created or started
+// on the node described by node. It applies the same rules as PeerAdmitsVM
+// (an ephemeral node carries an implicit ephemeral=true:NoSchedule taint) and
+// returns an ErrNodeUnschedulable naming the reason when it may not:
+// cordoned, draining, the no-local-workloads system taint (refused whatever
+// the VM tolerates), or the first untolerated NoSchedule/NoExecute taint. The
+// cloud-broker system taint is ignored.
+// PreferNoSchedule is a soft preference and never refuses.
+func CheckNodeAdmitsVM(node EvictionPeer, tags []string) error {
+	if err := CheckNodeNotCordoned(node); err != nil {
+		return err
+	}
+	name := node.Name
+	if name == "" {
+		name = "this node"
+	} else {
+		name = "node " + name
 	}
 	taints := node.Taints
 	if node.Ephemeral {

@@ -315,6 +315,21 @@ func (s *VMService) checkNodeAdmits(tags []string) error {
 	return domain.CheckNodeAdmitsVM(fn(), tags)
 }
 
+// checkNodeAcceptsNewDrives refuses creating a drive by cloning while this
+// node is cordoned or draining, so a caller fails over to an open node
+// before any snapshot or clone is taken. Taints are deliberately not
+// checked: a tainted node still admits VMs that tolerate it, and those VMs
+// need their drives cloned here.
+func (s *VMService) checkNodeAcceptsNewDrives() error {
+	s.policyMu.RLock()
+	fn := s.nodeSchedule
+	s.policyMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	return domain.CheckNodeNotCordoned(fn())
+}
+
 func (s *VMService) currentPolicy() domain.AppPolicy {
 	s.policyMu.RLock()
 	fn := s.policyProvider
