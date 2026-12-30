@@ -579,28 +579,24 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 		prevExp = &pe
 	}
 	m.mu.Unlock()
-	if l.remote != nil {
-		// The VM host extends its own expiry first and rechecks the
-		// caller's live VM authorization; a refusal leaves the lease as is.
-		// A zero expiry is until_revoked on the wire.
-		var exp time.Time
-		if !req.UntilRevoked {
-			exp = m.opts.Now().UTC().Add(ttl)
-			if !req.ExpiresAt.IsZero() {
-				exp = req.ExpiresAt.UTC()
-			}
-		}
-		if err := m.updateRemote(ctx, l, exp, req.Caller); err != nil {
-			return domain.RemoteDeviceLease{}, err
-		}
-	}
+	// The new deadline is computed once, so the VM host's bridge and the
+	// device node's lease end at the same instant. A zero expiry is
+	// until_revoked on the wire.
+	var exp time.Time
 	var expP *time.Time
 	if !req.UntilRevoked {
-		exp := m.opts.Now().UTC().Add(ttl)
+		exp = m.opts.Now().UTC().Add(ttl)
 		if !req.ExpiresAt.IsZero() {
 			exp = req.ExpiresAt.UTC()
 		}
 		expP = &exp
+	}
+	if l.remote != nil {
+		// The VM host extends its own expiry first and rechecks the
+		// caller's live VM authorization; a refusal leaves the lease as is.
+		if err := m.updateRemote(ctx, l, exp, req.Caller); err != nil {
+			return domain.RemoteDeviceLease{}, err
+		}
 	}
 	// Replicate the extended projection first: an extension the cluster
 	// did not commit is refused (503) and leaves the lease as is.
@@ -633,7 +629,7 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 		l.timer = nil
 	}
 	if expP != nil {
-		l.timer = time.AfterFunc(ttl, func() { m.release(l, "lease expired") })
+		l.timer = time.AfterFunc(max(exp.Sub(m.opts.Now()), 0), func() { m.release(l, "lease expired") })
 	}
 	tun := d.tun
 	view := l.view()
