@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -151,8 +152,10 @@ func (s *VMService) joinSnapshotGroup(ctx context.Context, d *domain.Drive) erro
 // of its snapshot group (older versions put drives in at creation), and
 // clears its recorded group, so the drive starts ungrouped: its CoW clones
 // then keep the quota numbers consistent, and its first snapshot joins a
-// fresh group. It is idempotent and returns how many drives it handled; a
-// drive it can't detach is logged and left for the next pass.
+// fresh group. It is the startup pass: a drive it can't detach (for example
+// while a transient clone still sits in its group) is logged and recorded,
+// and RetryFailedSnapshotGroupDetaches retries only those drives. It is
+// idempotent and returns how many drives it handled.
 func (s *VMService) DetachUnusedSnapshotGroups(ctx context.Context) (int, error) {
 	if s.storage == nil || s.driveStore == nil || s.driveSnapshots == nil {
 		return 0, nil
@@ -170,37 +173,116 @@ func (s *VMService) DetachUnusedSnapshotGroups(ctx context.Context) (int, error)
 		if s.checkLocalNode("", d.NodeID) != nil {
 			continue
 		}
-		if s.detachUnusedSnapshotGroup(ctx, det, d) {
+		switch s.detachUnusedSnapshotGroup(ctx, det, d) {
+		case detachDone:
+			s.setDetachRetry(d.ID, false)
 			n++
+		case detachFailed:
+			s.setDetachRetry(d.ID, true)
+		default:
+			s.setDetachRetry(d.ID, false)
 		}
 	}
 	return n, nil
 }
 
+// RetryFailedSnapshotGroupDetaches retries the detach for the drives the
+// startup pass failed on, and only those: a drive whose snapshots were
+// created and deleted at runtime is never detached here, since taking a
+// volume out of its group flips the filesystem's quota numbers inconsistent.
+// A drive leaves the retry set once detached, once it has a snapshot, or
+// once it is gone, no longer local or no longer hot. It returns how many
+// drives it detached and how many are left to retry.
+func (s *VMService) RetryFailedSnapshotGroupDetaches(ctx context.Context) (detached, left int) {
+	det, ok := s.storage.(domain.SnapshotGroupDetacher)
+	if !ok || s.driveStore == nil || s.driveSnapshots == nil {
+		return 0, 0
+	}
+	for _, id := range s.detachRetryIDs() {
+		d, err := s.driveStore.GetDrive(ctx, id)
+		if err != nil {
+			if errors.Is(err, domain.ErrNotFound) {
+				s.setDetachRetry(id, false)
+			}
+			continue
+		}
+		if s.checkLocalNode("", d.NodeID) != nil {
+			s.setDetachRetry(id, false)
+			continue
+		}
+		switch s.detachUnusedSnapshotGroup(ctx, det, d) {
+		case detachDone:
+			log.Info("drive snapshot space: took a drive without snapshots out of its snapshot group on retry", "drive", d.Name)
+			s.setDetachRetry(id, false)
+			detached++
+		case detachFailed:
+		default:
+			s.setDetachRetry(id, false)
+		}
+	}
+	return detached, len(s.detachRetryIDs())
+}
+
+func (s *VMService) setDetachRetry(id string, retry bool) {
+	s.detachRetryMu.Lock()
+	defer s.detachRetryMu.Unlock()
+	if !retry {
+		delete(s.detachRetry, id)
+		return
+	}
+	if s.detachRetry == nil {
+		s.detachRetry = map[string]struct{}{}
+	}
+	s.detachRetry[id] = struct{}{}
+}
+
+func (s *VMService) detachRetryIDs() []string {
+	s.detachRetryMu.Lock()
+	defer s.detachRetryMu.Unlock()
+	ids := make([]string, 0, len(s.detachRetry))
+	for id := range s.detachRetry {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+type detachOutcome int
+
+const (
+	detachSkipped detachOutcome = iota // has snapshots, or nothing to detach
+	detachDone
+	detachFailed // transient: worth retrying
+)
+
 // detachUnusedSnapshotGroup detaches drive d when it has no snapshots,
 // holding its custody lock so no first snapshot starts meanwhile.
-func (s *VMService) detachUnusedSnapshotGroup(ctx context.Context, det domain.SnapshotGroupDetacher, d *domain.Drive) bool {
+func (s *VMService) detachUnusedSnapshotGroup(ctx context.Context, det domain.SnapshotGroupDetacher, d *domain.Drive) detachOutcome {
 	unlock := s.lockCustody(d.ID)
 	defer unlock()
 	n, err := s.driveSnapshots.CountDriveSnapshots(ctx, d.ID)
-	if err != nil || n > 0 {
-		return false
+	if err != nil {
+		log.Warn("drive snapshot space: count snapshots of a drive", "drive", d.Name, "err", err)
+		return detachFailed
+	}
+	if n > 0 {
+		return detachSkipped
 	}
 	if d.Tier != "" && d.Tier != domain.DriveTierHot {
-		return false // no hot volume to detach
+		return detachSkipped // no hot volume to detach
 	}
 	if err := det.DetachSnapshotGroup(ctx, d.Name, d.ID); err != nil {
-		log.Warn("drive snapshot space: take a drive without snapshots out of its snapshot group", "drive", d.Name, "err", err)
-		return false
+		log.Warn("drive snapshot space: take a drive without snapshots out of its snapshot group (will retry)", "drive", d.Name, "err", err)
+		return detachFailed
 	}
 	if d.SnapshotQgroup != "" {
 		if err := s.driveSnapshots.SetDriveSnapshotQgroup(ctx, d.ID, ""); err != nil {
-			log.Warn("drive snapshot space: clear the recorded snapshot group", "drive", d.Name, "err", err)
-			return false
+			log.Warn("drive snapshot space: clear the recorded snapshot group (will retry)", "drive", d.Name, "err", err)
+			return detachFailed
 		}
 		d.SnapshotQgroup = ""
 	}
-	return true
+	return detachDone
 }
 
 // reserveFirstSnapshotSpace charges drive d's snapshot space to its owner
@@ -430,26 +512,51 @@ func (s *VMService) RefreshDriveSnapshotSpace(ctx context.Context) error {
 	return nil
 }
 
-// StartDriveSnapshotSpace runs RefreshDriveSnapshotSpace now and then every
-// interval until ctx ends, when the storage backend bounds snapshot space.
+// detachRetryBackoff is how long after startup the drives the startup
+// detach pass failed on are retried, before falling back to every tick.
+var detachRetryBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second}
+
+// StartDriveSnapshotSpace detaches drives without snapshots from their
+// groups now, before returning (so it runs before the API listens and a
+// clone made right after a restart can't race it), then runs
+// RefreshDriveSnapshotSpace now and every interval until ctx ends, when the
+// storage backend bounds snapshot space. Drives the startup detach failed
+// on are retried after a short backoff and then on every tick.
 func (s *VMService) StartDriveSnapshotSpace(ctx context.Context, interval time.Duration) {
 	if _, ok := s.snapshotSpaceStorage(); !ok || s.driveSnapshots == nil || interval <= 0 {
 		return
 	}
+	if _, err := s.DetachUnusedSnapshotGroups(ctx); err != nil {
+		log.Warn("drive snapshot space: detach drives without snapshots from their groups", "err", err)
+	}
 	go func() {
-		if _, err := s.DetachUnusedSnapshotGroups(ctx); err != nil {
-			log.Warn("drive snapshot space: detach drives without snapshots from their groups", "err", err)
-		}
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		var backoff <-chan time.Time
+		step := 0
+		next := func() {
+			backoff = nil
+			if len(s.detachRetryIDs()) > 0 && step < len(detachRetryBackoff) {
+				backoff = time.After(detachRetryBackoff[step])
+				step++
+			}
+		}
+		next()
 		for {
 			if err := s.RefreshDriveSnapshotSpace(ctx); err != nil {
 				log.Warn("drive snapshot space pass", "err", err)
 			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
+			for waiting := true; waiting; {
+				select {
+				case <-ctx.Done():
+					return
+				case <-backoff:
+					s.RetryFailedSnapshotGroupDetaches(ctx)
+					next()
+				case <-ticker.C:
+					s.RetryFailedSnapshotGroupDetaches(ctx)
+					waiting = false
+				}
 			}
 		}
 	}()

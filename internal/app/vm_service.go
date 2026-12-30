@@ -152,6 +152,10 @@ type VMService struct {
 	publish       publishState
 	vpn           domain.VPNProvider
 	remoteDevices domain.RemoteDeviceManager
+	// detachRetry holds IDs of drives that had no snapshots at startup but
+	// failed the startup snapshot-group detach; only those are retried.
+	detachRetryMu sync.Mutex
+	detachRetry   map[string]struct{}
 	// firstRuns holds the first run of VMs created with remote_devices: the
 	// run their create-time leases are bound to, prepared on the run
 	// preparer until StartVM boots it.
