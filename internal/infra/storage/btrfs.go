@@ -534,11 +534,14 @@ func (s *BtrfsStorage) RestoreVolume(ctx context.Context, snapshotName, volumeNa
 // Unlike RestoreVolume, this is non-destructive — it is the primitive
 // behind CSI clone-from-snapshot semantics, where the "data source"
 // is a snapshot and the resulting PVC is a fresh volume.
-func (s *BtrfsStorage) CloneVolume(_ context.Context, snapshotName, newVolumeName string) error {
+func (s *BtrfsStorage) CloneVolume(ctx context.Context, snapshotName, newVolumeName string) error {
 	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
 	volPath := filepath.Join(s.basePath, newVolumeName)
 	if _, err := os.Stat(volPath); err == nil {
 		return fmt.Errorf("clone target %s: %w", newVolumeName, os.ErrExist)
+	}
+	if err := s.refuseGroupedCoWClone(ctx, snapPath, "volume snapshot "+snapshotName); err != nil {
+		return err
 	}
 	if err := btrfs.CreateSnapshot(snapPath, volPath, false); err != nil {
 		return fmt.Errorf("clone volume %s from %s: %w", newVolumeName, snapshotName, err)
@@ -707,11 +710,24 @@ func (s *BtrfsStorage) EnsureSnapshotGroup(ctx context.Context, volumeName, driv
 	if limitBytes == 0 {
 		return "", fmt.Errorf("snapshot group limit must be > 0: %w", domain.ErrValidation)
 	}
+	path := filepath.Join(s.basePath, volumeName)
+	_, inGroup, err := s.snapshotGroupMembership(ctx, path, snapshotGroupID(driveID))
+	if err != nil {
+		return "", fmt.Errorf("snapshot group of drive %s: %w", driveID, err)
+	}
+	if !inGroup {
+		// First join: only with positive evidence that it needs no rescan.
+		// A volume already in its group (a re-join after a rollback) may
+		// share data with its own snapshots; that is inside the group.
+		if err := s.checkFirstJoin(path, volumeName); err != nil {
+			return "", err
+		}
+	}
 	q := btrfs.FormatQgroupID(snapshotGroupID(driveID))
 	if err := s.runQuotaHelper(ctx, "group-ensure", s.basePath, q, strconv.FormatUint(limitBytes, 10)); err != nil {
 		return "", fmt.Errorf("snapshot group of drive %s: %w", driveID, err)
 	}
-	if err := s.runQuotaHelper(ctx, "group-assign", filepath.Join(s.basePath, volumeName), q); err != nil {
+	if err := s.runQuotaHelper(ctx, "group-assign", path, q); err != nil {
 		return "", fmt.Errorf("put drive %s into its snapshot group: %w", volumeName, err)
 	}
 	return q, nil
@@ -833,7 +849,7 @@ func (s *BtrfsStorage) RollbackFromDriveSnapshot(ctx context.Context, driveID, s
 
 // CloneFromDriveSnapshot materialises a writable copy of a drive snapshot at
 // a brand-new volume path. Fails if the destination already exists.
-func (s *BtrfsStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID, newVolumeName string) error {
+func (s *BtrfsStorage) CloneFromDriveSnapshot(ctx context.Context, driveID, snapID, newVolumeName string) error {
 	snapPath, err := s.driveSnapshotPath(driveID, snapID)
 	if err != nil {
 		return err
@@ -841,6 +857,9 @@ func (s *BtrfsStorage) CloneFromDriveSnapshot(_ context.Context, driveID, snapID
 	volPath := filepath.Join(s.basePath, newVolumeName)
 	if _, err := os.Lstat(volPath); err == nil {
 		return fmt.Errorf("clone target %s: %w", newVolumeName, os.ErrExist)
+	}
+	if err := s.refuseGroupedCoWClone(ctx, snapPath, "drive snapshot "+driveID+"/"+snapID); err != nil {
+		return err
 	}
 	if err := btrfs.CreateSnapshot(snapPath, volPath, false); err != nil {
 		return fmt.Errorf("clone volume %s from drive snapshot %s/%s: %w", newVolumeName, driveID, snapID, err)

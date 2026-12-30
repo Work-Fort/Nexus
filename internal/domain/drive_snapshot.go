@@ -156,3 +156,32 @@ type DriveSnapshotSpace interface {
 	// holds.
 	DriveSnapshotExclusiveBytes(ctx context.Context, driveID, snapID string) (uint64, error)
 }
+
+// VolumeFullCopier is implemented by storage backends whose snapshot groups
+// make a copy-on-write clone of a grouped volume unsafe for the quota
+// numbers (btrfs with the quota helper). A clone of a volume in a snapshot
+// group is then a full copy sharing no data with the source, made only when
+// the caller allows it.
+type VolumeFullCopier interface {
+	// VolumeInSnapshotGroup reports whether the volume is in a snapshot
+	// group.
+	VolumeInSnapshotGroup(ctx context.Context, volumeName string) (bool, error)
+	// FullCopyVolume copies volume src into a new volume dest that shares
+	// no data with it, materialising at most maxBytes and limited to
+	// sizeBytes. It fails with ErrInvalidState when the filesystem lacks
+	// room for it.
+	FullCopyVolume(ctx context.Context, src, dest string, maxBytes, sizeBytes uint64) error
+	// FullCopyFromDriveSnapshot is FullCopyVolume from a drive snapshot.
+	FullCopyFromDriveSnapshot(ctx context.Context, driveID, snapID, dest string, maxBytes, sizeBytes uint64) error
+}
+
+// SnapshotGroupDetacher is implemented by storage backends with snapshot
+// groups. A drive that joined its group before it had a snapshot (older
+// versions did so at creation) is taken back out, so it starts ungrouped
+// again.
+type SnapshotGroupDetacher interface {
+	// DetachSnapshotGroup takes the drive's volume out of its snapshot
+	// group and destroys the group. It refuses while the group has any
+	// other member, such as a snapshot. Being out already is no error.
+	DetachSnapshotGroup(ctx context.Context, volumeName, driveID string) error
+}

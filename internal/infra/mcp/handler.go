@@ -919,6 +919,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("mount_path", mcp.Description("Optional mount path; inherits from source when omitted")),
 		mcp.WithString("snapshot_name", mcp.Description("Optional intermediate snapshot name; if set, the snapshot is retained")),
 		mcp.WithBoolean("allow_live", mcp.Description("Clone a source attached read-write to a running VM (crash-consistent only)")),
+		mcp.WithBoolean("allow_full_copy", mcp.Description("When the source has snapshots, copy all of its data instead of failing (default false: copy-on-write only)")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("The new drive's tags; the source's tags are not copied")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		src, errRes := requireString(req, "source_volume_ref")
@@ -938,6 +939,7 @@ func registerDriveTools(s *server.MCPServer, svc *app.VMService) {
 			MountPath:       mountPath,
 			SnapshotName:    snapName,
 			AllowLive:       mcp.ParseBoolean(req, "allow_live", false),
+			AllowFullCopy:   mcp.ParseBoolean(req, "allow_full_copy", false),
 			Tags:            req.GetStringSlice("tags", nil),
 		})
 		if err != nil {

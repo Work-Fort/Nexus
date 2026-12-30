@@ -55,6 +55,11 @@ type CloneDriveParams struct {
 	AllowLive bool // optional
 	// Tags are the new drive's tags. The source's tags are not copied.
 	Tags []string // optional
+	// AllowFullCopy permits a full copy (btrfs send | receive) when the
+	// source is in a snapshot group, where a copy-on-write clone would
+	// leave the quota numbers inconsistent. Without it such a clone fails
+	// with domain.ErrInvalidState before anything is copied.
+	AllowFullCopy bool // optional
 }
 
 // CloneDrive creates a new drive that is a copy-on-write clone of an
@@ -165,16 +170,30 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		unlockWriter()
 		return nil, err
 	}
-	err = s.storage.SnapshotVolume(ctx, src.Name, snapName)
-	releaseSrc()
-	unlockWriter()
+	fullCopy, err := s.cloneNeedsFullCopy(ctx, src, params.AllowFullCopy)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot source %s: %w", src.Name, err)
+		releaseSrc()
+		unlockWriter()
+		return nil, err
 	}
-
-	if err := s.storage.CloneVolume(ctx, snapName, params.Name); err != nil {
-		_ = s.storage.DeleteVolumeSnapshot(ctx, snapName)
-		return nil, fmt.Errorf("clone into %s: %w", params.Name, err)
+	if fullCopy {
+		err = s.fullCopyClone(ctx, src, params.Name, snapName, retainSnapshot)
+		releaseSrc()
+		unlockWriter()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		err = s.storage.SnapshotVolume(ctx, src.Name, snapName)
+		releaseSrc()
+		unlockWriter()
+		if err != nil {
+			return nil, fmt.Errorf("snapshot source %s: %w", src.Name, err)
+		}
+		if err := s.storage.CloneVolume(ctx, snapName, params.Name); err != nil {
+			_ = s.storage.DeleteVolumeSnapshot(ctx, snapName)
+			return nil, fmt.Errorf("clone into %s: %w", params.Name, err)
+		}
 	}
 
 	if err := s.storage.SetVolumeQuota(ctx, params.Name, src.SizeBytes); err != nil {
@@ -201,7 +220,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		return nil, fmt.Errorf("persist cloned drive: %w", err)
 	}
 
-	if !retainSnapshot {
+	if !retainSnapshot && !fullCopy {
 		if err := s.storage.DeleteVolumeSnapshot(ctx, snapName); err != nil {
 			// Non-fatal: the clone succeeded. The orphan snapshot will
 			// be cleaned up on next btrfs compaction.
@@ -212,7 +231,7 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 
 	log.Info("drive cloned",
 		"id", d.ID, "name", d.Name, "source", src.Name,
-		"snapshot_retained", retainSnapshot, "principal", principalName(ctx))
+		"snapshot_retained", retainSnapshot, "full_copy", fullCopy, "principal", principalName(ctx))
 	return d, nil
 }
 
@@ -295,4 +314,50 @@ func generateEphemeralSnapName(srcName string) string {
 		srcName = srcName[:maxSrc]
 	}
 	return srcName + suffix
+}
+
+// errGroupedCloneNeedsFullCopy refuses a copy-on-write clone of a drive in a
+// snapshot group.
+func errGroupedCloneNeedsFullCopy(name string) error {
+	return fmt.Errorf("source drive %q has snapshots, so a copy-on-write clone would share data with its snapshot group; "+
+		"set allow_full_copy to clone it as a full copy: %w", name, domain.ErrInvalidState)
+}
+
+// cloneNeedsFullCopy reports whether cloning src must be a full copy: it is
+// in a snapshot group on a backend that keeps groups exact. Such a clone
+// fails unless allowFullCopy is set.
+func (s *VMService) cloneNeedsFullCopy(ctx context.Context, src *domain.Drive, allowFullCopy bool) (bool, error) {
+	fc, ok := s.storage.(domain.VolumeFullCopier)
+	if !ok {
+		return false, nil
+	}
+	grouped, err := fc.VolumeInSnapshotGroup(ctx, src.Name)
+	if err != nil {
+		return false, fmt.Errorf("snapshot group of source drive %q: %w", src.Name, err)
+	}
+	if !grouped {
+		return false, nil
+	}
+	if !allowFullCopy {
+		return false, errGroupedCloneNeedsFullCopy(src.Name)
+	}
+	return true, nil
+}
+
+// fullCopyClone copies grouped drive src into the new volume name. A
+// retained snapshot is still taken; it joins the source's group.
+func (s *VMService) fullCopyClone(ctx context.Context, src *domain.Drive, name, snapName string, retainSnapshot bool) error {
+	fc := s.storage.(domain.VolumeFullCopier)
+	if retainSnapshot {
+		if err := s.storage.SnapshotVolume(ctx, src.Name, snapName); err != nil {
+			return fmt.Errorf("snapshot source %s: %w", src.Name, err)
+		}
+	}
+	if err := fc.FullCopyVolume(ctx, src.Name, name, src.SizeBytes, src.SizeBytes); err != nil {
+		if retainSnapshot {
+			_ = s.storage.DeleteVolumeSnapshot(context.WithoutCancel(ctx), snapName)
+		}
+		return fmt.Errorf("copy source %s into %s: %w", src.Name, name, err)
+	}
+	return nil
 }

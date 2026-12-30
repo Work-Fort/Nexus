@@ -143,16 +143,17 @@ func TestSnapshotSpaceGroupJoined(t *testing.T) {
 	}
 }
 
-// Brand-new drives join their group when they are created, so their first
-// snapshot needs no rescan; the group is recorded with the first snapshot.
-func TestSnapshotSpaceNewDriveJoinsAtCreate(t *testing.T) {
+// Brand-new drives start in no snapshot group (only their own level-0
+// qgroup): an eager group would later make their CoW clones leave the quota
+// numbers inconsistent. They join with their first snapshot.
+func TestSnapshotSpaceNewDriveStartsUngrouped(t *testing.T) {
 	e, sp := newSpaceEnv(t)
 	d, err := e.svc.CreateDrive(asCaller("me"), domain.CreateDriveParams{Name: "fresh", Size: "1Mi", MountPath: "/f"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sp.ensured) != 1 || sp.members["fresh"] != "1/"+d.ID {
-		t.Fatalf("ensured = %q, members = %v", sp.ensured, sp.members)
+	if len(sp.ensured) != 0 || sp.members["fresh"] != "" {
+		t.Fatalf("new drive joined a group: ensured = %q, members = %v", sp.ensured, sp.members)
 	}
 	got, _ := e.store.GetDrive(context.Background(), d.ID)
 	if got.SnapshotQgroup != "" {
@@ -426,5 +427,100 @@ func TestSnapshotSpaceWithoutGroups(t *testing.T) {
 	e.svc.AnnotateDriveSnapshots(ctx, d)
 	if d.Snapshots == nil || d.Snapshots.Count != 1 || d.Snapshots.SpaceBytes != 1<<20 || d.Snapshots.Full {
 		t.Fatalf("summary = %+v", d.Snapshots)
+	}
+}
+
+// detachingStorage is spaceStorage that can detach drives from their groups.
+type detachingStorage struct {
+	*spaceStorage
+	detached []string
+}
+
+func (s *detachingStorage) DetachSnapshotGroup(_ context.Context, volume, _ string) error {
+	s.detached = append(s.detached, volume)
+	delete(s.members, volume)
+	return nil
+}
+
+// Drives without snapshots are taken out of their group (older versions put
+// them in at creation) and their recorded group cleared; drives with
+// snapshots are left alone. A second pass is harmless.
+func TestDetachUnusedSnapshotGroups(t *testing.T) {
+	sp := newSpaceStorage()
+	ds := &detachingStorage{spaceStorage: sp}
+	e := newSpaceEnvWith(t, ds, sp)
+	ctx := context.Background()
+	e.drive(t, "kept", "me", "state")
+	e.drive(t, "empty", "me")
+	if _, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "kept"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.SetDriveSnapshotQgroup(ctx, "id-empty", "1/id-empty"); err != nil {
+		t.Fatal(err)
+	}
+	for pass := range 2 {
+		if _, err := e.svc.DetachUnusedSnapshotGroups(ctx); err != nil {
+			t.Fatalf("pass %d: %v", pass, err)
+		}
+	}
+	for _, v := range ds.detached {
+		if v != "empty" {
+			t.Fatalf("detached %q, which has snapshots", v)
+		}
+	}
+	if len(ds.detached) == 0 {
+		t.Fatal("drive without snapshots not detached")
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-empty"); d.SnapshotQgroup != "" {
+		t.Fatalf("recorded group not cleared: %q", d.SnapshotQgroup)
+	}
+	if d, _ := e.store.GetDrive(ctx, "id-kept"); d.SnapshotQgroup != "1/id-kept" {
+		t.Fatalf("grouped drive changed: %q", d.SnapshotQgroup)
+	}
+}
+
+// fullCopySpaceStorage is spaceStorage with full copies.
+type fullCopySpaceStorage struct {
+	*spaceStorage
+}
+
+func (s *fullCopySpaceStorage) VolumeInSnapshotGroup(_ context.Context, v string) (bool, error) {
+	return s.members[v] != "", nil
+}
+
+func (s *fullCopySpaceStorage) FullCopyVolume(_ context.Context, src, dest string, _, _ uint64) error {
+	s.calls = append(s.calls, "FullCopyVolume:"+src+"->"+dest)
+	s.volumes[dest] = true
+	return nil
+}
+
+func (s *fullCopySpaceStorage) FullCopyFromDriveSnapshot(_ context.Context, driveID, snapID, dest string, _, _ uint64) error {
+	s.calls = append(s.calls, "FullCopyFromDriveSnapshot:"+driveID+"/"+snapID+"->"+dest)
+	s.volumes[dest] = true
+	return nil
+}
+
+// A restore with allow_full_copy copies the snapshot instead of CoW-cloning
+// it out of its group.
+func TestRestoreDriveSnapshotFullCopy(t *testing.T) {
+	sp := newSpaceStorage()
+	e := newSpaceEnvWith(t, &fullCopySpaceStorage{sp}, sp)
+	e.drive(t, "state", "me", "state")
+	snap, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RestoreDriveSnapshot(asCaller("me"), app.RestoreDriveSnapshotParams{
+		SnapshotID: snap.ID, Name: "copy", AllowFullCopy: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var full, cow bool
+	for _, c := range e.fs.calls {
+		full = full || strings.HasPrefix(c, "FullCopyFromDriveSnapshot:id-state/"+snap.ID+"->copy")
+		cow = cow || strings.HasPrefix(c, "CloneFromDriveSnapshot:")
+	}
+	if !full || cow {
+		t.Fatalf("calls = %v", e.fs.calls)
 	}
 }

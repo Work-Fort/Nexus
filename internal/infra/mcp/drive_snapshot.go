@@ -224,6 +224,7 @@ func registerDriveSnapshotTools(s *server.MCPServer, svc *app.VMService) {
 		mcp.WithString("mount_path", mcp.Description("Mount path of the new drive; defaults to the source drive's, required once that drive was deleted")),
 		mcp.WithString("owner", mcp.Description("Owner of the new drive, as for a new drive")),
 		mcp.WithArray("tags", mcp.WithStringItems(), mcp.Description("Tags of the new drive")),
+		mcp.WithBoolean("allow_full_copy", mcp.Description("Copy all of the snapshot's data when a copy-on-write clone would share data with its snapshot group, instead of failing (default false)")),
 	), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, errRes := requireString(req, "id")
 		if errRes != nil {
@@ -236,6 +237,7 @@ func registerDriveSnapshotTools(s *server.MCPServer, svc *app.VMService) {
 		d, err := svc.RestoreDriveSnapshot(ctx, app.RestoreDriveSnapshotParams{
 			SnapshotID: id, Name: name, MountPath: mcp.ParseString(req, "mount_path", ""),
 			Owner: mcp.ParseString(req, "owner", ""), Tags: req.GetStringSlice("tags", nil),
+			AllowFullCopy: mcp.ParseBoolean(req, "allow_full_copy", false),
 		})
 		if err != nil {
 			return errResult(err)

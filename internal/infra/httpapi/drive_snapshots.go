@@ -80,6 +80,8 @@ type RestoreDriveSnapshotInput struct {
 		MountPath string   `json:"mount_path,omitempty" doc:"Mount path of the new drive; defaults to the source drive's, required once that drive was deleted"`
 		Owner     string   `json:"owner,omitempty" doc:"Owner of the new drive, as for a new drive"`
 		Tags      []string `json:"tags,omitempty" doc:"Tags of the new drive"`
+		// AllowFullCopy: see app.RestoreDriveSnapshotParams.
+		AllowFullCopy bool `json:"allow_full_copy,omitempty" doc:"Copy all of the snapshot's data into the new drive when a copy-on-write clone would share data with the snapshot group, instead of failing with 409 (default false)"`
 	}
 }
 
@@ -175,7 +177,7 @@ func registerDriveSnapshotRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *RestoreDriveSnapshotInput) (*DriveOutput, error) {
 		d, err := svc.RestoreDriveSnapshot(ctx, app.RestoreDriveSnapshotParams{
 			SnapshotID: input.ID, Name: input.Body.Name, MountPath: input.Body.MountPath,
-			Owner: input.Body.Owner, Tags: input.Body.Tags,
+			Owner: input.Body.Owner, Tags: input.Body.Tags, AllowFullCopy: input.Body.AllowFullCopy,
 		})
 		if err != nil {
 			return nil, mapDomainError(err)

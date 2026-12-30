@@ -272,6 +272,7 @@ type CloneDriveInput struct {
 		MountPath       string   `json:"mount_path,omitempty" doc:"Optional mount path; inherits from source when omitted"`
 		SnapshotName    string   `json:"snapshot_name,omitempty" doc:"Optional intermediate snapshot name; if set, the snapshot is retained"`
 		AllowLive       bool     `json:"allow_live,omitempty" doc:"Clone a source attached read-write to a running VM (crash-consistent only)"`
+		AllowFullCopy   bool     `json:"allow_full_copy,omitempty" doc:"When the source has snapshots, copy all of its data into the new drive instead of failing with 409 (default false: copy-on-write only)"`
 		Tags            []string `json:"tags,omitempty" doc:"The new drive's tags; the source's tags are not copied"`
 	}
 }
@@ -1832,7 +1833,9 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			"PersistentVolumeClaim with a VolumeSnapshot dataSource. The source drive " +
 			"may be detached, attached read-only, or attached to a stopped VM; a source " +
 			"attached read-write to a running VM returns 409 unless allow_live is set, " +
-			"which gives a crash-consistent clone only. " +
+			"which gives a crash-consistent clone only. A source in a snapshot group " +
+			"(one with snapshots) can't be cloned copy-on-write; it returns 409 before " +
+			"copying anything unless allow_full_copy is set, which copies all its data. " +
 			"When snapshot_name is set, the intermediate VolumeSnapshot " +
 			"is retained (caller-owned lifecycle); when omitted, an ephemeral snapshot " +
 			"is created and deleted after the clone completes. The response echoes " +
@@ -1848,6 +1851,7 @@ func registerDriveRoutes(api huma.API, svc *app.VMService) {
 			MountPath:       input.Body.MountPath,
 			SnapshotName:    input.Body.SnapshotName,
 			AllowLive:       input.Body.AllowLive,
+			AllowFullCopy:   input.Body.AllowFullCopy,
 			Tags:            input.Body.Tags,
 		})
 		if err != nil {

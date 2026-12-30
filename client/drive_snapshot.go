@@ -54,6 +54,10 @@ type RestoreDriveSnapshotParams struct {
 	MountPath string   `json:"mount_path,omitempty"`
 	Owner     string   `json:"owner,omitempty"`
 	Tags      []string `json:"tags,omitempty"`
+	// AllowFullCopy copies all of the snapshot's data when a copy-on-write
+	// clone would share data with its snapshot group; without it such a
+	// restore fails with 409.
+	AllowFullCopy bool `json:"allow_full_copy,omitempty"`
 }
 
 // RollbackDriveSnapshotResult is a rolled back drive and the snapshot of the

@@ -21,6 +21,11 @@
 //	                                       — put the subvolume at path into the
 //	                                         qgroup; rescans (and waits) when the
 //	                                         kernel asks for it
+//	nexus-quota group-detach <path> <level-1 id>
+//	                                       — take the subvolume at path out of
+//	                                         the qgroup and destroy it, when the
+//	                                         subvolume is its only member
+//	                                         (idempotent)
 //	nexus-quota group-membership <path>    — print the level-1 qgroups the
 //	                                         subvolume at path is in, as JSON
 //	nexus-quota snapshot-inherit <src> <dest-dir> <name> <level-1 id> <ro|rw>
@@ -61,7 +66,7 @@ func confine(path string) (string, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|group-membership|snapshot-inherit|usage> ...\n")
+		fmt.Fprintf(os.Stderr, "usage: nexus-quota <set-limit|set-limit-subvol|clear-limit|group-ensure|group-assign|group-detach|group-membership|snapshot-inherit|usage> ...\n")
 		os.Exit(1)
 	}
 
@@ -81,6 +86,8 @@ func main() {
 		exitOn(groupEnsure(os.Args[2:]))
 	case "group-assign":
 		exitOn(groupAssign(os.Args[2:]))
+	case "group-detach":
+		exitOn(groupDetach(os.Args[2:]))
 	case "group-membership":
 		exitOn(groupMembership(os.Args[2:]))
 	case "snapshot-inherit":
@@ -466,4 +473,52 @@ func snapshotInherit(args []string) error {
 		return fmt.Errorf("%s: %w: in no level-1 qgroup, want %s", a.src, btrfs.ErrQgroupMembership, btrfs.FormatQgroupID(a.group))
 	}
 	return btrfs.CreateSnapshotInheritFD(srcFd, dstFd, a.name, a.readOnly, a.group)
+}
+
+// groupDetach takes the subvolume at path out of a level-1 qgroup and
+// destroys the qgroup, undoing a snapshot group that a drive joined before
+// it had any snapshot. It refuses while the qgroup has any other member
+// (the drive's snapshots, or another volume). Already being out of the
+// qgroup, or the qgroup being gone, is no error.
+func groupDetach(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: nexus-quota group-detach <path> <level-1 id>")
+	}
+	group, err := btrfs.ParseGroupQgroupID(args[1])
+	if err != nil {
+		return err
+	}
+	fd, err := openSubvolume(args[0])
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd) //nolint:errcheck // read-only fd
+	path := helperroots.FdDirPath(fd)
+	q, _, err := subvolParents(fd)
+	if err != nil {
+		return err
+	}
+	members, err := btrfs.QgroupMembers(fd, group)
+	if errors.Is(err, btrfs.ErrQuotaNotEnabled) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, m := range members {
+		if m != q {
+			return fmt.Errorf("qgroup %s has another member %s (a snapshot or another volume); not detaching",
+				btrfs.FormatQgroupID(group), btrfs.FormatQgroupID(m))
+		}
+	}
+	rescan, err := btrfs.RemoveQgroupRelation(path, q, group)
+	if err != nil {
+		return err
+	}
+	if rescan {
+		if err := btrfs.RescanQuotaWait(path); err != nil {
+			return err
+		}
+	}
+	return btrfs.DestroyQgroup(path, group)
 }

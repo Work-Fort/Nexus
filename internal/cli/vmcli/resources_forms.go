@@ -88,6 +88,8 @@ func newDriveCloneCmd(rt *Runtime) *cobra.Command {
 	cmd.Flags().StringVar(&params.SnapshotName, "snapshot-name", "", "Keep the intermediate snapshot under this name")
 	cmd.Flags().BoolVar(&params.AllowLive, "allow-live", false,
 		"Clone a drive attached read-write to a running VM (crash-consistent only)")
+	cmd.Flags().BoolVar(&params.AllowFullCopy, "allow-full-copy", false,
+		"Copy all of the source's data when it has snapshots, instead of failing")
 	cmd.Flags().StringArrayVar(&params.Tags, "tag", nil, "Tag for the new drive (repeatable); the source's tags are not copied")
 	return cmd
 }

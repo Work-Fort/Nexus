@@ -234,6 +234,9 @@ type CloneDriveParams struct {
 	// AllowLive clones a source attached read-write to a running VM. The
 	// result is only crash-consistent.
 	AllowLive bool `json:"allow_live,omitempty"`
+	// AllowFullCopy lets a source with snapshots be cloned as a full copy
+	// (no data shared with it); without it such a clone fails with 409.
+	AllowFullCopy bool `json:"allow_full_copy,omitempty"`
 	// Tags are the new drive's tags; the source's are not copied.
 	Tags []string `json:"tags,omitempty"`
 }

@@ -2648,7 +2648,6 @@ func (s *VMService) CreateDrive(ctx context.Context, params domain.CreateDrivePa
 		s.storage.DeleteVolume(ctx, d.Name) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("store create drive: %w", err)
 	}
-	s.joinSnapshotGroupAtCreate(ctx, d)
 
 	s.syncDrive(ctx, d)
 	log.Info("drive created", "id", d.ID, "name", d.Name, "size", d.SizeBytes, "owner", d.Owner, "principal", principalName(ctx))

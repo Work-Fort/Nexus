@@ -55,7 +55,8 @@ func readCalls(t *testing.T, path string) []string {
 }
 
 func TestEnsureSnapshotGroupRunsHelper(t *testing.T) {
-	helper, calls := fakeQuotaHelper(t, "none")
+	stubFirstJoin(t, nil, btrfs.QuotaUsage{Referenced: 4096, Exclusive: 4096})
+	helper, calls := membershipHelper(t, `{"qgroup":"0/256","parents":[]}`, "none")
 	s := &BtrfsStorage{basePath: "/drives", quotaHelper: helper}
 	q, err := s.EnsureSnapshotGroup(context.Background(), "data", "drv", 3<<30)
 	if err != nil {
@@ -67,6 +68,7 @@ func TestEnsureSnapshotGroupRunsHelper(t *testing.T) {
 	}
 	got := readCalls(t, calls)
 	wantCalls := []string{
+		"group-membership /drives/data",
 		"group-ensure /drives " + want + " 3221225472",
 		"group-assign /drives/data " + want,
 	}
@@ -93,15 +95,16 @@ func TestEnsureSnapshotGroupErrors(t *testing.T) {
 		t.Fatalf("quotas off: limit: %v", err)
 	}
 
-	helper, calls := fakeQuotaHelper(t, "group-assign")
+	stubFirstJoin(t, nil, btrfs.QuotaUsage{})
+	helper, calls := membershipHelper(t, `{"qgroup":"0/256","parents":[]}`, "group-assign")
 	s := &BtrfsStorage{basePath: "/drives", quotaHelper: helper}
 	if _, err := s.EnsureSnapshotGroup(ctx, "data", "drv", 0); !errors.Is(err, domain.ErrValidation) {
 		t.Errorf("zero limit: err = %v, want ErrValidation", err)
 	}
-	if _, err := s.EnsureSnapshotGroup(ctx, "data", "drv", 1); err == nil || !strings.Contains(err.Error(), "boom") {
+	if _, err := s.EnsureSnapshotGroup(ctx, "data", "drv", 1); err == nil || !strings.Contains(err.Error(), "Operation not permitted") {
 		t.Errorf("failing assign: err = %v", err)
 	}
-	if len(readCalls(t, calls)) != 2 {
+	if len(readCalls(t, calls)) != 3 { // the zero limit fails before any call
 		t.Errorf("calls = %q", readCalls(t, calls))
 	}
 	for _, q := range []string{"", "0/256", "1/0", "x"} {
