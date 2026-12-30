@@ -242,13 +242,19 @@ SQLite migration `035`, PostgreSQL `024`:
   CoW clone, or the source of one) is refused with 409 and nothing is left
   behind: no group, no recorded `snapshot_qgroup`, no snapshot. Re-joining a
   drive already in its group (after a rollback) is not refused for sharing
-  data with its own snapshots.
+  data with its own snapshots. Both checks sync the filesystem before they
+  read the counters, so a snapshot right after a CoW clone sees its sharing.
+  A snapshot into an existing group also requires consistent qgroups and
+  `1/G.Exclusive == 1/G.Referenced`: sharing among the group's members is
+  fine, data shared with a volume outside the group is refused with 409.
 - A volume or snapshot in a group is never CoW-cloned out of it. Drive clone
   (`POST /v1/drives/clone`) and snapshot restore take `allow_full_copy`
   (default `false`): without it, a grouped source fails with 409 before
   anything is copied; with it, the new drive is a full copy streamed through
   an `io.Pipe` from `btrfs send` into `btrfs receive` (no temporary file),
-  staged, limited and only then published. Full copies reserve their bytes per
+  staged, limited and only then published. The copy is sent from a pinned
+  read-only snapshot (the retained clone snapshot when there is one), which
+  is also what is measured. Full copies reserve their bytes per
   filesystem (shared by every owner and drive) and must leave
   `max(5 GiB, 15% of the filesystem)` free; a copy that does not fit next to
   the ones in flight fails with 409. VM snapshot clones of grouped drive
@@ -257,8 +263,8 @@ SQLite migration `035`, PostgreSQL `024`:
   group and destroys the group, refusing while the group has another member;
   it is idempotent and never rescans: when the kernel marks qgroups
   inconsistent, the operator runs one rescan per node after every unused
-  group is detached, and first snapshot joins fail closed until then. At start the daemon detaches every local drive that has
-  no snapshots (older versions grouped drives at creation) and clears its
+  group is detached, and first snapshot joins fail closed until then. At
+  start the daemon detaches every local drive that has no snapshots (older versions grouped drives at creation) and clears its
   recorded group.
 
 ## 5. API, CLI, MCP
