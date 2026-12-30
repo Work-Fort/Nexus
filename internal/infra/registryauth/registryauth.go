@@ -3,6 +3,12 @@
 // Package registryauth builds HTTP clients and containerd resolvers for
 // authenticated, CA-trusted pulls from OCI Distribution registries.
 //
+// Registries that are not trusted with credentials (public registries) are
+// reached through a separate anonymous client: it never presents the client
+// certificate, Nexus never supplies credentials through it, and the only
+// credential it sends is an anonymous Bearer token issued by the registry's
+// token realm.
+//
 // Registry credentials (Authorization headers) and the mTLS client
 // certificate are pinned to explicitly trusted origins (scheme, host and
 // port, matched exactly — no subdomain or sibling matching). Every other
@@ -30,6 +36,7 @@ import (
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
 	dockerconfig "github.com/containerd/containerd/v2/core/remotes/docker/config"
+	"github.com/containerd/errdefs"
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 )
@@ -262,19 +269,26 @@ func (a *Auth) Credentials(host string) (string, string, error) {
 }
 
 // Resolver returns a containerd remotes resolver using the trust bundle,
-// origin-pinned credentials and Bearer/Basic token exchange.
+// origin-pinned credentials and Bearer/Basic token exchange. Registry hosts
+// trusted with credentials use HTTPClient and the configured credentials;
+// every other (public) registry host uses AnonymousHTTPClient with no
+// credentials, so an anonymous Bearer token challenge (401 WWW-Authenticate:
+// Bearer realm=...) can complete without trusting the host.
 func (a *Auth) Resolver(ctx context.Context) remotes.Resolver {
 	hc := a.HTTPClient()
-	authorizer := docker.NewDockerAuthorizer(
-		docker.WithAuthClient(hc),
-		docker.WithAuthCreds(a.Credentials),
+	anon := a.AnonymousHTTPClient()
+	anonAuthorizer := docker.NewDockerAuthorizer(
+		docker.WithAuthClient(anon),
+		docker.WithAuthCreds(nil),
 	)
 	var hosts docker.RegistryHosts
 	if a.cfg.HostsDir != "" {
-		hosts = dockerconfig.ConfigureHosts(ctx, dockerconfig.HostOptions{
-			HostDir:     dockerconfig.HostDirFromRoot(a.cfg.HostsDir),
+		hostDir := dockerconfig.HostDirFromRoot(a.cfg.HostsDir)
+		defaultTLS := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: a.roots}
+		trusted := dockerconfig.ConfigureHosts(ctx, dockerconfig.HostOptions{
+			HostDir:     hostDir,
 			Credentials: a.Credentials,
-			DefaultTLS:  &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: a.roots},
+			DefaultTLS:  defaultTLS,
 			UpdateClient: func(c *http.Client) error {
 				// Per-registry hosts.toml transports (ca.crt, client certs)
 				// stay in use for the registry origin; any other origin
@@ -286,14 +300,116 @@ func (a *Auth) Resolver(ctx context.Context) remotes.Resolver {
 			},
 			AuthorizerOpts: []docker.AuthorizerOpt{docker.WithAuthClient(hc)},
 		})
+		hosts = func(host string) ([]docker.RegistryHost, error) {
+			if a.TrustedHost(host) {
+				return trusted(host)
+			}
+			dir, err := hostDir(host)
+			if err != nil && !errdefs.IsNotFound(err) {
+				return nil, err
+			}
+			configured := dir != ""
+			rhosts, err := dockerconfig.ConfigureHosts(ctx, dockerconfig.HostOptions{
+				HostDir:    hostDir,
+				DefaultTLS: defaultTLS,
+				UpdateClient: func(c *http.Client) error {
+					// An untrusted host without a hosts.toml uses the
+					// credential-free storage transport; one an operator
+					// configured keeps its hosts.toml transport for
+					// direct requests. Either way only anonymous Bearer
+					// tokens may be sent and redirects to another origin
+					// are credential-free.
+					base := a.storeRT
+					if configured {
+						base = c.Transport
+					}
+					c.Transport = &anonymous{auth: a, base: base}
+					c.CheckRedirect = a.CheckRedirect
+					return nil
+				},
+			})(host)
+			if err != nil {
+				return nil, err
+			}
+			// Token fetches (to whatever realm the registry names) always
+			// go through the anonymous client with no credentials, never a
+			// hosts.toml transport that may present a client certificate.
+			for i := range rhosts {
+				rhosts[i].Authorizer = anonAuthorizer
+			}
+			return rhosts, nil
+		}
 	} else {
-		hosts = docker.ConfigureDefaultRegistries(
+		trusted := docker.ConfigureDefaultRegistries(
 			docker.WithClient(hc),
-			docker.WithAuthorizer(authorizer),
+			docker.WithAuthorizer(docker.NewDockerAuthorizer(
+				docker.WithAuthClient(hc),
+				docker.WithAuthCreds(a.Credentials),
+			)),
 			docker.WithPlainHTTP(a.plainLAN),
 		)
+		public := docker.ConfigureDefaultRegistries(
+			docker.WithClient(anon),
+			docker.WithAuthorizer(anonAuthorizer),
+			docker.WithPlainHTTP(a.plainLAN),
+		)
+		hosts = func(host string) ([]docker.RegistryHost, error) {
+			if a.TrustedHost(host) {
+				return trusted(host)
+			}
+			return public(host)
+		}
 	}
 	return docker.NewResolver(docker.ResolverOptions{Hosts: hosts})
+}
+
+// AnonymousHTTPClient returns a client for registries that are not trusted
+// with credentials (public registries). It never presents the client
+// certificate and Nexus never supplies credentials through it; the only
+// credential it carries is an anonymous Bearer token a public registry's
+// token realm issued. Basic credentials, Proxy-Authorization and Cookie
+// headers fail closed with ErrUntrustedOrigin, and redirects to another
+// origin are credential-free (CheckRedirect).
+func (a *Auth) AnonymousHTTPClient() *http.Client {
+	return &http.Client{Transport: &anonymous{auth: a, base: a.storeRT}, CheckRedirect: a.CheckRedirect}
+}
+
+// anonymous is the transport behind AnonymousHTTPClient.
+type anonymous struct {
+	auth *Auth
+	base http.RoundTripper
+}
+
+func (t *anonymous) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !anonymousHeaders(req.Header) {
+		return nil, fmt.Errorf("%w %s (only anonymous Bearer tokens may be sent to it)", ErrUntrustedOrigin, originOf(req.URL))
+	}
+	// A redirect off the origin of the request that was redirected goes
+	// through the credential-free storage transport, never base.
+	if req.Response != nil && req.Response.Request != nil && originOf(req.Response.Request.URL) != originOf(req.URL) {
+		return t.auth.storeRT.RoundTrip(req)
+	}
+	return t.base.RoundTrip(req)
+}
+
+// anonymousHeaders reports whether h carries no credentials other than a
+// single Bearer Authorization header.
+func anonymousHeaders(h http.Header) bool {
+	if _, ok := h["Proxy-Authorization"]; ok {
+		return false
+	}
+	if _, ok := h["Cookie"]; ok {
+		return false
+	}
+	v, ok := h["Authorization"]
+	if !ok {
+		return true
+	}
+	if len(v) != 1 {
+		return false
+	}
+	scheme, token, found := strings.Cut(strings.TrimSpace(v[0]), " ")
+	return found && strings.EqualFold(scheme, "Bearer") && strings.TrimSpace(token) != ""
 }
 
 // pinned keeps a hosts.toml-configured transport for the configured registry
