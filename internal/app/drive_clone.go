@@ -74,6 +74,10 @@ type CloneDriveParams struct {
 // partial. For seed or secrets drives, attach them read-only, or keep a
 // dedicated unattached "-seed" drive when the source must be quiescent.
 //
+// While this node is cordoned or draining the clone is refused with
+// domain.ErrNodeUnschedulable before anything is copied; node taints do not
+// refuse it.
+//
 // Implementation: SnapshotVolume(src, intermediate) ->
 // CloneVolume(intermediate, new) -> [optional] DeleteVolumeSnapshot.
 func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*domain.Drive, error) {
@@ -95,6 +99,11 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		return nil, err // store wraps with ErrNotFound
 	}
 	if err := s.authorizeDrive(ctx, src, driveChangeCaps...); err != nil {
+		return nil, err
+	}
+	// A cordoned or draining node takes no new drives: refuse before any
+	// snapshot, clone or quota charge so the caller fails over cheaply.
+	if err := s.checkNodeAcceptsNewDrives(); err != nil {
 		return nil, err
 	}
 	unlockCustody := s.lockCustody(src.ID)
