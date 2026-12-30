@@ -42,7 +42,7 @@ func TestHardwarePolicy_RegularGrantCannotBecomePersistent(t *testing.T) {
 	ctx := hwCtx("agent")
 	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
 
-	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "reg"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "reg"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestHardwarePolicy_RegularGrantCannotBecomePersistent(t *testing.T) {
 	hwForbidden(t, "SetTags do-not-reap on GPU VM", err)
 
 	// Without hardware the same tag is fine.
-	vm2, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "plain"})
+	vm2, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "plain"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,12 +72,12 @@ func TestHardwarePolicy_JobsOnlyDeniesVMs(t *testing.T) {
 	ctx := hwCtx("agent")
 	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
 
-	reg, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "reg"})
+	reg, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "reg"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	hwForbidden(t, "attach GPU to regular VM", svc.AttachDevice(ctx, "kfd", reg.ID))
-	pers, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "pers", Tags: []string{domain.TagDoNotReap}})
+	pers, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "pers", Tags: []string{domain.TagDoNotReap}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestHardwarePolicy_AcquisitionRecheck(t *testing.T) {
 	ctx := hwCtx("agent")
 	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
 
-	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "gpu-vm"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "gpu-vm"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestHardwarePolicy_PersistentHardwareCapCountsVMsOnce(t *testing.T) {
 		devStore.devices[d.ID] = d
 	}
 	mk := func(name string) *domain.VM {
-		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: name, Tags: []string{domain.TagDoNotReap}})
+		vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: name, Tags: []string{domain.TagDoNotReap}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,7 @@ func TestHardwarePolicy_RevokedOwnerFailsClosed(t *testing.T) {
 	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
 
 	ctx := hwCtx("agent")
-	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "owned"})
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "owned"})
 	if err != nil {
 		t.Fatal(err)
 	}

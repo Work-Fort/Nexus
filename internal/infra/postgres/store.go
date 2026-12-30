@@ -137,14 +137,14 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 		INSERT INTO vms (id, node_id, owner, name, image, runtime, state, created_at, ip, gateway, netns_path, network_id,
 			dns_servers, dns_search, root_size, cores, memory_gib, idle_timeout_sec, max_duration_sec, restart_policy, restart_strategy, shell,
 			init, template_id, script_override, env, shares, stopped_ttl_sec, stop_grace_sec, restart_max_tries, health_check, nested_containers, runs_as,
-			secrets_expected, memory_mib, labels, container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42)`,
+			secrets_expected, memory_mib, labels, container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints, device_classes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43)`,
 		vm.ID, vm.NodeID, vm.Owner, vm.Name, vm.Image, vm.Runtime, string(vm.State), vm.CreatedAt.UTC(),
 		vm.IP, vm.Gateway, vm.NetNSPath, vm.NetworkID, dnsServers, dnsSearch, vm.RootSize,
 		vm.Cores, domain.MiBToGiBCeil(vm.MemoryMiB), vm.IdleTimeoutSec, vm.MaxDurationSec,
 		string(vm.RestartPolicy), string(vm.RestartStrategy), vm.Shell,
 		vm.Init, templateID, scriptOverride, envJSON, sharesJSON, vm.StoppedTTLSec, vm.StopGraceSec, vm.RestartMaxTries, healthCheck, vm.NestedContainers, vm.RunsAs,
-		vm.SecretsExpected, vm.MemoryMiB, labelsJSON, vm.User, gidsJSON, vm.AllowRoot, vm.AllowRootReason, vm.ProjectID, marshalEndpoints(vm.Endpoints),
+		vm.SecretsExpected, vm.MemoryMiB, labelsJSON, vm.User, gidsJSON, vm.AllowRoot, vm.AllowRootReason, vm.ProjectID, marshalEndpoints(vm.Endpoints), marshalClasses(vm.DeviceClasses),
 	)
 	if err != nil {
 		return mapUnique(err, "VM "+vm.Name)
@@ -621,15 +621,28 @@ func (s *Store) updateDrive(ctx context.Context, id, query string, args ...any) 
 
 // --- domain.DeviceStore ---
 
-func (s *Store) CreateDevice(ctx context.Context, d *domain.Device) error {
-	var vmID sql.NullString
-	if d.VMID != "" {
-		vmID = sql.NullString{String: d.VMID, Valid: true}
+func marshalClasses(c []domain.DeviceClass) string {
+	if len(c) == 0 {
+		return "[]"
 	}
+	b, _ := json.Marshal(c)
+	return string(b)
+}
+
+func (s *Store) CreateDevice(ctx context.Context, d *domain.Device) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO devices (id, name, host_path, container_path, permissions, gid, vm_id, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		d.ID, d.Name, d.HostPath, d.ContainerPath, d.Permissions, int64(d.GID), vmID, d.CreatedAt.UTC())
-	return err
+		`INSERT INTO devices (id, name, host_path, container_path, permissions, gid, vm_id, created_at, class, shared, physical_key) VALUES ($1,$2,$3,$4,$5,$6,NULL,$7,$8,$9,$10)`,
+		d.ID, d.Name, d.HostPath, d.ContainerPath, d.Permissions, int64(d.GID), d.CreatedAt.UTC(), string(d.Class), d.Shared, d.PhysicalKey)
+	if err != nil {
+		return err
+	}
+	if d.VMID != "" {
+		if err := s.AttachDevice(ctx, d.ID, d.VMID); err != nil {
+			s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM devices WHERE id = $1`, d.ID) //nolint:errcheck // best-effort rollback
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetDevice(ctx context.Context, id string) (*domain.Device, error) {
@@ -641,56 +654,122 @@ func (s *Store) GetDeviceByName(ctx context.Context, name string) (*domain.Devic
 }
 
 func (s *Store) ResolveDevice(ctx context.Context, ref string) (*domain.Device, error) {
-	return s.scanDevice(ctx, `SELECT `+deviceCols+` FROM devices WHERE id = $1 OR name = $2`, ref, ref)
+	return s.scanDevice(ctx, `SELECT `+deviceCols+` FROM devices WHERE id = $1 OR name = $2 ORDER BY id = $1 DESC LIMIT 1`, ref, ref)
 }
 
 func (s *Store) ListDevices(ctx context.Context) ([]*domain.Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceCols+` FROM devices ORDER BY created_at DESC`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var devices []*domain.Device
-	for rows.Next() {
-		d, err := scanDeviceRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		devices = append(devices, d)
-	}
-	return devices, rows.Err()
+	return s.queryDevices(ctx, `SELECT `+deviceCols+` FROM devices ORDER BY created_at DESC`)
 }
 
+// AttachDevice attaches in one transaction, serialized per physical device by
+// an advisory lock, refusing when the physical device is held exclusively by
+// another VM, or the device is exclusive and the physical device is held by
+// another VM through any mapping.
 func (s *Store) AttachDevice(ctx context.Context, deviceID, vmID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET vm_id = $1 WHERE id = $2`, vmID, deviceID)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	var key string
+	var shared bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(NULLIF(physical_key, ''), host_path), shared FROM devices WHERE id = $1`, deviceID).
+		Scan(&key, &shared); err != nil {
+		if err == sql.ErrNoRows {
+			return domain.ErrNotFound
+		}
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('nexus-device:' || $1))`, key); err != nil {
+		return err
+	}
+	var holder string
+	err = tx.QueryRowContext(ctx, `
+		SELECT a.vm_id FROM device_attachments a JOIN devices o ON o.id = a.device_id
+		WHERE COALESCE(NULLIF(o.physical_key, ''), o.host_path) = $1 AND a.vm_id <> $2 AND (NOT o.shared OR NOT $3)
+		LIMIT 1`, key, vmID, shared).Scan(&holder)
+	switch {
+	case err == nil:
+		return fmt.Errorf("physical device %s held by VM %s: %w", key, holder, domain.ErrDeviceAttached)
+	case err != sql.ErrNoRows:
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO device_attachments (device_id, vm_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, deviceID, vmID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DetachDevice(ctx context.Context, deviceID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET vm_id = NULL WHERE id = $1`, deviceID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE device_id = $1`, deviceID)
+	return err
+}
+
+func (s *Store) DetachDeviceFromVM(ctx context.Context, deviceID, vmID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE device_id = $1 AND vm_id = $2`, deviceID, vmID)
 	return err
 }
 
 func (s *Store) DetachAllDevices(ctx context.Context, vmID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE devices SET vm_id = NULL WHERE vm_id = $1`, vmID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE vm_id = $1`, vmID)
 	return err
 }
 
 func (s *Store) GetDevicesByVM(ctx context.Context, vmID string) ([]*domain.Device, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+deviceCols+` FROM devices WHERE vm_id = $1 ORDER BY host_path`, vmID)
+	return s.queryDevices(ctx, `SELECT `+deviceCols+` FROM devices WHERE id IN (SELECT device_id FROM device_attachments WHERE vm_id = $1) ORDER BY host_path`, vmID)
+}
+
+func (s *Store) SetVMDeviceClasses(ctx context.Context, vmID string, classes []domain.DeviceClass) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE vms SET device_classes = $1 WHERE id = $2`, marshalClasses(classes), vmID)
+	return err
+}
+
+func (s *Store) queryDevices(ctx context.Context, q string, args ...any) ([]*domain.Device, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var devices []*domain.Device
 	for rows.Next() {
 		d, err := scanDeviceRow(rows)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 		devices = append(devices, d)
 	}
-	return devices, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, d := range devices {
+		if err := s.loadDeviceVMs(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	return devices, nil
+}
+
+func (s *Store) loadDeviceVMs(ctx context.Context, d *domain.Device) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT vm_id FROM device_attachments WHERE device_id = $1 ORDER BY vm_id`, d.ID)
+	if err != nil {
+		return fmt.Errorf("device attachments: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		d.VMIDs = append(d.VMIDs, id)
+	}
+	if len(d.VMIDs) > 0 {
+		d.VMID = d.VMIDs[0]
+	}
+	return rows.Err()
 }
 
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
@@ -776,19 +855,19 @@ const vmCols = `id, node_id, owner, name, image, runtime, state, created_at, sta
 	restart_policy, restart_strategy, shell, init, template_id, script_override, env, shares,
 	stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
 	health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected, labels,
-	container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints`
+	container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints, device_classes`
 
 const vmColsPrefixed = `v.id, v.node_id, v.owner, v.name, v.image, v.runtime, v.state, v.created_at, v.started_at, v.stopped_at,
 	v.ip, v.gateway, v.netns_path, v.network_id, v.dns_servers, v.dns_search, v.root_size, v.cores, v.memory_mib, v.idle_timeout_sec, v.max_duration_sec,
 	v.restart_policy, v.restart_strategy, v.shell, v.init, v.template_id, v.script_override, v.env, v.shares,
 	v.stopped_ttl_sec, v.last_exit_code, v.exit_reason, v.exit_detail, v.stop_grace_sec, v.drain_deadline, v.stop_hold, v.held, v.paused, v.hold_generation, v.hold_id, v.hold_reason, v.held_by,
 	v.health_check, v.health_status, v.restart_max_tries, v.restart_tries, v.restart_gave_up, v.nested_containers, v.runs_as, v.secrets_expected, v.labels,
-	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason, v.project_id, v.endpoints`
+	v.container_user, v.additional_gids, v.allow_root, v.allow_root_reason, v.project_id, v.endpoints, v.device_classes`
 
 const driveCols = `id, node_id, owner, name, size_bytes, mount_path, created_at, tier, pin_hot, tier_updated_at, tags, snapshot_space_bytes, snapshot_qgroup, credential_protected, credential_vm_id`
 
 const driveColsQualified = `d.id, d.node_id, d.owner, d.name, d.size_bytes, d.mount_path, d.created_at, d.tier, d.pin_hot, d.tier_updated_at, d.tags, d.snapshot_space_bytes, d.snapshot_qgroup, d.credential_protected, d.credential_vm_id`
-const deviceCols = `id, name, host_path, container_path, permissions, gid, vm_id, created_at`
+const deviceCols = `id, name, host_path, container_path, permissions, gid, created_at, class, shared, physical_key`
 const templateCols = `id, name, distro, script, created_at, updated_at`
 
 // --- Scan helpers ---
@@ -819,7 +898,7 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 	var createdAt time.Time
 	var startedAt, stoppedAt, drainDeadline sql.NullTime
 	var dnsServers, dnsSearch, templateID, scriptOverride sql.NullString
-	var envJSON, sharesJSON, healthCheck, healthStatus, labelsJSON, gidsJSON, endpointsJSON string
+	var envJSON, sharesJSON, healthCheck, healthStatus, labelsJSON, gidsJSON, endpointsJSON, classesJSON string
 	var exitCode sql.NullInt64
 
 	err := s.Scan(
@@ -830,10 +909,13 @@ func scanVMRow(s scanner) (*domain.VM, error) {
 		&templateID, &scriptOverride, &envJSON, &sharesJSON,
 		&vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
 		&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected, &labelsJSON,
-		&vm.User, &gidsJSON, &vm.AllowRoot, &vm.AllowRootReason, &vm.ProjectID, &endpointsJSON,
+		&vm.User, &gidsJSON, &vm.AllowRoot, &vm.AllowRootReason, &vm.ProjectID, &endpointsJSON, &classesJSON,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if classesJSON != "" && classesJSON != "[]" {
+		_ = json.Unmarshal([]byte(classesJSON), &vm.DeviceClasses)
 	}
 	if exitCode.Valid {
 		code := int(exitCode.Int64)
@@ -967,29 +1049,24 @@ func scanDriveRow(s scanner) (*domain.Drive, error) {
 }
 
 func (s *Store) scanDevice(ctx context.Context, query string, args ...any) (*domain.Device, error) {
-	row := s.db.QueryRowContext(ctx, query, args...)
-	d, err := scanDeviceRow(row)
+	list, err := s.queryDevices(ctx, query, args...)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, domain.ErrNotFound
-		}
 		return nil, err
 	}
-	return d, nil
+	if len(list) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	return list[0], nil
 }
 
 func scanDeviceRow(s scanner) (*domain.Device, error) {
 	var d domain.Device
 	var gid int64
-	var vmID sql.NullString
-	var createdAt time.Time
-
-	if err := s.Scan(&d.ID, &d.Name, &d.HostPath, &d.ContainerPath, &d.Permissions, &gid, &vmID, &createdAt); err != nil {
+	var class string
+	if err := s.Scan(&d.ID, &d.Name, &d.HostPath, &d.ContainerPath, &d.Permissions, &gid, &d.CreatedAt, &class, &d.Shared, &d.PhysicalKey); err != nil {
 		return nil, err
 	}
-	d.GID = uint32(gid)
-	d.VMID = vmID.String
-	d.CreatedAt = createdAt
+	d.GID, d.Class = uint32(gid), domain.DeviceClass(class)
 	return &d, nil
 }
 

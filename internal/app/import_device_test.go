@@ -58,6 +58,7 @@ func dev(hostPath string) app.ManifestDevice {
 func (e quotaEnv) importDevices(t *testing.T, ctx context.Context, strict bool, devices ...app.ManifestDevice) (*app.ImportResult, error) {
 	t.Helper()
 	return e.svc.ImportVM(ctx, archive(t, app.ExportManifest{
+		VM:      app.ManifestVM{MemoryMiB: 512},
 		Devices: devices,
 		Drives:  []app.ManifestDrive{drive("data", "1Mi")},
 	}, 16), strict)

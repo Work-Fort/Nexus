@@ -35,6 +35,7 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/hiveissuer"
 	"github.com/Work-Fort/Nexus/internal/infra/hostmem"
 	"github.com/Work-Fort/Nexus/internal/infra/httpapi"
+	"github.com/Work-Fort/Nexus/internal/infra/inventory"
 	nexusmcp "github.com/Work-Fort/Nexus/internal/infra/mcp"
 	"github.com/Work-Fort/Nexus/internal/infra/nftables"
 	"github.com/Work-Fort/Nexus/internal/infra/ownership"
@@ -780,6 +781,8 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithCDIResolver(cdi.Resolver{}))
 	svc := app.NewVMService(store, runtime, network, svcOpts...)
 	svcRef = svc
+	// VM device classes resolve to host devices through the inventory probe.
+	svc.SetInventoryProvider(inventory.NewHostProbe())
 	if h.imagePull != nil {
 		svc.SetImagePullAuthorizer(h.imagePull)
 	}

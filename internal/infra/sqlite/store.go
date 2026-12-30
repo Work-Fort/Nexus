@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -186,6 +187,11 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 	if vm.ProjectID != "" || len(vm.Endpoints) > 0 {
 		if _, err := s.db.ExecContext(ctx, `UPDATE vms SET project_id = ?, endpoints = ? WHERE id = ?`, vm.ProjectID, marshalEndpoints(vm.Endpoints), vm.ID); err != nil {
 			return fmt.Errorf("update vm project and endpoints: %w", err)
+		}
+	}
+	if len(vm.DeviceClasses) > 0 {
+		if err := s.SetVMDeviceClasses(ctx, vm.ID, vm.DeviceClasses); err != nil {
+			return fmt.Errorf("update vm device classes: %w", err)
 		}
 	}
 	if vm.SecretsExpected {
@@ -846,79 +852,87 @@ func updateDriveOn(ctx context.Context, db DBTX, id, query string, args ...any) 
 
 // --- domain.DeviceStore implementation ---
 
+const deviceSelect = `SELECT id, name, host_path, container_path, permissions, gid, created_at, class, shared, physical_key FROM devices`
+
 func (s *Store) CreateDevice(ctx context.Context, d *domain.Device) error {
-	var vmID sql.NullString
-	if d.VMID != "" {
-		vmID = sql.NullString{String: d.VMID, Valid: true}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO devices (id, name, host_path, container_path, permissions, gid, vm_id, created_at, class, shared, physical_key) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+		d.ID, d.Name, d.HostPath, d.ContainerPath, d.Permissions, int64(d.GID), d.CreatedAt.UTC().Format(timeFormat),
+		string(d.Class), boolToInt64(d.Shared), d.PhysicalKey)
+	if err != nil {
+		return err
 	}
-	return s.q.InsertDevice(ctx, InsertDeviceParams{
-		ID:            d.ID,
-		Name:          d.Name,
-		HostPath:      d.HostPath,
-		ContainerPath: d.ContainerPath,
-		Permissions:   d.Permissions,
-		Gid:           int64(d.GID),
-		VmID:          vmID,
-		CreatedAt:     d.CreatedAt.UTC().Format(timeFormat),
-	})
+	if d.VMID != "" {
+		if err := s.AttachDevice(ctx, d.ID, d.VMID); err != nil {
+			s.db.ExecContext(context.WithoutCancel(ctx), `DELETE FROM devices WHERE id = ?`, d.ID) //nolint:errcheck // best-effort rollback
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) GetDevice(ctx context.Context, id string) (*domain.Device, error) {
-	row, err := s.q.GetDevice(ctx, id)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, domain.ErrNotFound
-		}
-		return nil, fmt.Errorf("get device: %w", err)
-	}
-	return deviceFromRow(row)
+	return s.queryDevice(ctx, deviceSelect+` WHERE id = ?`, id)
 }
 
 func (s *Store) ListDevices(ctx context.Context) ([]*domain.Device, error) {
-	rows, err := s.q.ListDevices(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list devices: %w", err)
-	}
-	devices := make([]*domain.Device, len(rows))
-	for i, r := range rows {
-		d, err := deviceFromRow(r)
-		if err != nil {
-			return nil, err
-		}
-		devices[i] = d
-	}
-	return devices, nil
+	return s.queryDevices(ctx, deviceSelect+` ORDER BY created_at DESC`)
 }
 
+// AttachDevice attaches in one transaction, refusing when the physical device
+// is held exclusively by another VM, or the device is exclusive and the
+// physical device is held by another VM through any mapping.
 func (s *Store) AttachDevice(ctx context.Context, deviceID, vmID string) error {
-	return s.q.AttachDevice(ctx, AttachDeviceParams{
-		VmID: sql.NullString{String: vmID, Valid: true},
-		ID:   deviceID,
-	})
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after commit
+	var key string
+	var shared int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(NULLIF(physical_key, ''), host_path), shared FROM devices WHERE id = ?`, deviceID).
+		Scan(&key, &shared); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.ErrNotFound
+		}
+		return err
+	}
+	var holder string
+	err = tx.QueryRowContext(ctx, `
+		SELECT a.vm_id FROM device_attachments a JOIN devices o ON o.id = a.device_id
+		WHERE COALESCE(NULLIF(o.physical_key, ''), o.host_path) = ? AND a.vm_id <> ? AND (o.shared = 0 OR ? = 0)
+		LIMIT 1`, key, vmID, shared).Scan(&holder)
+	switch {
+	case err == nil:
+		return fmt.Errorf("physical device %s held by VM %s: %w", key, holder, domain.ErrDeviceAttached)
+	case !errors.Is(err, sql.ErrNoRows):
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO device_attachments (device_id, vm_id) VALUES (?, ?)`, deviceID, vmID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DetachDevice(ctx context.Context, deviceID string) error {
-	return s.q.DetachDevice(ctx, deviceID)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE device_id = ?`, deviceID)
+	return err
+}
+
+func (s *Store) DetachDeviceFromVM(ctx context.Context, deviceID, vmID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE device_id = ? AND vm_id = ?`, deviceID, vmID)
+	return err
 }
 
 func (s *Store) DetachAllDevices(ctx context.Context, vmID string) error {
-	return s.q.DetachAllDevices(ctx, sql.NullString{String: vmID, Valid: true})
+	_, err := s.db.ExecContext(ctx, `DELETE FROM device_attachments WHERE vm_id = ?`, vmID)
+	return err
 }
 
 func (s *Store) GetDevicesByVM(ctx context.Context, vmID string) ([]*domain.Device, error) {
-	rows, err := s.q.GetDevicesByVM(ctx, sql.NullString{String: vmID, Valid: true})
-	if err != nil {
-		return nil, fmt.Errorf("get devices by vm: %w", err)
-	}
-	devices := make([]*domain.Device, len(rows))
-	for i, r := range rows {
-		d, err := deviceFromRow(r)
-		if err != nil {
-			return nil, err
-		}
-		devices[i] = d
-	}
-	return devices, nil
+	return s.queryDevices(ctx, deviceSelect+` WHERE id IN (SELECT device_id FROM device_attachments WHERE vm_id = ?) ORDER BY host_path`, vmID)
 }
 
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
@@ -926,14 +940,87 @@ func (s *Store) DeleteDevice(ctx context.Context, id string) error {
 }
 
 func (s *Store) GetDeviceByName(ctx context.Context, name string) (*domain.Device, error) {
-	row, err := s.q.GetDeviceByName(ctx, name)
+	return s.queryDevice(ctx, deviceSelect+` WHERE name = ?`, name)
+}
+
+func (s *Store) SetVMDeviceClasses(ctx context.Context, vmID string, classes []domain.DeviceClass) error {
+	b, err := json.Marshal(nonNilClasses(classes))
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, domain.ErrNotFound
-		}
-		return nil, fmt.Errorf("get device by name: %w", err)
+		return err
 	}
-	return deviceFromRow(row)
+	_, err = s.db.ExecContext(ctx, `UPDATE vms SET device_classes = ? WHERE id = ?`, string(b), vmID)
+	return err
+}
+
+func nonNilClasses(c []domain.DeviceClass) []domain.DeviceClass {
+	if c == nil {
+		return []domain.DeviceClass{}
+	}
+	return c
+}
+
+func (s *Store) queryDevice(ctx context.Context, q string, args ...any) (*domain.Device, error) {
+	list, err := s.queryDevices(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, domain.ErrNotFound
+	}
+	return list[0], nil
+}
+
+func (s *Store) queryDevices(ctx context.Context, q string, args ...any) ([]*domain.Device, error) {
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query devices: %w", err)
+	}
+	var list []*domain.Device
+	for rows.Next() {
+		var d domain.Device
+		var gid, shared int64
+		var created, class string
+		if err := rows.Scan(&d.ID, &d.Name, &d.HostPath, &d.ContainerPath, &d.Permissions, &gid, &created, &class, &shared, &d.PhysicalKey); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan device: %w", err)
+		}
+		d.GID, d.Class, d.Shared = uint32(gid), domain.DeviceClass(class), shared != 0
+		if d.CreatedAt, err = time.Parse(timeFormat, created); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("parse created_at for device %s: %w", d.ID, err)
+		}
+		list = append(list, &d)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	for _, d := range list {
+		if err := s.loadDeviceVMs(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	return list, nil
+}
+
+func (s *Store) loadDeviceVMs(ctx context.Context, d *domain.Device) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT vm_id FROM device_attachments WHERE device_id = ? ORDER BY vm_id`, d.ID)
+	if err != nil {
+		return fmt.Errorf("device attachments: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		d.VMIDs = append(d.VMIDs, id)
+	}
+	if len(d.VMIDs) > 0 {
+		d.VMID = d.VMIDs[0]
+	}
+	return rows.Err()
 }
 
 // --- Resolve methods (lookup by ID or name) ---
@@ -962,6 +1049,12 @@ func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 	var sharesJSON, healthCheck, healthStatus, labelsJSON, gidsJSON, endpointsJSON string
 	var exitCode sql.NullInt64
 	var drainDeadline sql.NullString
+	var classesJSON string
+	_ = s.db.QueryRowContext(ctx, `SELECT device_classes FROM vms WHERE id = ?`, vm.ID).Scan(&classesJSON)
+	vm.DeviceClasses = nil
+	if classesJSON != "" && classesJSON != "[]" {
+		_ = json.Unmarshal([]byte(classesJSON), &vm.DeviceClasses)
+	}
 	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_mib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
 		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected, labels,
 		container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints FROM vms WHERE id = ?`, vm.ID).
@@ -1066,38 +1159,10 @@ func (s *Store) ResolveDrive(ctx context.Context, ref string) (*domain.Drive, er
 }
 
 func (s *Store) ResolveDevice(ctx context.Context, ref string) (*domain.Device, error) {
-	row, err := s.q.ResolveDevice(ctx, ResolveDeviceParams{ID: ref, Name: ref})
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, domain.ErrNotFound
-		}
-		return nil, fmt.Errorf("resolve device: %w", err)
-	}
-	return deviceFromRow(row)
+	return s.queryDevice(ctx, deviceSelect+` WHERE id = ? OR name = ? ORDER BY id = ? DESC LIMIT 1`, ref, ref, ref)
 }
 
 // --- type conversion helpers ---
-
-// deviceFromRow converts a sqlc-generated Device row into a domain.Device.
-func deviceFromRow(row Device) (*domain.Device, error) {
-	d := &domain.Device{
-		ID:            row.ID,
-		Name:          row.Name,
-		HostPath:      row.HostPath,
-		ContainerPath: row.ContainerPath,
-		Permissions:   row.Permissions,
-		GID:           uint32(row.Gid),
-	}
-	if row.VmID.Valid {
-		d.VMID = row.VmID.String
-	}
-	var err error
-	d.CreatedAt, err = time.Parse(timeFormat, row.CreatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("parse created_at for device %s: %w", row.ID, err)
-	}
-	return d, nil
-}
 
 func boolToInt64(b bool) int64 {
 	if b {

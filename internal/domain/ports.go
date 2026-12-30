@@ -538,8 +538,16 @@ type DeviceStore interface {
 	GetDeviceByName(ctx context.Context, name string) (*Device, error)
 	ResolveDevice(ctx context.Context, ref string) (*Device, error)
 	ListDevices(ctx context.Context) ([]*Device, error)
+	// AttachDevice attaches deviceID to vmID in one transaction, refusing with
+	// ErrDeviceAttached when the physical device (PhysicalKey) is held
+	// exclusively, or the device is exclusive and the physical device is held.
 	AttachDevice(ctx context.Context, deviceID, vmID string) error
+	// DetachDevice removes every attachment of deviceID.
 	DetachDevice(ctx context.Context, deviceID string) error
+	// DetachDeviceFromVM removes deviceID's attachment to vmID only.
+	DetachDeviceFromVM(ctx context.Context, deviceID, vmID string) error
+	// SetVMDeviceClasses stores the hardware classes a VM claims.
+	SetVMDeviceClasses(ctx context.Context, vmID string, classes []DeviceClass) error
 	DetachAllDevices(ctx context.Context, vmID string) error
 	GetDevicesByVM(ctx context.Context, vmID string) ([]*Device, error)
 	DeleteDevice(ctx context.Context, id string) error

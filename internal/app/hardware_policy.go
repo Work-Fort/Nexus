@@ -111,7 +111,7 @@ func (s *VMService) countPersistentHardwareVMs(ctx context.Context, owner, exclu
 		if err != nil {
 			return 0, fmt.Errorf("devices of VM %s: %w", vm.ID, err)
 		}
-		if len(devs) > 0 {
+		if len(devs) > 0 || len(vm.DeviceClasses) > 0 {
 			n++
 		}
 	}
@@ -142,7 +142,7 @@ func (s *VMService) recheckVMHardware(ctx context.Context, vm *domain.VM) error 
 	if pe == nil || !pe.Bound() {
 		return nil
 	}
-	classes, err := s.vmHardwareClasses(ctx, vm.ID)
+	classes, err := s.vmAllHardwareClasses(ctx, vm)
 	if err != nil {
 		return err
 	}

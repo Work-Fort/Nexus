@@ -309,6 +309,21 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		return nil, fmt.Errorf("clone rootfs: %w", err)
 	}
 
+	// The clone claims the source's device classes, on its own owner's grant
+	// (it carries no tags, so it is never persistent).
+	if len(vm.DeviceClasses) > 0 {
+		if err := validateVMHardware(vm.Runtime, vm.MemoryMiB, vm.DeviceClasses, nil); err != nil {
+			return nil, err
+		}
+		if err := s.checkHardwarePolicy(ctx, pe, hardwareCheck{owner: owner, classes: vm.DeviceClasses}); err != nil {
+			return nil, err
+		}
+	}
+	cloneDevices, err := s.resolveVMDeviceClasses(ctx, &domain.VM{Name: newName, DeviceClasses: vm.DeviceClasses})
+	if err != nil {
+		return nil, err
+	}
+
 	// Check quotas before anything is created.
 	var srcDrives []*domain.Drive
 	var driveBytes int64
@@ -360,6 +375,9 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		createOpts = append(createOpts, domain.WithCPULimit(int64(vm.Cores)*100000, 100000, 0))
 	}
 	createOpts = append(createOpts, s.containerUserOpts(vm.ContainerUser(), &domain.VM{Name: newName, Owner: owner}, rootPolicyDenied(pe, vm.AllowRoot, limits))...)
+	if len(cloneDevices) > 0 {
+		createOpts = append(createOpts, domain.WithDevices(cloneDevices))
+	}
 	if err := s.runtime.Create(ctx, newID, vm.Image, vm.Runtime, createOpts...); err != nil {
 		s.network.Teardown(context.WithoutCancel(ctx), newID) //nolint:errcheck // best-effort rollback
 		return nil, fmt.Errorf("create container: %w", err)
@@ -431,6 +449,7 @@ func (s *VMService) CloneSnapshot(ctx context.Context, vmRef, snapRef, newName s
 		RootSize:         vm.RootSize,
 		Cores:            vm.Cores,
 		MemoryMiB:        vm.MemoryMiB,
+		DeviceClasses:    slices.Clone(vm.DeviceClasses),
 		Shell:            vm.Shell,
 		RestartPolicy:    vm.RestartPolicy,
 		RestartStrategy:  vm.RestartStrategy,
