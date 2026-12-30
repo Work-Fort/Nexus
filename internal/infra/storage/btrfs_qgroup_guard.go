@@ -29,6 +29,8 @@ import (
 var (
 	requireQgroupsConsistentFn = btrfs.RequireQgroupsConsistent
 	volumeQgroupUsage          = btrfs.GetQuotaUsage
+	groupQgroupUsage           = btrfs.GetQgroupUsage
+	syncFSFn                   = syncFS
 	filesystemSpace            = statfsSpace
 )
 
@@ -63,6 +65,10 @@ func (s *BtrfsStorage) requireConsistent() error {
 // joins its snapshot group: the qgroup numbers must be reported consistent,
 // and the volume's own qgroup must hold all it references exclusively.
 func (s *BtrfsStorage) checkFirstJoin(path, volumeName string) error {
+	// Commit first, so a join right after a CoW clone reads its sharing.
+	if err := syncFSFn(s.basePath); err != nil {
+		return fmt.Errorf("sync before volume %s joins its snapshot group: %v: %w", volumeName, err, domain.ErrInvalidState)
+	}
 	if err := s.requireConsistent(); err != nil {
 		return err
 	}
@@ -72,6 +78,29 @@ func (s *BtrfsStorage) checkFirstJoin(path, volumeName string) error {
 	}
 	if u.Exclusive < u.Referenced {
 		return errSharesData(volumeName)
+	}
+	return nil
+}
+
+// checkGroupInherit is the gate before another snapshot inherits into group
+// g of an already-grouped volume: sharing among the group's members (its
+// snapshots, a rollback) keeps 1/G.Exclusive == 1/G.Referenced, but data
+// shared with a volume outside the group would make the inherit leave
+// qgroups inconsistent, so it is refused.
+func (s *BtrfsStorage) checkGroupInherit(src string, g uint64) error {
+	if err := syncFSFn(s.basePath); err != nil {
+		return fmt.Errorf("sync before snapshot of %s: %v: %w", src, err, domain.ErrInvalidState)
+	}
+	if err := s.requireConsistent(); err != nil {
+		return err
+	}
+	u, err := groupQgroupUsage(s.basePath, g)
+	if err != nil {
+		return fmt.Errorf("measure snapshot group %s of %s: %v: %w", btrfs.FormatQgroupID(g), src, err, domain.ErrInvalidState)
+	}
+	if u.Exclusive < u.Referenced {
+		return fmt.Errorf("snapshot group %s of %s shares data with another volume or snapshot outside it, so a snapshot can't join it without a quota rescan: %w",
+			btrfs.FormatQgroupID(g), filepath.Base(src), domain.ErrInvalidState)
 	}
 	return nil
 }
@@ -128,11 +157,12 @@ func (s *BtrfsStorage) reserveCopy(need uint64) (func(), error) {
 }
 
 // FullCopyVolume copies volume src into a new volume dest that shares no
-// data with it: btrfs send of a read-only snapshot of src streamed through
-// an io.Pipe into btrfs receive, with no temporary file. The copy may not
-// materialise more than maxBytes; sizeBytes > 0 limits dest before it is
-// published. Space for it is reserved first (see reserveCopy) and held
-// until dest is published and synced, or the staging copy is removed.
+// data with it: btrfs send of a pinned read-only snapshot of src streamed
+// through an io.Pipe into btrfs receive, with no temporary file. The copy
+// may not materialise more than maxBytes; sizeBytes > 0 limits dest before
+// it is published. The space it needs is measured on the pinned snapshot
+// and reserved first (see reserveCopy), and held until dest is published
+// and synced, or the staging copy is removed.
 func (s *BtrfsStorage) FullCopyVolume(ctx context.Context, src, dest string, maxBytes, sizeBytes uint64) (err error) {
 	for _, n := range []string{src, dest} {
 		if n == "" || filepath.Base(n) != n || n[0] == '.' {
@@ -149,23 +179,10 @@ func (s *BtrfsStorage) FullCopyVolume(ctx context.Context, src, dest string, max
 			return err
 		}
 	}
-	used, err := subvolumeUsage(srcPath, 0)
-	if err != nil {
-		return fmt.Errorf("measure volume %s: %w", src, err)
-	}
-	release, err := s.reserveCopy(used)
-	if err != nil {
-		return fmt.Errorf("copy volume %s: %w", src, err)
-	}
-	defer release()
-	defer func() {
-		if serr := syncFS(s.basePath); serr != nil && err == nil {
-			err = serr
-		}
-	}()
 
-	// The read-only source snapshot joins src's group if it has one, so it
-	// never leaves qgroups inconsistent.
+	// Pin the source first: the read-only snapshot is what is measured and
+	// sent, so the copy matches it even while src changes. It joins src's
+	// group if it has one, so it never leaves qgroups inconsistent.
 	snapName := ".copy-" + dest
 	snapPath := filepath.Join(s.basePath, snapName)
 	if _, err := os.Lstat(snapPath); err == nil {
@@ -181,13 +198,34 @@ func (s *BtrfsStorage) FullCopyVolume(ctx context.Context, src, dest string, max
 		return fmt.Errorf("copy volume %s: %w", src, err)
 	}
 	defer s.removeSubvolume(context.WithoutCancel(ctx), snapPath) //nolint:errcheck // best-effort cleanup
-	return s.streamCopy(ctx, snapPath, "volume "+src, dest, maxBytes, sizeBytes)
+	return s.copyPinned(ctx, snapPath, "volume "+src, dest, maxBytes, sizeBytes)
+}
+
+// FullCopyVolumeSnapshot is FullCopyVolume from the existing read-only
+// volume snapshot snapshotName (a retained clone snapshot), so the copy and
+// the snapshot hold the same data.
+func (s *BtrfsStorage) FullCopyVolumeSnapshot(ctx context.Context, snapshotName, dest string, maxBytes, sizeBytes uint64) error {
+	for _, n := range []string{snapshotName, dest} {
+		if n == "" || filepath.Base(n) != n || n[0] == '.' {
+			return fmt.Errorf("volume name %q: %w", n, domain.ErrValidation)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(s.basePath, dest)); err == nil {
+		return fmt.Errorf("copy target %s: %w", dest, os.ErrExist)
+	}
+	if s.quotaHelper != "" {
+		if err := s.requireConsistent(); err != nil {
+			return err
+		}
+	}
+	snapPath := filepath.Join(s.basePath, ".snapshots", snapshotName)
+	return s.copyPinned(ctx, snapPath, "volume snapshot "+snapshotName, dest, maxBytes, sizeBytes)
 }
 
 // FullCopyFromDriveSnapshot copies a drive snapshot into a new volume dest
 // that shares no data with it, streaming btrfs send of the (read-only)
 // snapshot into btrfs receive, like FullCopyVolume.
-func (s *BtrfsStorage) FullCopyFromDriveSnapshot(ctx context.Context, driveID, snapID, dest string, maxBytes, sizeBytes uint64) (err error) {
+func (s *BtrfsStorage) FullCopyFromDriveSnapshot(ctx context.Context, driveID, snapID, dest string, maxBytes, sizeBytes uint64) error {
 	snapPath, err := s.driveSnapshotPath(driveID, snapID)
 	if err != nil {
 		return err
@@ -203,21 +241,31 @@ func (s *BtrfsStorage) FullCopyFromDriveSnapshot(ctx context.Context, driveID, s
 			return err
 		}
 	}
+	return s.copyPinned(ctx, snapPath, "drive snapshot "+driveID+"/"+snapID, dest, maxBytes, sizeBytes)
+}
+
+// copyPinned measures the read-only subvolume at snapPath after a sync,
+// reserves that much space, and streams it into dest. The filesystem is
+// synced before the reservation is released, on success and on failure.
+func (s *BtrfsStorage) copyPinned(ctx context.Context, snapPath, what, dest string, maxBytes, sizeBytes uint64) (err error) {
+	if err := syncFSFn(s.basePath); err != nil {
+		return fmt.Errorf("copy %s: %w", what, err)
+	}
 	used, err := subvolumeUsage(snapPath, 0)
 	if err != nil {
-		return fmt.Errorf("measure drive snapshot %s/%s: %w", driveID, snapID, err)
+		return fmt.Errorf("measure %s: %w", what, err)
 	}
 	release, err := s.reserveCopy(used)
 	if err != nil {
-		return fmt.Errorf("copy drive snapshot %s/%s: %w", driveID, snapID, err)
+		return fmt.Errorf("copy %s: %w", what, err)
 	}
 	defer release()
 	defer func() {
-		if serr := syncFS(s.basePath); serr != nil && err == nil {
+		if serr := syncFSFn(s.basePath); serr != nil && err == nil {
 			err = serr
 		}
 	}()
-	return s.streamCopy(ctx, snapPath, "drive snapshot "+driveID+"/"+snapID, dest, maxBytes, sizeBytes)
+	return s.streamCopy(ctx, snapPath, what, dest, maxBytes, sizeBytes)
 }
 
 // streamCopy receives a btrfs send of the read-only subvolume at snapPath

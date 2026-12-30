@@ -671,6 +671,11 @@ func (s *BtrfsStorage) snapshotInGroup(ctx context.Context, src, dest string, re
 	if !inGroup {
 		return createSnapshot(src, dest, readOnly)
 	}
+	if s.quotaHelper != "" {
+		if err := s.checkGroupInherit(src, group); err != nil {
+			return err
+		}
+	}
 	mode := "rw"
 	if readOnly {
 		mode = "ro"

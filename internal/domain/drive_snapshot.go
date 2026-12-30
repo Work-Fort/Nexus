@@ -171,6 +171,9 @@ type VolumeFullCopier interface {
 	// sizeBytes. It fails with ErrInvalidState when the filesystem lacks
 	// room for it.
 	FullCopyVolume(ctx context.Context, src, dest string, maxBytes, sizeBytes uint64) error
+	// FullCopyVolumeSnapshot is FullCopyVolume from an existing read-only
+	// volume snapshot (see SnapshotVolume).
+	FullCopyVolumeSnapshot(ctx context.Context, snapshotName, dest string, maxBytes, sizeBytes uint64) error
 	// FullCopyFromDriveSnapshot is FullCopyVolume from a drive snapshot.
 	FullCopyFromDriveSnapshot(ctx context.Context, driveID, snapID, dest string, maxBytes, sizeBytes uint64) error
 }

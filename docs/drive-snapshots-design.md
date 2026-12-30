@@ -255,7 +255,9 @@ SQLite migration `035`, PostgreSQL `024`:
   volumes fail with 409.
 - `nexus-quota group-detach <path> <level-1 id>` takes a volume out of its
   group and destroys the group, refusing while the group has another member;
-  it is idempotent. At start the daemon detaches every local drive that has
+  it is idempotent and never rescans: when the kernel marks qgroups
+  inconsistent, the operator runs one rescan per node after every unused
+  group is detached, and first snapshot joins fail closed until then. At start the daemon detaches every local drive that has
   no snapshots (older versions grouped drives at creation) and clears its
   recorded group.
 

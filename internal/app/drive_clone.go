@@ -345,19 +345,23 @@ func (s *VMService) cloneNeedsFullCopy(ctx context.Context, src *domain.Drive, a
 }
 
 // fullCopyClone copies grouped drive src into the new volume name. A
-// retained snapshot is still taken; it joins the source's group.
+// retained snapshot is taken first (it joins the source's group) and the
+// copy is streamed from it, so the two hold the same data even for a live
+// source; otherwise the copy pins its own snapshot.
 func (s *VMService) fullCopyClone(ctx context.Context, src *domain.Drive, name, snapName string, retainSnapshot bool) error {
 	fc := s.storage.(domain.VolumeFullCopier)
-	if retainSnapshot {
-		if err := s.storage.SnapshotVolume(ctx, src.Name, snapName); err != nil {
-			return fmt.Errorf("snapshot source %s: %w", src.Name, err)
+	if !retainSnapshot {
+		if err := fc.FullCopyVolume(ctx, src.Name, name, src.SizeBytes, src.SizeBytes); err != nil {
+			return fmt.Errorf("copy source %s into %s: %w", src.Name, name, err)
 		}
+		return nil
 	}
-	if err := fc.FullCopyVolume(ctx, src.Name, name, src.SizeBytes, src.SizeBytes); err != nil {
-		if retainSnapshot {
-			_ = s.storage.DeleteVolumeSnapshot(context.WithoutCancel(ctx), snapName)
-		}
-		return fmt.Errorf("copy source %s into %s: %w", src.Name, name, err)
+	if err := s.storage.SnapshotVolume(ctx, src.Name, snapName); err != nil {
+		return fmt.Errorf("snapshot source %s: %w", src.Name, err)
+	}
+	if err := fc.FullCopyVolumeSnapshot(ctx, snapName, name, src.SizeBytes, src.SizeBytes); err != nil {
+		_ = s.storage.DeleteVolumeSnapshot(context.WithoutCancel(ctx), snapName)
+		return fmt.Errorf("copy snapshot %s of %s into %s: %w", snapName, src.Name, name, err)
 	}
 	return nil
 }

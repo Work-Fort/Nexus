@@ -18,6 +18,7 @@ import (
 type groupedStorage struct {
 	*fakeStorage
 	grouped map[string]bool
+	copyErr error // returned by the full copies when set
 }
 
 func (s *groupedStorage) VolumeInSnapshotGroup(_ context.Context, name string) (bool, error) {
@@ -26,12 +27,27 @@ func (s *groupedStorage) VolumeInSnapshotGroup(_ context.Context, name string) (
 
 func (s *groupedStorage) FullCopyVolume(_ context.Context, src, dest string, maxBytes, size uint64) error {
 	s.calls = append(s.calls, fmt.Sprintf("FullCopyVolume:%s->%s max=%d size=%d", src, dest, maxBytes, size))
+	if s.copyErr != nil {
+		return s.copyErr
+	}
+	s.volumes[dest] = true
+	return nil
+}
+
+func (s *groupedStorage) FullCopyVolumeSnapshot(_ context.Context, snap, dest string, maxBytes, size uint64) error {
+	s.calls = append(s.calls, fmt.Sprintf("FullCopyVolumeSnapshot:%s->%s max=%d size=%d", snap, dest, maxBytes, size))
+	if s.copyErr != nil {
+		return s.copyErr
+	}
 	s.volumes[dest] = true
 	return nil
 }
 
 func (s *groupedStorage) FullCopyFromDriveSnapshot(_ context.Context, driveID, snapID, dest string, maxBytes, size uint64) error {
 	s.calls = append(s.calls, fmt.Sprintf("FullCopyFromDriveSnapshot:%s/%s->%s", driveID, snapID, dest))
+	if s.copyErr != nil {
+		return s.copyErr
+	}
 	s.volumes[dest] = true
 	return nil
 }

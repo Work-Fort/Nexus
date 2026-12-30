@@ -511,14 +511,13 @@ func groupDetach(args []string) error {
 				btrfs.FormatQgroupID(group), btrfs.FormatQgroupID(m))
 		}
 	}
-	rescan, err := btrfs.RemoveQgroupRelation(path, q, group)
-	if err != nil {
+	// Never rescan here: the daemon detaches every unused group at start,
+	// and a full-filesystem rescan per group would run without the
+	// operator's consent. When the kernel marks qgroups inconsistent, the
+	// operator runs one rescan per node after all groups are detached, and
+	// first snapshot joins fail closed until then.
+	if _, err := btrfs.RemoveQgroupRelation(path, q, group); err != nil {
 		return err
-	}
-	if rescan {
-		if err := btrfs.RescanQuotaWait(path); err != nil {
-			return err
-		}
 	}
 	return btrfs.DestroyQgroup(path, group)
 }
