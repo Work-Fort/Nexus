@@ -47,6 +47,7 @@ const scopePolicy = `{
 		{"principals": ["unscoped"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "drive:create", "device:attach"],
 			"limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}},
 		{"principals": ["reader"], "capabilities": ["build:submit"], "limits": {}},
+		{"principals": ["someone"], "capabilities": ["build:submit"], "limits": {"vm_device_classes": ["gpu", "npu", "device"]}},
 		{"principals": ["root"], "capabilities": ["*"], "limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}}
 	]
 }`

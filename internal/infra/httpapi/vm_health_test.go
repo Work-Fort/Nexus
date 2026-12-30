@@ -134,7 +134,8 @@ func TestHealthCheckCommandNeedsExec(t *testing.T) {
 		{"principals": ["launch"], "capabilities": ["vm:launch"]},
 		{"principals": ["both"], "capabilities": ["vm:launch", "vm:exec"]},
 		{"principals": ["split"], "capabilities": ["vm:launch"]},
-		{"principals": ["split"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["agent"]}}
+		{"principals": ["split"], "capabilities": ["vm:exec"], "vm_scope": {"tags": ["agent"]}},
+		{"principals": ["someone"], "capabilities": ["vm:launch"], "limits": {"vm_device_classes": ["gpu", "npu", "device"]}}
 	]}`
 	const httpCheck, command = `{"http":{"port":80}}`, `{"command":["true"]}`
 	for _, remote := range []bool{false, true} {
