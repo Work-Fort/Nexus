@@ -604,3 +604,68 @@ func upsertBindMount(mounts []specs.Mount, m specs.Mount) []specs.Mount {
 	}
 	return append(mounts, m)
 }
+
+// applyDeviceRefresh replaces the device-class devices of a reused spec with
+// r's freshly resolved ones: every device of one of r.Classes is dropped with
+// its cgroup rule, unless r.Keep names its path or one of cdiDevices provides
+// it, and then r.Devices are added.
+func applyDeviceRefresh(spec *specs.Spec, r *domain.DeviceRefresh, cdiDevices []domain.DeviceInfo, statFn deviceStatFunc, cdiDirs []string) error {
+	if spec == nil || r == nil {
+		return nil
+	}
+	if spec.Linux == nil {
+		spec.Linux = &specs.Linux{}
+	}
+	if spec.Linux.Resources == nil {
+		spec.Linux.Resources = &specs.LinuxResources{}
+	}
+	keep := map[string]bool{}
+	for _, p := range r.Keep {
+		keep[p] = true
+	}
+	for _, d := range cdiDevices {
+		if !domain.IsCDIDevice(d.HostPath) {
+			continue
+		}
+		sp, dev, err := cdi.Resolve(cdiDirs, d.HostPath)
+		if err != nil {
+			continue // an unresolvable CDI device keeps nothing extra
+		}
+		for _, n := range append(append([]cdi.DeviceNode(nil), sp.ContainerEdits.DeviceNodes...), dev.ContainerEdits.DeviceNodes...) {
+			keep[n.Path] = true
+		}
+	}
+	type devNum struct {
+		typ          string
+		major, minor int64
+	}
+	var dropped []devNum
+	kept := spec.Linux.Devices[:0]
+	for _, d := range spec.Linux.Devices {
+		if !keep[d.Path] && slices.Contains(r.Classes, domain.HardwareClassOfPath(d.Path)) {
+			dropped = append(dropped, devNum{d.Type, d.Major, d.Minor})
+			continue
+		}
+		kept = append(kept, d)
+	}
+	spec.Linux.Devices = kept
+	inUse := func(n devNum) bool {
+		return slices.ContainsFunc(spec.Linux.Devices, func(d specs.LinuxDevice) bool {
+			return d.Type == n.typ && d.Major == n.major && d.Minor == n.minor
+		})
+	}
+	spec.Linux.Resources.Devices = slices.DeleteFunc(spec.Linux.Resources.Devices, func(c specs.LinuxDeviceCgroup) bool {
+		if !c.Allow || c.Major == nil || c.Minor == nil {
+			return false
+		}
+		n := devNum{c.Type, *c.Major, *c.Minor}
+		return slices.Contains(dropped, n) && !inUse(n)
+	})
+	if len(r.Devices) == 0 {
+		return nil
+	}
+	if statFn == nil {
+		statFn = statHostDevice
+	}
+	return withDevices(r.Devices, statFn, cdiDirs)(context.Background(), nil, nil, spec)
+}

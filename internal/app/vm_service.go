@@ -1529,13 +1529,19 @@ func (s *VMService) buildStartOptsAt(ctx context.Context, vm *domain.VM, first *
 	// CDI devices contribute env of their own, which the rebuild must keep.
 	// Device classes resolve again on every start: a class gone from the host
 	// fails the start (ErrUnavailable) and keeps the declared claim.
-	if _, err := s.resolveVMDeviceClasses(ctx, vm); err != nil {
+	// Their freshly resolved device nodes replace those the container's spec
+	// was created with, so a renumbered or replaced device is what the VM gets.
+	classDevices, err := s.resolveVMDeviceClasses(ctx, vm)
+	if err != nil {
 		return nil, time.Time{}, err
 	}
 	if s.deviceStore != nil || len(vm.DeviceClasses) > 0 {
 		devices, err := s.vmDeviceInfos(ctx, vm)
 		if err != nil {
 			log.Warn("start: get devices", "id", vm.ID, "err", err)
+		}
+		if err == nil && len(vm.DeviceClasses) > 0 {
+			startOpts = append(startOpts, domain.WithDeviceRefresh(classDeviceRefresh(vm.DeviceClasses, devices, classDevices)))
 		}
 		var cdiDevices []domain.DeviceInfo
 		for _, d := range devices {
@@ -2424,6 +2430,17 @@ func (s *VMService) storeResources(ctx context.Context, id string, cores, memory
 		return nil, err
 	}
 	if err := domain.ValidateMemoryForRuntime(vm.Runtime, newMemMiB); err != nil {
+		return nil, err
+	}
+	// A VM holding hardware keeps a bounded memory limit: clearing it to 0
+	// would count its claim as nothing.
+	var devices []*domain.Device
+	if s.deviceStore != nil {
+		if devices, err = s.deviceStore.GetDevicesByVM(ctx, vm.ID); err != nil {
+			return nil, fmt.Errorf("get devices: %w", err)
+		}
+	}
+	if err := validateVMHardware(vm.Runtime, newMemMiB, vm.DeviceClasses, devices); err != nil {
 		return nil, err
 	}
 	if p, pe := s.CallerPolicy(ctx); pe.Bound() {

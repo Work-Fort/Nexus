@@ -117,6 +117,33 @@ func (s *VMService) vmDeviceInfos(ctx context.Context, vm *domain.VM) ([]domain.
 	return out, nil
 }
 
+// classDeviceRefresh describes how Start replaces the device-class devices of
+// a VM's reused container spec: devices of classes are dropped, except the
+// explicitly attached mappings among all (every mapping the VM gets), and the
+// freshly resolved class devices resolved are added.
+func classDeviceRefresh(classes []domain.DeviceClass, all, resolved []domain.DeviceInfo) domain.DeviceRefresh {
+	fromClass := map[string]bool{}
+	for _, d := range resolved {
+		fromClass[d.HostPath] = true
+	}
+	r := domain.DeviceRefresh{Classes: append([]domain.DeviceClass(nil), classes...)}
+	for _, d := range all {
+		if domain.IsCDIDevice(d.HostPath) {
+			continue
+		}
+		if fromClass[d.HostPath] {
+			r.Devices = append(r.Devices, d)
+			continue
+		}
+		p := d.ContainerPath
+		if p == "" {
+			p = d.HostPath
+		}
+		r.Keep = append(r.Keep, p)
+	}
+	return r
+}
+
 // vmAllHardwareClasses is the classes vm holds: its declared device classes
 // plus those of its attached devices and of extra host paths.
 func (s *VMService) vmAllHardwareClasses(ctx context.Context, vm *domain.VM, extra ...string) ([]domain.DeviceClass, error) {

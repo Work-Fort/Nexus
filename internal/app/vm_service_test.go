@@ -429,6 +429,7 @@ type mockRuntime struct {
 	lastStartEnv       []string
 	lastCreateEnv      []string
 	lastStartLimits    []int64 // CPU quota, CPU period, memory bytes; nil = kept
+	lastStartRefresh   *domain.DeviceRefresh
 	lastStartDevs      []domain.DeviceInfo
 	lastStartNetNS     string
 	lastStartLogPath   string
@@ -565,6 +566,7 @@ func (m *mockRuntime) Start(_ context.Context, id string, opts ...domain.CreateO
 	m.lastStartRemoved = cfg.RemoveMounts
 	m.lastStartEnv = cfg.Env
 	m.lastStartDevs = cfg.Devices
+	m.lastStartRefresh = cfg.RefreshDevices
 	m.lastStartNetNS = cfg.NetNSPath
 	m.lastStartLogPath = cfg.LogPath
 	m.lastStartLogReport = cfg.OnLogCapture

@@ -243,3 +243,99 @@ func TestImportExport_DeviceClasses(t *testing.T) {
 		t.Fatalf("round-tripped classes = %v", got.DeviceClasses)
 	}
 }
+
+// A VM's declared device classes count when it changes owner: the new owner
+// must be granted them, as for attached devices.
+func TestSetVMOwner_DeviceClassesNeedGrant(t *testing.T) {
+	e := newPolicyEnv(t, `{"nexus": [
+		{"principals": ["agent-a"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}, "limits": {"max_vms": 5, "max_cores": 8, "vm_device_classes": ["gpu"]}},
+		{"principals": ["agent-b"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}, "limits": {"max_vms": 5, "max_cores": 8}},
+		{"principals": ["agent-c"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}, "limits": {"max_vms": 5, "max_cores": 8, "vm_device_classes": ["gpu"]}},
+		{"principals": ["agent-admin"], "capabilities": ["node:admin"]}]}`)
+	e.openGate()
+	ctx := context.Background()
+	if err := e.store.Create(ctx, &domain.VM{ID: "gpu", Name: "gpu", Owner: "agent-a", State: domain.VMStateStopped,
+		Image: "img", Cores: 1, MemoryMiB: 512, DeviceClasses: []domain.DeviceClass{domain.DeviceClassGPU},
+		RestartPolicy: domain.RestartPolicyNone, RestartStrategy: domain.RestartStrategyBackoff}); err != nil {
+		t.Fatal(err)
+	}
+	hwForbidden(t, "transfer GPU-class VM to ungranted owner", func() error {
+		_, err := e.svc.SetVMOwner(e.admin, "gpu", "agent-b", "agent-a")
+		return err
+	}())
+	if got, _ := e.store.Get(ctx, "gpu"); got.Owner != "agent-a" {
+		t.Fatalf("owner changed to %q on a refused transfer", got.Owner)
+	}
+	if _, err := e.svc.SetVMOwner(e.admin, "gpu", "agent-c", "agent-a"); err != nil {
+		t.Fatalf("transfer to granted owner: %v", err)
+	}
+}
+
+// A VM holding hardware can't have its memory limit cleared to unbounded.
+func TestUpdateResources_HardwareVMKeepsBoundedMemory(t *testing.T) {
+	ctx := context.Background()
+	zero := 0
+	for _, tc := range []struct {
+		name   string
+		attach bool
+	}{{"device classes", false}, {"attached device", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, store, _, ds := newSvcWithDevices()
+			ds.vms = store
+			svc.SetInventoryProvider(gpuInventory())
+			params := domain.CreateVMParams{Name: "hw", Image: "alpine:latest", MemoryMiB: 512}
+			if !tc.attach {
+				params.DeviceClasses = []domain.DeviceClass{domain.DeviceClassGPU}
+			}
+			vm, err := svc.CreateVM(ctx, params)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.attach {
+				if _, err := svc.CreateDevice(ctx, domain.CreateDeviceParams{Name: "null", HostPath: "/dev/null", ContainerPath: "/dev/x", Permissions: "rw"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.AttachDevice(ctx, "null", vm.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := svc.UpdateResources(ctx, vm.ID, nil, &zero); !errors.Is(err, domain.ErrValidation) {
+				t.Fatalf("clear memory: err = %v, want ErrValidation", err)
+			}
+			if got, _ := store.Get(ctx, vm.ID); got.MemoryMiB != 512 {
+				t.Fatalf("memory = %d after refused update, want 512", got.MemoryMiB)
+			}
+		})
+	}
+}
+
+// Every start passes the host's current class devices, so a renumbered
+// device replaces the one the container was created with.
+func TestStartVM_RefreshesClassDevices(t *testing.T) {
+	ctx := context.Background()
+	svc, _, rt, _ := newSvcWithDevices()
+	inv := gpuInventory()
+	svc.SetInventoryProvider(inv)
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "gpu", Image: "alpine:latest", MemoryMiB: 512,
+		DeviceClasses: []domain.DeviceClass{domain.DeviceClassGPU}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv.inv.Devices[domain.DeviceClassGPU] = []domain.HostDevice{{Path: "/dev/kfd", Shared: true}, {Path: "/dev/dri/renderD129", Shared: true}}
+	if err := svc.StartVM(ctx, vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	r := rt.lastStartRefresh
+	rt.mu.Unlock()
+	if r == nil {
+		t.Fatal("start passed no device refresh")
+	}
+	var got []string
+	for _, d := range r.Devices {
+		got = append(got, d.HostPath)
+	}
+	if !slices.Equal(got, []string{"/dev/kfd", "/dev/dri/renderD129"}) || !slices.Equal(r.Classes, vm.DeviceClasses) {
+		t.Fatalf("refresh = %+v", r)
+	}
+}
