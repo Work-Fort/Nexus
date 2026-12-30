@@ -72,6 +72,9 @@ type ManifestVM struct {
 	// RunsAs is only written when a VM is migrated, and only taken from a
 	// cluster peer or the local host: another identity may run in an import.
 	RunsAs string `json:"runs_as,omitempty"`
+	// Creator is kept like RunsAs, so that the VM's creator can still mint
+	// exec tokens for it on its new node.
+	Creator string `json:"creator,omitempty"`
 	// Migrated marks an archive a migration wrote. Like RunsAs it is only
 	// taken from a cluster peer or the local host; the importing node then
 	// sends vm.moved instead of vm.created.
@@ -231,6 +234,7 @@ func (s *VMService) exportVMLocked(ctx context.Context, id string, includeDevice
 	}
 	if keepRunsAs {
 		manifest.VM.RunsAs = vm.RunsAs
+		manifest.VM.Creator = vm.Creator
 		manifest.VM.Migrated = true
 	}
 	if vm.NestedContainers {
@@ -682,6 +686,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 		StopGraceSec:     manifest.VM.StopGraceSec,
 		RestartMaxTries:  manifest.VM.RestartMaxTries,
 		RunsAs:           importedRunsAs(principal, remote, manifest.VM.RunsAs),
+		Creator:          importedCreator(ctx, principal, remote, manifest.VM.Creator),
 		HealthCheck:      manifest.VM.HealthCheck,
 		CreatedAt:        time.Now().UTC(),
 	}
@@ -1106,4 +1111,13 @@ func importedRunsAs(p domain.Principal, remote bool, runsAs string) string {
 		return ""
 	}
 	return runsAs
+}
+
+// importedCreator is the creator of an imported VM: the one a migration sent,
+// under the rule of importedRunsAs, and otherwise the caller, whose VM is new.
+func importedCreator(ctx context.Context, p domain.Principal, remote bool, creator string) string {
+	if remote && !domain.RunsAsExempt(p) {
+		return creatorOf(ctx)
+	}
+	return creator
 }

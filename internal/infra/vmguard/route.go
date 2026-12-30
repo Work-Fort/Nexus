@@ -23,6 +23,7 @@ const (
 	routeTags                    // replaces one VM's tags
 	routeHealth                  // sets one VM's health check, which may run a command
 	routeRemote                  // needs the caller's identity on the receiving host
+	routeTokens                  // mints or revokes one VM's exec tokens
 )
 
 // Route is what a request path and method do to VMs.
@@ -53,6 +54,8 @@ type Route struct {
 	attach     bool
 	// imageBody marks a request whose body names the image a VM is to run.
 	imageBody bool
+	// mint marks a routeTokens request that also needs vm:exec.
+	mint bool
 }
 
 // ParseRoute classifies a request by its decoded path.
@@ -162,6 +165,10 @@ func ParseRoute(method, path string) Route {
 	case is("hold"):
 		// Holding and releasing (DELETE) need the same capability as start and stop.
 		r.kind, r.caps = routeAction, []string{"vm:launch"}
+	case len(r.rest) > 0 && r.rest[0] == "exec-tokens":
+		r.kind, r.caps, r.opaque = routeTokens, []string{"vm:launch"}, true
+		r.mint = method != http.MethodDelete
+		return r
 	case method == http.MethodDelete:
 		r.kind, r.caps = routeAction, []string{"vm:delete"}
 	case is("owner") && method == http.MethodPut:

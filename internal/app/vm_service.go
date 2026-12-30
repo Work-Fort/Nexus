@@ -142,8 +142,13 @@ type VMService struct {
 	keyed          domain.KeyedStore
 	creds          *driveCredentials
 	keyedLocks     keyedLockMap
-	custodyLocks   keyedLockMap // credential custody, per drive
-	scheduler      driveSchedulerState
+	execTokens     domain.ExecTokenStore
+	execTokenLocks keyedLockMap
+	// execUses are the requests being made with an exec token, by VM.
+	execUsesMu   sync.Mutex
+	execUses     map[string]map[*execUse]struct{}
+	custodyLocks keyedLockMap // credential custody, per drive
+	scheduler    driveSchedulerState
 	// snapSpace is the last measurement of each local drive's snapshot group.
 	snapSpace     driveSnapshotSpaceState
 	netStore      domain.VirtualNetworkStore
@@ -414,6 +419,9 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 	svc.restartsCtx, svc.restartsCancel = context.WithCancel(context.Background())
 	for _, opt := range opts {
 		opt(svc)
+	}
+	if svc.execTokens != nil {
+		svc.store = &execTokenVMStore{VMStore: svc.store, s: svc}
 	}
 	return svc
 }
@@ -1074,6 +1082,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 		StoppedTTLSec:    stoppedTTLSec,
 		StopGraceSec:     params.StopGraceSec,
 		RunsAs:           params.RunsAs,
+		Creator:          creatorOf(ctx),
 		Shell:            params.Shell,
 		RestartPolicy:    params.RestartPolicy,
 		RestartStrategy:  params.RestartStrategy,
@@ -1757,6 +1766,7 @@ func (s *VMService) deleteVMLocked(ctx context.Context, id string) error {
 	if err := s.runtime.Delete(ctx, vm.ID); err != nil {
 		log.Warn("runtime delete failed", "id", vm.ID, "err", err)
 	}
+	s.endExecTokens(ctx, vm.ID)
 	// The VM is gone, so memory held for an unrecorded task of it is free.
 	s.dropHold(vm.ID)
 	s.releaseHardware(vm.ID)
@@ -1848,7 +1858,14 @@ func (s *VMService) ExecVM(ctx context.Context, ref string, cmd []string) (*doma
 	}
 
 	s.touchActivity(vm.ID)
-	result, err := s.runtime.Exec(ctx, vm.ID, cmd)
+	run := s.runtime.Exec
+	if _, ok := domain.ExecGrantFromContext(ctx); ok {
+		run = s.execBuffered
+	}
+	result, err := run(ctx, vm.ID, cmd)
+	if ended := execEnded(ctx); ended != nil {
+		return nil, ended
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
 	}
@@ -1872,6 +1889,9 @@ func (s *VMService) ExecStreamVM(ctx context.Context, ref string, cmd []string, 
 
 	s.touchActivity(vm.ID)
 	code, err := s.runtime.ExecStream(ctx, vm.ID, cmd, stdout, stderr)
+	if ended := execEnded(ctx); ended != nil {
+		return -1, ended
+	}
 	if err != nil {
 		return -1, fmt.Errorf("%w: %w", domain.ErrExecFailed, err)
 	}
@@ -1922,6 +1942,10 @@ func (s *VMService) ExecStreamVMWithOptions(ctx context.Context, ref string, opt
 	s.touchActivity(vm.ID)
 	res, err := s.runtime.ExecStreamWithOptions(execCtx, vm.ID, opts, out.Writer(stdout), out.Writer(stderr))
 	res.Truncated = res.Truncated || out.Truncated()
+	if ended := execEnded(ctx); ended != nil {
+		res.ExitCode = -1
+		return res, ended
+	}
 	if inputExceeded() {
 		res.ExitCode = -1
 		return res, domain.ErrExecInputLimitExceeded

@@ -55,6 +55,9 @@ func errOutOfScope(caps []string) error {
 // resolveFor looks up a VM that the caller wants to act on, and checks that a
 // rule granting any of caps covers it.
 func (s *VMService) resolveFor(ctx context.Context, ref string, caps ...string) (*domain.VM, error) {
+	if err := checkExecGrant(ctx, ref, caps); err != nil {
+		return nil, err
+	}
 	vm, err := s.store.Resolve(ctx, ref)
 	if err != nil {
 		return nil, err

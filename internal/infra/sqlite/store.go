@@ -167,6 +167,11 @@ func (s *Store) Create(ctx context.Context, vm *domain.VM) error {
 			return fmt.Errorf("update vm resource metadata: %w", err)
 		}
 	}
+	if vm.Creator != "" {
+		if _, err := s.db.ExecContext(ctx, `UPDATE vms SET creator = ? WHERE id = ?`, vm.Creator, vm.ID); err != nil {
+			return fmt.Errorf("update vm creator: %w", err)
+		}
+	}
 	if len(vm.Labels) > 0 {
 		b, _ := json.Marshal(vm.Labels)
 		if _, err := s.db.ExecContext(ctx, `UPDATE vms SET labels = ? WHERE id = ?`, string(b), vm.ID); err != nil {
@@ -1056,10 +1061,10 @@ func (s *Store) loadVMResourceFields(ctx context.Context, vm *domain.VM) {
 		_ = json.Unmarshal([]byte(classesJSON), &vm.DeviceClasses)
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT owner, cores, memory_mib, idle_timeout_sec, max_duration_sec, stopped_ttl_sec, last_exit_code, exit_reason, exit_detail, shares, stop_grace_sec, drain_deadline, stop_hold, held, paused, hold_generation, hold_id, hold_reason, held_by,
-		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, secrets_expected, labels,
+		health_check, health_status, restart_max_tries, restart_tries, restart_gave_up, nested_containers, runs_as, creator, secrets_expected, labels,
 		container_user, additional_gids, allow_root, allow_root_reason, project_id, endpoints FROM vms WHERE id = ?`, vm.ID).
 		Scan(&vm.Owner, &vm.Cores, &vm.MemoryMiB, &vm.IdleTimeoutSec, &vm.MaxDurationSec, &vm.StoppedTTLSec, &exitCode, &vm.ExitReason, &vm.ExitDetail, &sharesJSON, &vm.StopGraceSec, &drainDeadline, &vm.StopHold, &vm.Held, &vm.Paused, &vm.HoldGeneration, &vm.HoldID, &vm.HoldReason, &vm.HeldBy,
-			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.SecretsExpected, &labelsJSON,
+			&healthCheck, &healthStatus, &vm.RestartMaxTries, &vm.RestartTries, &vm.RestartGaveUp, &vm.NestedContainers, &vm.RunsAs, &vm.Creator, &vm.SecretsExpected, &labelsJSON,
 			&vm.User, &gidsJSON, &vm.AllowRoot, &vm.AllowRootReason, &vm.ProjectID, &endpointsJSON)
 	vm.Endpoints = unmarshalEndpoints(endpointsJSON)
 	if gidsJSON != "" && gidsJSON != "[]" {

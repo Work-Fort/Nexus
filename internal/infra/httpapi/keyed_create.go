@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/log"
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/Work-Fort/Nexus/internal/app"
@@ -91,9 +92,12 @@ type KeyedDriveOutput struct {
 
 // KeyedVMOutput is workfort.nexus.v1.CreateVmResponse.
 type KeyedVMOutput struct {
-	Body struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         struct {
 		VM       vmResponse `json:"vm"`
 		Revision string     `json:"revision"`
+		// ExecToken is only in the first answer, when exec_token asked for it.
+		ExecToken *execTokenGrantBody `json:"exec_token,omitempty"`
 	}
 }
 
@@ -223,6 +227,12 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		Tags:          []string{"VMs"},
 	}, func(ctx context.Context, input *CreateVMInput) (*KeyedVMOutput, error) {
 		key := input.Body.IdempotencyKey
+		if err := checkExecTokenFields(input); err != nil {
+			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
+				domain.WipeSecretFiles(files)
+			}
+			return nil, mapKeyedError(err)
+		}
 		owner, err := svc.KeyedOwner(ctx, input.Body.Owner)
 		if err != nil {
 			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
@@ -263,6 +273,12 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 			Owner: owner, Operation: "create-vm", Kind: domain.KeyedKindVM, Key: key, RequestHash: hash,
 			Tags: input.Body.Tags,
 		}, func(ctx context.Context) (string, error) {
+			// Before the create does anything, and not for a replay.
+			if input.Body.ExecToken {
+				if err := svc.CheckNewVMExecToken(ctx, input.Body.Name, owner, input.Body.RunsAs, input.Body.Tags); err != nil {
+					return "", err
+				}
+			}
 			created = true
 			vm, err := createVMFromInput(ctx, svc, input)
 			if err != nil {
@@ -289,6 +305,16 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		out := &KeyedVMOutput{}
 		out.Body.VM = vmToResponse(svc, vm)
 		out.Body.Revision = strconv.FormatInt(rec.CreateRevision, 10)
+		if created && input.Body.ExecToken {
+			// The VM exists, so a failure here is no failed create: like a
+			// lost answer, the creator revokes and mints again.
+			grant, err := svc.MintExecToken(ctx, vm.ID, input.Body.ExecTokenTTLSec)
+			if err != nil {
+				log.Warn("no exec token for a new vm", "vm", vm.ID, "err", err)
+				return out, nil
+			}
+			out.CacheControl, out.Body.ExecToken = noStore, execTokenGrantToBody(grant)
+		}
 		return out, nil
 	})
 
