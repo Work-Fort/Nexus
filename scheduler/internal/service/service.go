@@ -862,6 +862,9 @@ func (s *Service) Submit(ctx context.Context, raw []byte) (*domain.Job, error) {
 	if err := s.mayActFor(ctx, spec.Principal); err != nil {
 		return nil, err
 	}
+	if err := s.mayUseHardware(ctx, spec); err != nil {
+		return nil, err
+	}
 	if err := s.mayBindProject(ctx, spec.HiveProjectID); err != nil {
 		return nil, err
 	}

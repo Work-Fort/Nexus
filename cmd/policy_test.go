@@ -23,8 +23,8 @@ func TestRunPolicyCheck(t *testing.T) {
 		},
 		"channels": {"dev": ["*"]},
 		"nexus": [
-			{"principals": ["group:admin"], "capabilities": ["*"], "limits": {"gpu": true}},
-			{"principals": ["group:operators"], "capabilities": ["vm:launch", "build:submit"], "limits": {"max_vms": 2, "max_cores": 8, "max_memory_gib": 32, "gpu": false}},
+			{"principals": ["group:admin"], "capabilities": ["*"], "limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}},
+			{"principals": ["group:operators"], "capabilities": ["vm:launch", "build:submit"], "limits": {"max_vms": 2, "max_cores": 8, "max_memory_gib": 32, "vm_device_classes": ["device"]}},
 		],
 	}`
 	if err := os.WriteFile(policyFile, []byte(policyRaw), 0o600); err != nil {
@@ -38,9 +38,9 @@ func TestRunPolicyCheck(t *testing.T) {
 
 	passTestsRaw := `{
 		"tests": [
-			{"name": "admin key admin", "username": "alice", "capability": "key:admin", "gpu": true, "expect": "allow"},
+			{"name": "admin key admin", "username": "alice", "capability": "key:admin", "vm_device_classes": ["gpu"], "expect": "allow"},
 			{"name": "builder within quota", "username": "builder", "capability": "vm:launch", "vms": 2, "cores": 8, "memory_gib": 32, "expect": "allow"},
-			{"name": "builder gpu denied", "username": "builder", "capability": "vm:launch", "gpu": true, "expect": "deny"},
+			{"name": "builder gpu denied", "username": "builder", "capability": "vm:launch", "vm_device_classes": ["gpu"], "expect": "deny"},
 			{"name": "builder cores exceeded", "username": "builder", "capability": "vm:launch", "cores": 16, "expect": "deny"},
 		],
 	}`

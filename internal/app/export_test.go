@@ -72,3 +72,14 @@ func (s *VMService) QueueVMReport(ctx context.Context, id string) {
 
 // LockVM takes the start/stop lock of VM id, as start, stop and rollback do.
 func (s *VMService) LockVM(ctx context.Context, id string) (func(), error) { return s.lockVM(ctx, id) }
+
+// StartAgain is the crash monitor's restart of vm.
+func (s *VMService) StartAgain(ctx context.Context, vm *domain.VM) error {
+	return s.startAgain(ctx, vm)
+}
+
+// CheckImportDevices is the import's device check, for a VM owned by owner with tags.
+func (s *VMService) CheckImportDevices(p domain.Principal, owner string, tags []string, devices []ManifestDevice) error {
+	_, _, err := s.checkImportDevices(s.currentPolicy(), p, owner, tags, devices, false)
+	return err
+}

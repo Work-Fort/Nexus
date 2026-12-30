@@ -142,8 +142,12 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 			return nil, fmt.Errorf("nexus[%d].capabilities must not be empty", i)
 		}
 		if rule.Limits.MaxVMs < 0 || rule.Limits.MaxCores < 0 || rule.Limits.MaxMemoryGiB < 0 || rule.Limits.MaxStorageGiB < 0 || rule.Limits.MaxIdleMinutes < 0 || rule.Limits.MaxDurationMinutes < 0 || rule.Limits.StoppedTTLSec < 0 ||
-			rule.Limits.MaxPersistentVMs < 0 || rule.Limits.MaxPersistentCores < 0 || rule.Limits.MaxPersistentMemoryGiB < 0 {
+			rule.Limits.MaxPersistentVMs < 0 || rule.Limits.MaxPersistentCores < 0 || rule.Limits.MaxPersistentMemoryGiB < 0 ||
+			rule.Limits.MaxPersistentHardwareVMs < 0 {
 			return nil, fmt.Errorf("nexus[%d].limits values must be >= 0", i)
+		}
+		if err := validateDeviceClasses(rule.Limits); err != nil {
+			return nil, fmt.Errorf("nexus[%d].limits.%w", i, err)
 		}
 		if rule.VMScope != nil {
 			if grantsAll(rule) {
@@ -303,10 +307,11 @@ func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, st
 
 // EffectiveLimits returns the merged NexusPolicyLimits across all matching "nexus" rules for p.
 // When multiple rules match p, 0 on a numeric limit wins as unlimited; otherwise the maximum limit
-// applies, and GPU and AllowRoot are OR'd across matching rules.
+// applies, and AllowRoot is OR'd across matching rules. Device classes merge as a
+// union per workload type only (job with job, vm with vm, persistent with persistent).
 func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 	if e == nil || len(e.nexusRules) == 0 {
-		return NexusPolicyLimits{GPU: true, AllowRoot: true}, false
+		return domain.OpenLimits(), false
 	}
 	identities := e.expandIdentities(p)
 	return mergeMatchingLimits(e.nexusRules, func(r NexusPolicyRule) bool { return matchSrc(r.Principals, identities) })
@@ -327,12 +332,14 @@ func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bo
 		// Persistent sub-ceiling merges only across rules that allow
 		// do-not-reap, so an unrelated rule's unset (0) caps can't lift it.
 		persist persistentMerge
+		hw      hardwareMerge
 	)
 	for _, rule := range rules {
 		if !match(rule) {
 			continue
 		}
 		persist.add(rule.Limits)
+		hw.add(rule.Limits)
 		if !matched {
 			matched = true
 			merged = rule.Limits
@@ -343,9 +350,6 @@ func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bo
 			unlimIdle = rule.Limits.MaxIdleMinutes == 0
 			unlimDur = rule.Limits.MaxDurationMinutes == 0
 			continue
-		}
-		if rule.Limits.GPU {
-			merged.GPU = true
 		}
 		if rule.Limits.AllowRoot {
 			merged.AllowRoot = true
@@ -391,7 +395,73 @@ func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bo
 		}
 	}
 	persist.apply(&merged)
+	hw.apply(&merged)
 	return merged, matched
+}
+
+// validateDeviceClasses refuses a device class the policy doesn't know, so a
+// typo fails the load instead of silently granting nothing.
+func validateDeviceClasses(l NexusPolicyLimits) error {
+	for _, f := range []struct {
+		name    string
+		classes []domain.DeviceClass
+	}{
+		{"job_device_classes", l.JobDeviceClasses},
+		{"vm_device_classes", l.VMDeviceClasses},
+		{"persistent_device_classes", l.PersistentDeviceClasses},
+	} {
+		for _, c := range f.classes {
+			if !domain.HasDeviceClass(domain.PolicyDeviceClasses, c) {
+				return fmt.Errorf("%s: unknown device class %q", f.name, c)
+			}
+		}
+	}
+	return nil
+}
+
+// hardwareMerge merges the per-class hardware grants. Each list merges only
+// with the same list of other rules, so a job grant never widens a VM grant.
+// Persistent grants and their cap merge only across rules that allow
+// persistent hardware.
+type hardwareMerge struct {
+	job, vm, persist []domain.DeviceClass
+	allowed          bool
+	maxVMs           int
+	unlimVM          bool
+}
+
+func unionClasses(cur []domain.DeviceClass, add []domain.DeviceClass) []domain.DeviceClass {
+	for _, c := range add {
+		if !domain.HasDeviceClass(cur, c) {
+			cur = append(cur, c)
+		}
+	}
+	return cur
+}
+
+func (m *hardwareMerge) add(l NexusPolicyLimits) {
+	m.job = unionClasses(m.job, l.JobDeviceClasses)
+	m.vm = unionClasses(m.vm, l.VMDeviceClasses)
+	if !l.AllowPersistentHardware {
+		return
+	}
+	m.persist = unionClasses(m.persist, l.PersistentDeviceClasses)
+	if !m.allowed {
+		m.allowed = true
+		m.maxVMs, m.unlimVM = l.MaxPersistentHardwareVMs, l.MaxPersistentHardwareVMs == 0
+		return
+	}
+	mergeCap(&m.maxVMs, &m.unlimVM, l.MaxPersistentHardwareVMs)
+}
+
+func (m *hardwareMerge) apply(l *NexusPolicyLimits) {
+	l.JobDeviceClasses, l.VMDeviceClasses = m.job, m.vm
+	l.AllowPersistentHardware = m.allowed
+	if !m.allowed {
+		l.PersistentDeviceClasses, l.MaxPersistentHardwareVMs = nil, 0
+		return
+	}
+	l.PersistentDeviceClasses, l.MaxPersistentHardwareVMs = m.persist, m.maxVMs
 }
 
 type persistentMerge struct {

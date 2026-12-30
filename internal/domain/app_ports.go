@@ -122,7 +122,7 @@ func (OpenPolicy) CheckCapability(p Principal, _ string) (bool, string) {
 
 // EffectiveLimits implements AppPolicy.
 func (OpenPolicy) EffectiveLimits(Principal) (NexusPolicyLimits, bool) {
-	return NexusPolicyLimits{GPU: true, AllowRoot: true}, false
+	return OpenLimits(), false
 }
 
 // MayActFor implements AppPolicy.

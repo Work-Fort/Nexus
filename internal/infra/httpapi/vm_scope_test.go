@@ -41,13 +41,14 @@ const scopePolicy = `{
 		{"action": "allow", "src": ["by-acl"], "methods": ["*"], "paths": ["/v1/vms/*"]}],
 	"nexus": [
 		{"principals": ["tagged"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "drive:create", "device:attach"],
-			"limits": {"gpu": true}, "vm_scope": {"tags": ["agent"]}},
+			"limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}, "vm_scope": {"tags": ["agent"]}},
 		{"principals": ["owning"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "drive:create", "device:attach"],
-			"limits": {"gpu": true}, "vm_scope": {"owner": "self"}},
+			"limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}, "vm_scope": {"owner": "self"}},
 		{"principals": ["unscoped"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "drive:create", "device:attach"],
-			"limits": {"gpu": true}},
+			"limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}},
 		{"principals": ["reader"], "capabilities": ["build:submit"], "limits": {}},
-		{"principals": ["root"], "capabilities": ["*"], "limits": {"gpu": true}}
+		{"principals": ["someone"], "capabilities": ["build:submit"], "limits": {"vm_device_classes": ["gpu", "npu", "device"]}},
+		{"principals": ["root"], "capabilities": ["*"], "limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "npu", "device"]}}
 	]
 }`
 

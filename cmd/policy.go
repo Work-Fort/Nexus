@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/tailscale/hujson"
 
+	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
 	"github.com/Work-Fort/Nexus/internal/infra/vmguard"
 )
@@ -26,7 +27,12 @@ type policyTestCase struct {
 	Cores      *int     `json:"cores"`
 	MemoryGiB  *int     `json:"memory_gib"`
 	StorageGiB *int     `json:"storage_gib"`
-	GPU        *bool    `json:"gpu"`
+	// JobDeviceClasses, VMDeviceClasses and PersistentDeviceClasses ask
+	// whether the limits grant these hardware classes to jobs, regular VMs
+	// and persistent (do-not-reap) VMs respectively.
+	JobDeviceClasses        []domain.DeviceClass `json:"job_device_classes"`
+	VMDeviceClasses         []domain.DeviceClass `json:"vm_device_classes"`
+	PersistentDeviceClasses []domain.DeviceClass `json:"persistent_device_classes"`
 	// AllowRoot and AllowDoNotReap ask whether the limits grant creating a
 	// VM with allow_root: true, or tagged do-not-reap / reserve-memory.
 	AllowRoot      *bool `json:"allow_root"`
@@ -146,7 +152,8 @@ func evalPolicyTestCase(pe *auth.PolicyEngine, tc policyTestCase) (bool, string)
 		}
 	}
 
-	if tc.VMs != nil || tc.Cores != nil || tc.MemoryGiB != nil || tc.StorageGiB != nil || tc.GPU != nil ||
+	if tc.VMs != nil || tc.Cores != nil || tc.MemoryGiB != nil || tc.StorageGiB != nil ||
+		tc.JobDeviceClasses != nil || tc.VMDeviceClasses != nil || tc.PersistentDeviceClasses != nil ||
 		tc.AllowRoot != nil || tc.AllowDoNotReap != nil {
 		lim, matched := pe.EffectiveLimits(p)
 		if !matched {
@@ -164,8 +171,17 @@ func evalPolicyTestCase(pe *auth.PolicyEngine, tc policyTestCase) (bool, string)
 		if tc.StorageGiB != nil && lim.MaxStorageGiB > 0 && *tc.StorageGiB > lim.MaxStorageGiB {
 			return false, fmt.Sprintf("storage_gib %d exceeds limit %d", *tc.StorageGiB, lim.MaxStorageGiB)
 		}
-		if tc.GPU != nil && *tc.GPU && !lim.GPU {
-			return false, "gpu access denied by policy"
+		if c := domain.MissingDeviceClass(lim.JobDeviceClasses, tc.JobDeviceClasses); c != "" {
+			return false, fmt.Sprintf("job device class %q not granted by policy limits", c)
+		}
+		if c := domain.MissingDeviceClass(lim.VMDeviceClasses, tc.VMDeviceClasses); c != "" {
+			return false, fmt.Sprintf("vm device class %q not granted by policy limits", c)
+		}
+		if len(tc.PersistentDeviceClasses) > 0 && !lim.AllowPersistentHardware {
+			return false, "allow_persistent_hardware not granted by policy limits"
+		}
+		if c := domain.MissingDeviceClass(lim.PersistentDeviceClasses, tc.PersistentDeviceClasses); c != "" {
+			return false, fmt.Sprintf("persistent device class %q not granted by policy limits", c)
 		}
 		if tc.AllowRoot != nil && *tc.AllowRoot && !lim.AllowRoot {
 			return false, "allow_root not granted by policy limits"

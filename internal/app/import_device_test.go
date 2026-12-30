@@ -18,8 +18,8 @@ const devicePolicy = `{
 	"nexus": [
 		{"principals": ["agent-launch"], "capabilities": ["vm:launch"], "limits": {}},
 		{"principals": ["agent-attach"], "capabilities": ["vm:launch", "device:attach"], "limits": {}},
-		{"principals": ["agent-dev"], "capabilities": ["vm:launch", "node:admin"], "limits": {}},
-		{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "node:admin"], "limits": {"gpu": true}}
+		{"principals": ["agent-dev"], "capabilities": ["vm:launch", "node:admin"], "limits": {"vm_device_classes": ["device", "npu"]}},
+		{"principals": ["agent-gpu"], "capabilities": ["vm:launch", "node:admin"], "limits": {"job_device_classes": ["gpu"], "vm_device_classes": ["gpu", "device"]}}
 	]
 }`
 

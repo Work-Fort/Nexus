@@ -1266,6 +1266,10 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	if err := s.checkCustodyStart(ctx, vm.ID); err != nil {
 		return err
 	}
+	// A new acquisition of the VM's hardware obeys the current policy.
+	if err := s.recheckVMHardware(ctx, vm); err != nil {
+		return err
+	}
 	if opts != nil {
 		if opts.ReplaceSecrets {
 			s.holdSecrets(vm.ID, opts.SecretFiles, opts.SecretFilesOnRestart)
@@ -2024,6 +2028,11 @@ func (s *VMService) SetTags(ctx context.Context, ref string, tags []string) (*do
 				return nil, err
 			}
 		}
+		// Tagging a VM that already holds hardware makes that hardware
+		// persistent: a regular-VM grant doesn't cover it.
+		if err := s.recheckVMHardware(ctx, &domain.VM{ID: vm.ID, Owner: vm.Owner, Tags: tags}); err != nil {
+			return nil, err
+		}
 	}
 
 	// Likewise reserve-memory: it holds memory while stopped, so it needs the
@@ -2138,6 +2147,10 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 	}
 
 	if err := s.checkVMHostShares(vm); err != nil {
+		return nil, err
+	}
+	// Recreating the container acquires its hardware again.
+	if err := s.recheckVMHardware(ctx, vm); err != nil {
 		return nil, err
 	}
 
@@ -3037,12 +3050,14 @@ func (s *VMService) AttachDevice(ctx context.Context, deviceRef, vmRef string) e
 		return err
 	}
 	if pe := s.currentPolicy(); pe.Bound() {
-		if p, ok := domain.PrincipalFromContext(ctx); ok && !(p.AuthMethod == "loopback" && p.Subject == "loopback") {
-			if limits, matched := pe.EffectiveLimits(p); matched && !limits.GPU && isGPUDevicePath(d.HostPath) {
-				return fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
-			} else if !matched {
-				return fmt.Errorf("gpu access denied by policy: %w", domain.ErrForbidden)
-			}
+		classes, err := s.vmHardwareClasses(ctx, vm.ID, d.HostPath)
+		if err != nil {
+			return err
+		}
+		if err := s.checkHardwarePolicy(ctx, pe, hardwareCheck{
+			owner: vm.Owner, vmID: vm.ID, persistent: domain.HasTag(vm.Tags, domain.TagDoNotReap), classes: classes,
+		}); err != nil {
+			return err
 		}
 	}
 
