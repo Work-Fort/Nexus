@@ -449,6 +449,7 @@ func (r *Runner) clusterPlaced(work context.Context, j *domain.Job, member, memb
 		return
 	}
 	r.holds.clear(j.ID)
+	r.execs.placed(j, member, memberJob, now)
 	if err := r.fsm.fire(work, j.ID, domain.TriggerStart); err != nil {
 		r.log.Error("start a placed job", "job", j.ID, "error", errText(err))
 		return

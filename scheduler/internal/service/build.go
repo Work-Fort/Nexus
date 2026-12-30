@@ -665,11 +665,14 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	r.log.Info("build running", "job", job.ID, "owner", job.Owner, "profile", job.Spec.Build.Profile, "mode", mode)
 	if att != nil {
 		r.ledJob(job, domain.UsageStep, att.step)
+		r.execs.reattach(job, r.admitted(job), att.step, !att.finished, exitedAt(att.proc))
 		if run.pool == "" {
 			r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
 		}
 	} else {
 		r.ledJob(job, domain.UsageSetup, -1)
+		r.execs.begin(job, r.admitted(job))
+		r.execs.enter(job, domain.PhaseSetup, -1)
 	}
 
 	fail := func(code, detail string) error {
@@ -715,6 +718,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	if cloudRuntime != "" && att == nil && job.Run.Build.Commit != "" {
 		if _, err := os.Stat(r.cloudSourceDir(job)); err != nil && !cloudTaskSubmitted(job) {
 			r.log.Info("the cloud build's checkout is gone; it starts again with the fetch", "job", job.ID)
+			r.execs.again(job, r.admitted(job))
 			for i := range job.Run.Steps {
 				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
 			}
@@ -736,6 +740,7 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 		}
 		if ws != "" && att == nil {
 			r.log.Info("the build's workspace is gone; it starts again with the fetch", "job", job.ID)
+			r.execs.again(job, r.admitted(job))
 			for i := range job.Run.Steps {
 				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
 			}
@@ -819,6 +824,7 @@ attempt:
 		// a fresh attempt under a new task name, while the profile's retries remain
 		switch r.cloudRetry(ctx, work, job, sig, cloudRuntime, stopped, true) {
 		case retryAgain:
+			r.execs.begin(job, r.admitted(job)) // a fresh task is an execution of its own
 			goto attempt
 		case retryStopped:
 			return nil // the daemon stops: the job stays running and the next start goes on
@@ -836,6 +842,7 @@ attempt:
 	}
 	sig.setCurrent(job.ID, domain.JobCollecting.String(), "")
 	r.ledJob(job, domain.UsageCollect, -1)
+	r.execs.enter(job, domain.PhaseCollect, -1)
 	final, code := domain.JobDone, ""
 	switch {
 	case stopped == domain.OutcomeCancelled:
@@ -877,6 +884,7 @@ attempt:
 			}
 			final, code, keepStaged = domain.JobDone, "", false
 			job.Run.ErrorDetail = ""
+			r.execs.enter(job, domain.PhaseCollect, -1)
 		}
 		if final == domain.JobDone && job.Spec.OutputSink != nil {
 			detail, stopped := r.uploadOutputs(ctx, work, job)
@@ -924,7 +932,9 @@ func (r *Runner) cloudRetry(ctx, work context.Context, job *domain.Job, sig lane
 	b.CloudAttempts = append(b.CloudAttempts, domain.CloudAttempt{Task: b.CloudTask, Code: code, Detail: job.Run.ErrorDetail, EndedAt: &now})
 	n := len(b.CloudAttempts) + 1
 	r.log.Warn("cloud build retried", "job", job.ID, "code", code, "attempt", n, "of", prof.Retries+1, "fresh_task", fresh)
+	r.execs.leave(job) // the backoff is nobody's work
 	if fresh {
+		r.execs.end(job, domain.ExecutionFailed)
 		r.cloudEnd(work, runtime, job)
 		base := b.CloudTask
 		if cr, ok := r.steps.(cloudStepRunner); ok {
@@ -979,11 +989,14 @@ func (r *Runner) buildFetch(ctx, work context.Context, job *domain.Job, sig lane
 	_ = r.store.UpdateJob(work, job)
 	sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
 	r.ledJob(job, domain.UsageStep, 0)
+	r.execs.enter(job, domain.PhaseSetup, 0)
 	if fresh, err := r.store.GetJob(work, job.ID); err == nil && fresh.CancelRequested {
 		end := time.Now().UTC()
 		rec.Outcome, rec.FinishedAt = domain.OutcomeCancelled, &end
 		return rec.Outcome
 	}
+	r.execs.enter(job, domain.PhaseFetch, 0)
+	defer r.execs.leave(job)
 	limit := time.Duration(job.Spec.Guards.StepTimeoutMin * float64(time.Minute))
 	fctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

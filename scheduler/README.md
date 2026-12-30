@@ -3914,6 +3914,7 @@ POST /v1/jobs/validate         check only
 POST /v1/jobs/render           the variant unit and its diff
 GET  /v1/jobs?state=&owner=&limit=&offset=
 GET  /v1/jobs/{id}             state, step results, log counts, results path, spans
+GET  /v1/jobs/{id}/execution-attempts   each execution of the job, its phases and how well each time is known; whoever reads the job reads it
 GET  /v1/jobs/{id}/render      the unit this job installs and its diff
 GET  /v1/jobs/{id}/steps/{step}/log?tail=&offset=&bytes=&raw=&follow=   a step's log (outputs.serve; see "Reading job outputs")
 GET  /v1/jobs/{id}/files?path=             a directory of the job's results, or what one file is (outputs.serve)

@@ -58,6 +58,7 @@ type Runner struct {
 	hw    *rootdomain.HardwareClaimLedger
 	spans domain.SpanSource
 	fsm   *transitions
+	execs *executions // the record of each job's executions (executions.go)
 	log   *slog.Logger
 	rec   domain.Recorder
 
@@ -219,6 +220,7 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	r := &Runner{gpuc: d.GPU, rec: d.Recorder, cfg: cfg, store: d.Store, mach: d.Machine, srv: d.Server, note: d.Notifier, steps: d.Steps, inv: d.Inventory, probe: d.Probe,
 		spans: d.Spans, fsm: fsm, log: d.Log, wakeCh: make(chan struct{}, 1), cancelCh: make(chan string, 16), pauseCh: make(chan struct{}, 1),
 		peerLine: d.Peers, bg: newBackgroundLane(domain.LaneBackground), led: newLedger(d.Store, cfg.MachineName, cfg.Now, d.Log)}
+	r.execs = newExecutions(d.Store, cfg.MachineName, r.now, d.Log)
 	r.hw = d.HardwareClaims
 	r.syncHardwareUsable()
 	if m := r.policy().Memory; m != nil && r.hw != nil {
@@ -395,6 +397,9 @@ func (r *Runner) Run(ctx context.Context) {
 				r.log.Warn("persist boot id", "error", serr)
 			}
 		}
+	}
+	if hb, err := r.store.UsageLastHeartbeat(work); err == nil {
+		r.execs.heartbeat = hb // before this daemon's own replaces it
 	}
 	if rep := usageBackfillOnce(work, r.store, r.cfg.Usage, r.cfg.MachineName, r.bgSlots(), r.now(), r.log); rep != nil {
 		r.led.adopt = rep.Open
@@ -1198,6 +1203,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	tool := r.policy().Tools[step.Tool]
 	dir := r.jobDir(job.ID)
 	r.ledJob(job, domain.UsageStep, i)
+	if att == nil {
+		r.execs.enter(job, domain.PhaseSetup, i) // the command runs only once it is started
+	}
 	out := filepath.Join(dir, rec.Name)
 	argv := domain.BuildArgv(tool, step, map[string]string{
 		domain.InjectOut: out, domain.InjectJobDir: dir, domain.InjectJobID: job.ID,
@@ -1224,6 +1232,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	// the baseline put back when it ends, whatever the outcome
 	var gp *gpuStep
 	finish := func(outcome string) string {
+		r.execs.leave(job)
 		end := r.now().UTC()
 		rec.PID, rec.FinishedAt, rec.Outcome = 0, &end, outcome
 		r.gpuEnd(work, job, i, rec, gp)
@@ -1388,6 +1397,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				}
 			}()
 		}
+		kind := r.commandKind(work, job, &cmd)
 		var err error
 		proc, err = r.steps.Start(startCtx, cmd)
 		endStart()
@@ -1400,6 +1410,9 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			case err != nil && ctx.Err() != nil:
 				why = domain.OutcomeInterrupted
 			}
+		}
+		if (why != "" || err != nil) && (proc != nil || cmd.Remote != nil) {
+			r.execs.uncertain(job, i) // the provider may have started the task
 		}
 		if why != "" {
 			if proc != nil {
@@ -1420,6 +1433,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 			}
 			return finish(domain.OutcomeSpawnFailed)
 		}
+		r.execs.enter(job, kind, i)
 		h := proc.Handle()
 		rec.PID, rec.Unit = h.PID, h.Unit
 		sig.setCurrent(job.ID, domain.JobRunning.String(), rec.Name)
@@ -1575,6 +1589,7 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 	for why == "" {
 		select {
 		case <-proc.Done():
+			r.execs.leave(job)
 			r.collectSpans(work, job, rec, seen)
 			r.readProgress(rec)
 			// a step that ends between two polls may have moved since the last one: a stall
@@ -1636,7 +1651,8 @@ func (r *Runner) runStep(ctx, work context.Context, job *domain.Job, i int, cloc
 				r.collectSpans(work, job, rec, seen)
 				r.readProgress(rec)
 				r.left.Store(true)
-				r.gpuLeave(gp) // the clocks stay: the next daemon takes the step over and restores them
+				r.execs.letGo(job) // its phase stays open: the next daemon goes on with it
+				r.gpuLeave(gp)     // the clocks stay: the next daemon takes the step over and restores them
 				r.log.Info("step left running", "job", job.ID, "step", rec.Name, "pid", rec.PID, "unit", rec.Unit)
 				return outcomeLeft
 			}
@@ -1777,6 +1793,7 @@ func (r *Runner) runJob(ctx, work context.Context, job *domain.Job, resumed bool
 	} else {
 		err = r.runJobBody(ctx, work, job, resumed)
 	}
+	r.execs.settle(job)
 	if ctx.Err() == nil { // a stop leaves the lane as it is: the ledger's stop records it
 		r.ledAfterJob(work, job)
 	}
@@ -1814,9 +1831,11 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 	if att == nil {
 		r.setCurrent(job.ID, domain.JobInstalling.String(), "")
 		r.ledJob(job, domain.UsageInstall, -1)
+		r.execs.begin(job, r.admitted(job))
 		r.log.Info("job started", "job", job.ID, "owner", job.Owner, "priority", job.Priority, "resumed", resumed)
 	} else {
 		r.ledJob(job, domain.UsageStep, att.step)
+		r.execs.reattach(job, r.admitted(job), att.step, !att.finished, exitedAt(att.proc))
 		r.led.TakenOver(work, r.led.mainLane(), job.ID, !att.finished)
 	}
 
@@ -1837,6 +1856,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 	if todo && att == nil {
 		// The models the job's engine needs are on the fast disk before its server is touched.
 		// This time is not the job's running time.
+		r.execs.enter(job, domain.PhaseFetch, -1)
 		if err := asFailure(job, r.tier.stage(work, job)); err != nil {
 			r.log.Warn("the job's models are not ready", "job", job.ID, "error", errText(err), "detail", job.Run.ErrorDetail)
 			var failure *domain.JobFailure
@@ -1868,7 +1888,9 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			}
 		}
 		began := r.now()
+		r.execs.enter(job, domain.PhaseInstall, -1)
 		err := r.install(ctx, work, job)
+		r.execs.leave(job)
 		elapsed := r.now().Sub(began).Seconds()
 		job.Run.RanSeconds += elapsed // installing the server is running time
 		if err == nil && job.Run.Restarted {
@@ -2048,6 +2070,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 			}
 			r.setCurrent(job.ID, domain.JobCollecting.String(), "")
 			r.ledJob(job, domain.UsageCollect, -1)
+			r.execs.enter(job, domain.PhaseCollect, -1)
 			j := r.journal(work, job.Run.Since)
 			job.Run.Journal = &j
 			r.rec.LogEvents(j.Counts)
@@ -2074,6 +2097,7 @@ func (r *Runner) runJobBody(ctx, work context.Context, job *domain.Job, resumed 
 
 // finish records a job's end: notification, the restore when one is due, then the end state.
 func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobState, code string, forceRestore bool) error {
+	r.execs.leave(job)
 	final, code = r.workerVerdict(work, job, final, code)
 	final, code = r.holdVerdict(work, job, final, code)
 	now := time.Now().UTC()
@@ -2126,6 +2150,7 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 	if job.Spec.Server.Engine != "" {
 		// taking the job's engine down is server work of this job, not the next job's install
 		r.ledJob(job, domain.UsageRestore, -1)
+		r.execs.enter(job, domain.PhaseRestore, -1)
 	}
 	settled := r.releaseLeaseEarly(work, job) // before the engine's slow stop: the lease ends and is recorded meanwhile
 	holdsSettled := r.releaseHoldsEarly(work, job)
@@ -2140,8 +2165,10 @@ func (r *Runner) finish(work context.Context, job *domain.Job, final domain.JobS
 			r.setCurrent(job.ID, domain.JobRestoring.String(), "")
 		}
 		r.ledJob(job, domain.UsageRestore, -1)
+		r.execs.enter(job, domain.PhaseRestore, -1)
 		_, restoreErr = r.restoreIdle(work, true)
 	}
+	r.execs.end(job, domain.ExecutionStateOf(final)) // before job.finished tells anyone to read it
 	if err := r.fsm.fire(work, job.ID, domain.TriggerFor(final)); err != nil {
 		return err
 	}
@@ -2202,6 +2229,7 @@ func (r *Runner) pauseJob(work context.Context, job *domain.Job, step int) error
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
+	r.execs.suspend(job)
 	if err := r.fsm.fire(work, job.ID, domain.TriggerPause); err != nil {
 		return err
 	}
@@ -2252,6 +2280,7 @@ func (r *Runner) yieldJob(work context.Context, job *domain.Job, step int) error
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
+	r.execs.suspend(job)
 	if err := r.fsm.fire(work, job.ID, domain.TriggerPause); err != nil {
 		return err
 	}
@@ -2468,11 +2497,12 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 		return nil, err
 	}
 	for _, job := range active {
-		cur := -1
+		cur, killed := -1, false
 		for i := range job.Run.Steps {
 			rec := &job.Run.Steps[i]
 			if rec.PID != 0 && rec.Out != "" {
 				if r.steps.KillOrphan(work, rec.PID, rec.Out) {
+					killed = true
 					r.log.Info("killed a left-over step process", "job", job.ID, "pid", rec.PID)
 				}
 				rec.PID = 0
@@ -2501,6 +2531,7 @@ func (r *Runner) recover(work context.Context) (*domain.Job, error) {
 			!r.policy().Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant:
 			final, code = domain.JobFailed, domain.CodeNotResumable
 		}
+		r.recoverExecution(work, job, cur, killed, final < 0)
 		if final < 0 {
 			job.Run.Resumes++
 			if err := r.store.UpdateJob(work, job); err != nil {

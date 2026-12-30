@@ -459,6 +459,7 @@ func (w *jobWaits) need(work context.Context, i int) (waitVerdict, string) {
 		case res = <-w.pending[name]:
 		default: // not ready yet: the job waits, and the lane is held for it
 			w.r.ledJob(w.job, domain.UsageWaitResource, i)
+			w.r.execs.leave(w.job) // a wait is in no phase
 			res = <-w.pending[name]
 		}
 		delete(w.pending, name)
@@ -528,6 +529,7 @@ func (r *Runner) parkForWait(work context.Context, job *domain.Job, name string)
 	if err := r.store.UpdateJob(work, job); err != nil {
 		return err
 	}
+	r.execs.suspend(job)
 	if err := r.fsm.fire(work, job.ID, domain.TriggerPause); err != nil {
 		return err
 	}

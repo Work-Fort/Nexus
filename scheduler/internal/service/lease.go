@@ -346,6 +346,9 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	}
 	r.setCurrent(job.ID, domain.JobInstalling.String(), "")
 	r.ledJob(job, domain.UsageWorker, -1)
+	// a worker is installed, serves its head and is taken down: there is no command to tell apart
+	r.execs.begin(job, r.admitted(job))
+	r.execs.enter(job, domain.PhaseMixed, -1)
 	r.log.Info("lease started", "job", job.ID, "holder", job.Spec.Lease.Holder, "resumed", resumed)
 	began := r.now()
 	set := r.policy().Engine(job.Spec.Server.Engine)
@@ -388,6 +391,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 		r.changes.bump()
 		final, code, detail = r.holdLease(ctx, work, job, set)
 		if final < 0 {
+			r.execs.letGo(job)
 			return r.store.UpdateJob(work, job) // the daemon stops: the lease goes on with the next one
 		}
 	}
@@ -396,6 +400,7 @@ func (r *Runner) runLease(ctx, work context.Context, job *domain.Job, resumed bo
 	}
 	if err := r.fsm.fire(work, job.ID, domain.TriggerCollect); err == nil {
 		r.setCurrent(job.ID, domain.JobCollecting.String(), "")
+		r.execs.enter(job, domain.PhaseCollect, -1)
 	}
 	r.captureServerJournal(work, job)
 	return r.finish(work, job, final, code, true)
