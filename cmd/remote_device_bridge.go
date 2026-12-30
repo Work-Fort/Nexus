@@ -39,7 +39,7 @@ func (v *remoteDeviceVMs) ResolveLive(ctx context.Context, ref string) (remotede
 	if vm.State != domain.VMStateRunning || vm.StartedAt == nil || vm.IP == "" || vm.Gateway == "" {
 		return remotedev.BridgeVM{}, fmt.Errorf("%w: vm %s is not running", remotedev.ErrBridgeVMNotFound, ref)
 	}
-	return remotedev.BridgeVM{ID: vm.ID, InstanceID: remotedev.VMInstanceID(vm.ID, *vm.StartedAt), IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner}, nil
+	return remotedev.BridgeVM{ID: vm.ID, InstanceID: remotedev.VMInstanceID(vm.ID, *vm.StartedAt), IP: vm.IP, Gateway: vm.Gateway, Owner: vm.Owner, RunsAs: vm.RunsAs}, nil
 }
 
 // MayUse implements httpapi.RemoteDeviceVMs with the live VM authorization
@@ -121,6 +121,7 @@ func wireRemoteDeviceBridges(ctx context.Context, vmRT *vmRuntimeHandle, fwd rem
 		return bridge.ResolveVM(ctx, ref)
 	})
 	mgr.SetVMReleaseHook(host.ReleaseVM)
+	host.OnBridgeEnded(mgr.CrossLeaseEnded)
 	// This node is the sole writer of its VMs' endpoint snapshots, bridged
 	// leases included.
 	host.SetEndpointWriter(vmRT.remoteDeviceEndpoints)
@@ -146,6 +147,9 @@ func wireRemoteDeviceOwnership(ctx context.Context, vmRT *vmRuntimeHandle, fwd r
 	mgr := vmRT.remoteDevices
 	if mgr != nil {
 		mgr.SetOwnership(&httpapi.RemoteDeviceOwnershipAdapter{Client: client, Cutover: fsm.RemoteDeviceCutoverState}, nodeID)
+		// A device another node's client plugs in, or another node frees, may
+		// be granted to a VM here.
+		fsm.SetRemoteDeviceObserver(mgr.WakeStandingGrants)
 		go releaseStaleOwnedDevices(ctx, mgr, rn, nodeID)
 	}
 	be := httpapi.RaftOwnershipBackend{Node: rn}

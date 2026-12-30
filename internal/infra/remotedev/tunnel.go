@@ -455,6 +455,9 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 	seq := t.enqueue(&nexusv1.RemoteDevicesRegisteredFrame{Type: msgRegistered, Devices: reply}, nil)
 	m.mu.Unlock()
 	t.flush(seq)
+	if len(fresh) > 0 {
+		m.WakeStandingGrants()
+	}
 }
 
 // ctrlFrame is one queued control frame and the result of its write.

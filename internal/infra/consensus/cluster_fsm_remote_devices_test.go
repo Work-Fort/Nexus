@@ -425,3 +425,46 @@ func TestRemoteDevice_CutoverReadinessMatchesBarriers(t *testing.T) {
 		t.Fatalf("activate refused although ready: %v", err)
 	}
 }
+
+// The observer hears of every change to which devices are connected or
+// leased, after it is readable, and not of refused commands or renewals.
+func TestRemoteDeviceObserver(t *testing.T) {
+	h := newRDHarness(t)
+	calls := 0
+	h.fsm.SetRemoteDeviceObserver(func() {
+		calls++
+		if _, err := h.fsm.RemoteDevices(); err != nil {
+			t.Errorf("read in observer: %v", err)
+		}
+	})
+	want := func(what string, n int) {
+		t.Helper()
+		if calls != n {
+			t.Fatalf("after %s: %d calls, want %d", what, calls, n)
+		}
+	}
+	c := claim("k", "a1", "s1", 0)
+	c.LivenessExpiresAt = 100
+	if err := h.apply(OpClaimRemoteDevice, "a1", c); err != nil {
+		t.Fatal(err)
+	}
+	want("claim", 1)
+	if err := h.apply(OpClaimRemoteDevice, "a2", claim("k", "a2", "s2", 0)); err == nil {
+		t.Fatal("second claim accepted")
+	}
+	want("refused claim", 1)
+	d := h.device("k")
+	ref := RemoteDeviceRef{DeviceKey: "k", DeviceID: d.DeviceID, OwnerNodeID: "a1", SessionID: "s1", ExpectedRegistrationEpoch: d.RegistrationEpoch}
+	if err := h.apply(OpRenewRemoteDevice, "a1", RemoteDeviceRenew{RemoteDeviceRef: ref, LivenessExpiresAt: 200}); err != nil {
+		t.Fatal(err)
+	}
+	want("renewal", 1)
+	if err := h.apply(OpSyncRemoteDeviceLease, "a1", RemoteDeviceLeaseSync{RemoteDeviceRef: ref, Lease: json.RawMessage(`{"lease_id":"l"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	want("lease", 2)
+	if err := h.apply(OpReleaseRemoteDevice, "a1", ref); err != nil {
+		t.Fatal(err)
+	}
+	want("release", 3)
+}

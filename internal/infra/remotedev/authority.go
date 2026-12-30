@@ -173,11 +173,14 @@ func (m *Manager) AuthorityUp() {
 	for _, l := range ls {
 		m.scheduleRecheck(l)
 	}
+	m.authorityChanged()
 }
 
 // Invalidate applies one feed event: the leases it matches are suspended
 // and rechecked. GAP and kinds the manager can't narrow match every lease.
+// The change may also be a new grant, so standing grants are reconciled.
 func (m *Manager) Invalidate(ev *hivev1.AuthzInvalidationEvent) {
+	defer m.authorityChanged()
 	m.mu.Lock()
 	if !m.auth.enabled {
 		m.mu.Unlock()

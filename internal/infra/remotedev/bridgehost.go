@@ -45,6 +45,8 @@ type BridgeVM struct {
 	IP         string
 	Gateway    string
 	Owner      string
+	// RunsAs is the identity that runs inside the VM, if known.
+	RunsAs string
 	// CallerSubject is, for a prepared VM run, the authenticated caller
 	// that created it (empty when the create named none).
 	CallerSubject string
@@ -125,6 +127,9 @@ type BridgeHost struct {
 	// activeJobs holds started job attempts, by JobBridgeKey(job id). A
 	// job attempt is never a live VM: it is reachable only from here.
 	activeJobs map[string]BridgeVM
+	// standing holds the standing-grant attaches this node is asking for.
+	standing map[StandingAttach]int
+	onEnded  func(leaseID string)
 }
 
 // deleteFence is a persisted DELETE fence. Node B does not need to know the
@@ -196,7 +201,7 @@ func NewBridgeHost(opts BridgeHostOptions) (*BridgeHost, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}, prepared: map[string]*preparedVM{}, activeJobs: map[string]BridgeVM{}}
+	h := &BridgeHost{opts: opts, bridges: map[string]*hostBridge{}, fences: map[string]uint64{}, creating: map[string]bool{}, deleted: map[string]deleteFence{}, inflight: map[string]chan struct{}{}, prepared: map[string]*preparedVM{}, activeJobs: map[string]BridgeVM{}, standing: map[StandingAttach]int{}}
 	if opts.FencePath != "" {
 		b, err := os.ReadFile(opts.FencePath)
 		switch {
@@ -689,6 +694,7 @@ func (h *BridgeHost) teardown(b *hostBridge, reason string, notify bool) {
 	if b.timer != nil {
 		b.timer.Stop()
 	}
+	onEnded := h.onEnded
 	conns := make([]net.Conn, 0, len(b.conns))
 	for c := range b.conns {
 		conns = append(conns, c)
@@ -706,6 +712,9 @@ func (h *BridgeHost) teardown(b *hostBridge, reason string, notify bool) {
 		cancel()
 	}
 	h.notifyEndpoints(b.spec)
+	if onEnded != nil {
+		onEnded(b.spec.LeaseID)
+	}
 	h.opts.Log.Info("remote device bridge torn down", "lease", b.spec.LeaseID, "generation", b.spec.Generation, "reason", reason)
 	if notify && h.opts.NotifyEnded != nil {
 		spec := b.spec
@@ -1052,4 +1061,44 @@ func (h *BridgeHost) RecoverAttachCommit(ctx context.Context, deviceID, vmID, in
 		err = ErrBridgeConfirmRefused
 	}
 	return "", 0, err
+}
+
+// StandingAttach is one device this node asks another node for, on the
+// strength of the standing grant of the identity a running VM runs as.
+type StandingAttach struct {
+	DeviceNodeID string
+	DeviceID     string
+	VMID         string
+	VMInstanceID string
+	Principal    string
+}
+
+// ExpectStandingAttach records that this node is asking for a until done is
+// called. Only meanwhile may the device node bind and commit its bridge
+// without a caller who may use the VM.
+func (h *BridgeHost) ExpectStandingAttach(a StandingAttach) (done func()) {
+	h.mu.Lock()
+	h.standing[a]++
+	h.mu.Unlock()
+	return sync.OnceFunc(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.standing[a]--; h.standing[a] <= 0 {
+			delete(h.standing, a)
+		}
+	})
+}
+
+// StandingAttachExpected reports whether this node is asking for exactly a.
+func (h *BridgeHost) StandingAttachExpected(a StandingAttach) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.standing[a] > 0
+}
+
+// OnBridgeEnded sets fn to be told the lease ID of every bridge torn down.
+func (h *BridgeHost) OnBridgeEnded(fn func(leaseID string)) {
+	h.mu.Lock()
+	h.onEnded = fn
+	h.mu.Unlock()
 }

@@ -161,6 +161,7 @@ type VMService struct {
 	// preparer until StartVM boots it.
 	firstRunMu     sync.Mutex
 	runPreparer    domain.RemoteDeviceRunPreparer
+	runningHook    atomic.Pointer[func()]
 	firstRuns      map[string]*firstRun
 	config         VMServiceConfig
 	health         *HealthService
@@ -441,6 +442,18 @@ type firstRun struct {
 	instance  string
 	expiresAt time.Time
 	cancel    func(reason string)
+}
+
+// SetVMRunningHook sets fn to be called whenever a VM became running (a start,
+// a restart, or a run taken over when the daemon started). It must not block.
+func (s *VMService) SetVMRunningHook(fn func()) {
+	s.runningHook.Store(&fn)
+}
+
+func (s *VMService) notifyVMRunning() {
+	if fn := s.runningHook.Load(); fn != nil && *fn != nil {
+		(*fn)()
+	}
 }
 
 // SetRemoteDeviceRunPreparer sets the preparer that registers a new VM's
@@ -1481,6 +1494,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 	s.syncVM(ctx, vm)
 
 	log.Info("vm started", "id", vm.ID)
+	s.notifyVMRunning()
 	s.emitLifecycleEvent(ctx, domain.EventVMStarted, vm)
 
 	// Start node_exporter for VMs without init (init VMs use supervised service).

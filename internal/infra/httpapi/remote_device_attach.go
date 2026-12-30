@@ -107,9 +107,17 @@ func validatePeerAttach(req *nexusv1.PeerAttachRemoteDeviceRequest, deviceID str
 	if req.GetTtlSec() < 0 {
 		return b, auth.Principal{}, 0, validation, errors.New("ttl_sec must be positive")
 	}
-	caller, code, err := PrincipalFromCaller(req.GetCaller(), transport)
-	if err != nil {
-		return b, auth.Principal{}, 0, code, err
+	var caller auth.Principal
+	if isStandingGrant(req.GetCaller()) {
+		var ok bool
+		if caller, ok = standingAttachCaller(req); !ok {
+			return b, auth.Principal{}, 0, rdpForbidden, errStandingRefused
+		}
+	} else {
+		var code nexusv1.RemoteDevicePeerErrorCode
+		if caller, code, err = PrincipalFromCaller(req.GetCaller(), transport); err != nil {
+			return b, auth.Principal{}, 0, code, err
+		}
 	}
 	origin := req.GetCaller().GetOriginNodeId()
 	tid := transportPeerID(transport)
@@ -186,6 +194,10 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 		d, found := mgr.Get(id)
 		if !found || d.Owner != b.ExpectedOwner || d.Kind != b.ExpectedKind || (b.ExpectedSerial != "" && d.Serial != b.ExpectedSerial) {
 			writePeerError(w, rdpDeviceNotFoundOwn, "no device matches the expected owner, kind and serial")
+			return
+		}
+		if isStandingGrant(req.GetCaller()) && !mgr.StandingGrantsVerifiable() {
+			writePeerError(w, rdpUnavailable, "standing grants can't be verified on this node now")
 			return
 		}
 		if err := mgr.CheckDeviceUseFor(ctx, id, b.WorkerPrincipal); err != nil {

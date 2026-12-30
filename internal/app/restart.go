@@ -148,6 +148,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.endHealthRestart(vm.ID) // it never got as far as the stop
 			}
 			s.resumeRemoteDeviceRuntime(vm)
+			s.notifyVMRunning()
 			reconnected++
 			log.Info("reconnected running vm", "id", vm.ID, "name", vm.Name)
 			continue
@@ -271,6 +272,7 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 				s.noteStarted(vm.ID)
 				s.noteAutoStartSecrets(vm)
 				s.syncVM(ctx, vm)
+				s.notifyVMRunning()
 				s.emitLifecycleEvent(ctx, domain.EventVMStarted, vm)
 				restored++
 				log.Info("vm restored", "id", vm.ID, "name", vm.Name, "policy", vm.RestartPolicy)

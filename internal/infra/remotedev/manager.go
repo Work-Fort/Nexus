@@ -121,6 +121,9 @@ type Manager struct {
 	// auth is the authorization feed state (see authority.go).
 	auth    authorityState
 	onClose []func()
+	// standing attaches devices by standing grant (see standing.go).
+	standing standingState
+	closing  bool
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -212,6 +215,8 @@ func New(opts Options) *Manager {
 		conns:   make(map[*tunnel]struct{}),
 
 		attachLedger: NewAttachLedger(opts.Now),
+		standing: standingState{trigger: make(chan struct{}, 1), ended: make(map[string]string),
+			retry: make(map[standingKey]standingRetry), used: make(map[standingKey]int)},
 	}
 }
 
@@ -951,6 +956,7 @@ func (m *Manager) release(l *lease, reason string) {
 	m.notifyEndpoints(l)
 	tun.flush(seq)
 	go m.clearProjection(d)
+	m.WakeStandingGrants()
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
 }
 
@@ -999,6 +1005,9 @@ func (m *Manager) ReleaseVM(ctx context.Context, vmID string) {
 	if vmID == "" {
 		return
 	}
+	// First, so a standing-grant attachment in progress sees the run ended.
+	m.fenceStandingRun(vmID)
+	defer m.WakeStandingGrants()
 	if hook := m.vmReleaseHook(); hook != nil {
 		// cross-node bridges this node hosts for the VM end with it
 		hook(ctx, vmID)
@@ -1065,6 +1074,7 @@ func (m *Manager) OnClose(fn func()) {
 
 // Close ends every tunnel and lease.
 func (m *Manager) Close() {
+	m.stopStanding()
 	m.mu.Lock()
 	for _, fn := range m.onClose {
 		fn()
