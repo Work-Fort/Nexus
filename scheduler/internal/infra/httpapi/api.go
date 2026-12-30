@@ -32,7 +32,7 @@ func Register(mux *http.ServeMux, svc *service.Service, checker domain.HealthChe
 	// It decodes the bodies of the routes other services call (POST /v1/jobs)
 	// with their Proto types.
 	api.UseMiddleware(typedbody.Middleware(api))
-	api.UseMiddleware(isolatedJobRead(api, svc))
+	api.UseMiddleware(isolatedJobRead(api, svc), isolatedJobCancel(api, svc))
 	mux.HandleFunc("GET /v1/health", HandleHealth(checker))
 	mux.HandleFunc("GET /v1/health/leader", HandleLeaderHealth(svc, checker))
 	registerJobRoutes(api, svc)

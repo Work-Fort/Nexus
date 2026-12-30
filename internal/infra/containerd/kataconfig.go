@@ -18,6 +18,7 @@ import (
 	toml "github.com/pelletier/go-toml/v2"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
+	"github.com/Work-Fort/Nexus/internal/infra/kataconf"
 )
 
 // virtiofsdXattrMap turns on extended attributes in a VM, and stores all of
@@ -43,10 +44,7 @@ var kataConfigPaths = map[string][]string{
 }
 
 // kataFile is a file of a Kata configuration.
-type kataFile struct {
-	Name string
-	Data []byte
-}
+type kataFile = kataconf.File
 
 // kataConfig is a Kata configuration as a shim reads it.
 type kataConfig struct {
@@ -96,54 +94,24 @@ func findKataConfig(ctx context.Context, runtimeName string) (*kataConfig, error
 	return nil, fmt.Errorf("no Kata configuration found in %s", strings.Join(paths, ", "))
 }
 
+// IsolatedKataConfig checks the isolated runtime: the shim of runtimeName is installed and answers,
+// and the configuration at exactly path, the one its sandboxes are started with, is QEMU-only. It
+// never looks at the files that Kata uses by default.
+func IsolatedKataConfig(ctx context.Context, runtimeName, path string) error {
+	if _, err := shimVersion(ctx, runtimeName); err != nil {
+		return fmt.Errorf("ask the isolated Kata shim for its version: %w", err)
+	}
+	return kataconf.RequireQEMU(path)
+}
+
 // readKataConfig reads the configuration at path and the files in config.d next
 // to it.
 func readKataConfig(path string) (*kataConfig, error) {
-	cfg := &kataConfig{path: path, merged: map[string]any{}}
-	apply := func(p string) ([]byte, error) {
-		data, err := os.ReadFile(p)
-		if err != nil {
-			return nil, err
-		}
-		settings := map[string]any{}
-		if err := toml.Unmarshal(data, &settings); err != nil {
-			return nil, fmt.Errorf("parse %s: %w", p, err)
-		}
-		mergeTables(cfg.merged, settings)
-		return data, nil
-	}
-	var err error
-	if cfg.main, err = apply(path); err != nil {
+	c, err := kataconf.Read(path)
+	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(filepath.Dir(path), "config.d")
-	entries, err := os.ReadDir(dir) // sorted by name
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, err
-	}
-	for _, e := range entries {
-		// The shims read every file, whatever its extension.
-		data, err := apply(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return nil, err
-		}
-		cfg.dropIns = append(cfg.dropIns, kataFile{e.Name(), data})
-	}
-	return cfg, nil
-}
-
-// mergeTables puts src over dst as the shims do: tables are merged, everything
-// else is replaced.
-func mergeTables(dst, src map[string]any) {
-	for k, v := range src {
-		from, ok := v.(map[string]any)
-		to, ok2 := dst[k].(map[string]any)
-		if ok && ok2 {
-			mergeTables(to, from)
-		} else {
-			dst[k] = v
-		}
-	}
+	return &kataConfig{path: c.Path, main: c.Main, dropIns: c.DropIns, merged: c.Merged}, nil
 }
 
 // xattrOption returns the first of virtiofsd's options args that is about
@@ -209,7 +177,7 @@ func (c *kataConfig) xattrDropIn() (kataFile, error) {
 	if n := len(c.dropIns); n > 0 && c.dropIns[n-1].Name >= name {
 		name = c.dropIns[n-1].Name + "-nexus.toml"
 	}
-	return kataFile{name, data}, nil
+	return kataFile{Name: name, Data: data}, nil
 }
 
 // SetKataConfigDir sets the directory for the Kata configurations of VMs with

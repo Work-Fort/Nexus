@@ -19,6 +19,10 @@ import (
 // derived from a validated sandbox generation; callers never choose a path.
 const DefaultNetNSRoot = "/run/nexus/netns/vsockproof"
 
+// IsolatedNetNSRoot is where the daemon bind-mounts the child namespaces of
+// isolated sandboxes, and the only place the isolated shim joins one from.
+const IsolatedNetNSRoot = "/run/nexus/netns/isolated"
+
 var generationRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // Roots confines namespace bind mounts to one directory, which must be an

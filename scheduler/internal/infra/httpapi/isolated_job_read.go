@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -42,31 +43,82 @@ func isolatedJobRead(api huma.API, svc *service.Service) func(huma.Context, func
 			_ = huma.WriteErr(api, ctx, http.StatusForbidden, "isolated job outputs are not served on this route")
 			return
 		}
-		var fe *domain.ForbiddenError
-		switch {
-		case errors.Is(err, domain.ErrNotFound):
+		if errors.Is(err, domain.ErrNotFound) {
 			next(ctx)
 			return
-		case errors.As(err, &fe):
-			_ = huma.WriteErr(api, ctx, http.StatusForbidden, fe.Reason)
-			return
-		case errors.Is(err, domain.ErrIsolatedAmbiguous):
-			_ = huma.WriteErr(api, ctx, http.StatusConflict, err.Error())
-			return
-		case err != nil:
-			_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, "isolated job read failed")
-			return
 		}
-		body, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(isolatedJobWire(snap, admin))
 		if err != nil {
-			_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, "isolated job encode failed")
+			writeIsolatedErr(api, ctx, err)
 			return
 		}
-		ctx.SetHeader("Content-Type", "application/json")
-		ctx.SetStatus(http.StatusOK)
-		if ctx.Method() != http.MethodHead {
-			_, _ = ctx.BodyWriter().Write(body)
+		writeIsolatedJob(api, ctx, snap, admin)
+	}
+}
+
+// isolatedJobCancel serves POST /v1/jobs/{id}/cancel for an isolated job, behind the same boundary
+// as its read, and answers with the job as GET does. Any other id falls through to the ordinary
+// cancel; an isolated one never does.
+func isolatedJobCancel(api huma.API, svc *service.Service) func(huma.Context, func(huma.Context)) {
+	return func(ctx huma.Context, next func(huma.Context)) {
+		op := ctx.Operation()
+		if op == nil || op.OperationID != "cancel-job" {
+			next(ctx)
+			return
 		}
+		id := ctx.Param("id")
+		_, _, err := svc.IsolatedJob(ctx.Context(), id)
+		if errors.Is(err, domain.ErrNotFound) {
+			next(ctx)
+			return
+		}
+		if err == nil && ctx.Header(viaHeader) != "" {
+			_ = huma.WriteErr(api, ctx, http.StatusForbidden, "a forwarded request cannot cancel an isolated job")
+			return
+		}
+		if err == nil {
+			err = svc.CancelIsolatedJob(ctx.Context(), id)
+		}
+		if err != nil {
+			writeIsolatedErr(api, ctx, err)
+			return
+		}
+		snap, admin, err := svc.IsolatedJob(ctx.Context(), id)
+		if err != nil {
+			writeIsolatedErr(api, ctx, err)
+			return
+		}
+		writeIsolatedJob(api, ctx, snap, admin)
+	}
+}
+
+func writeIsolatedErr(api huma.API, ctx huma.Context, err error) {
+	var forbidden *domain.ForbiddenError
+	var refused *domain.RefusedError
+	switch {
+	case errors.As(err, &forbidden):
+		_ = huma.WriteErr(api, ctx, http.StatusForbidden, forbidden.Reason)
+	case errors.As(err, &refused):
+		_ = huma.WriteErr(api, ctx, http.StatusConflict, refused.Reason)
+	case errors.Is(err, domain.ErrAlreadyFinished):
+		_ = huma.WriteErr(api, ctx, http.StatusConflict, "the job is already finished")
+	case errors.Is(err, domain.ErrIsolatedAmbiguous):
+		_ = huma.WriteErr(api, ctx, http.StatusConflict, err.Error())
+	default:
+		slog.Error("isolated job request failed", "error", err)
+		_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, "isolated job request failed")
+	}
+}
+
+func writeIsolatedJob(api huma.API, ctx huma.Context, snap *domain.IsolatedJobSnapshot, admin bool) {
+	body, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(isolatedJobWire(snap, admin))
+	if err != nil {
+		_ = huma.WriteErr(api, ctx, http.StatusInternalServerError, "isolated job encode failed")
+		return
+	}
+	ctx.SetHeader("Content-Type", "application/json")
+	ctx.SetStatus(http.StatusOK)
+	if ctx.Method() != http.MethodHead {
+		_, _ = ctx.BodyWriter().Write(body)
 	}
 }
 

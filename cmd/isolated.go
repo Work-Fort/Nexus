@@ -14,6 +14,7 @@ import (
 	ctrd "github.com/Work-Fort/Nexus/internal/infra/containerd"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedteardown"
+	"github.com/Work-Fort/Nexus/internal/infra/kataconf"
 	"github.com/Work-Fort/Nexus/internal/infra/vsockproof"
 )
 
@@ -55,7 +56,8 @@ func kataVirtiofsExports(containerID string) []string {
 }
 
 func isolatedOpsWith(rt *ctrd.Runtime, stateDir string, extra func(*isolatedkata.Config)) isolatedkata.Ops {
-	cd := isolatedkata.Containerd{Client: rt.Client(), NS: rt.Namespace(), Snap: rt.Snapshotter()}
+	cd := isolatedkata.Containerd{Client: rt.Client(), NS: rt.Namespace(), Snap: rt.Snapshotter(),
+		KataConfigPath: kataconf.IsolatedPath}
 	cfg := isolatedkata.Config{
 		NetNS:       isolatedkata.VsockNetNS{Roots: vsockproof.Roots{NetNS: isolatedkata.DefaultNetNSRoot}},
 		Runtime:     cd,
@@ -72,12 +74,8 @@ func isolatedOpsWith(rt *ctrd.Runtime, stateDir string, extra func(*isolatedkata
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, settings, err := ctrd.KataConfig(ctx, isolatedkata.RuntimeHandler); err == nil {
-		if hv, ok := settings["hypervisor"].(map[string]any); ok && len(hv) == 1 {
-			if _, qemu := hv["qemu"]; qemu {
-				cfg.ConfiguredVMM = "qemu"
-			}
-		}
+	if err := ctrd.IsolatedKataConfig(ctx, isolatedkata.RuntimeHandler, kataconf.IsolatedPath); err == nil {
+		cfg.ConfiguredVMM = "qemu"
 	}
 	extra(&cfg)
 	l, _ := isolatedkata.New(cfg) // errors only on missing netns, runtime or roots, all set above
@@ -89,19 +87,14 @@ func isolatedOpsWith(rt *ctrd.Runtime, stateDir string, extra func(*isolatedkata
 }
 
 // isolatedHostCheck is the live host check of the isolated runtime used by the trusted fixture
-// harness: Kata configured with QEMU only, the pinned host-owned gate present next to the daemon,
+// harness: the isolated shim installed, its explicit Kata configuration QEMU-only, the pinned host-owned gate present next to the daemon,
 // and the vsock namespace preflight passing.
 func isolatedHostCheck() func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		_, settings, err := ctrd.KataConfig(ctx, isolatedkata.RuntimeHandler)
-		if err != nil {
-			return "", fmt.Errorf("kata configuration: %w", err)
-		}
-		hv, ok := settings["hypervisor"].(map[string]any)
-		if _, qemu := hv["qemu"]; !ok || len(hv) != 1 || !qemu {
-			return "", errors.New("kata must be configured with the qemu hypervisor only")
+		if err := ctrd.IsolatedKataConfig(ctx, isolatedkata.RuntimeHandler, kataconf.IsolatedPath); err != nil {
+			return "", err
 		}
 		exe, err := os.Executable()
 		if err != nil {

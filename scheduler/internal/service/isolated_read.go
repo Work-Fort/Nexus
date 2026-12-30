@@ -52,7 +52,7 @@ func (s *Service) isolatedReadAllowed(ctx context.Context, submittedBy string) (
 		return true, nil
 	}
 	if p.IsClusterPeer() || p.IsDevicePeer() {
-		return false, forbidden("a cluster peer cannot read an isolated job on another caller's behalf")
+		return false, forbidden("a cluster peer cannot act on an isolated job on another caller's behalf")
 	}
 	if s.authPolicy().IsNodeAdmin(p) {
 		return true, nil
@@ -60,7 +60,7 @@ func (s *Service) isolatedReadAllowed(ctx context.Context, submittedBy string) (
 	if c := CanonicalPrincipal(p); submittedBy != "" && c != "" && c == submittedBy {
 		return false, nil
 	}
-	return false, forbidden("an isolated job is readable only by node:admin or its submitter")
+	return false, forbidden("an isolated job is open only to node:admin or its submitter")
 }
 
 // HasIsolatedJob reports whether isolated storage holds id (whatever the caller may read). An

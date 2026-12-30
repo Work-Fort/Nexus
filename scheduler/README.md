@@ -3919,7 +3919,7 @@ GET  /v1/jobs/{id}/steps/{step}/log?tail=&offset=&bytes=&raw=&follow=   a step's
 GET  /v1/jobs/{id}/files?path=             a directory of the job's results, or what one file is (outputs.serve)
 GET  /v1/jobs/{id}/files/content?path=&tail=&offset=&bytes=&raw=&decompress=   one file (outputs.serve)
 GET  /v1/jobs/{id}/engine-log?tail=        the engine's journal while its engine runs (outputs.serve)
-POST /v1/jobs/{id}/cancel
+POST /v1/jobs/{id}/cancel      an isolated job too (its submitter or node:admin; see docs/kata.md)
 PUT  /v1/jobs/{id}/priority    {"priority": N}
 POST /v1/jobs/{id}/move        {"to": "top|bottom|before|after", "ref": "OTHER"}
 POST /v1/jobs/{id}/requeue

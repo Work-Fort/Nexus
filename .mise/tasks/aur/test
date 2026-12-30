@@ -33,6 +33,8 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vmm-kill" ./cmd/nexus-vmm-kill/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-nft" ./cmd/nexus-nft/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vm-logger" ./cmd/nexus-vm-logger/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/containerd-shim-kata-isolated-v2" ./cmd/containerd-shim-kata-isolated-v2/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-isolated-gate" ./cmd/nexus-isolated-gate/
 }
 
 package() {
@@ -46,6 +48,8 @@ package() {
     install -Dm750 "$srcdir/nexus-vmm-kill" "${pkgdir}/usr/bin/nexus-vmm-kill"
     install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"
     install -Dm755 "$srcdir/nexus-vm-logger" "${pkgdir}/usr/bin/nexus-vm-logger"
+    install -Dm755 "$srcdir/containerd-shim-kata-isolated-v2" "${pkgdir}/usr/bin/containerd-shim-kata-isolated-v2"
+    install -Dm755 "$srcdir/nexus-isolated-gate" "${pkgdir}/usr/bin/nexus-isolated-gate"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"
     sed -i 's|^ExecStart=%h/.local/bin/nexus |ExecStart=/usr/bin/nexus |' "${pkgdir}/usr/lib/systemd/user/nexus.service"
     grep -q '^ExecStart=/usr/bin/nexus daemon$' "${pkgdir}/usr/lib/systemd/user/nexus.service"

@@ -50,6 +50,8 @@ type harnessE2E struct {
 	host       *e2eHost
 	guestCalls atomic.Int32 // inference calls the released workload got a 200 for
 	upstream   atomic.Int32
+	streaming  chan struct{} // one entry per upstream stream that has begun
+	guest      func() string // address of the guest's channel, "" without one
 }
 
 func harnessFixtures(head string) *service.TrustedFixtureHarness {
@@ -74,7 +76,8 @@ const (
 func newHarnessE2E(t *testing.T) *harnessE2E {
 	t.Helper()
 	const headName = "head-1"
-	h := &harnessE2E{t: t, headStore: e2eStore(t, "head"), memStore: e2eStore(t, "member"), events: &eventLog{}, host: newE2EHost(t)}
+	h := &harnessE2E{t: t, headStore: e2eStore(t, "head"), memStore: e2eStore(t, "member"), events: &eventLog{}, host: newE2EHost(t),
+		streaming: make(chan struct{}, 4)}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	newService := func(name string, d service.Deps, cl *domain.ClusterSettings) *service.Service {
 		dir := t.TempDir()
@@ -95,8 +98,16 @@ func newHarnessE2E(t *testing.T) *harnessE2E {
 	}
 
 	// The inference upstream behind the member's real proxy.
-	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.upstream.Add(1)
+		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), `"stream":true`) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: 1\n\n")
+			w.(http.Flusher).Flush()
+			h.streaming <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
 		_, _ = io.WriteString(w, `{"ok":true}`)
 	}))
 	t.Cleanup(up.Close)
@@ -132,10 +143,13 @@ func newHarnessE2E(t *testing.T) *harnessE2E {
 			guestMu.Unlock()
 			return cidLn{Listener: l, cid: e2eGuestCID}, nil
 		}}
-	h.host.rt.onWait = func() {
+	h.guest = func() string {
 		guestMu.Lock()
-		addr := guestAddr
-		guestMu.Unlock()
+		defer guestMu.Unlock()
+		return guestAddr
+	}
+	h.host.rt.onWait = func() {
+		addr := h.guest()
 		if addr != "" && e2eRequest(t, addr, `{"model":"small","max_tokens":10,"messages":[]}`) == http.StatusOK {
 			h.guestCalls.Add(1)
 		}

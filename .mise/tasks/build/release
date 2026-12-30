@@ -16,6 +16,7 @@ go build -trimpath -ldflags="-s -w" -o build/nexus-cni-exec ./cmd/nexus-cni-exec
 go build -trimpath -ldflags="-s -w" -o build/nexus-quota ./cmd/nexus-quota/
 go build -trimpath -ldflags="-s -w" -o build/nexus-secrets ./cmd/nexus-secrets/
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o build/nexus-isolated-gate ./cmd/nexus-isolated-gate/
+go build -trimpath -ldflags="-s -w" -o build/containerd-shim-kata-isolated-v2 ./cmd/containerd-shim-kata-isolated-v2/
 go build -trimpath -ldflags="-s -w" -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -trimpath -ldflags="-s -w" -o build/nexus-dns ./cmd/nexus-dns/
 go build -trimpath -ldflags="-s -w" -o build/nexus-vmm-kill ./cmd/nexus-vmm-kill/
@@ -27,9 +28,9 @@ for arch in amd64 arm64; do
   GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o "build/nexus-stager-linux-$arch" ./cmd/nexus-stager/
 done
 
-# nexus and nexus-witness must not depend on any shared library
+# nexus, nexus-witness and the gate (which runs inside guests) must not depend on any shared library
 if command -v file >/dev/null 2>&1; then
-  for b in build/nexus build/nexus-witness; do
+  for b in build/nexus build/nexus-witness build/nexus-isolated-gate; do
     file "$b" | grep -q "statically linked" || { echo "$b is not statically linked" >&2; exit 1; }
   done
 fi

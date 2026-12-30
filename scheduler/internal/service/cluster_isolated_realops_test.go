@@ -174,6 +174,12 @@ func (t *e2eTask) Stdout() io.Reader           { return t.stdout }
 func (t *e2eTask) ShimPIDFile() string         { return t.pid }
 func (t *e2eTask) ResolvedImageDigest() string { return "sha256:" + strings.Repeat("a", 64) }
 func (t *e2eTask) Kill(context.Context) error {
+	t.rt.mu.Lock()
+	onKill := t.rt.onKill
+	t.rt.mu.Unlock()
+	if onKill != nil {
+		onKill()
+	}
 	return nil
 }
 func (t *e2eTask) Close() error { return nil }
@@ -193,6 +199,7 @@ type e2eRuntime struct {
 	shimDir string
 	exit    int           // the workload's exit code
 	onWait  func()        // runs as the released workload
+	onKill  func()        // runs as the task is killed
 	stuck   bool          // Delete reports success but leaves the container behind
 	started []ik.TaskSpec // every sandbox ever started
 }

@@ -148,8 +148,8 @@ type Config struct {
 	// <dir of StagedRoot>/isolated-netns-state.
 	NetNSStateRoot string
 	GateHostPath   string
-	// ShimExe is the exact executable of the wrapped shim; ConfiguredVMM comes from
-	// containerd.KataConfig for RuntimeHandler.
+	// ShimExe is the exact executable of the wrapped shim; ConfiguredVMM is
+	// "qemu" only if containerd.IsolatedKataConfig accepted the explicit configuration.
 	ShimExe, ConfiguredVMM string
 	HostKernel             string
 	// VirtiofsExports returns the expected virtiofsd exports (DIR[=BACKING][:ro]) of a
@@ -271,11 +271,20 @@ func (l *Launcher) Launch(ctx context.Context, memberJobID, gen string, st Step,
 	if err := os.MkdirAll(l.cfg.ScratchRoot, 0o700); err != nil {
 		return sb, err
 	}
+	// It may have existed with a wider mode; the output dirs below rely on it being private.
+	if err := os.Chmod(l.cfg.ScratchRoot, 0o700); err != nil {
+		return sb, err
+	}
 	if err := os.Mkdir(sb.scratch, 0o700); err != nil {
 		return sb, fmt.Errorf("isolated kata: scratch: %w", err)
 	}
 	outDir := filepath.Join(sb.scratch, "out")
 	if err := os.Mkdir(outDir, 0o700); err != nil {
+		return sb, err
+	}
+	// A workload that is not root in the guest must be able to write to /out, whatever the
+	// daemon's umask. Other host users cannot reach it: both parents are 0700.
+	if err := os.Chmod(outDir, 0o777); err != nil {
 		return sb, err
 	}
 	nsPath, err := l.cfg.NetNS.Path(gen)

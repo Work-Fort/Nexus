@@ -38,6 +38,7 @@ type isoReadAPI struct {
 	t     *testing.T
 	srv   *httptest.Server
 	store isoTestStore
+	svc   *service.Service
 }
 
 // newIsoReadAPI serves the API with a policy; the caller is the header As, authenticated by the
@@ -83,7 +84,7 @@ func newIsoReadAPI(t *testing.T) *isoReadAPI {
 		mux.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
 	}))
 	t.Cleanup(func() { srv.Close(); _ = store.Close() })
-	return &isoReadAPI{t: t, srv: srv, store: store}
+	return &isoReadAPI{t: t, srv: srv, store: store, svc: svc}
 }
 
 func (a *isoReadAPI) get(method, as, via, id string, hdr ...string) (int, []byte) {
@@ -432,5 +433,74 @@ func TestIsolatedHeadJobGetBoundaryAndHistory(t *testing.T) {
 	_, body = a.get("GET", "admin", "apikey", id)
 	if j := decodeStrictJob(t, body); j.GetSinkReceipt() != nil || j.GetAttempt() != 3 {
 		t.Errorf("retry paired with an earlier attempt's receipt: %s", body)
+	}
+}
+
+// POST /v1/jobs/{id}/cancel of an isolated job has the read's boundary: the recorded submitter or
+// node:admin, never a forwarded request, and never the ordinary cancel.
+func TestIsolatedHeadJobCancelBoundary(t *testing.T) {
+	a := newIsoReadAPI(t)
+	a.svc.SetIsolatedHead(service.NewIsolatedHeadCoordinator(a.store.(service.IsolatedHeadStore), nil, "head-a",
+		func() string { return domain.ClusterHead }))
+	create := func(id string) {
+		t.Helper()
+		in := domain.IsolatedHeadIntent{HeadJob: id, HeadGeneration: 1, Version: 1}
+		raw := []byte(`{"id":"` + id + `","owner":"bob","isolation":{"profile":1}}`)
+		if err := a.store.CreateIsolatedHeadJob(context.Background(), id, raw, domain.IsolationReq{Profile: 1}, in, "apikey:alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requested := func(id string) bool {
+		t.Helper()
+		in, err := a.store.(service.IsolatedHeadStore).IsolatedHeadIntent(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.CancelRequested
+	}
+	via := []string{"X-Nexus-Via", "other"}
+	for i, c := range []struct {
+		as, via string
+		hdr     []string
+		want    int
+	}{
+		{"bob", "apikey", nil, http.StatusForbidden}, // the raw job's owner label is no authority
+		{"alice", "mtls", nil, http.StatusForbidden},
+		{"peer-1", "peer_token", nil, http.StatusForbidden},
+		{"alice", "apikey", via, http.StatusForbidden},
+		{"admin", "apikey", via, http.StatusForbidden},
+		{"", "", via, http.StatusForbidden},
+		{"alice", "apikey", nil, http.StatusOK},
+		{"admin", "apikey", nil, http.StatusOK},
+	} {
+		id := fmt.Sprintf("cancel-%d", i)
+		create(id)
+		code, body := a.get("POST", c.as, c.via, id+"/cancel", c.hdr...)
+		if code != c.want {
+			t.Errorf("cancel as %s/%s %v = %d %s, want %d", c.via, c.as, c.hdr, code, body, c.want)
+		}
+		if got := requested(id); got != (c.want == http.StatusOK) {
+			t.Errorf("cancel as %s/%s %v recorded: %t", c.via, c.as, c.hdr, got)
+		}
+		if code == http.StatusOK && decodeStrictJob(t, body).GetId() != id {
+			t.Errorf("answer %s", body)
+		}
+	}
+
+	// An id that is not isolated is the ordinary cancel's.
+	if code, body := a.get("POST", "alice", "apikey", "nope/cancel"); code != http.StatusNotFound {
+		t.Errorf("unknown id = %d %s", code, body)
+	}
+	// A member's attempt is cancelled through its head only, a finished job not at all.
+	member := a.seedAttempt(1, "running", "[]", "", "apikey:alice")
+	if code, body := a.get("POST", "alice", "apikey", member+"/cancel"); code != http.StatusConflict {
+		t.Errorf("member attempt = %d %s", code, body)
+	}
+	create("over")
+	if _, err := a.store.DB().Exec(`UPDATE isolated_jobs SET state = 'done' WHERE id = 'over'`); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := a.get("POST", "alice", "apikey", "over/cancel"); code != http.StatusConflict || requested("over") {
+		t.Errorf("finished job = %d %s", code, body)
 	}
 }

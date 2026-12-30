@@ -220,6 +220,31 @@ func passVerify(e isolatedverify.Expect) (isolatedverify.Result, error) {
 
 var step = Step{Name: "build", Image: "registry.example/app@sha256:" + strings.Repeat("a", 64), Argv: []string{"make", "test"}, Attempt: 1, Profile: 3, Final: true}
 
+// A guest workload that is not root writes to /out through virtiofsd: the directory is open to all
+// whatever the umask, while both of its parents keep other host users out.
+func TestOutputDirWritableByNonRootGuest(t *testing.T) {
+	l, rt, _ := newTest(t, "qemu", passVerify)
+	if err := os.MkdirAll(l.cfg.ScratchRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(l.cfg.ScratchRoot, 0o755); err != nil { // left too open by someone
+		t.Fatal(err)
+	}
+	sb, err := l.Launch(context.Background(), "job-1", "g-1", step, "tok123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := rt.specs[0].OutputHostDir
+	if out != filepath.Join(sb.scratch, "out") {
+		t.Fatalf("output dir %s", out)
+	}
+	for dir, want := range map[string]os.FileMode{l.cfg.ScratchRoot: 0o700, sb.scratch: 0o700, out: 0o777} {
+		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() || fi.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %#o", dir, fi, err, want)
+		}
+	}
+}
+
 func TestHappyPath(t *testing.T) {
 	l, rt, ns := newTest(t, "qemu", passVerify)
 	ctx := context.Background()

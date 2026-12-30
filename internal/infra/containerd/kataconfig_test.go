@@ -467,3 +467,31 @@ func TestXattrDropInKeepsHypervisorsApart(t *testing.T) {
 		t.Errorf("got %v", got)
 	}
 }
+
+// The isolated runtime's configuration is the one file it names: the host's default files, which
+// are valid here, never stand in for it.
+func TestIsolatedKataConfig(t *testing.T) {
+	const runtimeName = "io.containerd.kata-isolated.v2"
+	h := newKataHost(t, "Rust")
+	h.write(h.paths[0], qemuConfig)
+	path := filepath.Join(h.root, "isolated", "configuration.toml")
+	check := func() error { return IsolatedKataConfig(context.Background(), runtimeName, path) }
+	h.write(path, qemuConfig)
+	if err := check(); err == nil {
+		t.Fatal("accepted without the isolated shim")
+	}
+	writeScript(t, filepath.Join(os.Getenv("PATH"), "containerd-shim-kata-isolated-v2"), "echo 'Kata Containers containerd shim (Rust)'")
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	h.write(path, "[hypervisor.firecracker]\n")
+	if err := check(); err == nil {
+		t.Fatal("accepted Firecracker")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(); err == nil {
+		t.Fatal("fell back to a default file")
+	}
+}

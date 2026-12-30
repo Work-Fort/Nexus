@@ -16,7 +16,7 @@ type VsockNetNS struct{ Roots vsockproof.Roots }
 
 // DefaultNetNSRoot is where isolated child namespaces are bind-mounted when
 // Roots.NetNS is empty.
-const DefaultNetNSRoot = "/run/nexus/netns/isolated"
+const DefaultNetNSRoot = vsockproof.IsolatedNetNSRoot
 
 func (n VsockNetNS) roots() vsockproof.Roots {
 	r := n.Roots

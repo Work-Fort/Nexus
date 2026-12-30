@@ -173,6 +173,9 @@ func RequireStaticHead(role string) error {
 // ErrIsolatedNotStaticHead: this node is not the static head (member, empty or unknown role).
 var ErrIsolatedNotStaticHead = errors.New("isolated head: isolated placement requires the static head role")
 
+// ErrIsolatedNotHeadJob: the isolated job is a member's attempt, not a head job of this machine.
+var ErrIsolatedNotHeadJob = errors.New("isolated head: not a head job of this machine")
+
 // ErrIsolatedInputChanged: a dispatch carried a job payload or isolation profile that differs
 // from the head job persisted at creation; the head job is immutable.
 var ErrIsolatedInputChanged = errors.New("isolated head: job payload or isolation differs from the persisted head job")
