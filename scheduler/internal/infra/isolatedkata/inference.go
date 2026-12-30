@@ -114,7 +114,7 @@ func (b InferenceBinder) Bind(ctx context.Context, in ik.InferenceBind) (ik.Infe
 		return fail(fmt.Errorf("%w: bind vsock port %d: %w", domain.ErrChannelRefused, in.Port, err))
 	}
 	srv, err := vsockinference.New(vsockinference.Config{Ceiling: c, Grant: sg, Upstream: client,
-		UpstreamAuth: "Bearer " + auth}, ln)
+		UpstreamAuth: "Bearer " + auth, JobID: in.MemberJobID, Generation: in.Generation, Attempt: in.Attempt}, ln)
 	if err != nil {
 		_ = ln.Close()
 		return fail(err)
