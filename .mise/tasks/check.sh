@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Vet and lint"
+#MISE description="Vet, cross-compile and lint"
 set -euo pipefail
 
 echo "Checking Go formatting..."
@@ -17,6 +17,9 @@ go vet ./...
 # The smoke test sits behind a build tag; vet it so it keeps compiling.
 go vet -tags cloudsmoke ./internal/infra/cloud/...
 echo "✓ Vet passed"
+
+echo "Cross-compiling the shipped binaries for linux/arm64..."
+"$(dirname "$0")/check/cross" arm64
 
 echo "Checking that routes served to other services have Proto types..."
 # Fails on a route in internal/infra/httpapi or scheduler/internal/infra/httpapi

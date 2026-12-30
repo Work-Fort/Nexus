@@ -52,7 +52,7 @@ mise run build:nexus-build-image     # localhost/nexus-build:<tag>
 
 One step after another, never side by side:
 
-1. `mise run check`: gofmt, `go vet`, `golangci-lint`.
+1. `mise run check`: gofmt, `go vet`, a linux/arm64 cross-compile of every binary, `golangci-lint`.
 2. `mise run scheduler:lint:web`: type-check the scheduler web page.
 3. `go test -race -short` inside `mise run postgres:with`, so the PostgreSQL store
    conformance and drive-scope suites run (`REQUIRE_POSTGRES=1` turns their skip into a

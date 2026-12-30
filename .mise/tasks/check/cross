@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+#MISE description="Cross-compile every shipped binary for linux/arm64 (or the given architectures), without the web UI"
+#USAGE arg "[arch]" var=#true help="GOARCH values to build for (default: arm64)"
+#
+# Release builds ship linux/amd64 and linux/arm64, but vet, lint and the tests
+# only compile for the host. This catches code that does not exist on arm64
+# (syscall.Dup2, for example) before merge. Every command is built, so a new
+# binary is covered without a list to maintain. The binaries are linked into a
+# throwaway directory.
+#
+# Usage: check/cross [<arch>...]   (also: mise run check:cross -- <arch>...)
+set -euo pipefail
+
+archs=("$@")
+[[ ${#archs[@]} -gt 0 ]] || archs=(arm64)
+
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+
+for arch in "${archs[@]}"; do
+  echo "Cross-compiling for linux/$arch..."
+  mkdir "$out/$arch"
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
+    go build -trimpath -ldflags="-s -w" -o "$out/$arch/" . ./cmd/... ./witness
+  echo "✓ linux/$arch: $(find "$out/$arch" -type f | wc -l) binaries built"
+done
