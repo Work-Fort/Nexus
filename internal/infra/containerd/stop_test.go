@@ -25,6 +25,7 @@ type fakeStopTask struct {
 	waitErrs  []error // delivered by the first waits instead of an exit
 	onSignal  func(*fakeStopTask)
 	hang      map[syscall.Signal]bool // Kill blocks until its ctx ends
+	waitErr   error                   // returned by Wait itself
 }
 
 func (f *fakeStopTask) exit() { close(f.exited) }
@@ -33,6 +34,9 @@ func (f *fakeStopTask) Wait(ctx context.Context) (<-chan client.ExitStatus, erro
 	ch := make(chan client.ExitStatus, 1)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.waitErr != nil {
+		return nil, f.waitErr
+	}
 	if len(f.waitErrs) > 0 {
 		ch <- *client.NewExitStatus(client.UnknownExitStatus, time.Time{}, f.waitErrs[0])
 		f.waitErrs = f.waitErrs[1:]
@@ -70,7 +74,11 @@ func (f *fakeStopTask) Kill(ctx context.Context, sig syscall.Signal, _ ...client
 	return nil
 }
 
+// errAny stands for any error in test tables.
+var errAny = errors.New("any error")
+
 func TestSignalAndWait(t *testing.T) {
+	shortStopTimeouts(t)
 	retry := stopWaitRetry
 	stopWaitRetry = time.Millisecond
 	t.Cleanup(func() { stopWaitRetry = retry })
@@ -101,6 +109,11 @@ func TestSignalAndWait(t *testing.T) {
 		{name: "controlled, abandoned", ctx: canceled, cfg: domain.StopConfig{Control: &domain.StopControl{}}, want: []syscall.Signal{term}, wantErr: context.Canceled, wantSignaled: true},
 		{name: "resumed, killed without a new signal", cfg: domain.StopConfig{Control: &domain.StopControl{Kill: closed, SkipSignal: true}}, want: []syscall.Signal{kill}},
 		{name: "lost connection is not an exit", cfg: domain.StopConfig{Control: &domain.StopControl{}}, task: &fakeStopTask{waitErrs: []error{errors.New("unavailable"), errors.New("unavailable")}, onSignal: exitLate}, want: []syscall.Signal{term}, wantSignaled: true},
+		{name: "broken stream on the stop signal: killed", cfg: domain.StopConfig{Grace: time.Hour}, task: &fakeStopTask{signalErr: errors.New("ttrpc: closed")}, want: []syscall.Signal{term, kill}},
+		{name: "shim unavailable on the stop signal: killed", cfg: domain.StopConfig{Control: &domain.StopControl{}}, task: &fakeStopTask{signalErr: errgrpc.ToGRPC(errdefs.ErrUnavailable)}, want: []syscall.Signal{term, kill}},
+		{name: "other signal error is reported", task: &fakeStopTask{signalErr: errors.New("permission denied")}, want: []syscall.Signal{term}, wantErr: errAny},
+		{name: "broken stream on wait: killed", task: &fakeStopTask{waitErr: errors.New("stream error: closed")}, want: []syscall.Signal{kill}},
+		{name: "other wait error is reported", task: &fakeStopTask{waitErr: errors.New("permission denied")}, wantErr: errAny},
 		{name: "task removed while waiting", cfg: domain.StopConfig{Control: &domain.StopControl{}}, task: &fakeStopTask{waitErrs: []error{errgrpc.ToGRPC(errdefs.ErrNotFound)}}, want: []syscall.Signal{term}, wantSignaled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -120,7 +133,13 @@ func TestSignalAndWait(t *testing.T) {
 			if tc.cfg.Control != nil {
 				tc.cfg.Control.Signaled = func() { signaled++ }
 			}
-			if err := signalAndWait(ctx, context.Background(), task, sig, tc.cfg); !errors.Is(err, tc.wantErr) {
+			var err error
+			within(t, func() { err = signalAndWait(ctx, context.Background(), task, sig, tc.cfg) })
+			if tc.wantErr == errAny {
+				if err == nil {
+					t.Fatal("err = nil, want an error")
+				}
+			} else if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 			task.mu.Lock()
@@ -202,6 +221,7 @@ type fakeDeleteTask struct {
 	deletes int
 	hang    int   // number of Deletes that block until their ctx ends
 	err     error // returned by Deletes that don't hang
+	errs    int   // if set, only the first errs Deletes that don't hang fail
 }
 
 func (f *fakeDeleteTask) Pid() uint32 { return f.pid }
@@ -211,6 +231,9 @@ func (f *fakeDeleteTask) Delete(ctx context.Context, _ ...client.ProcessDeleteOp
 	f.deletes++
 	hang := f.deletes <= f.hang
 	err := f.err
+	if f.errs > 0 && f.deletes-f.hang > f.errs {
+		err = nil
+	}
 	f.mu.Unlock()
 	if hang {
 		<-ctx.Done()
@@ -227,37 +250,96 @@ func TestDeleteTask(t *testing.T) {
 		killErr     error
 		wantErr     bool
 		wantKilled  bool
+		wantPid     int
 		wantDeletes int
 	}{
 		{name: "deletes", task: &fakeDeleteTask{pid: 42}, wantDeletes: 1},
 		{name: "already gone", task: &fakeDeleteTask{pid: 42, err: errdefs.ErrNotFound}, wantDeletes: 1},
 		{name: "already gone (gRPC)", task: &fakeDeleteTask{pid: 42, err: errgrpc.ToGRPC(errdefs.ErrNotFound)}, wantDeletes: 1},
-		{name: "other error is not retried", task: &fakeDeleteTask{pid: 42, err: errors.New("boom")}, wantErr: true, wantDeletes: 1},
+		{name: "broken stream: VMM killed, still failing", task: &fakeDeleteTask{pid: 42, err: errors.New("ttrpc: closed")}, wantErr: true, wantKilled: true, wantDeletes: 2},
+		{name: "broken stream, reaped after killing the VMM", task: &fakeDeleteTask{pid: 42, errs: 1, err: errors.New("stream error")}, wantKilled: true, wantDeletes: 2},
 		{name: "wedged guest, reaped after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 1}, wantKilled: true, wantDeletes: 2},
 		{name: "VMM already gone", task: &fakeDeleteTask{pid: 42, hang: 1}, killErr: syscall.ESRCH, wantKilled: true, wantDeletes: 2},
 		{name: "still wedged after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 2}, wantErr: true, wantKilled: true, wantDeletes: 2},
 		{name: "kill fails", task: &fakeDeleteTask{pid: 42, hang: 1}, killErr: syscall.EPERM, wantErr: true, wantKilled: true, wantDeletes: 1},
-		{name: "no host process", task: &fakeDeleteTask{hang: 1}, wantErr: true, wantDeletes: 1},
+		{name: "no host PID: the killer finds the VMM", task: &fakeDeleteTask{hang: 1}, wantPid: 0, wantKilled: true, wantDeletes: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var killed []int
-			orig := killHostProcess
-			killHostProcess = func(pid int) error { killed = append(killed, pid); return tc.killErr }
-			t.Cleanup(func() { killHostProcess = orig })
+			kill := func(pid int) error { killed = append(killed, pid); return tc.killErr }
 
 			var err error
-			within(t, func() { err = deleteTask(context.Background(), tc.task) })
+			within(t, func() { err = deleteTask(context.Background(), tc.task, kill) })
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error = %v", err, tc.wantErr)
 			}
 			if tc.wantErr && tc.task.hang > 0 && !errors.Is(err, context.DeadlineExceeded) && tc.killErr == nil {
 				t.Fatalf("err = %v, want a deadline error", err)
 			}
-			if (len(killed) == 1 && killed[0] == 42) != tc.wantKilled || len(killed) > 1 {
+			wantPid := tc.wantPid
+			if tc.task.pid != 0 {
+				wantPid = 42
+			}
+			if (len(killed) == 1 && killed[0] == wantPid) != tc.wantKilled || len(killed) > 1 {
 				t.Fatalf("killed = %v, want killed = %v", killed, tc.wantKilled)
 			}
 			if tc.task.deletes != tc.wantDeletes {
 				t.Fatalf("deletes = %d, want %d", tc.task.deletes, tc.wantDeletes)
+			}
+		})
+	}
+}
+
+func TestHostKiller(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pid        int
+		shim       bool
+		direct     error
+		helper     string
+		helperErr  error
+		wantErr    bool
+		wantHelper bool
+	}{
+		{name: "direct kill works", direct: nil, helper: "sh"},
+		{name: "process gone", direct: syscall.ESRCH, helper: "sh", wantErr: true},
+		{name: "root-owned VMM goes to the helper", direct: syscall.EPERM, helper: "sh", wantHelper: true},
+		{name: "helper refuses", direct: syscall.EPERM, helper: "sh", helperErr: errors.New("exit status 1"), wantErr: true, wantHelper: true},
+		{name: "no helper configured", direct: syscall.EPERM, helper: "", wantErr: true},
+		{name: "helper missing", direct: syscall.EPERM, helper: "/nonexistent/nexus-vmm-kill", wantErr: true},
+		{name: "shim PID is not killed, the helper finds the VMM", shim: true, helper: "sh", wantHelper: true},
+		{name: "shim PID, no helper", shim: true, helper: "", wantErr: true},
+		{name: "no PID: the helper scans", pid: -1, helper: "sh", wantHelper: true},
+		{name: "no PID, no helper", pid: -1, helper: "", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origKill, origRun, origShim := killHostProcess, runVMMKiller, isShim
+			t.Cleanup(func() { killHostProcess, runVMMKiller, isShim = origKill, origRun, origShim })
+			direct := 0
+			killHostProcess = func(int) error { direct++; return tc.direct }
+			isShim = func(int) bool { return tc.shim }
+			pid, wantPid := 42, 42
+			if tc.pid < 0 {
+				pid, wantPid = 0, 0
+			}
+			var calls [][]any
+			runVMMKiller = func(_ context.Context, helper string, pid int, id string) ([]byte, error) {
+				calls = append(calls, []any{helper, pid, id})
+				return []byte("refused"), tc.helperErr
+			}
+			r := &Runtime{vmmKiller: tc.helper}
+			err := r.hostKiller("vm-1")(pid)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error = %v", err, tc.wantErr)
+			}
+			if (len(calls) == 1) != tc.wantHelper || len(calls) > 1 {
+				t.Fatalf("helper calls = %v, want called = %v", calls, tc.wantHelper)
+			}
+			if (tc.shim || pid == 0) && direct != 0 {
+				t.Fatalf("direct kill of pid %d (shim = %v)", pid, tc.shim)
+			}
+			if tc.wantHelper && (calls[0][1] != wantPid || calls[0][2] != "vm-1") {
+				t.Fatalf("helper called with %v", calls[0])
 			}
 		})
 	}

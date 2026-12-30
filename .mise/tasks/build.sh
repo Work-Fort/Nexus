@@ -17,6 +17,7 @@ go build -o build/nexus-secrets ./cmd/nexus-secrets/
 CGO_ENABLED=0 go build -o build/nexus-isolated-gate ./cmd/nexus-isolated-gate/
 go build -o build/nexus-btrfs ./cmd/nexus-btrfs/
 go build -o build/nexus-dns ./cmd/nexus-dns/
+go build -o build/nexus-vmm-kill ./cmd/nexus-vmm-kill/
 go build -o build/nexus-vm-logger ./cmd/nexus-vm-logger/
 go build -o build/nexus-witness ./witness
 go build -o build/nexus-dtlto-distributor ./cmd/nexus-dtlto-distributor/
