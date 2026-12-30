@@ -31,7 +31,12 @@ func (s *Service) ExecLimits(ctx context.Context) (rootdomain.ExecLimits, error)
 func cleanExecSection(raw json.RawMessage) (json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&rootdomain.ExecLimits{}); err != nil {
+	var known struct { // the keys of rootdomain.ExecLimits, whose own decoding ignores others
+		MaxInputBytes   json.RawMessage `json:"max_input_bytes"`
+		MaxOutputBytes  json.RawMessage `json:"max_output_bytes"`
+		MaxMessageBytes json.RawMessage `json:"max_message_bytes"`
+	}
+	if err := dec.Decode(&known); err != nil {
 		return nil, fmt.Errorf("exec: %v: %w", err, rootdomain.ErrValidation)
 	}
 	limits, err := rootdomain.ParseExecLimits(raw)

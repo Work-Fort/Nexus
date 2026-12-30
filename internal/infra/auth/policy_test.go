@@ -295,6 +295,8 @@ func TestVMReadIsReadOnly(t *testing.T) {
 		{"POST", "/v1/vms/vm-1/exec", false},
 		{"POST", "/v1/vms/vm-1/exec/stream", false},
 		{"GET", "/v1/vms/vm-1/console", false},
+		{"GET", "/v1/vms/vm-1/exec/stream", false},
+		{"HEAD", "/v1/vms/vm-1/exec/stream", false},
 		{"DELETE", "/v1/vms/vm-1", false},
 		{"GET", "/v1/vms/vm-1/endpoints/web/metrics", false},
 		{"GET", "/v1/sd/prometheus", false},

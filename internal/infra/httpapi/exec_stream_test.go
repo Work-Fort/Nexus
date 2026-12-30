@@ -112,9 +112,16 @@ func quiet(ctx context.Context) error {
 // execNode serves the VM routes with a running VM named "box" (unless exec is nil).
 func execNode(t *testing.T, http2 bool, fwd httpapi.VMPeerResolver, exec func(context.Context, io.Writer, io.Writer) (int, error)) *httptest.Server {
 	t.Helper()
-	svc := app.NewVMService(newMockStore(), &execRuntime{newMockRuntime(), exec}, &cni.NoopNetwork{},
+	return execNodeOn(t, http2, fwd, &execRuntime{newMockRuntime(), exec}, exec != nil, domain.DefaultExecLimits())
+}
+
+// execNodeOn serves the VM routes on rt, with a running VM named "box" if hasBox.
+func execNodeOn(t *testing.T, http2 bool, fwd httpapi.VMPeerResolver, rt domain.Runtime, hasBox bool, limits domain.ExecLimits) *httptest.Server {
+	t.Helper()
+	svc := app.NewVMService(newMockStore(), rt, &cni.NoopNetwork{},
 		app.WithConfig(app.VMServiceConfig{DefaultImage: "alpine", DefaultRuntime: "runc"}))
-	if exec != nil {
+	svc.SetExecLimitsProvider(func(context.Context) (domain.ExecLimits, error) { return limits, nil })
+	if hasBox {
 		vm, err := svc.CreateVM(context.Background(), domain.CreateVMParams{Name: "box"})
 		if err != nil {
 			t.Fatal(err)

@@ -1921,7 +1921,7 @@ func (s *VMService) ExecStreamVMWithOptions(ctx context.Context, ref string, opt
 
 // execCap returns the cap to enforce: limit, or the caller's own lower one.
 func execCap(name string, requested, limit int64) (int64, error) {
-	if requested <= 0 {
+	if requested == 0 { // negative: refused by Validate
 		return limit, nil
 	}
 	if requested > limit {

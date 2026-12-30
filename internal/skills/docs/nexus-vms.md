@@ -23,6 +23,11 @@ nexus vm delete web
 
 - `--memory` takes units (`768M`, `1.5G`, `2G`); a bare number is GiB. Limits are kept in MiB; the API takes `memory_mib`
   (or `memory_gib` in whole GiB, not both unless they agree). A Kata VM needs at least 256 MiB. `--runtime` picks the runtime handler, for example `io.containerd.kata.v2` for a microVM.
+- To send stdin or read binary output, use the WebSocket `GET /v1/vms/{id}/exec/stream` (`client.ExecStreamBinary` in Go;
+  messages are `ExecStreamClientMessage` and `ExecStreamServerMessage` of `workfort.nexus.v1`). `nexus vm exec` and the
+  `POST` endpoints carry text. Use the output as a complete file only after an `exit` with code 0, not `timed_out`, not
+  `truncated`, on a call you did not cancel; otherwise it only explains the failure. A process left in the background
+  keeps the stream open while it holds stdout or stderr, and may survive a timeout or cancel inside the VM.
 - For short-lived VMs use `--idle-timeout 30m`, `--max-duration 2h` and `--stopped-ttl 10m`.
   `nexus vm heartbeat web` resets the idle timer.
 - `nexus vm env web KEY=VALUE` sets variables for the next start. Values on the command line are visible to other

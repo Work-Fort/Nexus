@@ -386,6 +386,7 @@ var ClientOnly = map[string]string{
 	"GET /v1/node/logs":                             notJSON,
 	"GET /v1/remote-devices/connect":                notJSON,
 	"GET /v1/vms/{id}/console":                      notJSON,
+	"GET /v1/vms/{id}/exec/stream":                  notJSON, // binary ExecStreamClientMessage and ExecStreamServerMessage
 	"GET /v1/vms/{id}/logs":                         notJSON,
 	"GET /v1/worker/leases/{id}/journal":            notJSON,
 	"GET /{$}":                                      notJSON,

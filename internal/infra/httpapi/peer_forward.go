@@ -68,7 +68,7 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			local.ServeHTTP(w, r)
 			return
 		}
-		ref, _, _ := strings.Cut(rest, "/")
+		ref, action, _ := strings.Cut(rest, "/")
 		if ref == "" || (ref == "import" && r.Method == http.MethodPost) || (ref == "events" && rest == "events") {
 			local.ServeHTTP(w, r)
 			return
@@ -96,6 +96,14 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			return
 		}
 
+		// Only this host can compare a browser's Origin with the host it called,
+		// so it does, and the peer gets none.
+		execStream := action == "exec/stream" && (r.Method == http.MethodGet || r.Method == http.MethodHead)
+		if execStream && !sameOrigin(r) {
+			refuseOrigin(w)
+			return
+		}
+
 		self := strings.TrimSpace(fwd.SelfID())
 		if self == "" {
 			self = "nexus"
@@ -119,6 +127,9 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 				pr.Out.URL.Path = pr.In.URL.Path
 				pr.Out.URL.RawPath = pr.In.URL.RawPath
 				pr.Out.Header.Set(HeaderForwardedBy, self)
+				if execStream {
+					pr.Out.Header.Del("Origin")
+				}
 				pass.Rewrite(pr.Out)
 			},
 			ModifyResponse: func(resp *http.Response) error {

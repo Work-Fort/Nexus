@@ -32,17 +32,17 @@ type ExecStreamOptions struct {
 	// A Read still blocked when the command ends is not interrupted: the
 	// caller ends it by closing its reader.
 	Stdin io.Reader
-	// Timeout kills the command after this long; <= 0: no timeout.
+	// Timeout kills the command after this long; 0: no timeout.
 	Timeout time.Duration
 	// MaxInputBytes and MaxOutputBytes (stdout and stderr together) cap the
-	// streams. For a Runtime, <= 0 is unlimited; for the VM service, <= 0
-	// is the configured ExecLimits value.
+	// streams. For a Runtime, 0 is unlimited; for the VM service, 0 is the
+	// configured ExecLimits value.
 	MaxInputBytes  int64
 	MaxOutputBytes int64
 }
 
-// Validate checks the command, working directory and environment. Its errors
-// never repeat environment values, which may be secret.
+// Validate checks the command, working directory, environment and limits, of
+// which none may be negative. Its errors never repeat environment values, which may be secret.
 func (o ExecStreamOptions) Validate() error {
 	if len(o.Cmd) == 0 {
 		return fmt.Errorf("cmd is required: %w", ErrValidation)
@@ -69,6 +69,15 @@ func (o ExecStreamOptions) Validate() error {
 			return fmt.Errorf("the value of env key %q contains a NUL byte: %w", k, ErrValidation)
 		}
 	}
+	if o.Timeout < 0 {
+		return fmt.Errorf("timeout must not be negative: %w", ErrValidation)
+	}
+	if o.MaxInputBytes < 0 {
+		return fmt.Errorf("max_input_bytes must not be negative: %w", ErrValidation)
+	}
+	if o.MaxOutputBytes < 0 {
+		return fmt.Errorf("max_output_bytes must not be negative: %w", ErrValidation)
+	}
 	return nil
 }
 
@@ -91,6 +100,48 @@ type ExecLimits struct {
 	MaxInputBytes   int64 `json:"max_input_bytes"`
 	MaxOutputBytes  int64 `json:"max_output_bytes"`
 	MaxMessageBytes int64 `json:"max_message_bytes"` // one message of a streaming connection
+}
+
+// MarshalJSON writes the limits as strings, the ProtoJSON form of the int64s
+// of workfort.nexus.v1.ExecConfig: a JSON number is not exact beyond 2^53.
+func (l ExecLimits) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		MaxInputBytes   int64 `json:"max_input_bytes,string"`
+		MaxOutputBytes  int64 `json:"max_output_bytes,string"`
+		MaxMessageBytes int64 `json:"max_message_bytes,string"`
+	}(l))
+}
+
+// UnmarshalJSON reads each limit from a string or a number. A limit that is
+// absent keeps its value.
+func (l *ExecLimits) UnmarshalJSON(raw []byte) error {
+	var in struct { // json.Number takes both
+		MaxInputBytes   *json.Number `json:"max_input_bytes"`
+		MaxOutputBytes  *json.Number `json:"max_output_bytes"`
+		MaxMessageBytes *json.Number `json:"max_message_bytes"`
+	}
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return err
+	}
+	for _, f := range []struct {
+		name string
+		in   *json.Number
+		out  *int64
+	}{
+		{"max_input_bytes", in.MaxInputBytes, &l.MaxInputBytes},
+		{"max_output_bytes", in.MaxOutputBytes, &l.MaxOutputBytes},
+		{"max_message_bytes", in.MaxMessageBytes, &l.MaxMessageBytes},
+	} {
+		if f.in == nil {
+			continue
+		}
+		v, err := f.in.Int64()
+		if err != nil {
+			return fmt.Errorf("%s must be a whole number of bytes", f.name)
+		}
+		*f.out = v
+	}
+	return nil
 }
 
 // DefaultExecLimits returns the limits used when none are configured.
