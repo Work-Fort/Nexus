@@ -148,6 +148,15 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 			next.ServeHTTP(rw, r.WithContext(ctx))
 			return
 		}
+		if policy == nil && len(cfg.BootstrapAdmins) > 0 {
+			// Fail closed until the first policy revision is seeded: with bootstrap admins
+			// configured, an empty policy admits only them, loopback, the shared peer token
+			// and explicitly allowlisted mTLS node peers, never any other valid credential.
+			if !emptyPolicyAllowed(cfg, p) {
+				writeAuthError(rw, http.StatusForbidden, "forbidden", "no access policy is set yet: only bootstrap admins may call the API until one is seeded")
+				return
+			}
+		}
 		if policy != nil {
 			allowed, reason := policy.Evaluate(p, r.Method, r.URL.Path)
 			if !allowed && IsBootstrapAdmin(cfg.BootstrapAdmins, p) {
@@ -165,6 +174,22 @@ func Middleware(cfg MiddlewareConfig, next http.Handler) http.Handler {
 
 		next.ServeHTTP(rw, r.WithContext(ctx))
 	})
+}
+
+// emptyPolicyAllowed reports whether p may call any route while no policy is set and
+// bootstrap admins are configured (the fail-closed bootstrap state).
+func emptyPolicyAllowed(cfg MiddlewareConfig, p Principal) bool {
+	switch {
+	case IsBootstrapAdmin(cfg.BootstrapAdmins, p):
+		return true
+	case p.AuthMethod == "loopback" || p.AuthMethod == "peer_token":
+		return true
+	case p.AuthMethod == "mtls" && p.IsClusterPeer() && len(cfg.MTLS.AllowedPeers) > 0:
+		// a node certificate checked against mtls allowed_peers; without that list every
+		// client certificate would count as a node peer
+		return true
+	}
+	return false
 }
 
 func authenticateRequest(cfg MiddlewareConfig, r *http.Request) (Principal, bool, string) {
