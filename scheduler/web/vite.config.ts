@@ -27,7 +27,7 @@ export default defineConfig(({ mode }) => ({
       shared: {
         "@voidable/ui": {
           singleton: true,
-          requiredVersion: "^0.76.0",
+          requiredVersion: "^0.79.0",
         },
         "@workfort/auth": {
           singleton: true,
