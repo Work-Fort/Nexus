@@ -669,7 +669,9 @@ func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *doma
 	if r.hw != nil && run.claim > 0 {
 		// admitted builds reserved their claim already; a resumed or recovered one holds it
 		// from now on as well (it runs whatever the ledger says)
-		r.hw.Record(rootdomain.HardwareClaim{Owner: rootdomain.HardwareClaimJobPrefix + job.ID, MemoryBytes: int64(float64(run.claim) * bytesPerGiB)})
+		c, _ := r.hw.Claim(rootdomain.HardwareClaimJobPrefix + job.ID) // keeps its devices and machine hold
+		c.Owner, c.MemoryBytes = rootdomain.HardwareClaimJobPrefix+job.ID, int64(float64(run.claim)*bytesPerGiB)
+		r.hw.Record(c)
 	}
 	b.wg.Add(1)
 	slot := run.slot

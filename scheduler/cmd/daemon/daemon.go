@@ -773,7 +773,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			hwNode = "local"
 		}
 		publish := func([]rootdomain.HardwareClaimSummary) {
-			if err := service.PublishHardwareClaims(gossip, hwNode, hw, nil); err != nil {
+			if err := service.PublishHardwareClaims(gossip, hwNode, hw); err != nil {
 				log.Warn("publish hardware claims to gossip", "error", err)
 			}
 		}

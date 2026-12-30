@@ -44,8 +44,27 @@ type mockRuntimeFacade struct {
 }
 
 func jobClaim() domain.HardwareClaim {
-	// the job resolved /dev/dri/renderD128, the same physical device
-	return domain.HardwareClaim{Owner: domain.HardwareClaimJobPrefix + "bench", ExclusiveKeys: []string{renderKey}}
+	// the job resolved /dev/dri/renderD128, the same physical device; jobs use it shared
+	return domain.HardwareClaim{Owner: domain.HardwareClaimJobPrefix + "bench", SharedKeys: []string{renderKey}}
+}
+
+// A running quiet job holds the machine: a hardware VM start is refused until it ends.
+func TestHardwareClaims_VMStartRefusedWhileQuietJobRuns(t *testing.T) {
+	ctx, l, _, f := hwVM(t, "gpu")
+	quiet := domain.HardwareClaim{Owner: domain.HardwareClaimJobPrefix + "quiet", MachineExclusive: true}
+	if err := l.Reserve(quiet); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.StartVM(ctx, f.id); !errors.Is(err, domain.ErrInsufficientCapacity) {
+		t.Fatalf("start beside a quiet job: %v, want ErrInsufficientCapacity", err)
+	}
+	if len(l.Claims()) != 1 {
+		t.Fatalf("the refused start left a claim: %+v", l.Claims())
+	}
+	l.Release(quiet.Owner)
+	if err := f.svc.StartVM(ctx, f.id); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestHardwareClaims_VMStartRefusedWhileJobHoldsDevice(t *testing.T) {

@@ -351,12 +351,15 @@ func (r *Runner) buildAdmits(ctx context.Context, job *domain.Job) bool {
 			}
 		}
 	}
+	// the claim (memory, the devices it uses shared, and the machine for a quiet build) is
+	// reserved in the node's hardware ledger in the same step, so a VM start competing for
+	// the last memory or for a device cannot also take it
+	gib := 0.0
 	if r.policy().Memory != nil && job.Spec.Build != nil {
-		// the claim is reserved in the node's hardware ledger in the same step, so a VM
-		// start competing for the last memory cannot also take it
-		if err := r.reserveJobClaim(job.ID, float64(job.Spec.Build.MemoryGiB)); err != nil {
-			return hold("memory", "waiting for memory: "+err.Error())
-		}
+		gib = float64(job.Spec.Build.MemoryGiB)
+	}
+	if err := r.reserveJobHardware(ctx, job, gib); err != nil {
+		return hold("hardware", "waiting for the node's hardware: "+err.Error())
 	}
 	h.mu.Lock()
 	changed := h.builds != ""
@@ -426,6 +429,13 @@ func (r *Runner) mainHeld(ctx context.Context, j *domain.Job) bool {
 				return true
 			}
 		}
+	}
+	// the job's devices (shared) and, for a quiet job, the machine are reserved in the
+	// node's hardware ledger in one step, so a hardware VM starting meanwhile can't take
+	// them, nor this job start beside it
+	if err := r.reserveJobHardware(ctx, j, 0); err != nil {
+		h.set(j.ID, "waiting for the node's hardware: "+err.Error(), now)
+		return true
 	}
 	h.mu.Lock()
 	if h.quietWait.id == j.ID {

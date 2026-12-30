@@ -1132,6 +1132,9 @@ func (s *Service) cancelJob(ctx context.Context, id string) (*domain.Job, error)
 				return nil, err
 			}
 			s.log.Info("job cancelled", "job", id, "was", "pending")
+			if hw := s.runner.hw; hw != nil {
+				hw.Release(rootdomain.HardwareClaimJobPrefix + id) // a claim its admission reserved
+			}
 			s.events.finishedLate(ctx, job)
 			s.runner.sweepDependencies(ctx) // the jobs that wait for it end too
 			return job, nil

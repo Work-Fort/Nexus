@@ -3,9 +3,11 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // HardwareClaimOwner prefixes: a claim belongs to a VM or to a scheduler job.
@@ -33,6 +35,13 @@ type HardwareClaim struct {
 	// "char:226:128") held exclusively. Never published: they derive from host
 	// device numbers.
 	ExclusiveKeys []string `json:"-"`
+	// SharedKeys are the physical device keys used shared (a job's devices, a
+	// VM's shared devices): any number of shared users may hold one, but never
+	// beside an exclusive holder. Never published.
+	SharedKeys []string `json:"-"`
+	// MachineExclusive marks a claim that needs the machine to itself (a quiet
+	// job, such as a benchmark): it never sits beside a VM claim, either way.
+	MachineExclusive bool `json:"-"`
 }
 
 // IsVM reports whether the claim is a VM's.
@@ -57,12 +66,17 @@ type HardwareClaimLedger struct {
 	usable   int64 // usable bytes; 0 = memory is not checked
 	claims   map[string]HardwareClaim
 	onChange []func([]HardwareClaimSummary)
+	// version orders the published VM claims: it rises on every change to them
+	// (at least the wall clock in nanoseconds, so it keeps rising across restarts).
+	version int64
+	now     func() int64
 }
 
 // NewHardwareClaimLedger returns an empty ledger that checks memory against
 // usableBytes (0: memory is not checked, only exclusive devices).
 func NewHardwareClaimLedger(usableBytes int64) *HardwareClaimLedger {
-	return &HardwareClaimLedger{usable: max(usableBytes, 0), claims: map[string]HardwareClaim{}}
+	return &HardwareClaimLedger{usable: max(usableBytes, 0), claims: map[string]HardwareClaim{},
+		now: func() int64 { return time.Now().UnixNano() }}
 }
 
 // SetUsableBytes changes the usable memory claims are checked against.
@@ -97,8 +111,7 @@ func (l *HardwareClaimLedger) Reserve(c HardwareClaim) error {
 	if c.Owner == "" {
 		return fmt.Errorf("hardware claim has no owner: %w", ErrValidation)
 	}
-	c.Classes = append([]DeviceClass(nil), c.Classes...)
-	c.ExclusiveKeys = dedupKeys(c.ExclusiveKeys)
+	c = normalizeClaim(c)
 	l.mu.Lock()
 	held := int64(0)
 	for owner, o := range l.claims {
@@ -106,13 +119,9 @@ func (l *HardwareClaimLedger) Reserve(c HardwareClaim) error {
 			continue
 		}
 		held += o.MemoryBytes
-		for _, k := range c.ExclusiveKeys {
-			for _, ok := range o.ExclusiveKeys {
-				if k == ok {
-					l.mu.Unlock()
-					return fmt.Errorf("%w: physical device %s is held exclusively by %s", ErrInsufficientCapacity, k, owner)
-				}
-			}
+		if err := claimConflict(c, owner, o); err != nil {
+			l.mu.Unlock()
+			return err
 		}
 	}
 	if l.usable > 0 && c.MemoryBytes > 0 && held+c.MemoryBytes > l.usable {
@@ -131,8 +140,7 @@ func (l *HardwareClaimLedger) Record(c HardwareClaim) {
 	if c.Owner == "" {
 		return
 	}
-	c.Classes = append([]DeviceClass(nil), c.Classes...)
-	c.ExclusiveKeys = dedupKeys(c.ExclusiveKeys)
+	c = normalizeClaim(c)
 	l.mu.Lock()
 	l.claims[c.Owner] = c
 	l.notifyLocked(c.IsVM())
@@ -162,10 +170,34 @@ func (l *HardwareClaimLedger) ReconcileVMs(claims []HardwareClaim) {
 		if c.Owner == "" {
 			continue
 		}
-		c.ExclusiveKeys = dedupKeys(c.ExclusiveKeys)
-		l.claims[c.Owner] = c
+		l.claims[c.Owner] = normalizeClaim(c)
 	}
 	l.notifyLocked(true)
+}
+
+// Claim returns owner's claim, if it holds one.
+func (l *HardwareClaimLedger) Claim(owner string) (HardwareClaim, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c, ok := l.claims[owner]
+	if ok {
+		c.Classes = append([]DeviceClass(nil), c.Classes...)
+		c.ExclusiveKeys = append([]string(nil), c.ExclusiveKeys...)
+		c.SharedKeys = append([]string(nil), c.SharedKeys...)
+	}
+	return c, ok
+}
+
+// VMSnapshot returns the published view of the VM claims with the version of
+// the change that produced it, read in one step: a publisher stamping its
+// record with the version never lets an older view replace a newer one.
+func (l *HardwareClaimLedger) VMSnapshot() ([]HardwareClaimSummary, int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.version == 0 {
+		l.version = l.now()
+	}
+	return l.vmSummariesLocked(), l.version
 }
 
 // Claims returns every claim, ordered by owner.
@@ -214,6 +246,7 @@ func (l *HardwareClaimLedger) sortedLocked(keep func(HardwareClaim) bool) []Hard
 		if keep(c) {
 			c.Classes = append([]DeviceClass(nil), c.Classes...)
 			c.ExclusiveKeys = append([]string(nil), c.ExclusiveKeys...)
+			c.SharedKeys = append([]string(nil), c.SharedKeys...)
 			out = append(out, c)
 		}
 	}
@@ -241,6 +274,9 @@ func (l *HardwareClaimLedger) vmSummariesLocked() []HardwareClaimSummary {
 
 // notifyLocked unlocks l and, when vmChanged, calls the change hooks.
 func (l *HardwareClaimLedger) notifyLocked(vmChanged bool) {
+	if vmChanged {
+		l.version = max(l.now(), l.version+1)
+	}
 	if !vmChanged || len(l.onChange) == 0 {
 		l.mu.Unlock()
 		return
@@ -251,6 +287,36 @@ func (l *HardwareClaimLedger) notifyLocked(vmChanged bool) {
 	for _, fn := range hooks {
 		fn(sum)
 	}
+}
+
+func normalizeClaim(c HardwareClaim) HardwareClaim {
+	c.Classes = append([]DeviceClass(nil), c.Classes...)
+	c.ExclusiveKeys = dedupKeys(c.ExclusiveKeys)
+	c.SharedKeys = dedupKeys(c.SharedKeys)
+	return c
+}
+
+// claimConflict says why c can't sit beside owner's claim o: one of them needs
+// the machine to itself while the other is a VM, c holds a device exclusively
+// that o uses at all, or c uses a device o holds exclusively.
+func claimConflict(c HardwareClaim, owner string, o HardwareClaim) error {
+	if c.MachineExclusive && o.IsVM() {
+		return fmt.Errorf("%w: the machine is not free: hardware VM %s runs", ErrInsufficientCapacity, o.VM)
+	}
+	if c.IsVM() && o.MachineExclusive {
+		return fmt.Errorf("%w: the machine is held exclusively by %s", ErrInsufficientCapacity, owner)
+	}
+	for _, k := range c.ExclusiveKeys {
+		if slices.Contains(o.ExclusiveKeys, k) || slices.Contains(o.SharedKeys, k) {
+			return fmt.Errorf("%w: physical device %s is held by %s", ErrInsufficientCapacity, k, owner)
+		}
+	}
+	for _, k := range c.SharedKeys {
+		if slices.Contains(o.ExclusiveKeys, k) {
+			return fmt.Errorf("%w: physical device %s is held exclusively by %s", ErrInsufficientCapacity, k, owner)
+		}
+	}
+	return nil
 }
 
 func dedupKeys(keys []string) []string {

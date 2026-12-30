@@ -2,11 +2,12 @@
 package service_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
-	"time"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/consensus"
@@ -61,7 +62,7 @@ func TestHardwareClaimsGossipToPeerLeader(t *testing.T) {
 	leader := consensus.NewObservationalStore()
 	l := rootdomain.NewHardwareClaimLedger(0)
 	l.ReconcileVMs([]rootdomain.HardwareClaim{hwVMClaim("gpu-vm", 20)})
-	if err := service.PublishHardwareClaims(member, "member", l, func() time.Time { return time.Unix(10, 0) }); err != nil {
+	if err := service.PublishHardwareClaims(member, "member", l); err != nil {
 		t.Fatal(err)
 	}
 	leader.Merge(member.Snapshot())
@@ -109,7 +110,7 @@ func TestNodeStatusHardwareClaims(t *testing.T) {
 }
 
 // A quiet (machine-exclusive) job does not start on a node a hardware VM runs on; it starts
-// once the VM stops.
+// once the VM stops, and while it runs no hardware VM may start beside it.
 func TestQuietJobWaitsForHardwareVM(t *testing.T) {
 	t.Parallel()
 	be := newBuildEnv(t, 8)
@@ -119,15 +120,29 @@ func TestQuietJobWaitsForHardwareVM(t *testing.T) {
 	be.build()
 	quiet := strings.Replace(be.doc("q1", base, 0, "fake", "--spans", "1", "--sleep", "0.1"), `"owner"`, `"quiet":true,"owner"`, 1)
 	be.submit(quiet)
-	var sawWait bool
+	var sawWait, sawRefused bool
 	be.run(func() bool {
 		if !sawWait && be.pending("q1") && strings.HasPrefix(be.holdOf("q1"), "waiting for the machine: 1 hardware VM runs") {
 			sawWait = true
 			l.Release(rootdomain.HardwareClaimVMPrefix + "gpu-vm")
 		}
+		if j, err := be.store.GetJob(context.Background(), "q1"); !sawRefused && err == nil && j.State == domain.JobRunning {
+			if err := l.Reserve(hwVMClaim("vm-2", 1)); errors.Is(err, rootdomain.ErrInsufficientCapacity) {
+				sawRefused = true
+			} else if err == nil {
+				t.Errorf("a hardware VM started beside the running quiet job")
+				l.Release(rootdomain.HardwareClaimVMPrefix + "vm-2")
+			}
+		}
 		return be.done("q1")
 	}, nil)
 	if !sawWait {
 		t.Fatal("the quiet job did not wait for the hardware VM")
+	}
+	if !sawRefused {
+		t.Fatal("no VM start was tried (and refused) while the quiet job ran")
+	}
+	if err := l.Reserve(hwVMClaim("vm-2", 1)); err != nil {
+		t.Fatalf("a VM start once the quiet job ended: %v", err)
 	}
 }

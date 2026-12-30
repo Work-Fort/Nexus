@@ -118,3 +118,80 @@ func TestHardwareClaimLedgerReleaseAndReconcile(t *testing.T) {
 		t.Fatalf("change hook saw %v", seen)
 	}
 }
+
+// A device used shared (a job's) conflicts with an exclusive hold of it (a VM's) either
+// way, while shared users share it.
+func TestHardwareClaimLedgerSharedKeysVsExclusive(t *testing.T) {
+	l := NewHardwareClaimLedger(0)
+	vm := HardwareClaim{Owner: HardwareClaimVMPrefix + "v", VM: "v", ExclusiveKeys: []string{"char:226:128"}}
+	j1 := HardwareClaim{Owner: HardwareClaimJobPrefix + "j1", SharedKeys: []string{"char:226:128"}}
+	j2 := HardwareClaim{Owner: HardwareClaimJobPrefix + "j2", SharedKeys: []string{"char:226:128"}}
+	if err := l.Reserve(j1); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Reserve(j2); err != nil {
+		t.Fatalf("shared users share: %v", err)
+	}
+	if err := l.Reserve(vm); !errors.Is(err, ErrInsufficientCapacity) {
+		t.Fatalf("exclusive hold beside shared users: %v", err)
+	}
+	l.Release(j1.Owner)
+	l.Release(j2.Owner)
+	if err := l.Reserve(vm); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Reserve(j1); !errors.Is(err, ErrInsufficientCapacity) {
+		t.Fatalf("shared use beside an exclusive hold: %v", err)
+	}
+}
+
+// A machine-exclusive claim (a quiet job) and a VM claim never sit together, whichever
+// comes first, also when they race.
+func TestHardwareClaimLedgerMachineExclusiveVsVM(t *testing.T) {
+	for range 50 {
+		l := NewHardwareClaimLedger(0)
+		vm := HardwareClaim{Owner: HardwareClaimVMPrefix + "v", VM: "v", MemoryBytes: testGiB}
+		quiet := HardwareClaim{Owner: HardwareClaimJobPrefix + "bench", MachineExclusive: true}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i, c := range []HardwareClaim{vm, quiet} {
+			wg.Go(func() { errs[i] = l.Reserve(c) })
+		}
+		wg.Wait()
+		if (errs[0] == nil) == (errs[1] == nil) || len(l.Claims()) != 1 {
+			t.Fatalf("errs=%v claims=%d, want one winner", errs, len(l.Claims()))
+		}
+		for _, err := range errs {
+			if err != nil && !errors.Is(err, ErrInsufficientCapacity) {
+				t.Fatalf("unexpected error %v", err)
+			}
+		}
+	}
+	// a plain job sits beside a VM
+	l := NewHardwareClaimLedger(0)
+	if err := l.Reserve(HardwareClaim{Owner: HardwareClaimVMPrefix + "v"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Reserve(HardwareClaim{Owner: HardwareClaimJobPrefix + "j"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The published VM claims carry a version that rises on every change, also when the clock
+// stands still or steps back, so the newest view always wins in gossip.
+func TestHardwareClaimLedgerVersionIsMonotonic(t *testing.T) {
+	l := NewHardwareClaimLedger(0)
+	clock := int64(100)
+	l.now = func() int64 { return clock }
+	var seen []int64
+	l.OnChange(func([]HardwareClaimSummary) { _, v := l.VMSnapshot(); seen = append(seen, v) })
+	_ = l.Reserve(HardwareClaim{Owner: HardwareClaimVMPrefix + "a", VM: "a"})
+	clock = 50 // the clock steps back
+	_ = l.Reserve(HardwareClaim{Owner: HardwareClaimVMPrefix + "b", VM: "b"})
+	l.Release(HardwareClaimVMPrefix + "a")
+	_ = l.Reserve(HardwareClaim{Owner: HardwareClaimJobPrefix + "j"}) // not a VM change
+	_, v := l.VMSnapshot()
+	if len(seen) != 3 || seen[0] != 100 || seen[1] != 101 || seen[2] != 102 || v != 102 {
+		t.Fatalf("versions %v, now %d", seen, v)
+	}
+}

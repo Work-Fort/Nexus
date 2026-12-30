@@ -37,16 +37,18 @@ func (s *VMService) hardwareClaimFor(ctx context.Context, vm *domain.VM) (domain
 		return domain.HardwareClaim{}, false, nil
 	}
 	classes := append([]domain.DeviceClass(nil), vm.DeviceClasses...)
-	var keys []string
+	var keys, shared []string
 	for _, d := range devs {
 		if d.Class != "" && !domain.HasDeviceClass(classes, d.Class) {
 			classes = append(classes, d.Class)
 		}
-		if !d.Shared {
-			key := d.PhysicalKey
-			if key == "" {
-				key = physicalDeviceKey(d.HostPath)
-			}
+		key := d.PhysicalKey
+		if key == "" {
+			key = physicalDeviceKey(d.HostPath)
+		}
+		if d.Shared {
+			shared = append(shared, key)
+		} else {
 			keys = append(keys, key)
 		}
 	}
@@ -57,6 +59,7 @@ func (s *VMService) hardwareClaimFor(ctx context.Context, vm *domain.VM) (domain
 		Classes:       classes,
 		MemoryBytes:   int64(max(vm.MemoryMiB, 0)) * int64(mib),
 		ExclusiveKeys: keys,
+		SharedKeys:    shared,
 	}, true, nil
 }
 

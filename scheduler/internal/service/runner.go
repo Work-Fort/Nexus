@@ -224,6 +224,11 @@ func newRunner(cfg Config, d Deps, fsm *transitions) *Runner {
 	if m := r.policy().Memory; m != nil && r.hw != nil {
 		_ = r.reserveJobClaim(mainLaneClaimID, m.BaselineGiB) // the idle main lane holds the baseline server's claim
 	}
+	if r.hw != nil {
+		// a VM that stops (or starts) changes what the node can take: jobs held for its
+		// memory, its devices or the machine look again
+		r.hw.OnChange(func([]rootdomain.HardwareClaimSummary) { r.wake() })
+	}
 	r.led.onClose = func(iv domain.UsageInterval) {
 		if iv.EndMS != nil && *iv.EndMS > iv.StartMS {
 			lane := iv.Lane
