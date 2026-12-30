@@ -18,11 +18,11 @@ importers:
         specifier: ^2.0.5
         version: 2.0.5(solid-js@2.0.5)
       '@voidable/theme':
-        specifier: 0.23.0
-        version: 0.23.0
+        specifier: 0.76.0
+        version: 0.76.0
       '@voidable/ui':
-        specifier: 0.23.0
-        version: 0.23.0(lit@3.3.3)(solid-js@2.0.5)
+        specifier: 0.76.0
+        version: 0.76.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -456,14 +456,15 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@voidable/theme@0.23.0':
-    resolution: {integrity: sha512-8hABX5bbWDoqLLk4Y47wwMvo1wT/sHIHQDyr/BnD3kjwLbh2EEk7A3pfROF/aHCJYLlI1PQvLlBELQ3sqbXGJg==}
+  '@voidable/theme@0.76.0':
+    resolution: {integrity: sha512-MZ9/1GDGoQOz143qsZtdniMOOrcBtsYcJ7HP9UEhNT48jmMIrneX3xmhyeSZCH6fWjTcWj4apyiwz8CsJs/yuQ==}
 
-  '@voidable/ui@0.23.0':
-    resolution: {integrity: sha512-HjcxIpW1jDnYoZ+a0DNJiIhfS5k01qucCfasR9tBh3zhut7XFixN0zwoKQiPQcR+mUk5hmuh0fC1z6V6ElFvvw==}
+  '@voidable/ui@0.76.0':
+    resolution: {integrity: sha512-aUdx19vJ+OO4WbH+ZXdbkyMMiNOFWygvtJrVmFuoGcU81YIEkaTxATDOl298CF71bLp77OUltiTY1AOa1O//Yg==}
     peerDependencies:
       '@angular/core': '>=19'
       '@angular/forms': '>=19'
+      '@solidjs/web': '>=2.0.0'
       '@types/react': '>=19'
       lit: ^3.3.0
       solid-js: '>=1.8.0'
@@ -473,6 +474,8 @@ packages:
       '@angular/core':
         optional: true
       '@angular/forms':
+        optional: true
+      '@solidjs/web':
         optional: true
       '@types/react':
         optional: true
@@ -1060,12 +1063,13 @@ snapshots:
   '@typescript/typescript-win32-x64@7.0.2':
     optional: true
 
-  '@voidable/theme@0.23.0': {}
+  '@voidable/theme@0.76.0': {}
 
-  '@voidable/ui@0.23.0(lit@3.3.3)(solid-js@2.0.5)':
+  '@voidable/ui@0.76.0(@solidjs/web@2.0.5(solid-js@2.0.5))(lit@3.3.3)(solid-js@2.0.5)':
     dependencies:
       lit: 3.3.3
     optionalDependencies:
+      '@solidjs/web': 2.0.5(solid-js@2.0.5)
       solid-js: 2.0.5
 
   '@xterm/addon-fit@0.11.0': {}

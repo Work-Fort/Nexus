@@ -2633,3 +2633,8 @@ void-table.ls-scroll {
     column-gap: var(--void-space-2);
   }
 }
+
+/* The VM log viewer: the log takes the dialog's height, not a fixed 24rem. */
+.ls-vm-log {
+  --void-log-view-height: min(60vh, 480px);
+}
