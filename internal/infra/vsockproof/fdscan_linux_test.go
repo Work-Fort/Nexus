@@ -7,6 +7,7 @@ package vsockproof
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -130,7 +131,9 @@ func openFDs(t *testing.T) int {
 	return len(ents)
 }
 
-// child starts a process that stays until the test ends and holds a socket and /dev/null.
+// child starts a process that stays until the test ends and holds a socket and two pipes. It has
+// answered once before child returns: until then the dynamic linker and libc still open and close
+// files, and two scans of it may differ.
 func child(t *testing.T) (*exec.Cmd, procident.ProcRef) {
 	t.Helper()
 	a, b, err := socketpair()
@@ -138,12 +141,26 @@ func child(t *testing.T) (*exec.Cmd, procident.ProcRef) {
 		t.Fatal(err)
 	}
 	defer func() { _ = a.Close(); _ = b.Close() }()
-	cmd := exec.Command("sleep", "60")
+	cmd := exec.Command("cat") // blocks on its open stdin
 	cmd.ExtraFiles = []*os.File{a}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if _, err := in.Write([]byte{'x'}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
+		t.Fatalf("child did not start: %v", err)
+	}
 	ref, err := procident.Observe("/proc", cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
