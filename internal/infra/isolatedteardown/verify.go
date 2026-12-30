@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
@@ -25,6 +26,12 @@ const (
 	CheckListeners  = "listeners"
 	CheckScratch    = "scratch"
 	CheckSysctls    = "host_vsock_sysctls"
+)
+
+// Defaults of Verifier.ExitTimeout and Verifier.ExitInterval.
+const (
+	DefaultExitTimeout  = 5 * time.Second
+	DefaultExitInterval = 100 * time.Millisecond
 )
 
 // ContainerdState reports whether containerd objects still exist. A NotFound result is
@@ -73,6 +80,10 @@ type Verifier struct {
 	// separate process (nexus-isolated-verify, for a daemon that is not root). It is a second
 	// observation: the checks here run as well. Nil: none.
 	Host func(ctx context.Context, t Target) error
+	// ExitTimeout bounds how long the process checks are repeated, every ExitInterval, until
+	// they pass: virtiofsd may still be exiting right after containerd's delete returned. What
+	// is left at the deadline fails. Zero: the defaults.
+	ExitTimeout, ExitInterval time.Duration
 }
 
 // Check is the outcome of one check.
@@ -98,11 +109,7 @@ func (v Verifier) Verify(ctx context.Context, t Target) Report {
 	}
 	r := Report{Verified: true}
 	r.record(CheckContainerd, v.checkContainerd(ctx, t))
-	procErr := v.checkProcesses(t.Procs, t.Markers)
-	if v.Host != nil {
-		procErr = errors.Join(procErr, v.Host(ctx, t))
-	}
-	r.record(CheckProcesses, procErr)
+	r.record(CheckProcesses, v.awaitExit(ctx, t, v.Host))
 	r.record(CheckNetNS, v.checkNetNS(t.NetNSPath))
 	r.record(CheckListeners, v.checkListeners(ctx, t.SandboxGeneration))
 	r.record(CheckScratch, checkAbsent(t.ScratchDir))
@@ -119,7 +126,7 @@ func (v Verifier) VerifyContainerGone(ctx context.Context, t Target) Report {
 	}
 	r := Report{Verified: true}
 	r.record(CheckContainerd, v.checkContainerd(ctx, t))
-	r.record(CheckProcesses, v.checkProcesses(t.Procs, t.Markers))
+	r.record(CheckProcesses, v.awaitExit(ctx, t, nil))
 	return r
 }
 
@@ -154,6 +161,40 @@ func (v Verifier) checkContainerd(ctx context.Context, t Target) error {
 	exists, err = v.CD.SnapshotExists(ctx, t.Snapshotter, t.SnapshotKey)
 	absent("snapshot", exists, err)
 	return errors.Join(errs...)
+}
+
+// awaitExit repeats the process check, then host (if any), until each passes, the shared
+// deadline is reached or ctx ends. Both run at least once; the last result of each counts.
+func (v Verifier) awaitExit(ctx context.Context, t Target, host func(context.Context, Target) error) error {
+	timeout, interval := v.ExitTimeout, v.ExitInterval
+	if timeout <= 0 {
+		timeout = DefaultExitTimeout
+	}
+	if interval <= 0 {
+		interval = DefaultExitInterval
+	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	until := func(check func() error) error {
+		for {
+			err := check()
+			if err == nil || wait.Err() != nil {
+				return err
+			}
+			select {
+			case <-wait.Done():
+			case <-tick.C:
+			}
+		}
+	}
+	err := until(func() error { return v.checkProcesses(t.Procs, t.Markers) })
+	if host != nil {
+		// With the caller's ctx: the deadline ends the repetition, not a running check.
+		err = errors.Join(err, until(func() error { return host(ctx, t) }))
+	}
+	return err
 }
 
 func (v Verifier) checkProcesses(procs []ProcRef, markers []string) error {

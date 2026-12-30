@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedkata/helpertest"
 	"github.com/Work-Fort/Nexus/internal/infra/isolatedproto"
@@ -101,7 +102,8 @@ func newSplit(t *testing.T) *splitEnv {
 		return e.ch, nil
 	}
 	e.rv = &recordingVerifier{Verifier: isolatedteardown.Verifier{ProcRoot: proc, CD: fakeCD{}, Sysctls: hostSysctls{},
-		Listeners: Listeners{L: e.l}, Host: HelperVerifier{Bin: e.fake.VerifyBin()}.VerifyTeardown}}
+		Listeners: Listeners{L: e.l}, Host: HelperVerifier{Bin: e.fake.VerifyBin()}.VerifyTeardown,
+		ExitTimeout: 5 * time.Millisecond, ExitInterval: time.Millisecond}}
 	e.ops = Ops{L: e.l, Verifier: e.rv}
 	return e
 }

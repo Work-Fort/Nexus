@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 
 	"github.com/charmbracelet/log"
@@ -341,7 +340,7 @@ func resolveProcessUser(imgCfg ocispec.ImageConfig, image string, createCfg doma
 	if imgCfg.User == "" {
 		return 0, 0, nil
 	}
-	uid, gid, err := parseNumericUser(imgCfg.User)
+	uid, gid, err := domain.ParseImageUser(imgCfg.User)
 	if err != nil {
 		return 0, 0, fmt.Errorf("non-numeric USER %q in image %s (see README known limitations); set a numeric user (UID:GID) on the VM instead: %w", imgCfg.User, image, err)
 	}
@@ -413,27 +412,6 @@ func auditRoot(id, image string, cfg domain.CreateConfig, spec *oci.Spec) {
 		"vm", id, "name", rp.VMName, "owner", rp.Owner, "image", image,
 		"user", user, "additional_gids", pu.AdditionalGids,
 		"allow_root_reason", rp.Reason)
-}
-
-// parseNumericUser parses "UID" or "UID:GID" strings into numeric values.
-func parseNumericUser(user string) (uint32, uint32, error) {
-	var uidStr, gidStr string
-	if i := strings.Index(user, ":"); i >= 0 {
-		uidStr, gidStr = user[:i], user[i+1:]
-	} else {
-		uidStr = user
-		gidStr = "0"
-	}
-
-	uid, err := strconv.ParseUint(uidStr, 10, 32)
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse uid %q: %w", uidStr, err)
-	}
-	gid, err := strconv.ParseUint(gidStr, 10, 32)
-	if err != nil {
-		return 0, 0, fmt.Errorf("parse gid %q: %w", gidStr, err)
-	}
-	return uint32(uid), uint32(gid), nil
 }
 
 // withDevices returns an OCI spec option that injects CDI specs and raw device nodes/cgroup rules.

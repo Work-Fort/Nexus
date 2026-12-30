@@ -61,7 +61,7 @@ type env struct {
 	root     string   // the accepted netns root
 	execs    []string // "host" or the path of the namespace file joined
 	argv     []string
-	confEnv  string
+	confSet  bool // KATA_CONF_FILE was in the environment of the last exec
 }
 
 func newEnv(t *testing.T) *env {
@@ -73,7 +73,8 @@ func newEnv(t *testing.T) *env {
 	e.write(e.conf, "[hypervisor.qemu]\npath = \"/q\"\n")
 	e.write(e.ns, "")
 	record := func(where string, argv []string) error {
-		e.execs, e.argv, e.confEnv = append(e.execs, where), argv, os.Getenv(kataconf.PathEnv)
+		e.execs, e.argv = append(e.execs, where), argv
+		_, e.confSet = os.LookupEnv(kataconf.PathEnv)
 		return nil
 	}
 	e.s = shim{
@@ -120,26 +121,28 @@ func (e *env) refused(args []string) error {
 	return err
 }
 
-func (e *env) execed(args []string, where, conf string) {
+// execed checks that args exec the Kata shim once, without KATA_CONF_FILE (which containerd's
+// environment has here): Kata 4.5.0 refuses the isolated configuration there.
+func (e *env) execed(args []string, where string) {
 	e.t.Helper()
 	if err := e.s.run(args); err != nil {
 		e.t.Fatal(err)
 	}
-	if !slices.Equal(e.execs, []string{where}) || !slices.Equal(e.argv, append([]string{"/real/shim"}, args...)) || e.confEnv != conf {
-		e.t.Fatalf("execs %v, argv %v, configuration %q", e.execs, e.argv, e.confEnv)
+	if !slices.Equal(e.execs, []string{where}) || !slices.Equal(e.argv, append([]string{"/real/shim"}, args...)) || e.confSet {
+		e.t.Fatalf("execs %v, argv %v, %s set: %v", e.execs, e.argv, kataconf.PathEnv, e.confSet)
 	}
 }
 
 func TestStartJoinsTheBundlesNetNS(t *testing.T) {
 	e := newEnv(t)
-	e.execed(startArgs, e.ns, e.conf)
+	e.execed(startArgs, e.ns)
 }
 
 func TestInfoNeedsNoBundle(t *testing.T) {
 	for _, a := range []string{"-info", "-v", "--version"} {
 		e := newEnv(t)
 		e.s.bundle = t.TempDir()
-		e.execed([]string{a}, "host", "/from/containerd.toml")
+		e.execed([]string{a}, "host")
 	}
 	e := newEnv(t)
 	e.s.bundle = t.TempDir()
@@ -261,12 +264,12 @@ func TestStartRefusesBadBundle(t *testing.T) {
 	e.refused(startArgs)
 }
 
-// delete cleans up what is left, but never with a configuration other than the explicit one.
+// delete cleans up what is left, but not for a sandbox without the explicit configuration.
 func TestDeleteAfterCleanup(t *testing.T) {
-	newEnv(t).execedDelete(func(e *env) {}, func(e *env) string { return e.ns }, "")
-	newEnv(t).execedDelete(func(e *env) { _ = os.Remove(e.ns) }, func(*env) string { return "host" }, "")
-	newEnv(t).execedDelete(func(e *env) { _ = os.Remove(e.conf) }, func(e *env) string { return e.ns }, "")
-	newEnv(t).execedDelete(func(e *env) { _ = os.RemoveAll(e.s.bundle) }, func(*env) string { return "host" }, kataconf.IsolatedPath)
+	newEnv(t).execedDelete(func(e *env) {}, func(e *env) string { return e.ns })
+	newEnv(t).execedDelete(func(e *env) { _ = os.Remove(e.ns) }, func(*env) string { return "host" })
+	newEnv(t).execedDelete(func(e *env) { _ = os.Remove(e.conf) }, func(e *env) string { return e.ns })
+	newEnv(t).execedDelete(func(e *env) { _ = os.RemoveAll(e.s.bundle) }, func(*env) string { return "host" })
 	e := newEnv(t)
 	e.bundle(e.ns, "")
 	e.refused(deleteArgs())
@@ -274,20 +277,17 @@ func TestDeleteAfterCleanup(t *testing.T) {
 	e.refused(deleteArgs())
 }
 
-func (e *env) execedDelete(setup func(*env), where func(*env) string, conf string) {
+func (e *env) execedDelete(setup func(*env), where func(*env) string) {
 	e.t.Helper()
 	setup(e)
-	if conf == "" {
-		conf = e.conf
-	}
-	e.execed(deleteArgs(), where(e), conf)
+	e.execed(deleteArgs(), where(e))
 }
 
 // The Kata shim takes the wrapper's place: containerd talks to it with nothing in between.
 func TestRelay(t *testing.T) {
 	e := newEnv(t)
 	real := filepath.Join(t.TempDir(), "kata-shim")
-	script := "#!/bin/sh\necho \"$@\"\necho \"conf=$KATA_CONF_FILE\"\ncat\necho oops >&2\nexit 7\n"
+	script := "#!/bin/sh\necho \"$@\"\necho \"conf=${KATA_CONF_FILE-unset}\"\ncat\necho oops >&2\nexit 7\n"
 	if err := os.WriteFile(real, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestRelay(t *testing.T) {
 		return o.String(), r.String(), cmd.ProcessState.ExitCode()
 	}
 	out, stderr, code := run(e.s.bundle, startArgs...)
-	if want := strings.Join(startArgs, " ") + "\nconf=" + e.conf + "\nruntime options"; out != want || stderr != "oops\n" || code != 7 {
+	if want := strings.Join(startArgs, " ") + "\nconf=unset\nruntime options"; out != want || stderr != "oops\n" || code != 7 {
 		t.Fatalf("stdout %q, want %q; stderr %q, exit %d", out, want, stderr, code)
 	}
 	if out, stderr, code := run(t.TempDir(), startArgs...); out != "" || stderr == "" || code != 1 {
@@ -351,7 +351,7 @@ func TestStartEnforcesNetNSOwner(t *testing.T) {
 		e.s.inGroup = func(uid uint32) (bool, error) { return inGroup && uid == 4242, nil }
 		e.s.verifyPath = func(p string, _ uint64, ownerOK func(uint32) error) (string, error) { return p, ownerOK(4242) }
 		if inGroup {
-			e.execed(startArgs, e.ns, e.conf)
+			e.execed(startArgs, e.ns)
 		} else {
 			e.refused(startArgs)
 		}

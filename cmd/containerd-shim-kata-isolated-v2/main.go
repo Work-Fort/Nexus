@@ -72,6 +72,11 @@ func main() {
 // stderr. It returns only on an error.
 func (s shim) run(args []string) error {
 	argv := append([]string{s.real}, args...)
+	// Kata refuses a file that it does not ship in this variable, whoever set it. It takes the
+	// path from the containerd runtime options instead, which the daemon sets.
+	if err := os.Unsetenv(kataconf.PathEnv); err != nil {
+		return err
+	}
 	action := shimAction(args)
 	switch action {
 	case "":
@@ -91,7 +96,7 @@ func (s shim) run(args []string) error {
 	deleting := action == "delete"
 	nsPath, conf, err := readBundle(s.bundle)
 	if deleting && errors.Is(err, os.ErrNotExist) {
-		return s.execWithConfig(kataconf.IsolatedPath, func() error { return s.exec(argv) })
+		return s.exec(argv)
 	}
 	if err != nil {
 		return err
@@ -106,22 +111,13 @@ func (s shim) run(args []string) error {
 	}
 	ns, err := s.openNetNS(nsPath)
 	if deleting && errors.Is(err, os.ErrNotExist) {
-		return s.execWithConfig(conf, func() error { return s.exec(argv) })
+		return s.exec(argv)
 	}
 	if err != nil {
 		return err
 	}
 	defer ns.Close()
-	return s.execWithConfig(conf, func() error { return s.execInNS(ns, argv) })
-}
-
-// execWithConfig runs exec with the Kata configuration path set in the environment, over
-// whatever containerd's own environment has.
-func (s shim) execWithConfig(conf string, exec func() error) error {
-	if err := os.Setenv(kataconf.PathEnv, conf); err != nil {
-		return err
-	}
-	return exec()
+	return s.execInNS(ns, argv)
 }
 
 // readBundle returns the network namespace path and the Kata configuration path of the sandbox

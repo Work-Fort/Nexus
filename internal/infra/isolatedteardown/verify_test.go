@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Work-Fort/Nexus/internal/infra/procident"
 )
@@ -81,7 +82,8 @@ func newEnv(t *testing.T) *env {
 			ScratchDir: filepath.Join(root, "scratch"),
 		},
 	}
-	e.v = Verifier{ProcRoot: proc, CD: e.cd, Listeners: e.listeners, Sysctls: e.sysctls}
+	e.v = Verifier{ProcRoot: proc, CD: e.cd, Listeners: e.listeners, Sysctls: e.sysctls,
+		ExitTimeout: 5 * time.Millisecond, ExitInterval: time.Millisecond}
 	return e
 }
 
@@ -206,4 +208,68 @@ func TestMarkerScan(t *testing.T) {
 	if err := v.checkProcesses(nil, []string{"nexus-iso-g-2"}); err == nil {
 		t.Fatal("marker followed by / not matched")
 	}
+}
+
+// virtiofsd may outlive containerd's delete for a moment. Until the deadline that is no failure.
+func TestProcessExitWithinGrace(t *testing.T) {
+	const marker = "nexus-iso-g-1"
+	for name, verify := range map[string]func(Verifier, Target) Report{
+		"Verify":              func(v Verifier, t Target) Report { return v.Verify(context.Background(), t) },
+		"VerifyContainerGone": func(v Verifier, t Target) Report { return v.VerifyContainerGone(context.Background(), t) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			e.v.ExitTimeout = time.Minute
+			e.t.Markers = []string{marker}
+			dir := filepath.Join(e.v.ProcRoot, "42")
+			write(t, filepath.Join(dir, "stat"), stat(1000))
+			write(t, filepath.Join(dir, "cmdline"), "virtiofsd\x00--socket-path=/run/vc/vm/"+marker+"/vhost-fs.sock\x00")
+			if err := e.v.checkProcesses(e.t.Procs, e.t.Markers); err == nil {
+				t.Fatal("the process is not running")
+			}
+			gone := make(chan error, 1)
+			time.AfterFunc(20*time.Millisecond, func() { gone <- os.RemoveAll(dir) })
+			r := verify(e.v, e.t)
+			if err := <-gone; err != nil {
+				t.Fatal(err)
+			}
+			if !r.Verified {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}
+
+// The separate verifier gets the same grace, and its last answer counts.
+func TestHostVerifierWithinGrace(t *testing.T) {
+	e := newEnv(t)
+	e.v.ExitTimeout = time.Minute
+	calls := 0
+	e.v.Host = func(context.Context, Target) error {
+		if calls++; calls < 3 {
+			return errors.New("pid 43: still running")
+		}
+		return nil
+	}
+	assertOnly(t, e.v.Verify(context.Background(), e.t), "")
+	if calls != 3 {
+		t.Fatalf("%d calls", calls)
+	}
+}
+
+func TestProcessAlivePastDeadline(t *testing.T) {
+	e := newEnv(t)
+	hosts := 0
+	e.v.Host = func(context.Context, Target) error { hosts++; return nil }
+	write(t, filepath.Join(e.v.ProcRoot, "42", "stat"), stat(1000))
+	r := e.v.Verify(context.Background(), e.t)
+	assertOnly(t, r, CheckProcesses)
+	if d := r.Checks[1].Detail; d != "pid 42: still running" || hosts != 1 {
+		t.Fatalf("detail %q, %d host checks", d, hosts)
+	}
+	// A context that has ended is not waited on, whatever the timeout.
+	e.v.ExitTimeout, e.v.ExitInterval = time.Hour, time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	assertOnly(t, e.v.Verify(ctx, e.t), CheckProcesses)
 }

@@ -367,9 +367,25 @@ be a namespace file, not a symlink, in a directory of mode `0700` that belongs
 to root or to a member of group `nexus` (in `/run/user/<uid>`, to that user).
 The namespace itself must be isolated
 (`ns_mode = local`, `g2h_fallback = 0`, loopback only). It then checks the Kata
-configuration, sets `KATA_CONF_FILE` to it, joins the namespace and execs Kata's
-shim, which keeps the arguments, stdin, stdout and stderr. Anything else is an
-error, and nothing starts.
+configuration named in the annotation, unsets `KATA_CONF_FILE`, joins the
+namespace and execs Kata's shim, which keeps the arguments, stdin, stdout and
+stderr. Anything else is an error, and nothing starts. `delete` checks only that
+the annotation names a clean absolute path, because the file may already be gone.
+
+Kata 4.5.0 and later refuse a `KATA_CONF_FILE` that is not one of Kata's own
+files, so the shim removes the variable even if containerd's environment has it.
+Kata then reads the path from the runtime options (`ConfigPath`), which the
+daemon always sets to the same file as the annotation. Kata does not read the
+annotation: a CRI handler without `ConfigPath` would use Kata's default file.
+
+**Image user.** An isolated step's image must have a numeric `USER` (`UID` or
+`UID:GID`; the GID defaults to 0). An image with a name or no `USER` is refused:
+resolving a name means mounting the image, which a daemon that is not root
+cannot do.
+
+**Teardown.** Kata's `virtiofsd` may still be exiting when containerd reports the
+sandbox deleted, so the daemon checks for up to 5 seconds that its processes are
+gone. If any is left then, the node is quarantined.
 
 ### Privileged helpers
 

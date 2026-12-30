@@ -20,7 +20,9 @@ const (
 	IsolatedPath = "/etc/nexus/kata-isolated/configuration.toml"
 	// PathAnnotation is Kata's OCI annotation for a sandbox's configuration path.
 	PathAnnotation = "io.katacontainers.config_path"
-	// PathEnv is the environment variable from which Kata's shims take the path.
+	// PathEnv is an environment variable from which Kata's shims take the path when the runtime
+	// options have none. Since 4.5.0 they refuse any file there that Kata does not ship, so the
+	// isolated shim unsets it.
 	PathEnv = "KATA_CONF_FILE"
 )
 

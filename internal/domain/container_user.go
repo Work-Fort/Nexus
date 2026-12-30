@@ -29,6 +29,24 @@ func ParseUIDGID(user string) (uid, gid uint32, err error) {
 	return uint32(u), uint32(g), nil
 }
 
+// ParseImageUser parses an image's numeric USER, "UID" or "UID:GID"; without a
+// GID it is 0. A name is refused: only the image's /etc/passwd could resolve it.
+func ParseImageUser(user string) (uid, gid uint32, err error) {
+	uidStr, gidStr, ok := strings.Cut(user, ":")
+	if !ok {
+		gidStr = "0"
+	}
+	u, err := strconv.ParseUint(uidStr, 10, 32)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse uid %q: %w", uidStr, err)
+	}
+	g, err := strconv.ParseUint(gidStr, 10, 32)
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse gid %q: %w", gidStr, err)
+	}
+	return uint32(u), uint32(g), nil
+}
+
 // ContainerUser is how a VM's container process runs: its user and groups,
 // and whether it may run as root.
 type ContainerUser struct {
