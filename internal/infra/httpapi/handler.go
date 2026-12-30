@@ -131,6 +131,10 @@ type remoteDeviceSel struct {
 	Kind   string `json:"kind" doc:"Device kind, e.g. adb"`
 	Owner  string `json:"owner,omitempty" doc:"Owner (the subject that connected the device); empty matches any"`
 	Serial string `json:"serial,omitempty" doc:"Device serial; empty takes any free device of the kind and owner"`
+	// At most one of the three; none keeps the lease bound to the VM run.
+	UntilRevoked bool       `json:"until_revoked,omitempty" doc:"Lease without a deadline; it still ends with the VM run, on revoke or tunnel disconnect"`
+	TTLSec       int32      `json:"ttl_sec,omitempty" doc:"Lease duration in seconds from creation"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty" doc:"Absolute lease deadline (RFC 3339)"`
 }
 
 func toRemoteDeviceSelectors(in []remoteDeviceSel) []domain.RemoteDeviceSelector {
@@ -139,7 +143,11 @@ func toRemoteDeviceSelectors(in []remoteDeviceSel) []domain.RemoteDeviceSelector
 	}
 	out := make([]domain.RemoteDeviceSelector, len(in))
 	for i, s := range in {
-		out[i] = domain.RemoteDeviceSelector{Kind: s.Kind, Owner: s.Owner, Serial: s.Serial}
+		out[i] = domain.RemoteDeviceSelector{Kind: s.Kind, Owner: s.Owner, Serial: s.Serial, UntilRevoked: s.UntilRevoked,
+			TTL: time.Duration(s.TTLSec) * time.Second}
+		if s.ExpiresAt != nil {
+			out[i].ExpiresAt = *s.ExpiresAt
+		}
 	}
 	return out
 }

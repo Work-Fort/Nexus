@@ -54,7 +54,12 @@ type RemoteDeviceLease struct {
 	JobID     string     `json:"job_id,omitempty"`
 	LeasedAt  time.Time  `json:"leased_at"`
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	Endpoint  string     `json:"endpoint,omitempty"`
+	// UntilRevoked is a lease without a deadline, by the lender's explicit
+	// choice; ExpiresAt is then nil. A lease with neither has a duration
+	// bounded only by its session (for example a VM run) and is never
+	// reported as until_revoked.
+	UntilRevoked bool   `json:"until_revoked,omitempty"`
+	Endpoint     string `json:"endpoint,omitempty"`
 	// LastStreamClose is why the most recent stream of the lease ended; it is
 	// cleared when a later stream of the lease becomes ready.
 	LastStreamClose *RemoteDeviceStreamClose `json:"last_stream_close,omitempty"`
@@ -89,6 +94,12 @@ type RemoteDeviceSelector struct {
 	Kind   string `json:"kind"`
 	Owner  string `json:"owner,omitempty"`
 	Serial string `json:"serial,omitempty"`
+	// At most one of UntilRevoked, TTL and ExpiresAt says how long the
+	// lease lasts. None keeps a create-time lease bound to its VM run or
+	// job, never until_revoked.
+	UntilRevoked bool          `json:"until_revoked,omitempty"`
+	TTL          time.Duration `json:"ttl,omitempty"`
+	ExpiresAt    time.Time     `json:"expires_at,omitzero"`
 }
 
 // ValidateRemoteDeviceKind checks that kind is a lowercase identifier.
@@ -114,6 +125,18 @@ func ValidateRemoteDeviceSelectors(sels []RemoteDeviceSelector) error {
 			return fmt.Errorf("remote_devices[%d]: kind %q asked for twice; at most one device per kind: %w", i, s.Kind, ErrValidation)
 		}
 		seen[s.Kind] = true
+		n := 0
+		for _, set := range []bool{s.UntilRevoked, s.TTL != 0, !s.ExpiresAt.IsZero()} {
+			if set {
+				n++
+			}
+		}
+		if n > 1 {
+			return fmt.Errorf("remote_devices[%d]: give at most one of until_revoked, ttl_sec and expires_at: %w", i, ErrValidation)
+		}
+		if s.TTL < 0 {
+			return fmt.Errorf("remote_devices[%d]: ttl_sec must be positive: %w", i, ErrValidation)
+		}
 		if len(s.Owner) > 256 || len(s.Serial) > 256 {
 			return fmt.Errorf("remote_devices[%d]: owner and serial are at most 256 characters: %w", i, ErrValidation)
 		}

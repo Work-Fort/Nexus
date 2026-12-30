@@ -19,6 +19,8 @@ type AttachBindRequest struct {
 	RequestID string
 	Binding   AttachBinding
 	ExpiresAt time.Time
+	// UntilRevoked: no deadline (ExpiresAt is zero).
+	UntilRevoked bool
 }
 
 // AttachBound is the outcome of a bind: the reserved lease and the endpoint
@@ -102,15 +104,19 @@ func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCa
 		if node == "" {
 			return AttachBound{}, fmt.Errorf("attach names no target node: %w", domain.ErrValidation)
 		}
-		ttl := req.ExpiresAt.Sub(m.opts.Now())
-		if ttl <= 0 {
-			return AttachBound{}, fmt.Errorf("attach reservation expired: %w", domain.ErrConflict)
+		var ttl time.Duration
+		if !req.UntilRevoked {
+			ttl = req.ExpiresAt.Sub(m.opts.Now())
+			if ttl <= 0 {
+				return AttachBound{}, fmt.Errorf("attach reservation expired: %w", domain.ErrConflict)
+			}
 		}
 		view, err := m.Lease(ctx, LeaseRequest{
-			DeviceID:  b.DeviceID,
-			TTL:       ttl,
-			Lessee:    b.WorkerPrincipal,
-			Principal: b.WorkerPrincipal,
+			DeviceID:     b.DeviceID,
+			TTL:          ttl,
+			UntilRevoked: req.UntilRevoked,
+			Lessee:       b.WorkerPrincipal,
+			Principal:    b.WorkerPrincipal,
 			RemoteVM: &RemoteVMTarget{NodeID: node, VMID: b.Target.VMID, InstanceID: b.Target.VMInstanceID,
 				JobID: b.Target.JobID, AttemptID: b.Target.AttemptID, Owner: b.WorkerPrincipal, Caller: caller(ctx)},
 		})

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	"net/http"
 	"net/url"
 	"time"
@@ -95,7 +96,17 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	body := &nexusv1.PeerAttachRemoteDeviceRequest{
 		Caller: caller, WorkerPrincipal: req.Principal, ExpectedOwner: c.Owner,
 		ExpectedRegistrationEpoch: c.RegistrationEpoch, ExpectedKind: c.Kind, ExpectedSerial: c.Serial,
-		TargetNodeId: self, Target: target, TtlSec: int64(ttl / time.Second), RequestId: req.RequestID,
+		TargetNodeId: self, Target: target, RequestId: req.RequestID,
+	}
+	switch {
+	case req.UntilRevoked:
+		body.UntilRevoked = true
+	case !req.ExpiresAt.IsZero():
+		body.ExpiresAt = timestamppb.New(req.ExpiresAt)
+	case req.TTL > 0:
+		body.TtlSec = int64(req.TTL / time.Second)
+	default:
+		body.TtlSec = int64(ttl / time.Second)
 	}
 	path := "/v1/peer/remote-devices/" + url.PathEscape(c.DeviceID) + "/attach"
 	var resp nexusv1.PeerAttachRemoteDeviceResponse
@@ -132,6 +143,12 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	}
 	leaseID, gen := resp.GetLeaseId(), resp.GetLeaseGeneration()
 	release := func(_ context.Context, reason string) { a.Bridges.EndLease(leaseID, reason) }
+	if req.UntilRevoked != resp.GetUntilRevoked() || (resp.GetUntilRevoked() && resp.GetExpiresAt() != "") {
+		// An older device node ignores until_revoked: never assume it
+		// holds the lease without a deadline. Tear the bound bridge down.
+		release(context.WithoutCancel(ctx), "attach duration not honored")
+		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: node %s did not answer the attach with the asked duration", domain.ErrUnavailable, c.NodeID)
+	}
 	// The 200 is the device node's commit: only now may the bridge publish
 	// the endpoint and, once the target is activated, carry streams.
 	if !a.Bridges.MarkAttachCommitted(leaseID, gen) {

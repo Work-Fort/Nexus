@@ -61,6 +61,9 @@ type BridgeSpec struct {
 	VMInstanceID string
 	BridgeToken  string
 	ExpiresAt    time.Time
+	// UntilRevoked: the lease has no deadline (ExpiresAt is zero) by the
+	// lender's explicit choice, so no expiry timer is armed.
+	UntilRevoked bool
 	// DeviceKind is the device's kind ("adb"), published to the VM.
 	DeviceKind string
 }
@@ -494,6 +497,16 @@ func (h *BridgeHost) lookupPinned(leaseID string, gen uint64, vmID, instance, tr
 // The device node's first Update after the bind is its commit evidence: from
 // then on the bridge is published to the VM.
 func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmID, instance string, expiresAt time.Time, transportPeer string) (BridgeSpec, error) {
+	return h.UpdateDuration(ctx, leaseID, gen, vmID, instance, expiresAt, false, transportPeer)
+}
+
+// UpdateDuration is Update with an explicit until_revoked: true clears the
+// deadline (expiresAt must then be zero) and arms no expiry timer; false
+// with a deadline ends until_revoked; false without one keeps the duration.
+func (h *BridgeHost) UpdateDuration(ctx context.Context, leaseID string, gen uint64, vmID, instance string, expiresAt time.Time, untilRevoked bool, transportPeer string) (BridgeSpec, error) {
+	if untilRevoked && !expiresAt.IsZero() {
+		return BridgeSpec{}, ErrBridgeValidation
+	}
 	b, err := h.lookupPinned(leaseID, gen, vmID, instance, transportPeer)
 	if err != nil {
 		return BridgeSpec{}, err
@@ -512,6 +525,12 @@ func (h *BridgeHost) Update(ctx context.Context, leaseID string, gen uint64, vmI
 		return BridgeSpec{}, ErrBridgeLeaseNotFound
 	}
 	b.spec.ExpiresAt = expiresAt
+	switch {
+	case untilRevoked:
+		b.spec.UntilRevoked = true
+	case !expiresAt.IsZero():
+		b.spec.UntilRevoked = false
+	}
 	// A PATCH extends a lease; for a create-time bind it never proves the
 	// device node's commit (see MarkAttachCommitted).
 	publish := !b.createTime || b.attachCommitted
@@ -829,7 +848,7 @@ func (h *BridgeHost) vmEndpoints(vmID, instanceID string) []*nexusv1.RemoteDevic
 			e := b.spec.ExpiresAt
 			exp = &e
 		}
-		out = append(out, endpointView(b.spec.LeaseID, b.spec.DeviceKind, b.endpoint, exp))
+		out = append(out, endpointView(b.spec.LeaseID, b.spec.DeviceKind, b.endpoint, exp, b.spec.UntilRevoked))
 	}
 	return out
 }

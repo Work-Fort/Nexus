@@ -98,6 +98,10 @@ func LeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLease {
 		LeasedAt: rfc3339(l.LeasedAt), Endpoint: l.Endpoint, LentBy: l.LentBy}
 	if l.ExpiresAt != nil {
 		m.ExpiresAt = rfc3339(*l.ExpiresAt)
+	} else if l.UntilRevoked {
+		// No timer ends the lease: it lasts until it is revoked or its
+		// session ends.
+		m.UntilRevoked = true
 	}
 	if c := l.LastStreamClose; c != nil {
 		m.LastStreamClose = &nexusv1.RemoteDeviceStreamClose{Reason: c.Reason, Side: c.Side, ClosedAt: rfc3339(c.ClosedAt)}

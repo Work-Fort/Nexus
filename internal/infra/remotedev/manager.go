@@ -33,8 +33,6 @@ const (
 	MaxFramePayload = 256 << 10
 	// DefaultStandaloneTTL is the TTL of a standalone lease that names none.
 	DefaultStandaloneTTL = time.Hour
-	// MaxStandaloneTTL caps a standalone lease's TTL.
-	MaxStandaloneTTL = 7 * 24 * time.Hour
 )
 
 // VMNetwork is what a standalone lease for a VM needs to know about it.
@@ -161,14 +159,16 @@ type lease struct {
 	jobID      string
 	leasedAt   time.Time
 	expiresAt  *time.Time
-	endpoint   string
-	clientIP   string
-	ln         net.Listener
-	fwd        *domain.RemoteDeviceForward
-	timer      *time.Timer
-	streams    map[uint32]*stream
-	closed     bool
-	lastClose  *domain.RemoteDeviceStreamClose
+	// untilRevoked: the lender explicitly chose no deadline.
+	untilRevoked bool
+	endpoint     string
+	clientIP     string
+	ln           net.Listener
+	fwd          *domain.RemoteDeviceForward
+	timer        *time.Timer
+	streams      map[uint32]*stream
+	closed       bool
+	lastClose    *domain.RemoteDeviceStreamClose
 	// remote is set for a lease bound to a VM on another node.
 	remote *remoteBinding
 }
@@ -259,7 +259,7 @@ func (d *device) view() domain.RemoteDevice {
 
 func (l *lease) view() domain.RemoteDeviceLease {
 	v := domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
-		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, Endpoint: l.endpoint}
+		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, UntilRevoked: l.untilRevoked, Endpoint: l.endpoint}
 	if l.lastClose != nil {
 		c := *l.lastClose
 		v.LastStreamClose = &c
@@ -291,8 +291,10 @@ type grant struct {
 	jobID     string
 	ttl       time.Duration
 	expiresAt time.Time // when set, the exact expiry ttl was measured to
-	bindIP    string
-	clientIP  string
+	// untilRevoked: no timer ends the lease (ttl is then 0).
+	untilRevoked bool
+	bindIP       string
+	clientIP     string
 	// remote, when set, binds the lease to a VM on another node: no local
 	// listener, a pending reservation until the VM host's bridge commits.
 	remote *RemoteVMTarget
@@ -315,8 +317,18 @@ func (m *Manager) Attach(ctx context.Context, req domain.RemoteDeviceAttachReque
 		}
 	}
 	for i, sel := range req.Selectors {
-		l, err := m.acquire(ctx, grant{sel: sel, principal: req.Principal, lessee: req.Principal, vmID: req.VMID, jobID: req.JobID,
-			bindIP: req.BindIP, clientIP: req.ClientIP})
+		g := grant{sel: sel, principal: req.Principal, lessee: req.Principal, vmID: req.VMID, jobID: req.JobID,
+			bindIP: req.BindIP, clientIP: req.ClientIP, untilRevoked: sel.UntilRevoked, expiresAt: sel.ExpiresAt}
+		if sel.TTL != 0 || !sel.ExpiresAt.IsZero() {
+			// Without a duration a create-time lease stays bound to its run.
+			ttl, terr := m.leaseTTL(sel.TTL, sel.ExpiresAt, sel.UntilRevoked, 0)
+			if terr != nil {
+				rollback()
+				return nil, terr
+			}
+			g.ttl = ttl
+		}
+		l, err := m.acquire(ctx, g)
 		if err != nil {
 			a := m.crossNodeAttacher()
 			if a == nil || !crossNodeFallback(err) {
@@ -373,44 +385,61 @@ type LeaseRequest struct {
 	OwnerLend string
 	// ExpiresAt is an alternative to TTL; at most one of the two is set.
 	ExpiresAt time.Time
+	// UntilRevoked lends the device without a deadline: the lease still
+	// ends on unlease or revoke, when its VM run or job ends, or when the
+	// tunnel disconnects. Exclusive with TTL and ExpiresAt. Never implied
+	// by their absence, which takes DefaultStandaloneTTL.
+	UntilRevoked bool
 	// RemoteVM, when set, targets a VM another node runs (resolved by the
 	// caller over the peer resolve-vm route); VMRef is then ignored.
 	RemoteVM *RemoteVMTarget
 }
 
-// leaseTTL resolves a TTL or an expiry into a TTL from now, with the default
-// and the cap of standalone leases.
-func (m *Manager) leaseTTL(ttl time.Duration, expiresAt time.Time, def time.Duration) (time.Duration, error) {
-	if ttl != 0 && !expiresAt.IsZero() {
-		return 0, fmt.Errorf("ttl_sec and expires_at: give one: %w", domain.ErrValidation)
+// leaseTTL resolves a duration into a TTL from now. At most one of ttl,
+// expiresAt and untilRevoked may be set (400 otherwise); none takes def.
+// untilRevoked returns a TTL of 0: no timer ends the lease. There is no
+// maximum: a long deadline is the caller's choice.
+func (m *Manager) leaseTTL(ttl time.Duration, expiresAt time.Time, untilRevoked bool, def time.Duration) (time.Duration, error) {
+	set := 0
+	if ttl != 0 {
+		set++
+	}
+	if !expiresAt.IsZero() {
+		set++
+	}
+	if untilRevoked {
+		set++
+	}
+	if set > 1 {
+		return 0, fmt.Errorf("ttl_sec, expires_at and until_revoked: give at most one: %w", domain.ErrValidation)
+	}
+	if untilRevoked {
+		return 0, nil
 	}
 	if !expiresAt.IsZero() {
 		ttl = expiresAt.Sub(m.opts.Now())
 		if ttl <= 0 {
 			return 0, fmt.Errorf("expires_at: must be in the future: %w", domain.ErrValidation)
 		}
-		if ttl > MaxStandaloneTTL {
-			return 0, fmt.Errorf("expires_at: at most %s from now: %w", MaxStandaloneTTL, domain.ErrValidation)
-		}
 		return ttl, nil
 	}
 	if ttl == 0 {
 		ttl = def
 	}
-	if ttl < 0 || ttl > MaxStandaloneTTL {
-		return 0, fmt.Errorf("ttl_sec: 1 to %d: %w", int(MaxStandaloneTTL/time.Second), domain.ErrValidation)
+	if ttl < 0 {
+		return 0, fmt.Errorf("ttl_sec: must be positive: %w", domain.ErrValidation)
 	}
 	return ttl, nil
 }
 
 // Lease grants a standalone lease on one device.
 func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDeviceLease, error) {
-	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, DefaultStandaloneTTL)
+	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, req.UntilRevoked, DefaultStandaloneTTL)
 	if err != nil {
 		return domain.RemoteDeviceLease{}, err
 	}
 	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl,
-		expiresAt: req.ExpiresAt}
+		expiresAt: req.ExpiresAt, untilRevoked: req.UntilRevoked}
 	if req.OwnerLend != "" {
 		g.ownerLend, g.lessee = req.OwnerLend, ""
 	}
@@ -483,9 +512,11 @@ type ExtendRequest struct {
 	LeaseID string
 	// Generation, when set, must be the current lease's generation.
 	Generation uint64
-	// TTL or ExpiresAt (one of them) is the new expiry, measured from now.
-	TTL       time.Duration
-	ExpiresAt time.Time
+	// Exactly one of TTL, ExpiresAt and UntilRevoked is the new duration:
+	// TTL from now, an absolute deadline, or no deadline from now on.
+	TTL          time.Duration
+	ExpiresAt    time.Time
+	UntilRevoked bool
 	// Caller is the sanitized caller, sent to the VM host of a lease bound
 	// to a VM on another node so it rechecks live VM authorization.
 	Caller *nexusv1.PeerCallerIdentity
@@ -497,10 +528,10 @@ type ExtendRequest struct {
 // it holds no lease and ErrRemoteDeviceLeased when LeaseID no longer names
 // its lease.
 func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owner string) bool) (domain.RemoteDeviceLease, error) {
-	if req.TTL == 0 && req.ExpiresAt.IsZero() {
-		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec or expires_at: required: %w", domain.ErrValidation)
+	if req.TTL == 0 && req.ExpiresAt.IsZero() && !req.UntilRevoked {
+		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec, expires_at or until_revoked: required: %w", domain.ErrValidation)
 	}
-	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, 0)
+	ttl, err := m.leaseTTL(req.TTL, req.ExpiresAt, req.UntilRevoked, 0)
 	if err != nil {
 		return domain.RemoteDeviceLease{}, err
 	}
@@ -538,29 +569,41 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 	if l.remote != nil {
 		// The VM host extends its own expiry first and rechecks the
 		// caller's live VM authorization; a refusal leaves the lease as is.
-		exp := m.opts.Now().UTC().Add(ttl)
-		if !req.ExpiresAt.IsZero() {
-			exp = req.ExpiresAt.UTC()
+		// A zero expiry is until_revoked on the wire.
+		var exp time.Time
+		if !req.UntilRevoked {
+			exp = m.opts.Now().UTC().Add(ttl)
+			if !req.ExpiresAt.IsZero() {
+				exp = req.ExpiresAt.UTC()
+			}
 		}
 		if err := m.updateRemote(ctx, l, exp, req.Caller); err != nil {
 			return domain.RemoteDeviceLease{}, err
 		}
 	}
-	exp := m.opts.Now().UTC().Add(ttl)
-	if !req.ExpiresAt.IsZero() {
-		exp = req.ExpiresAt.UTC()
+	var expP *time.Time
+	if !req.UntilRevoked {
+		exp := m.opts.Now().UTC().Add(ttl)
+		if !req.ExpiresAt.IsZero() {
+			exp = req.ExpiresAt.UTC()
+		}
+		expP = &exp
 	}
 	// Replicate the extended projection first: an extension the cluster
 	// did not commit is refused (503) and leaves the lease as is.
 	m.mu.Lock()
 	next := l.view()
 	m.mu.Unlock()
-	next.ExpiresAt = &exp
+	next.ExpiresAt, next.UntilRevoked = expP, req.UntilRevoked
 	if err := m.syncProjection(ctx, d, l, &next); err != nil {
-		if l.remote != nil && prevExp != nil {
+		if l.remote != nil {
+			var pe time.Time // until_revoked before
+			if prevExp != nil {
+				pe = *prevExp
+			}
 			// Best effort: put the VM host's expiry back to the lease's
 			// unchanged one, so it does not outlive the refused extension.
-			if rerr := m.updateRemote(ctx, l, *prevExp, req.Caller); rerr != nil {
+			if rerr := m.updateRemote(ctx, l, pe, req.Caller); rerr != nil {
 				m.opts.Log.Warn("remote device: restore VM host expiry after refused extension", "device", req.DeviceID, "err", rerr)
 			}
 		}
@@ -571,17 +614,20 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", l.id, req.DeviceID, domain.ErrRemoteDeviceLeased)
 	}
-	l.expiresAt = &exp
+	l.expiresAt, l.untilRevoked = expP, req.UntilRevoked
 	if l.timer != nil {
 		l.timer.Stop()
+		l.timer = nil
 	}
-	l.timer = time.AfterFunc(ttl, func() { m.release(l, "lease expired") })
+	if expP != nil {
+		l.timer = time.AfterFunc(ttl, func() { m.release(l, "lease expired") })
+	}
 	tun := d.tun
 	view := l.view()
 	m.mu.Unlock()
 	tun.sendLeaseUpdated(d.id, l.generation, &view)
 	m.notifyEndpoints(l)
-	m.opts.Log.Info("remote device lease extended", "device", d.id, "lease", l.id, "expires_at", exp)
+	m.opts.Log.Info("remote device lease extended", "device", d.id, "lease", l.id, "expires_at", expP, "until_revoked", expP == nil)
 	return view, nil
 }
 
@@ -797,6 +843,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		}
 		l.expiresAt = &exp
 	}
+	l.untilRevoked = g.untilRevoked && g.ttl == 0
 
 	m.mu.Lock()
 	d.reserved = false
@@ -1050,7 +1097,7 @@ func (m *Manager) vmEndpoints(vmID, instanceID string) []*nexusv1.RemoteDeviceEn
 		if l.closed || l.remote != nil || l.vmID != vmID || l.endpoint == "" || l.vmInstance != instanceID {
 			continue
 		}
-		out = append(out, endpointView(l.id, l.dev.kind, l.endpoint, l.expiresAt))
+		out = append(out, endpointView(l.id, l.dev.kind, l.endpoint, l.expiresAt, l.untilRevoked))
 	}
 	return out
 }

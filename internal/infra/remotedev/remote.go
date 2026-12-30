@@ -80,7 +80,9 @@ type RemoteBind struct {
 	AttemptID   string
 	BridgeToken string
 	ExpiresAt   time.Time
-	Caller      *nexusv1.PeerCallerIdentity
+	// UntilRevoked: no deadline by the lender's choice (ExpiresAt zero).
+	UntilRevoked bool
+	Caller       *nexusv1.PeerCallerIdentity
 }
 
 // RemoteBridge reaches VM hosts over the peer transport.
@@ -152,7 +154,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
 		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, JobID: g.remote.JobID, AttemptID: g.remote.AttemptID,
-		BridgeToken: tok, Caller: g.remote.Caller}
+		BridgeToken: tok, Caller: g.remote.Caller, UntilRevoked: l.untilRevoked}
 	if l.expiresAt != nil {
 		rb.ExpiresAt = *l.expiresAt
 	}
@@ -269,11 +271,13 @@ func (m *Manager) updateRemote(ctx context.Context, l *lease, exp time.Time, cal
 	}
 	rb := r.bind
 	m.mu.Unlock()
+	// A zero expiry on an extension is until_revoked.
+	rb.UntilRevoked = exp.IsZero()
 	if err := br.Update(ctx, rb, exp, caller); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	l.remote.bind.ExpiresAt = exp
+	l.remote.bind.ExpiresAt, l.remote.bind.UntilRevoked = exp, exp.IsZero()
 	m.mu.Unlock()
 	return nil
 }

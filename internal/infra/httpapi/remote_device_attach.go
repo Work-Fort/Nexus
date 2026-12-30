@@ -17,9 +17,48 @@ import (
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
 )
 
-// maxAttachTTL bounds ttl_sec of a create-time attach, as for
-// LeaseRemoteDeviceRequest.
-const maxAttachTTL = 7 * 24 * time.Hour
+// attachDuration is the first-write duration of a create-time attach:
+// an absolute deadline, or until_revoked with none.
+type attachDuration struct {
+	expiresAt    time.Time
+	untilRevoked bool
+}
+
+// peerAttachDuration reads the duration of a peer attach: at most one of
+// ttl_sec, expires_at and until_revoked (400 otherwise). None, also from an
+// older node, is Node A's finite default, never until_revoked.
+func peerAttachDuration(req *nexusv1.PeerAttachRemoteDeviceRequest, now time.Time) (attachDuration, error) {
+	n := 0
+	if req.GetTtlSec() != 0 {
+		n++
+	}
+	if req.GetExpiresAt() != nil {
+		n++
+	}
+	if req.GetUntilRevoked() {
+		n++
+	}
+	switch {
+	case n > 1:
+		return attachDuration{}, errors.New("give at most one of ttl_sec, expires_at and until_revoked")
+	case req.GetUntilRevoked():
+		return attachDuration{untilRevoked: true}, nil
+	case req.GetExpiresAt() != nil:
+		if err := req.GetExpiresAt().CheckValid(); err != nil {
+			return attachDuration{}, errors.New("expires_at: not a valid time")
+		}
+		exp := req.GetExpiresAt().AsTime()
+		if !exp.After(now) {
+			return attachDuration{}, errors.New("expires_at: must be in the future")
+		}
+		return attachDuration{expiresAt: exp}, nil
+	case req.GetTtlSec() < 0:
+		return attachDuration{}, errors.New("ttl_sec must be positive")
+	case req.GetTtlSec() == 0:
+		return attachDuration{expiresAt: now.Add(remotedev.DefaultStandaloneTTL)}, nil
+	}
+	return attachDuration{expiresAt: now.Add(time.Duration(req.GetTtlSec()) * time.Second)}, nil
+}
 
 // attachTarget converts the typed target of a peer attach. It refuses a
 // missing target, an unknown kind and any empty ID: an empty ID is never a
@@ -65,8 +104,8 @@ func validatePeerAttach(req *nexusv1.PeerAttachRemoteDeviceRequest, deviceID str
 	if err != nil {
 		return b, auth.Principal{}, 0, validation, err
 	}
-	if req.GetTtlSec() < 0 || time.Duration(req.GetTtlSec())*time.Second > maxAttachTTL {
-		return b, auth.Principal{}, 0, validation, errors.New("ttl_sec must be between 0 and 7 days")
+	if req.GetTtlSec() < 0 {
+		return b, auth.Principal{}, 0, validation, errors.New("ttl_sec must be positive")
 	}
 	caller, code, err := PrincipalFromCaller(req.GetCaller(), transport)
 	if err != nil {
@@ -120,9 +159,14 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 			return
 		}
 		id := r.PathValue("id")
-		b, caller, ttl, code, err := validatePeerAttach(&req, id, transport)
+		b, caller, _, code, err := validatePeerAttach(&req, id, transport)
 		if err != nil {
 			writePeerError(w, code, err.Error())
+			return
+		}
+		dur, err := peerAttachDuration(&req, time.Now())
+		if err != nil {
+			writePeerError(w, rdpValidation, err.Error())
 			return
 		}
 		if !checkPeerEpoch(w, mgr, id, req.GetExpectedRegistrationEpoch()) {
@@ -153,7 +197,7 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 			writePeerError(w, rdpUnavailable, "create-time attach is not available on this node")
 			return
 		}
-		attachWithLedger(ctx, w, mgr.AttachLedger(), binder, req.GetRequestId(), b, ttl)
+		attachWithLedger(ctx, w, mgr.AttachLedger(), binder, req.GetRequestId(), b, dur)
 	}
 }
 
@@ -162,8 +206,8 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 // rechecked by the caller) returns the original lease and expiry; changed
 // inputs or an ended request_id conflict; an in-flight one waits briefly,
 // then answers 503 without a second reservation.
-func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remotedev.AttachLedger, binder remotedev.AttachBinder, requestID string, b remotedev.AttachBinding, ttl time.Duration) {
-	rec, fresh, err := ledger.Begin(requestID, b, ttl)
+func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remotedev.AttachLedger, binder remotedev.AttachBinder, requestID string, b remotedev.AttachBinding, dur attachDuration) {
+	rec, fresh, err := ledger.BeginDuration(requestID, b, dur.expiresAt, dur.untilRevoked)
 	if errors.Is(err, remotedev.ErrAttachPending) {
 		if ch := ledger.Wait(requestID); ch != nil {
 			t := time.NewTimer(attachPendingWait)
@@ -174,7 +218,7 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 			}
 			t.Stop()
 		}
-		rec, fresh, err = ledger.Begin(requestID, b, ttl)
+		rec, fresh, err = ledger.BeginDuration(requestID, b, dur.expiresAt, dur.untilRevoked)
 	}
 	switch {
 	case errors.Is(err, remotedev.ErrRequestIDConflict):
@@ -188,7 +232,7 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 		return
 	}
 	if fresh {
-		bound, berr := binder(ctx, remotedev.AttachBindRequest{RequestID: requestID, Binding: b, ExpiresAt: rec.ExpiresAt})
+		bound, berr := binder(ctx, remotedev.AttachBindRequest{RequestID: requestID, Binding: b, ExpiresAt: rec.ExpiresAt, UntilRevoked: rec.UntilRevoked})
 		if berr != nil {
 			ledger.Cancel(requestID)
 			writePeerLeaseError(w, b.DeviceID, berr)
@@ -212,6 +256,6 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 	}
 	writeProto(w, http.StatusOK, &nexusv1.PeerAttachRemoteDeviceResponse{
 		LeaseId: rec.LeaseID, LeaseGeneration: rec.Generation, DeviceId: b.DeviceID,
-		Endpoint: rec.Endpoint, ExpiresAt: formatOptionalTime(rec.ExpiresAt),
+		Endpoint: rec.Endpoint, ExpiresAt: formatOptionalTime(rec.ExpiresAt), UntilRevoked: rec.UntilRevoked,
 	})
 }

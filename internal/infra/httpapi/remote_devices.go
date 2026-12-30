@@ -293,7 +293,7 @@ func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy
 		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
 	}
 	return mgr.ExtendIf(ctx, remotedev.ExtendRequest{DeviceID: id, LeaseID: strings.TrimSpace(body.LeaseId), Generation: generation,
-		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(ctx, policy))
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, UntilRevoked: body.UntilRevoked}, mayExtendLease(ctx, policy))
 }
 
 func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) http.HandlerFunc {
@@ -413,7 +413,7 @@ func leaseRemoteDevice(ctx context.Context, mgr *remotedev.Manager, policy func(
 		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
 	}
 	req := remotedev.LeaseRequest{DeviceID: id, VMRef: strings.TrimSpace(body.VmId), JobID: strings.TrimSpace(body.JobId),
-		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, CallerAuthorization: authorization}
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, UntilRevoked: body.UntilRevoked, CallerAuthorization: authorization}
 	if p, ok := auth.PrincipalFromContext(ctx); ok {
 		req.Lessee = p.Subject
 	}
