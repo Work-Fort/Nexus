@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,6 +33,12 @@ var deleteTimeout = 15 * time.Second
 
 // killHostProcess force-kills a process on the host. Tests replace it.
 var killHostProcess = func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+
+// DefaultVMMKiller is the helper that force-kills a wedged Kata guest's VMM.
+const DefaultVMMKiller = "nexus-vmm-kill"
+
+// vmmKillTimeout bounds one run of the VMM kill helper.
+const vmmKillTimeout = 10 * time.Second
 
 // stopWaitRetry is the pause before waiting again after the connection to
 // containerd was lost during a grace period. Tests shorten it.
@@ -100,17 +108,47 @@ func (r *Runtime) Stop(ctx context.Context, id string, opts ...domain.StopOpt) e
 		return fmt.Errorf("stop task %s: %w", id, err)
 	}
 
-	if err := deleteTask(cleanupCtx, task); err != nil {
+	if err := deleteTask(cleanupCtx, task, r.hostKiller(id)); err != nil {
 		return fmt.Errorf("delete task %s: %w", id, err)
 	}
 	return nil
 }
 
+// hostKiller returns how to force-kill the host process of container id's
+// task. It kills directly when the daemon may; a Kata VMM runs as root, so on
+// EPERM it asks the VMM kill helper (cap_kill), which kills only a hypervisor
+// whose arguments name this sandbox.
+func (r *Runtime) hostKiller(id string) func(pid int) error {
+	return func(pid int) error {
+		err := killHostProcess(pid)
+		if !errors.Is(err, syscall.EPERM) || r.vmmKiller == "" {
+			return err
+		}
+		helper, lerr := exec.LookPath(r.vmmKiller)
+		if lerr != nil {
+			return fmt.Errorf("%w; VMM kill helper unavailable: %v", err, lerr)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), vmmKillTimeout)
+		defer cancel()
+		out, herr := runVMMKiller(ctx, helper, pid, id)
+		if herr != nil {
+			return fmt.Errorf("%s %d %s: %w: %s", helper, pid, id, herr, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+}
+
+// runVMMKiller runs the VMM kill helper. Tests replace it.
+var runVMMKiller = func(ctx context.Context, helper string, pid int, id string) ([]byte, error) {
+	return exec.CommandContext(ctx, helper, strconv.Itoa(pid), id).CombinedOutput()
+}
+
 // deleteTask deletes t, killing what is left of it, within deleteTimeout. When
-// the shim does not answer in time (a wedged Kata guest), it kills the task's
-// host process, which for Kata is the VMM, so the shim can reap the sandbox,
-// and tries once more. It returns an error if the task may still exist.
-func deleteTask(cleanupCtx context.Context, t deletableTask) error {
+// the shim fails to (a wedged Kata guest: the RPC times out or its stream
+// breaks), it kills the task's host process with kill, which for Kata is the
+// VMM, so the shim can reap the sandbox, and tries once more. It returns an
+// error if the task may still exist.
+func deleteTask(cleanupCtx context.Context, t deletableTask, kill func(pid int) error) error {
 	try := func() error {
 		ctx, cancel := context.WithTimeout(cleanupCtx, deleteTimeout)
 		defer cancel()
@@ -121,19 +159,19 @@ func deleteTask(cleanupCtx context.Context, t deletableTask) error {
 		return err
 	}
 	err := try()
-	if err == nil || !timedOut(err) {
-		return err
+	if err == nil {
+		return nil
 	}
 	pid := int(t.Pid())
 	if pid <= 1 {
-		return fmt.Errorf("timed out, no host process to kill: %w", err)
+		return fmt.Errorf("no host process to kill: %w", err)
 	}
-	log.Warn("task delete timed out, killing its host process", "pid", pid, "err", err)
-	if kerr := killHostProcess(pid); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
-		return fmt.Errorf("timed out (%w), and killing host process %d failed: %v", err, pid, kerr)
+	log.Warn("task delete failed, killing its host process", "pid", pid, "err", err)
+	if kerr := kill(pid); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
+		return fmt.Errorf("%w, and killing host process %d failed: %v", err, pid, kerr)
 	}
 	if err2 := try(); err2 != nil {
-		return fmt.Errorf("timed out even after killing host process %d: %w", pid, err2)
+		return fmt.Errorf("delete failed even after killing host process %d: %w", pid, err2)
 	}
 	return nil
 }

@@ -235,8 +235,8 @@ sudo systemctl restart containerd
 
 The daemon itself runs unprivileged. Privileged operations go through small
 helper binaries that carry file capabilities: `nexus-netns`,
-`nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`
-and `nexus-nft`.
+`nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`,
+`nexus-nft` and `nexus-vmm-kill`.
 They are installed `root:nexus`, mode `0750`, so only root and members of
 the `nexus` group can execute them. The group is created by
 `/usr/lib/sysusers.d/nexus-virt.conf` (package) or `dist/nexus.sysusers`
@@ -248,6 +248,12 @@ then log that user out and back in so its user manager picks up the group:
 ```bash
 sudo usermod -aG nexus <user>
 ```
+
+`nexus-vmm-kill` (`cap_kill`) reclaims a Kata VM whose guest stopped
+answering: when stopping or deleting the VM can't reap its task, the daemon
+asks it to `SIGKILL` the VM's hypervisor, which runs as root. It only kills a
+QEMU, Cloud Hypervisor or Firecracker process whose arguments name that VM's
+sandbox. Set `vmm-killer` to `""` to disable it.
 
 **Where the helpers may act.** `nexus-btrfs`, `nexus-quota`, `nexus-secrets`
 and `nexus-netns` only act on directories Nexus owns, opened without

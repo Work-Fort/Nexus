@@ -54,6 +54,7 @@ type Runtime struct {
 	snapshotter string
 	quotaHelper string // path to nexus-quota binary, empty to skip
 	vmLogger    string // nexus-vm-logger binary, looked up at each start
+	vmmKiller   string // nexus-vmm-kill binary, looked up when needed; see SetVMMKiller
 	// findMount locates a btrfs mount by device; nil means findBtrfsMount.
 	findMount func(source string) (string, error)
 
@@ -88,6 +89,7 @@ func New(socketPath, namespace, snapshotter, quotaHelper string) (*Runtime, erro
 		snapshotter: snapshotter,
 		quotaHelper: quotaHelper,
 		vmLogger:    DefaultVMLogger,
+		vmmKiller:   DefaultVMMKiller,
 	}, nil
 }
 
@@ -95,6 +97,12 @@ func New(socketPath, namespace, snapshotter, quotaHelper string) (*Runtime, erro
 // look up in PATH. With "" runc VMs' output is logged without each line's
 // stream and time, and Kata VMs' output is discarded.
 func (r *Runtime) SetVMLogger(name string) { r.vmLogger = name }
+
+// SetVMMKiller sets the helper (a path or a name to look up in PATH) that
+// force-kills the root-owned hypervisor of a Kata guest whose shim no longer
+// answers. With "" such a guest's task can't be reaped until it is killed by
+// hand.
+func (r *Runtime) SetVMMKiller(name string) { r.vmmKiller = name }
 
 // Close closes the underlying containerd client connection.
 func (r *Runtime) Close() error {
@@ -791,9 +799,14 @@ func (r *Runtime) Delete(ctx context.Context, id string) error {
 	}
 
 	if task, err := container.Task(ctx, nil); err == nil {
-		task.Kill(ctx, syscall.SIGKILL) //nolint:errcheck // best-effort force kill
-		if _, delErr := task.Delete(ctx, client.WithProcessKill); delErr != nil && !errdefs.IsNotFound(delErr) {
-			return fmt.Errorf("delete task %s: %w", id, delErr)
+		// Both RPCs are bounded: a wedged Kata guest would hold them until
+		// the caller gives up. deleteTask kills the VMM if the shim can't.
+		cleanupCtx := namespaces.WithNamespace(context.Background(), r.namespace)
+		if err := killTask(cleanupCtx, task, syscall.SIGKILL); err != nil && !errdefs.IsNotFound(err) {
+			log.Warn("SIGKILL before delete failed, deleting the task anyway", "id", id, "err", err)
+		}
+		if err := deleteTask(cleanupCtx, task, r.hostKiller(id)); err != nil {
+			return fmt.Errorf("delete task %s: %w", id, err)
 		}
 	}
 

@@ -399,6 +399,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	}
 	h.cleanups = append(h.cleanups, func() { _ = runtime.Close() })
 	runtime.SetVMLogger(config.GetString("vm-logger"))
+	runtime.SetVMMKiller(config.GetString("vmm-killer"))
 	if rc := (registryauth.Config{
 		CAFile:         config.GetString("registry-ca-file"),
 		AuthFile:       config.GetString("registry-auth-file"),
@@ -1000,6 +1001,7 @@ func addVMFlags(cmd *cobra.Command) {
 	cmd.Flags().String("btrfs-helper", config.DefaultBtrfsHelper, "Path to nexus-btrfs helper binary for send/receive (empty to use direct btrfs calls)")
 	cmd.Flags().String("secrets-helper", config.DefaultSecretsHelper, "Path to nexus-secrets helper binary that puts VMs' secret files on tmpfs (empty to disable secret files)")
 	cmd.Flags().Bool("secrets-allow-swap", false, "Allow secret files on kernels whose tmpfs has no noswap (before 6.4), where their pages may be swapped out")
+	cmd.Flags().String("vmm-killer", config.DefaultVMMKiller, "Path to the nexus-vmm-kill helper that force-kills the hypervisor of a Kata guest that no longer answers, so stop and delete can reap it (empty to disable)")
 	cmd.Flags().String("vm-logger", config.DefaultVMLogger, "Path to the nexus-vm-logger binary that logs VMs' output with each line's stream and time (empty: runc VMs' output is logged without them, Kata VMs' output is discarded)")
 	cmd.Flags().String("registry-ca-file", "", "PEM CA bundle trusted (with the system roots) for OCI registry pulls")
 	cmd.Flags().String("registry-auth-file", "", "auth.json with OCI registry credentials; its hosts are trusted with credentials")

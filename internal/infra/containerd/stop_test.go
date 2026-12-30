@@ -202,6 +202,7 @@ type fakeDeleteTask struct {
 	deletes int
 	hang    int   // number of Deletes that block until their ctx ends
 	err     error // returned by Deletes that don't hang
+	errs    int   // if set, only the first errs Deletes that don't hang fail
 }
 
 func (f *fakeDeleteTask) Pid() uint32 { return f.pid }
@@ -211,6 +212,9 @@ func (f *fakeDeleteTask) Delete(ctx context.Context, _ ...client.ProcessDeleteOp
 	f.deletes++
 	hang := f.deletes <= f.hang
 	err := f.err
+	if f.errs > 0 && f.deletes-f.hang > f.errs {
+		err = nil
+	}
 	f.mu.Unlock()
 	if hang {
 		<-ctx.Done()
@@ -232,7 +236,8 @@ func TestDeleteTask(t *testing.T) {
 		{name: "deletes", task: &fakeDeleteTask{pid: 42}, wantDeletes: 1},
 		{name: "already gone", task: &fakeDeleteTask{pid: 42, err: errdefs.ErrNotFound}, wantDeletes: 1},
 		{name: "already gone (gRPC)", task: &fakeDeleteTask{pid: 42, err: errgrpc.ToGRPC(errdefs.ErrNotFound)}, wantDeletes: 1},
-		{name: "other error is not retried", task: &fakeDeleteTask{pid: 42, err: errors.New("boom")}, wantErr: true, wantDeletes: 1},
+		{name: "broken stream: VMM killed, still failing", task: &fakeDeleteTask{pid: 42, err: errors.New("ttrpc: closed")}, wantErr: true, wantKilled: true, wantDeletes: 2},
+		{name: "broken stream, reaped after killing the VMM", task: &fakeDeleteTask{pid: 42, errs: 1, err: errors.New("stream error")}, wantKilled: true, wantDeletes: 2},
 		{name: "wedged guest, reaped after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 1}, wantKilled: true, wantDeletes: 2},
 		{name: "VMM already gone", task: &fakeDeleteTask{pid: 42, hang: 1}, killErr: syscall.ESRCH, wantKilled: true, wantDeletes: 2},
 		{name: "still wedged after killing the VMM", task: &fakeDeleteTask{pid: 42, hang: 2}, wantErr: true, wantKilled: true, wantDeletes: 2},
@@ -241,12 +246,10 @@ func TestDeleteTask(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var killed []int
-			orig := killHostProcess
-			killHostProcess = func(pid int) error { killed = append(killed, pid); return tc.killErr }
-			t.Cleanup(func() { killHostProcess = orig })
+			kill := func(pid int) error { killed = append(killed, pid); return tc.killErr }
 
 			var err error
-			within(t, func() { err = deleteTask(context.Background(), tc.task) })
+			within(t, func() { err = deleteTask(context.Background(), tc.task, kill) })
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error = %v", err, tc.wantErr)
 			}
@@ -258,6 +261,46 @@ func TestDeleteTask(t *testing.T) {
 			}
 			if tc.task.deletes != tc.wantDeletes {
 				t.Fatalf("deletes = %d, want %d", tc.task.deletes, tc.wantDeletes)
+			}
+		})
+	}
+}
+
+func TestHostKiller(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		direct     error
+		helper     string
+		helperErr  error
+		wantErr    bool
+		wantHelper bool
+	}{
+		{name: "direct kill works", direct: nil, helper: "sh"},
+		{name: "process gone", direct: syscall.ESRCH, helper: "sh", wantErr: true},
+		{name: "root-owned VMM goes to the helper", direct: syscall.EPERM, helper: "sh", wantHelper: true},
+		{name: "helper refuses", direct: syscall.EPERM, helper: "sh", helperErr: errors.New("exit status 1"), wantErr: true, wantHelper: true},
+		{name: "no helper configured", direct: syscall.EPERM, helper: "", wantErr: true},
+		{name: "helper missing", direct: syscall.EPERM, helper: "/nonexistent/nexus-vmm-kill", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origKill, origRun := killHostProcess, runVMMKiller
+			t.Cleanup(func() { killHostProcess, runVMMKiller = origKill, origRun })
+			killHostProcess = func(int) error { return tc.direct }
+			var calls [][]any
+			runVMMKiller = func(_ context.Context, helper string, pid int, id string) ([]byte, error) {
+				calls = append(calls, []any{helper, pid, id})
+				return []byte("refused"), tc.helperErr
+			}
+			r := &Runtime{vmmKiller: tc.helper}
+			err := r.hostKiller("vm-1")(42)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, want error = %v", err, tc.wantErr)
+			}
+			if (len(calls) == 1) != tc.wantHelper || len(calls) > 1 {
+				t.Fatalf("helper calls = %v, want called = %v", calls, tc.wantHelper)
+			}
+			if tc.wantHelper && (calls[0][1] != 42 || calls[0][2] != "vm-1") {
+				t.Fatalf("helper called with %v", calls[0])
 			}
 		})
 	}

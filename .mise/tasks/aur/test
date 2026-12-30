@@ -30,6 +30,7 @@ build() {
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-secrets" ./cmd/nexus-secrets/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-btrfs" ./cmd/nexus-btrfs/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-dns" ./cmd/nexus-dns/
+    go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vmm-kill" ./cmd/nexus-vmm-kill/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-nft" ./cmd/nexus-nft/
     go build -trimpath -ldflags "-s -w" -o "$srcdir/nexus-vm-logger" ./cmd/nexus-vm-logger/
 }
@@ -42,6 +43,7 @@ package() {
     install -Dm750 "$srcdir/nexus-secrets" "${pkgdir}/usr/bin/nexus-secrets"
     install -Dm750 "$srcdir/nexus-btrfs" "${pkgdir}/usr/bin/nexus-btrfs"
     install -Dm750 "$srcdir/nexus-dns" "${pkgdir}/usr/bin/nexus-dns"
+    install -Dm750 "$srcdir/nexus-vmm-kill" "${pkgdir}/usr/bin/nexus-vmm-kill"
     install -Dm750 "$srcdir/nexus-nft" "${pkgdir}/usr/bin/nexus-nft"
     install -Dm755 "$srcdir/nexus-vm-logger" "${pkgdir}/usr/bin/nexus-vm-logger"
     install -Dm644 "$_projroot/dist/nexus.service" "${pkgdir}/usr/lib/systemd/user/nexus.service"

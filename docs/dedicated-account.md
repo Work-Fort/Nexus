@@ -18,7 +18,7 @@ its directories.
 
 Group `nexus` exists so its members can run the setcap helpers (`nexus-netns`,
 `nexus-cni-exec`, `nexus-quota`, `nexus-secrets`, `nexus-btrfs`, `nexus-dns`,
-`nexus-nft`; installed `root:nexus` mode `0750`). Anyone in the group is
+`nexus-nft`, `nexus-vmm-kill`; installed `root:nexus` mode `0750`). Anyone in the group is
 **not** trusted with Nexus state. Everything private is owner-only:
 
 | Path | Mode | Owner |

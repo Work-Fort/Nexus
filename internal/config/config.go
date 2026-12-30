@@ -36,6 +36,7 @@ const (
 	DefaultBtrfsHelper       = "nexus-btrfs"
 	DefaultSecretsHelper     = "nexus-secrets"
 	DefaultVMLogger          = "nexus-vm-logger"
+	DefaultVMMKiller         = "nexus-vmm-kill"
 	DefaultSnapshotter       = "" // empty = overlayfs; root_size needs btrfs, see README "Snapshotter"
 	DefaultCoreDNSBin        = "coredns"
 	DefaultDNSHelper         = "nexus-dns"
@@ -154,6 +155,7 @@ func applyDefaultsLocked(k *koanf.Koanf) {
 		"secrets-helper":          DefaultSecretsHelper,
 		"secrets-allow-swap":      false,
 		"vm-logger":               DefaultVMLogger,
+		"vmm-killer":              DefaultVMMKiller,
 		"dns-enabled":             true,
 		"coredns-bin":             DefaultCoreDNSBin,
 		"dns-helper":              DefaultDNSHelper,
