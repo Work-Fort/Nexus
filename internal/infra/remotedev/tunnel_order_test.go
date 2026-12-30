@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
 )
 
 // framesUntil collects text frames from c, in arrival order, until done says
@@ -200,5 +202,65 @@ func TestTunnelOrderEndedFrameLast(t *testing.T) {
 		if frames[lastIdx]["lease"] != nil {
 			t.Fatalf("round %d: a lease_updated followed the ended frame: %v", round, frames)
 		}
+	}
+}
+
+// connectOnCommit is the in-process VM host bridge, but it connects to the
+// endpoint the moment the VM host commits, before Lease returns.
+type connectOnCommit struct {
+	*inProcBridge
+	t     *testing.T
+	conns chan net.Conn
+	mu    sync.Mutex
+	ep    map[string]string // endpoint by lease id
+}
+
+func (b *connectOnCommit) Bind(ctx context.Context, rb RemoteBind) (string, error) {
+	ep, err := b.inProcBridge.Bind(ctx, rb)
+	b.mu.Lock()
+	b.ep[rb.LeaseID] = ep
+	b.mu.Unlock()
+	return ep, err
+}
+
+func (b *connectOnCommit) Update(ctx context.Context, rb RemoteBind, exp time.Time, c *nexusv1.PeerCallerIdentity) error {
+	if err := b.inProcBridge.Update(ctx, rb, exp, c); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	ep := b.ep[rb.LeaseID]
+	b.mu.Unlock()
+	if conn, err := net.DialTimeout("tcp", ep, 2*time.Second); err == nil {
+		b.conns <- conn
+		// Give the stream time to open before the device node continues.
+		time.Sleep(20 * time.Millisecond)
+	}
+	return nil
+}
+
+// A cross-node lease whose VM connects the moment the VM host commits still
+// reaches the client as lease_updated before stream_open.
+func TestTunnelOrderCrossNodeLeaseBeforeStreamOpen(t *testing.T) {
+	r := newRemoteEnv(t)
+	br := &connectOnCommit{inProcBridge: r.bridge, t: t, conns: make(chan net.Conn, 4), ep: map[string]string{}}
+	r.e.m.SetRemoteBridge(br)
+	t.Cleanup(func() {
+		close(br.conns)
+		for c := range br.conns {
+			_ = c.Close()
+		}
+	})
+	c := r.e.dial("alice")
+	id := c.register(adb("A"))[0].ID
+	if _, err := r.e.m.Lease(context.Background(), LeaseRequest{DeviceID: id, RemoteVM: remoteTarget(), TTL: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	frames := framesUntil(t, c, func(f []map[string]any) bool {
+		return indexOf(f, func(m map[string]any) bool { return m["type"] == msgStreamOpen }) >= 0
+	})
+	upd := indexOf(frames, func(m map[string]any) bool { return m["type"] == msgLeaseUpdated && m["lease"] != nil })
+	open := indexOf(frames, func(m map[string]any) bool { return m["type"] == msgStreamOpen })
+	if upd < 0 || upd > open {
+		t.Fatalf("lease_updated=%d stream_open=%d: %v", upd, open, frames)
 	}
 }
