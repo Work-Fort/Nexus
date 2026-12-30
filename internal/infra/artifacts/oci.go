@@ -61,7 +61,12 @@ func (c *OCIArtifactClient) remoteRepo(repo string) (*remote.Repository, error) 
 	}
 	httpClient := c.HTTP
 	ac := &auth.Client{}
-	if c.Auth != nil {
+	if c.Auth != nil && !c.Auth.TrustedHost(u.Host) {
+		// A registry not trusted with credentials (a public registry) is
+		// reached anonymously: no credentials, no client certificate, and
+		// only an anonymous Bearer token from its token realm.
+		httpClient = c.Auth.AnonymousHTTPClient()
+	} else if c.Auth != nil {
 		httpClient = c.Auth.HTTPClient()
 		a := c.Auth
 		ac.Credential = func(_ context.Context, hostport string) (auth.Credential, error) {
