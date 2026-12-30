@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -156,6 +157,21 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	retainSnapshot := snapName != ""
 	if !retainSnapshot {
 		snapName = generateEphemeralSnapName(src.Name)
+	} else if domain.IsEphemeralCloneSnapshotName(snapName) {
+		// The startup sweep removes snapshots of this form.
+		return nil, fmt.Errorf("snapshot name %q is reserved for intermediate clone snapshots: %w",
+			snapName, domain.ErrValidation)
+	}
+
+	// The clone is made and limited under a hidden staging name and only
+	// renamed to params.Name once it is complete, so a clone that fails
+	// (even one whose cleanup fails too, or a crash) never leaves a volume
+	// under params.Name that would make every retry fail. Leftover staging
+	// volumes are removed at startup (SweepCloneArtifacts).
+	renamer, staged := s.storage.(domain.VolumeRenamer)
+	target := params.Name
+	if staged {
+		target = domain.CloneStagingName()
 	}
 
 	// Hold the writer VM's lock while checking it and taking the snapshot, so
@@ -176,8 +192,9 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		unlockWriter()
 		return nil, err
 	}
+	cleanupCtx := context.WithoutCancel(ctx)
 	if fullCopy {
-		err = s.fullCopyClone(ctx, src, params.Name, snapName, retainSnapshot)
+		err = s.fullCopyClone(ctx, src, target, snapName, retainSnapshot)
 		releaseSrc()
 		unlockWriter()
 		if err != nil {
@@ -190,17 +207,34 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		if err != nil {
 			return nil, fmt.Errorf("snapshot source %s: %w", src.Name, err)
 		}
-		if err := s.storage.CloneVolume(ctx, snapName, params.Name); err != nil {
-			_ = s.storage.DeleteVolumeSnapshot(ctx, snapName)
+		if err := s.storage.CloneVolume(ctx, snapName, target); err != nil {
+			s.rollbackCloneSnapshot(cleanupCtx, snapName)
 			return nil, fmt.Errorf("clone into %s: %w", params.Name, err)
 		}
 	}
+	// A full copy without a retained snapshot pins its own, so there is
+	// no intermediate snapshot to remove then.
+	madeSnapshot := !fullCopy || retainSnapshot
+	rollback := func(volume string) {
+		s.rollbackCloneVolume(cleanupCtx, volume)
+		if madeSnapshot {
+			s.rollbackCloneSnapshot(cleanupCtx, snapName)
+		}
+	}
 
-	if err := s.storage.SetVolumeQuota(ctx, params.Name, src.SizeBytes); err != nil {
-		cleanupCtx := context.WithoutCancel(ctx)
-		_ = s.storage.DeleteVolume(cleanupCtx, params.Name)
-		_ = s.storage.DeleteVolumeSnapshot(cleanupCtx, snapName)
+	if err := s.storage.SetVolumeQuota(ctx, target, src.SizeBytes); err != nil {
+		rollback(target)
 		return nil, fmt.Errorf("limit cloned drive %s: %w", params.Name, err)
+	}
+	if staged {
+		if err := renamer.RenameVolume(ctx, target, params.Name); err != nil {
+			rollback(target)
+			if errors.Is(err, os.ErrExist) {
+				return nil, fmt.Errorf("publish cloned drive: a volume named %q already exists: %w: %w",
+					params.Name, domain.ErrAlreadyExists, err)
+			}
+			return nil, fmt.Errorf("publish cloned drive %s: %w", params.Name, err)
+		}
 	}
 
 	d := &domain.Drive{
@@ -215,15 +249,26 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 	}
 
 	if err := quota.commit(func() error { return s.driveStore.CreateDrive(ctx, d) }); err != nil {
-		_ = s.storage.DeleteVolume(ctx, params.Name)
-		_ = s.storage.DeleteVolumeSnapshot(ctx, snapName)
+		volume := params.Name
+		if staged {
+			// Move it off params.Name first, so even a failed delete
+			// leaves only a staging volume the startup sweep removes.
+			aside := domain.CloneStagingName()
+			if rerr := renamer.RenameVolume(cleanupCtx, params.Name, aside); rerr != nil {
+				log.Error("clone rollback: move unrecorded clone off its name",
+					"volume", params.Name, "staging", aside, "err", rerr)
+			} else {
+				volume = aside
+			}
+		}
+		rollback(volume)
 		return nil, fmt.Errorf("persist cloned drive: %w", err)
 	}
 
 	if !retainSnapshot && !fullCopy {
 		if err := s.storage.DeleteVolumeSnapshot(ctx, snapName); err != nil {
-			// Non-fatal: the clone succeeded. The orphan snapshot will
-			// be cleaned up on next btrfs compaction.
+			// Non-fatal: the clone succeeded. The startup sweep
+			// removes the leftover snapshot.
 			log.Warn("clone: failed to delete intermediate snapshot",
 				"snapshot", snapName, "err", err)
 		}
@@ -233,6 +278,41 @@ func (s *VMService) CloneDrive(ctx context.Context, params CloneDriveParams) (*d
 		"id", d.ID, "name", d.Name, "source", src.Name,
 		"snapshot_retained", retainSnapshot, "full_copy", fullCopy, "principal", principalName(ctx))
 	return d, nil
+}
+
+// rollbackCloneVolume removes the volume of a failed clone, logging a
+// failure: a staging volume left behind is removed by the startup sweep.
+func (s *VMService) rollbackCloneVolume(ctx context.Context, name string) {
+	if err := s.storage.DeleteVolume(ctx, name); err != nil {
+		log.Error("clone rollback: delete volume", "volume", name, "err", err)
+	}
+}
+
+// rollbackCloneSnapshot removes the intermediate snapshot of a failed
+// clone, logging a failure.
+func (s *VMService) rollbackCloneSnapshot(ctx context.Context, name string) {
+	if err := s.storage.DeleteVolumeSnapshot(ctx, name); err != nil {
+		log.Error("clone rollback: delete intermediate snapshot", "snapshot", name, "err", err)
+	}
+}
+
+// SweepCloneArtifacts removes what failed or interrupted clones left
+// behind (clone staging volumes and intermediate clone snapshots), when the
+// storage backend supports it. It is best-effort: failures are logged and
+// never stop the daemon. Call it at startup, before the API serves clones.
+func (s *VMService) SweepCloneArtifacts(ctx context.Context) {
+	sw, ok := s.storage.(domain.CloneArtifactSweeper)
+	if !ok {
+		return
+	}
+	n, err := sw.RemoveCloneArtifacts(ctx)
+	if err != nil {
+		log.Warn("clone sweep: some leftover clone artifacts could not be removed", "removed", n, "err", err)
+		return
+	}
+	if n > 0 {
+		log.Info("clone sweep: removed leftover clone artifacts", "count", n)
+	}
 }
 
 // lockCloneSourceTries bounds how often lockCloneSource follows a writable
@@ -360,7 +440,7 @@ func (s *VMService) fullCopyClone(ctx context.Context, src *domain.Drive, name, 
 		return fmt.Errorf("snapshot source %s: %w", src.Name, err)
 	}
 	if err := fc.FullCopyVolumeSnapshot(ctx, snapName, name, src.SizeBytes, src.SizeBytes); err != nil {
-		_ = s.storage.DeleteVolumeSnapshot(context.WithoutCancel(ctx), snapName)
+		s.rollbackCloneSnapshot(context.WithoutCancel(ctx), snapName)
 		return fmt.Errorf("copy snapshot %s of %s into %s: %w", snapName, src.Name, name, err)
 	}
 	return nil

@@ -175,8 +175,11 @@ func (s *BtrfsStorage) reserveCopy(need uint64) (func(), error) {
 // and reserved first (see reserveCopy), and held until dest is published
 // and synced, or the staging copy is removed.
 func (s *BtrfsStorage) FullCopyVolume(ctx context.Context, src, dest string, maxBytes, sizeBytes uint64) (err error) {
-	for _, n := range []string{src, dest} {
-		if n == "" || filepath.Base(n) != n || n[0] == '.' {
+	if src == "" || filepath.Base(src) != src || src[0] == '.' {
+		return fmt.Errorf("volume name %q: %w", src, domain.ErrValidation)
+	}
+	for _, n := range []string{dest} {
+		if !validRenameName(n) {
 			return fmt.Errorf("volume name %q: %w", n, domain.ErrValidation)
 		}
 	}
@@ -216,8 +219,11 @@ func (s *BtrfsStorage) FullCopyVolume(ctx context.Context, src, dest string, max
 // volume snapshot snapshotName (a retained clone snapshot), so the copy and
 // the snapshot hold the same data.
 func (s *BtrfsStorage) FullCopyVolumeSnapshot(ctx context.Context, snapshotName, dest string, maxBytes, sizeBytes uint64) error {
-	for _, n := range []string{snapshotName, dest} {
-		if n == "" || filepath.Base(n) != n || n[0] == '.' {
+	if snapshotName == "" || filepath.Base(snapshotName) != snapshotName || snapshotName[0] == '.' {
+		return fmt.Errorf("volume name %q: %w", snapshotName, domain.ErrValidation)
+	}
+	for _, n := range []string{dest} {
+		if !validRenameName(n) {
 			return fmt.Errorf("volume name %q: %w", n, domain.ErrValidation)
 		}
 	}
