@@ -893,6 +893,24 @@ func TestProofGroupDetachHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unix.Close(fd)
+	// The parent directory gives the same IDs as opening the subvolumes, also
+	// for one of two namesakes, in a plain directory beneath.
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	namesake := filepath.Join(sub, filepath.Base(drive))
+	if err := CreateSubvolume(namesake); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]uint64{drive: dq, snap: sq, namesake: level0(t, namesake)} {
+		if id, err := SubvolumeIDAt(openDirFd(t, filepath.Dir(p)), filepath.Base(p)); err != nil || id != want {
+			t.Fatalf("SubvolumeIDAt(%s) = %d, %v; want %d", p, id, err, want)
+		}
+	}
+	if _, err := SubvolumeIDAt(fd, "sub"); !errors.Is(err, ErrNotSubvolume) {
+		t.Fatalf("plain directory: err = %v, want ErrNotSubvolume", err)
+	}
 	members := func() []uint64 {
 		t.Helper()
 		m, err := QgroupMembers(fd, g)

@@ -8,6 +8,12 @@
 // helperroots); it is opened without following symlinks and acted on through
 // its file descriptor.
 //
+// The commands that act on a subvolume never open it: they find its ID
+// through its parent directory and work on that directory and the ID. So they
+// also work on a subvolume that belongs to another user and is closed to the
+// caller (mode 0700), with CAP_SYS_ADMIN alone. snapshot-inherit is the
+// exception: the kernel wants the source itself open.
+//
 // Usage:
 //
 //	nexus-quota set-limit <path> <bytes>   — set max referenced bytes
@@ -77,11 +83,11 @@ func main() {
 
 	switch os.Args[1] {
 	case "set-limit":
-		setLimit()
+		exitOn(setLimit(os.Args[2:]))
 	case "set-limit-subvol":
 		setLimitSubvol()
 	case "clear-limit":
-		clearLimit()
+		exitOn(clearLimit(os.Args[2:]))
 	case "group-ensure":
 		exitOn(groupEnsure(os.Args[2:]))
 	case "group-assign":
@@ -100,46 +106,113 @@ func main() {
 	}
 }
 
-func setLimit() {
-	if len(os.Args) != 4 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota set-limit <path> <bytes>\n")
-		os.Exit(1)
-	}
-	path, err := confine(os.Args[2])
-	exitOn(err)
+// quotaOps are the btrfs operations of the subvolume commands, replaceable in
+// tests. dir and fd name any directory of the filesystem.
+type quotaOps struct {
+	subvolumeIDAt  func(parentFd int, name string) (uint64, error)
+	enableQuota    func(dir string) error
+	setQuotaByID   func(dir string, id, maxBytes uint64) error
+	assignQgroup   func(dir string, src, dst uint64) (bool, error)
+	rescanWait     func(dir string) error
+	qgroupParents  func(fd int, q uint64) ([]uint64, error)
+	qgroupMembers  func(fd int, g uint64) ([]uint64, error)
+	removeRelation func(dir string, src, dst uint64) (bool, error)
+	destroyQgroup  func(dir string, q uint64) error
+	qgroupUsage    func(dir string, q uint64) (btrfs.QuotaUsage, error)
+}
 
-	maxBytes, err := strconv.ParseUint(os.Args[3], 10, 64)
+var ops = quotaOps{
+	subvolumeIDAt:  btrfs.SubvolumeIDAt,
+	enableQuota:    btrfs.EnableQuota,
+	setQuotaByID:   btrfs.SetQuotaByID,
+	assignQgroup:   btrfs.AssignQgroup,
+	rescanWait:     btrfs.RescanQuotaWait,
+	qgroupParents:  btrfs.QgroupParents,
+	qgroupMembers:  btrfs.QgroupMembers,
+	removeRelation: btrfs.RemoveQgroupRelation,
+	destroyQgroup:  btrfs.DestroyQgroup,
+	qgroupUsage:    btrfs.GetQgroupUsage,
+}
+
+// subvolume names a subvolume by its ID and an open directory of its
+// filesystem, normally the subvolume's parent.
+type subvolume struct {
+	fd int
+	id uint64
+}
+
+func (s subvolume) dir() string    { return helperroots.FdDirPath(s.fd) }
+func (s subvolume) qgroup() uint64 { return btrfs.QgroupID(0, s.id) }
+func (s subvolume) close()         { unix.Close(s.fd) } //nolint:errcheck // read-only fd
+
+// resolveSubvolume finds the subvolume at path, beneath an allowed root,
+// through its parent directory, without opening the subvolume. Symlinks and
+// directories that are not subvolumes are refused. Where the parent can't
+// tell (path is an allowed root itself, whose parent is not ours to open, or
+// a mount point), the subvolume is opened directly, as confined.
+func resolveSubvolume(path string) (subvolume, error) {
+	parent, name, err := roots.OpenParent(path)
+	if errors.Is(err, helperroots.ErrOutside) {
+		return resolveDirect(path)
+	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: invalid bytes %q: %v\n", os.Args[3], err)
-		os.Exit(1)
+		return subvolume{}, err
+	}
+	defer unix.Close(parent) //nolint:errcheck // O_PATH fd
+	// Ioctls need a real descriptor, not an O_PATH one.
+	fd, err := unix.Openat(parent, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return subvolume{}, fmt.Errorf("open the parent directory of %s: %w", path, err)
+	}
+	id, err := ops.subvolumeIDAt(fd, name)
+	if err != nil {
+		unix.Close(fd) //nolint:errcheck // already failing
+		if errors.Is(err, btrfs.ErrMountPoint) {
+			return resolveDirect(path)
+		}
+		return subvolume{}, fmt.Errorf("resolve %s: %w", path, err)
+	}
+	return subvolume{fd: fd, id: id}, nil
+}
+
+// resolveDirect is resolveSubvolume by opening the subvolume itself.
+func resolveDirect(path string) (subvolume, error) {
+	fd, err := openSubvolume(path)
+	if err != nil {
+		return subvolume{}, err
+	}
+	id, err := btrfs.SubvolumeID(helperroots.FdDirPath(fd))
+	if err != nil {
+		unix.Close(fd) //nolint:errcheck // already failing
+		return subvolume{}, err
+	}
+	return subvolume{fd: fd, id: id}, nil
+}
+
+func setLimit(args []string) error {
+	if len(args) != 2 {
+		return errors.New("usage: nexus-quota set-limit <path> <bytes>")
+	}
+	maxBytes, err := strconv.ParseUint(args[1], 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid bytes %q: %w", args[1], err)
 	}
 	if maxBytes == 0 {
-		fmt.Fprintf(os.Stderr, "nexus-quota: bytes must be > 0 (use clear-limit to remove)\n")
-		os.Exit(1)
+		return errors.New("bytes must be > 0 (use clear-limit to remove)")
 	}
-
-	ok, err := btrfs.IsSubvolume(path)
+	sv, err := resolveSubvolume(args[0])
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-	if !ok {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %s is not a btrfs subvolume\n", os.Args[2])
-		os.Exit(1)
-	}
+	defer sv.close()
 
 	// Enable quotas idempotently — on first call this turns on qgroup
 	// accounting for the filesystem; subsequent calls are a no-op (EEXIST).
 	// This eliminates the need for a separate "sudo nexus setup btrfs-quotas" step.
-	if err := btrfs.EnableQuota(path); err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: enable quota: %v\n", err)
-		os.Exit(1)
+	if err := ops.enableQuota(sv.dir()); err != nil {
+		return fmt.Errorf("enable quota: %w", err)
 	}
-
-	if err := btrfs.SetQuota(path, maxBytes); err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
-		os.Exit(1)
-	}
+	return ops.setQuotaByID(sv.dir(), sv.id, maxBytes)
 }
 
 func setLimitSubvol() {
@@ -192,18 +265,16 @@ func parseSubvolArgs(args []string) (dir string, id, maxBytes uint64, err error)
 	return args[0], id, maxBytes, nil
 }
 
-func clearLimit() {
-	if len(os.Args) != 3 {
-		fmt.Fprintf(os.Stderr, "usage: nexus-quota clear-limit <path>\n")
-		os.Exit(1)
+func clearLimit(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: nexus-quota clear-limit <path>")
 	}
-	path, err := confine(os.Args[2])
-	exitOn(err)
-
-	if err := btrfs.SetQuota(path, 0); err != nil {
-		fmt.Fprintf(os.Stderr, "nexus-quota: %v\n", err)
-		os.Exit(1)
+	sv, err := resolveSubvolume(args[0])
+	if err != nil {
+		return err
 	}
+	defer sv.close()
+	return ops.setQuotaByID(sv.dir(), sv.id, 0)
 }
 
 // exitOn reports err and exits non-zero, or returns when it is nil.
@@ -278,30 +349,20 @@ func groupAssign(args []string) error {
 	if err != nil {
 		return err
 	}
-	path, err := confine(name)
+	sv, err := resolveSubvolume(name)
 	if err != nil {
 		return err
 	}
-	ok, err := btrfs.IsSubvolume(path)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%s is not a btrfs subvolume", name)
-	}
-	id, err := btrfs.SubvolumeID(path)
-	if err != nil {
-		return err
-	}
-	if err := btrfs.EnableQuota(path); err != nil {
+	defer sv.close()
+	if err := ops.enableQuota(sv.dir()); err != nil {
 		return fmt.Errorf("enable quota: %w", err)
 	}
-	rescan, err := btrfs.AssignQgroup(path, btrfs.QgroupID(0, id), group)
+	rescan, err := ops.assignQgroup(sv.dir(), sv.qgroup(), group)
 	if err != nil {
 		return err
 	}
 	if rescan {
-		return btrfs.RescanQuotaWait(path)
+		return ops.rescanWait(sv.dir())
 	}
 	return nil
 }
@@ -316,28 +377,12 @@ type usageJSON struct {
 }
 
 // usage prints the usage and limits of the subvolume at path, or of the
-// named qgroup in path's filesystem. It reads sysfs and needs no capability.
+// named qgroup in the filesystem holding the directory path.
 func usage(args []string) error {
 	if len(args) != 1 && len(args) != 2 {
 		return errors.New("usage: nexus-quota usage <path> [<qgroup id>]")
 	}
-	path, err := confine(args[0])
-	if err != nil {
-		return err
-	}
-	var q uint64
-	if len(args) == 2 {
-		if q, err = btrfs.ParseQgroupID(args[1]); err != nil {
-			return err
-		}
-	} else {
-		id, err := btrfs.SubvolumeID(path)
-		if err != nil {
-			return err
-		}
-		q = btrfs.QgroupID(0, id)
-	}
-	u, err := btrfs.GetQgroupUsage(path, q)
+	q, u, err := readUsage(args)
 	if err != nil {
 		return err
 	}
@@ -345,6 +390,34 @@ func usage(args []string) error {
 		Qgroup: btrfs.FormatQgroupID(q), Referenced: u.Referenced, Exclusive: u.Exclusive,
 		MaxReferenced: u.MaxReferenced, MaxExclusive: u.MaxExclusive,
 	})
+}
+
+func readUsage(args []string) (q uint64, u btrfs.QuotaUsage, err error) {
+	if len(args) == 2 {
+		if q, err = btrfs.ParseQgroupID(args[1]); err != nil {
+			return 0, u, err
+		}
+		// Any directory of the filesystem will do, and reading sysfs needs no
+		// capability. Only a subvolume closed to the caller goes through its
+		// parent.
+		dir, err := confine(args[0])
+		if err != nil {
+			return 0, u, err
+		}
+		if u, err = ops.qgroupUsage(dir, q); !errors.Is(err, unix.EACCES) {
+			return q, u, err
+		}
+	}
+	sv, err := resolveSubvolume(args[0])
+	if err != nil {
+		return 0, u, err
+	}
+	defer sv.close()
+	if len(args) == 1 {
+		q = sv.qgroup()
+	}
+	u, err = ops.qgroupUsage(sv.dir(), q)
+	return q, u, err
 }
 
 // membershipJSON is what group-membership prints.
@@ -355,6 +428,7 @@ type membershipJSON struct {
 
 // openSubvolume opens path (an allowed root or beneath one) for reading,
 // without following symlinks, and checks that it is a btrfs subvolume root.
+// The caller needs read permission on it; see resolveSubvolume.
 func openSubvolume(path string) (int, error) {
 	fd, err := roots.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, false)
 	if err != nil {
@@ -362,7 +436,7 @@ func openSubvolume(path string) (int, error) {
 	}
 	ok, err := btrfs.IsSubvolume(helperroots.FdDirPath(fd))
 	if err == nil && !ok {
-		err = fmt.Errorf("%s is not a btrfs subvolume", path)
+		err = fmt.Errorf("%s: %w", path, btrfs.ErrNotSubvolume)
 	}
 	if err != nil {
 		unix.Close(fd) //nolint:errcheck // already failing
@@ -371,18 +445,13 @@ func openSubvolume(path string) (int, error) {
 	return fd, nil
 }
 
-// subvolParents returns the subvolume's level-0 qgroup and its parents.
-func subvolParents(fd int) (uint64, []uint64, error) {
-	id, err := btrfs.SubvolumeID(helperroots.FdDirPath(fd))
-	if err != nil {
-		return 0, nil, err
-	}
-	q := btrfs.QgroupID(0, id)
-	parents, err := btrfs.QgroupParents(fd, q)
+// parents returns the qgroups the subvolume is in.
+func (s subvolume) parents() ([]uint64, error) {
+	parents, err := ops.qgroupParents(s.fd, s.qgroup())
 	if errors.Is(err, btrfs.ErrQuotaNotEnabled) {
-		return q, nil, nil // quotas off: in no group
+		return nil, nil // quotas off: in no group
 	}
-	return q, parents, err
+	return parents, err
 }
 
 // groupMembership prints the subvolume's qgroup and the qgroups it is in.
@@ -391,16 +460,16 @@ func groupMembership(args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: nexus-quota group-membership <path>")
 	}
-	fd, err := openSubvolume(args[0])
+	sv, err := resolveSubvolume(args[0])
 	if err != nil {
 		return err
 	}
-	defer unix.Close(fd) //nolint:errcheck // read-only fd
-	q, parents, err := subvolParents(fd)
+	defer sv.close()
+	parents, err := sv.parents()
 	if err != nil {
 		return err
 	}
-	out := membershipJSON{Qgroup: btrfs.FormatQgroupID(q), Parents: []string{}}
+	out := membershipJSON{Qgroup: btrfs.FormatQgroupID(sv.qgroup()), Parents: []string{}}
 	for _, p := range parents {
 		out.Parents = append(out.Parents, btrfs.FormatQgroupID(p))
 	}
@@ -451,17 +520,17 @@ func snapshotInherit(args []string) error {
 	if err != nil {
 		return err
 	}
-	srcFd, err := openSubvolume(a.src)
+	src, err := resolveDirect(a.src) // the snapshot ioctl needs the source open
 	if err != nil {
 		return err
 	}
-	defer unix.Close(srcFd) //nolint:errcheck // read-only fd
+	defer src.close()
 	dstFd, err := roots.Open(a.destDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, false)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(dstFd) //nolint:errcheck // read-only fd
-	_, parents, err := subvolParents(srcFd)
+	parents, err := src.parents()
 	if err != nil {
 		return err
 	}
@@ -472,7 +541,7 @@ func snapshotInherit(args []string) error {
 	if m != btrfs.MemberExpected {
 		return fmt.Errorf("%s: %w: in no level-1 qgroup, want %s", a.src, btrfs.ErrQgroupMembership, btrfs.FormatQgroupID(a.group))
 	}
-	return btrfs.CreateSnapshotInheritFD(srcFd, dstFd, a.name, a.readOnly, a.group)
+	return btrfs.CreateSnapshotInheritFD(src.fd, dstFd, a.name, a.readOnly, a.group)
 }
 
 // groupDetach takes the subvolume at path out of a level-1 qgroup and
@@ -488,17 +557,13 @@ func groupDetach(args []string) error {
 	if err != nil {
 		return err
 	}
-	fd, err := openSubvolume(args[0])
+	sv, err := resolveSubvolume(args[0])
 	if err != nil {
 		return err
 	}
-	defer unix.Close(fd) //nolint:errcheck // read-only fd
-	path := helperroots.FdDirPath(fd)
-	q, _, err := subvolParents(fd)
-	if err != nil {
-		return err
-	}
-	members, err := btrfs.QgroupMembers(fd, group)
+	defer sv.close()
+	q := sv.qgroup()
+	members, err := ops.qgroupMembers(sv.fd, group)
 	if errors.Is(err, btrfs.ErrQuotaNotEnabled) {
 		return nil
 	}
@@ -516,8 +581,8 @@ func groupDetach(args []string) error {
 	// operator's consent. When the kernel marks qgroups inconsistent, the
 	// operator runs one rescan per node after all groups are detached, and
 	// first snapshot joins fail closed until then.
-	if _, err := btrfs.RemoveQgroupRelation(path, q, group); err != nil {
+	if _, err := ops.removeRelation(sv.dir(), q, group); err != nil {
 		return err
 	}
-	return btrfs.DestroyQgroup(path, group)
+	return ops.destroyQgroup(sv.dir(), group)
 }

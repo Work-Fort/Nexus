@@ -273,6 +273,12 @@ following symlinks; any other path is refused before a mount, ioctl or exec:
   must be owned by root and not group- or world-writable, and the file must
   not be a symlink, or the helpers refuse to run.
 
+`nexus-quota` finds a drive's subvolume ID through the drive's parent
+directory and never opens the drive itself, so limits, usage and snapshot
+groups also work on a drive whose root belongs to another user with mode
+`0700`, with `cap_sys_admin` alone. Only a snapshot into a snapshot group
+still needs the drive to be readable.
+
 A `drives-dir` or `cold-drives-dir` outside these, or `root_size` on a btrfs
 containerd snapshotter (its snapshots live under containerd's own directory,
 for example `/var/lib/containerd/io.containerd.snapshotter.v1.btrfs`), needs
