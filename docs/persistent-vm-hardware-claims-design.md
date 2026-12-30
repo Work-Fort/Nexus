@@ -284,7 +284,7 @@ devices and delegated jobs.
   capability check callers make before create).
 - `POST /v1/keyed/vms` normalizes `device_classes` (known classes, duplicates
   dropped in first-seen order) before hashing the request, so a replay with
-  other classes is an idempotency conflict (409) and never deletes anything.
+  other classes, or the same classes in another order, is an idempotency conflict (409) and never deletes anything.
 - In `HostDevice` responses, `vm_id` is the first attachment; a shared mapping
   may be attached to more VMs.
 - Errors use the existing sentinels: `ErrForbidden` (403) for policy refusals,

@@ -206,6 +206,11 @@ func TestVMHardware_KeyedCreateReplay(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"device_classes":["gpu","rdma"]`) {
 		t.Fatalf("replay body: %s", rec.Body)
 	}
+	// The same classes in another order conflict: order is kept.
+	rec = doRequest(h, "POST", "/v1/keyed/vms", body("rdma", "gpu"))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("reordered classes: %d %s", rec.Code, rec.Body)
+	}
 	// Other classes conflict, and the first VM is kept.
 	rec = doRequest(h, "POST", "/v1/keyed/vms", body("npu"))
 	if rec.Code != http.StatusConflict {

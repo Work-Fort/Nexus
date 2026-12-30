@@ -233,8 +233,9 @@ func registerKeyedRoutes(api huma.API, svc *app.VMService) {
 		norm := input.Body
 		norm.IdempotencyKey = ""
 		norm.Owner = owner
-		// Normalized, so a replay with the same classes in another order or
-		// with duplicates matches, and other classes conflict.
+		// Normalized (deduplicated, first-seen order kept), so a replay that
+		// only repeats classes matches; other classes or the same classes in
+		// another order conflict.
 		dc, err := app.NormalizeVMDeviceClasses(input.Body.DeviceClasses)
 		if err != nil {
 			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
