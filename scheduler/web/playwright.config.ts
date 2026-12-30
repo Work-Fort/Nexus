@@ -10,8 +10,9 @@ const executablePath = wanted !== "playwright" && existsSync(wanted) ? wanted : 
 
 export default defineConfig({
   testDir: "e2e",
-  // the screenshot spec runs only on its own ("mise run scheduler:screens" sets NEXUS_SCREENS)
-  testMatch: process.env.NEXUS_SCREENS === "cluster" ? "cluster-vms.spec.ts" : process.env.NEXUS_SCREENS ? "screens.spec.ts" : /(walkthrough|busy|scoped-styles|vm-logs)\.spec\.ts/,
+  // screenshot specs run only on their own: "mise run scheduler:screens" sets NEXUS_SCREENS;
+  // NEXUS_SCREENS=cluster or NEXUS_SCREENS=vm-logs picks that view's screenshots instead
+  testMatch: process.env.NEXUS_SCREENS === "cluster" ? "cluster-vms.spec.ts" : process.env.NEXUS_SCREENS === "vm-logs" ? "vm-logs-screens.spec.ts" : process.env.NEXUS_SCREENS ? "screens.spec.ts" : /[\\/](walkthrough|busy|scoped-styles|vm-logs)\.spec\.ts$/,
   outputDir: "e2e/test-results",
   workers: 1, // one daemon, one browser: keep the machine quiet
   fullyParallel: false,
