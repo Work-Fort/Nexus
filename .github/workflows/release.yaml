@@ -22,6 +22,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     steps:
       - uses: actions/checkout@v6
         with:
@@ -31,6 +33,8 @@ jobs:
 
   test-postgres:
     runs-on: ubuntu-latest
+    env:
+      REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     services:
       postgres:
         image: postgres:17

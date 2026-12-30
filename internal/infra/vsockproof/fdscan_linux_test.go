@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -133,45 +134,139 @@ func openFDs(t *testing.T) int {
 
 // child starts a process that stays until the test ends and holds a socket and two pipes. It has
 // answered once before child returns: until then the dynamic linker and libc still open and close
-// files, and two scans of it may differ.
-func child(t *testing.T) (*exec.Cmd, procident.ProcRef) {
+// files, and two scans of it may differ. held are this process's own handles on the child's
+// descriptors, indexed by the child's descriptor number.
+func child(t *testing.T) (cmd *exec.Cmd, ref procident.ProcRef, held []*os.File) {
 	t.Helper()
+	keep := func(f *os.File, err error) *os.File {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		return f
+	}
 	a, b, err := socketpair()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = a.Close(); _ = b.Close() }()
-	cmd := exec.Command("cat") // blocks on its open stdin
+	keep(a, err)
+	keep(b, nil)
+	stdin, in, err := os.Pipe()
+	keep(stdin, err)
+	keep(in, nil)
+	out, stdout, err := os.Pipe()
+	keep(out, err)
+	keep(stdout, nil)
+	stderr := keep(os.OpenFile(os.DevNull, os.O_WRONLY, 0))
+
+	// Shell builtins only, which open nothing; cat may keep a pipe of its own for splice.
+	cmd = exec.Command("sh", "-c", `read -r x; echo "$x"; read -r x`)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.ExtraFiles = []*os.File{a}
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	if _, err := in.Write([]byte{'x'}); err != nil {
+	if _, err := in.WriteString("x\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadFull(out, make([]byte, 1)); err != nil {
+	if err := out.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(out, make([]byte, 2)); err != nil {
 		t.Fatalf("child did not start: %v", err)
 	}
-	ref, err := procident.Observe("/proc", cmd.Process.Pid)
+	ref, err = procident.Observe("/proc", cmd.Process.Pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cmd, ref
+	return cmd, ref, []*os.File{stdin, stdout, stderr, a}
 }
 
-// The pidfd reader against a real process: the same result as /proc/<pid>/fd, every duplicate
-// close-on-exec, and none left open whichever way the read ends.
+type getfdFunc func(pidfd, fd, flags int) (int, error)
+
+// heldGetfd stands in for pidfd_getfd where seccomp blocks it: it duplicates this process's own
+// handle on the same open file. Whatever else the child has open it inherited from this process
+// under the same number, for example from the shell that ran the tests.
+func heldGetfd(held []*os.File) getfdFunc {
+	return func(_, fd, _ int) (int, error) {
+		if fd >= len(held) {
+			if fl, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err != nil || fl&unix.FD_CLOEXEC != 0 {
+				return -1, unix.EBADF
+			}
+			return unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+		}
+		c, err := held[fd].SyscallConn()
+		if err != nil {
+			return -1, err
+		}
+		dup, derr := -1, error(nil)
+		if err := c.Control(func(own uintptr) { dup, derr = unix.FcntlInt(own, unix.F_DUPFD_CLOEXEC, 0) }); err != nil {
+			return -1, err
+		}
+		return dup, derr
+	}
+}
+
+// requirePidfdGetfd set to 1 turns a blocked pidfd_getfd into a failure. The CI jobs that run
+// directly on a host set it, so the real system call is always tested there.
+const requirePidfdGetfd = "REQUIRE_PIDFD_GETFD"
+
+// maySkipGetfd reports whether the kernel test may be skipped after pidfd_getfd failed with err.
+// The default seccomp profile of containers refuses the call with EPERM (or ENOSYS).
+func maySkipGetfd(err error, require string) bool {
+	return require != "1" && (errors.Is(err, unix.EPERM) || errors.Is(err, unix.ENOSYS))
+}
+
+func TestMaySkipGetfd(t *testing.T) {
+	for _, c := range []struct {
+		err     error
+		require string
+		want    bool
+	}{
+		{unix.EPERM, "", true},
+		{unix.ENOSYS, "", true},
+		{fmt.Errorf("pidfd_getfd 0: %w", unix.EPERM), "0", true},
+		{unix.EPERM, "1", false},
+		{unix.ENOSYS, "1", false},
+		{unix.EBADF, "", false},
+		{unix.EACCES, "", false},
+		{unix.ESRCH, "", false},
+		{nil, "", false},
+	} {
+		if got := maySkipGetfd(c.err, c.require); got != c.want {
+			t.Errorf("%v with %s=%q: skip %t, want %t", c.err, requirePidfdGetfd, c.require, got, c.want)
+		}
+	}
+}
+
+// The pidfd reader against a real process. The whole suite runs everywhere with heldGetfd, and
+// also with the real system call unless the container's seccomp profile blocks it.
 func TestPidfdFDs(t *testing.T) {
-	_, ref := child(t)
+	_, ref, held := child(t)
+	pidfd, err := unix.PidfdOpen(ref.PID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(pidfd) }()
+
+	t.Run("kernel_pidfd_getfd", func(t *testing.T) {
+		dup, err := unix.PidfdGetfd(pidfd, 0, 0)
+		if maySkipGetfd(err, os.Getenv(requirePidfdGetfd)) {
+			t.Skipf("pidfd_getfd blocked by container seccomp; set %s=1 to require (%v)", requirePidfdGetfd, err)
+		}
+		if err != nil {
+			t.Fatalf("pidfd_getfd: %v", err)
+		}
+		_ = unix.Close(dup)
+		testPidfdFDs(t, ref, pidfd, unix.PidfdGetfd)
+	})
+	t.Run("held_descriptors", func(t *testing.T) {
+		testPidfdFDs(t, ref, pidfd, heldGetfd(held))
+	})
+}
+
+// testPidfdFDs requires the same result as /proc/<pid>/fd, every duplicate close-on-exec, and
+// none left open whichever way the read ends.
+func testPidfdFDs(t *testing.T, ref procident.ProcRef, pidfd int, getfd getfdFunc) {
 	want, err := ScanInstanceFDs("/proc", ref)
 	if err != nil {
 		t.Fatal(err)
@@ -179,18 +274,13 @@ func TestPidfdFDs(t *testing.T) {
 	if !slices.ContainsFunc(want, func(f FDInfo) bool { return f.FD == 3 && f.SocketInode != 0 }) {
 		t.Fatalf("inherited socket not found: %+v", want)
 	}
-	pidfd, err := unix.PidfdOpen(ref.PID, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = unix.Close(pidfd) }()
 	before := openFDs(t)
 	dups := 0
 	good := pidfdFDs{
 		dir:   filepath.Join("/proc", strconv.Itoa(ref.PID), "fdinfo"),
 		pidfd: pidfd,
 		getfd: func(pidfd, fd, flags int) (int, error) {
-			dup, err := unix.PidfdGetfd(pidfd, fd, flags)
+			dup, err := getfd(pidfd, fd, flags)
 			if err == nil {
 				dups++
 				if fl, err := unix.FcntlInt(uintptr(dup), unix.F_GETFD, 0); err != nil || fl&unix.FD_CLOEXEC == 0 {
@@ -238,6 +328,11 @@ func TestPidfdFDs(t *testing.T) {
 	if err := os.Mkdir(badDir.dir, 0); err != nil {
 		t.Fatal(err)
 	}
+	noDir := good
+	noDir.dir = filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(noDir.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string]struct {
 		p    pidfdFDs
 		want error
@@ -249,6 +344,7 @@ func TestPidfdFDs(t *testing.T) {
 		"getfd ESRCH":      {failing(1, unix.ESRCH), unix.ESRCH},
 		"readlink EACCES":  {badLink, unix.EACCES},
 		"fdinfo EACCES":    {badDir, unix.EACCES},
+		"fdinfo ENOTDIR":   {noDir, unix.ENOTDIR}, // refused for root as well
 	} {
 		if os.Geteuid() == 0 && name == "fdinfo EACCES" {
 			continue // root reads any directory
@@ -266,7 +362,7 @@ func TestPidfdFDs(t *testing.T) {
 // An exited child keeps its start time until it is reaped; it must not scan as a live process
 // without descriptors.
 func TestScanExitedProcess(t *testing.T) {
-	cmd, ref := child(t)
+	cmd, ref, _ := child(t)
 	pidfd, err := unix.PidfdOpen(ref.PID, 0)
 	if err != nil {
 		t.Fatal(err)
