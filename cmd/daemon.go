@@ -840,6 +840,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svc.StartCrashMonitor(monitorCtx)
 	svc.StartHealthMonitor(monitorCtx)
 	svc.StartReaper(monitorCtx, 30*time.Second)
+	svc.SweepCloneArtifacts(monitorCtx)
 	svc.StartDriveTiering(monitorCtx)
 	svc.StartDriveSnapshotSchedules(monitorCtx)
 	svc.StartDriveSnapshotSpace(monitorCtx, time.Minute)
