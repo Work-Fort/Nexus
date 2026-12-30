@@ -174,6 +174,10 @@ func TestDriveScopeOwnerSelf(t *testing.T) {
 		if !n.drive(t, "own").PinHot {
 			t.Error("pin_hot not stored")
 		}
+		expect(t, n, http.StatusOK, "owning", "POST", "/v1/drives/own/resize", `{"size":"2Gi"}`)
+		if d := n.drive(t, "own"); d.SizeBytes != 2<<30 {
+			t.Errorf("size = %d, want %d", d.SizeBytes, 2<<30)
+		}
 		expect(t, n, http.StatusOK, "owning", "POST", "/v1/drives/own/attach", attachBody("mine", false))
 		if d := n.drive(t, "own"); len(d.Attachments) != 1 {
 			t.Errorf("attachments = %v, want one", d.Attachments)
@@ -197,6 +201,7 @@ func TestDriveScopeOwnerSelf(t *testing.T) {
 		refused(t, n, "owning", "theirs", "DELETE", "/v1/drives/theirs", "", scope)
 		refused(t, n, "owning", "theirs", "PUT", "/v1/drives/theirs/pin-hot", `{"pin_hot":true}`, scope)
 		refused(t, n, "owning", "theirs", "POST", "/v1/drives/theirs/stage-hot", "", scope)
+		refused(t, n, "owning", "theirs", "POST", "/v1/drives/theirs/resize", `{"size":"2Gi"}`, scope)
 		if got := listedDrives(t, n, "owning"); len(got) != 0 {
 			t.Errorf("list = %v, want none", got)
 		}

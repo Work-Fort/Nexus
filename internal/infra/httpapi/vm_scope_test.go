@@ -284,7 +284,7 @@ var otherOps = []string{
 	"keyed-create-drive", "keyed-create-vm", "keyed-conditional-delete-drive", "keyed-conditional-delete-vm",
 	// Host-local drive credentials act on a drive, not a VM.
 	"enroll-drive-credential", "get-drive-credential", "retire-drive-credential", "protect-drive-credential",
-	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
+	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "resize-drive", "stage-drive-hot", "set-drive-owner",
 	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot", "rollback-drive-snapshot",
 	"update-drive-snapshot", "delete-drive-snapshot", "set-drive-snapshot-space",
 	"list-drive-snapshot-schedules", "create-drive-snapshot-schedule", "get-drive-snapshot-schedule",
