@@ -532,8 +532,9 @@ faked):
 - `HardwareClassOf`: every prefix, CDI names, a symlink alias, and an unknown
   node gives `device`.
 - `NexusPolicyLimits` merging: OR of `AllowPersistentHardware`, the union of
-  classes, `mergeCap` for `MaxPersistentHardwareVMs`, the `GPU` fallback,
-  negative and unknown values refused, and admin-tier widening detection.
+  classes within each workload type only (no job-to-VM widening), `mergeCap`
+  for `MaxPersistentHardwareVMs`, negative and unknown values refused, and
+  admin-tier widening detection.
 - `checkHardwarePolicy`: a table over persistent or not, each class, the cap
   reached, `excludeVMID`, and loopback.
 - Each path in section 5 with a fake policy: create, attach, set classes,
@@ -554,8 +555,10 @@ e2e (the existing e2e suites, with fake device nodes created under a test
 - runc: create a VM with `--device-class gpu` and check the resolved nodes
   appear in the container spec; stop, start and check they're resolved again;
   inspect and list show `hardware`.
-- runc: a jobs-only policy (`GPU: true` without `AllowPersistentHardware`):
-  an ephemeral GPU VM succeeds, a `do-not-reap` GPU VM gets 403, and adding the
+- runc: a jobs-only policy (`job_device_classes: ["gpu"]`, no
+  `vm_device_classes`, no `allow_persistent_hardware`): a GPU job succeeds,
+  while both an untagged GPU VM and a `do-not-reap` GPU VM get 403. A
+  `vm_device_classes: ["gpu"]` grant allows the untagged VM, and adding the
   tag later gets 403.
 - runc: `MaxPersistentHardwareVMs: 1` allows the first and refuses the second.
 - Kata: `--device-class gpu` gets 400; an exclusive non-CDI device attach still
