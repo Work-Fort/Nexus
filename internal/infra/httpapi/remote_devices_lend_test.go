@@ -44,8 +44,10 @@ func TestOwnerLendsToVMWithoutDeviceUse(t *testing.T) {
 	if body["lent_by"] != "alice" || body["lessee"] != "bob" || body["vm_id"] != "vm-phone" {
 		t.Fatalf("lease = %v", body)
 	}
-	if len(az.reqs) != 0 {
-		t.Fatalf("an owner lend asked the authorizer: %+v", az.reqs)
+	// The owner's consent is this request; Hive checks only that the
+	// verified recipient (the VM's owner, never the lender) is eligible.
+	if len(az.reqs) != 1 || !az.reqs[0].OwnerLend || az.reqs[0].Principal != "bob" || az.reqs[0].CallerAuthorization != "" {
+		t.Fatalf("owner lend authz = %+v, want one owner_lend check for bob", az.reqs)
 	}
 	// The list shows lent_by, the target and the expiry.
 	resp, list := s.do(http.MethodGet, "/v1/remote-devices", nil)
@@ -78,10 +80,11 @@ func TestLeaseExpiryValidation(t *testing.T) {
 	s, _, id := lendServer(t)
 	path := "/v1/remote-devices/" + id + "/lease"
 	for name, b := range map[string]map[string]any{
-		"both":     {"ttl_sec": 60, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
-		"past":     {"expires_at": time.Now().Add(-time.Hour).Format(time.RFC3339)},
-		"over max": {"expires_at": time.Now().Add(8 * 24 * time.Hour).Format(time.RFC3339)},
-		"bad":      {"expires_at": "tomorrow"},
+		"both":                         {"ttl_sec": 60, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
+		"past":                         {"expires_at": time.Now().Add(-time.Hour).Format(time.RFC3339)},
+		"until_revoked and ttl":        {"until_revoked": true, "ttl_sec": 60},
+		"until_revoked and expires_at": {"until_revoked": true, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
+		"bad":                          {"expires_at": "tomorrow"},
 	} {
 		if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPost, path, b); resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%s: %d %v", name, resp.StatusCode, body)
@@ -105,8 +108,19 @@ func TestExtendLease(t *testing.T) {
 			t.Fatalf("%s extend: %d %v", who, resp.StatusCode, body)
 		}
 	}
-	if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPatch, path, map[string]any{"ttl_sec": 8 * 24 * 3600}); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("over max: %d %v", resp.StatusCode, body)
+	for name, b := range map[string]map[string]any{
+		"none":                  {},
+		"zero":                  {"ttl_sec": 0},
+		"until_revoked and ttl": {"until_revoked": true, "ttl_sec": 60},
+		"ttl and expires_at":    {"ttl_sec": 60, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)},
+	} {
+		if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPatch, path, b); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: %d %v", name, resp.StatusCode, body)
+		}
+	}
+	// No 7-day ceiling: a longer deadline is the owner's choice.
+	if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPatch, path, map[string]any{"ttl_sec": 8 * 24 * 3600}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("8 days: %d %v", resp.StatusCode, body)
 	}
 	if resp, body := s.doAs(mtlsCaller("alice"), http.MethodPatch, path, map[string]any{"ttl_sec": 3600, "lease_id": "rdl_stale"}); resp.StatusCode != http.StatusConflict {
 		t.Fatalf("stale lease id: %d %v", resp.StatusCode, body)

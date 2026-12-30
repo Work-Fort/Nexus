@@ -389,10 +389,12 @@ func (r *endpointRun) writeLocked(revision uint64, eps []*nexusv1.RemoteDeviceEn
 }
 
 // endpointView is the snapshot entry of one lease.
-func endpointView(leaseID, kind, endpoint string, expiresAt *time.Time) *nexusv1.RemoteDeviceEndpoint {
+func endpointView(leaseID, kind, endpoint string, expiresAt *time.Time, untilRevoked bool) *nexusv1.RemoteDeviceEndpoint {
 	ep := &nexusv1.RemoteDeviceEndpoint{LeaseId: leaseID, Kind: strings.ToLower(kind), Endpoint: endpoint}
 	if expiresAt != nil && !expiresAt.IsZero() {
 		ep.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
+	} else if untilRevoked {
+		ep.UntilRevoked = true
 	}
 	return ep
 }

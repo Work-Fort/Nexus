@@ -38,6 +38,11 @@ type CrossNodeLeaseRequest struct {
 	// Principal is the worker principal; the owner node runs the same
 	// CheckDeviceUse for it against the device's owner as a local attach.
 	Principal string
+	// At most one of TTL, ExpiresAt and UntilRevoked, from the selector;
+	// none takes the attacher's finite default.
+	TTL          time.Duration
+	ExpiresAt    time.Time
+	UntilRevoked bool
 	// Target: exactly one of (VMID, VMInstanceID) or (JobID, AttemptID),
 	// both fields set.
 	VMID         string
@@ -150,6 +155,7 @@ func (m *Manager) acquireCrossNode(ctx context.Context, a CrossNodeAttacher, sel
 			continue
 		}
 		xl, err := a.Lease(ctx, c, CrossNodeLeaseRequest{Principal: req.Principal,
+			TTL: sel.TTL, ExpiresAt: sel.ExpiresAt, UntilRevoked: sel.UntilRevoked,
 			VMID: req.VMID, VMInstanceID: req.VMInstanceID, JobID: req.JobID, AttemptID: req.AttemptID,
 			RequestID: crossNodeRequestID(req, index), BindIP: req.BindIP, ClientIP: req.ClientIP})
 		var d *domain.RemoteDeviceDeniedError

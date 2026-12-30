@@ -238,6 +238,10 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpValidation, "invalid expires_at")
 			return
 		}
+		if req.GetUntilRevoked() && !exp.IsZero() {
+			writePeerError(w, rdpValidation, "expires_at and until_revoked: give one")
+			return
+		}
 		if target.isJob() {
 			// A job attempt is bridged only while this node holds its own
 			// prepared reservation for it (created by its own job start,
@@ -245,7 +249,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			// anything else, and never binds on a shared host address.
 			key, inst := target.hostKey()
 			spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
-				VMID: key, VMInstanceID: inst, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp, DeviceKind: req.GetDeviceKind()}
+				VMID: key, VMInstanceID: inst, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp, UntilRevoked: req.GetUntilRevoked(), DeviceKind: req.GetDeviceKind()}
 			endpoint, err := host.Create(r.Context(), spec, tid)
 			if err != nil {
 				writePeerError(w, bridgeErrorCode(err), err.Error())
@@ -263,7 +267,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			// A VM run this node is creating (not yet live), for the
 			// create-time attach this node originated.
 			spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
-				VMID: prep.ID, VMInstanceID: prep.InstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp,
+				VMID: prep.ID, VMInstanceID: prep.InstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp, UntilRevoked: req.GetUntilRevoked(),
 				DeviceKind: req.GetDeviceKind()}
 			endpoint, err := host.Create(r.Context(), spec, tid)
 			if err != nil {
@@ -290,7 +294,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			return
 		}
 		spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
-			VMID: target.VMID, VMInstanceID: target.VMInstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp,
+			VMID: target.VMID, VMInstanceID: target.VMInstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp, UntilRevoked: req.GetUntilRevoked(),
 			DeviceKind: req.GetDeviceKind()}
 		endpoint, err := host.Create(r.Context(), spec, tid)
 		if err != nil {
@@ -371,13 +375,17 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		}
 		// A job attempt's extension is checked by BridgeHost against the
 		// attempt this node still runs (or has prepared).
-		spec, err := host.Update(r.Context(), leaseID, req.GetLeaseGeneration(), key, inst, exp, tid)
+		if req.GetUntilRevoked() && !exp.IsZero() {
+			writePeerError(w, rdpValidation, "expires_at and until_revoked: give one")
+			return
+		}
+		spec, err := host.UpdateDuration(r.Context(), leaseID, req.GetLeaseGeneration(), key, inst, exp, req.GetUntilRevoked(), tid)
 		if err != nil {
 			writePeerError(w, bridgeErrorCode(err), err.Error())
 			return
 		}
 		writeProto(w, http.StatusOK, &nexusv1.UpdateRemoteDevicePeerBridgeResponse{LeaseId: leaseID, LeaseGeneration: spec.Generation, VmInstanceId: spec.VMInstanceID,
-			ExpiresAt: formatOptionalTime(spec.ExpiresAt)})
+			ExpiresAt: formatOptionalTime(spec.ExpiresAt), UntilRevoked: spec.UntilRevoked && spec.ExpiresAt.IsZero()})
 	}
 }
 
@@ -717,7 +725,7 @@ func (b *PeerRemoteBridge) Bind(ctx context.Context, rb remotedev.RemoteBind) (s
 	err := callPeerProto(ctx, b.Peers, rb.VMNodeID, http.MethodPost, "/v1/peer/remote-devices/bridges", &nexusv1.CreateRemoteDevicePeerBridgeRequest{
 		LeaseId: rb.LeaseID, LeaseGeneration: rb.Generation, DeviceId: rb.DeviceID, DeviceKind: rb.DeviceKind, DeviceSerial: rb.DeviceSerial,
 		DeviceOwner: rb.DeviceOwner, VmId: vmID, VmInstanceId: inst, Target: tgt, DeviceNodeId: b.Peers.SelfID(), BridgeToken: rb.BridgeToken,
-		ExpiresAt: formatOptionalTime(rb.ExpiresAt), Caller: rb.Caller,
+		ExpiresAt: formatOptionalTime(rb.ExpiresAt), UntilRevoked: rb.UntilRevoked && rb.ExpiresAt.IsZero(), Caller: rb.Caller,
 	}, &resp)
 	if err != nil {
 		return "", err
@@ -736,7 +744,7 @@ func (b *PeerRemoteBridge) Update(ctx context.Context, rb remotedev.RemoteBind, 
 	vmID, inst, tgt := bindWireTarget(rb)
 	return callPeerProto(ctx, b.Peers, rb.VMNodeID, http.MethodPatch, "/v1/peer/remote-devices/bridges/"+url.PathEscape(rb.LeaseID),
 		&nexusv1.UpdateRemoteDevicePeerBridgeRequest{LeaseGeneration: rb.Generation, VmId: vmID, VmInstanceId: inst, Target: tgt,
-			ExpiresAt: formatOptionalTime(exp), Caller: caller}, nil)
+			ExpiresAt: formatOptionalTime(exp), UntilRevoked: rb.UntilRevoked && exp.IsZero(), Caller: caller}, nil)
 }
 
 // Unbind implements remotedev.RemoteBridge.

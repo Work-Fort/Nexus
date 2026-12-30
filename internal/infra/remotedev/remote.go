@@ -32,6 +32,8 @@ type RemoteVMTarget struct {
 	VMID       string
 	InstanceID string
 	Owner      string
+	// RunsAs is the identity the target runs as, when its node knows it.
+	RunsAs string
 	// JobID and AttemptID, set instead of VMID and InstanceID, name the job
 	// attempt of a create-time attach on NodeID. Never both.
 	JobID     string
@@ -78,7 +80,9 @@ type RemoteBind struct {
 	AttemptID   string
 	BridgeToken string
 	ExpiresAt   time.Time
-	Caller      *nexusv1.PeerCallerIdentity
+	// UntilRevoked: no deadline by the lender's choice (ExpiresAt zero).
+	UntilRevoked bool
+	Caller       *nexusv1.PeerCallerIdentity
 }
 
 // RemoteBridge reaches VM hosts over the peer transport.
@@ -150,7 +154,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
 		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, JobID: g.remote.JobID, AttemptID: g.remote.AttemptID,
-		BridgeToken: tok, Caller: g.remote.Caller}
+		BridgeToken: tok, Caller: g.remote.Caller, UntilRevoked: l.untilRevoked}
 	if l.expiresAt != nil {
 		rb.ExpiresAt = *l.expiresAt
 	}
@@ -197,7 +201,15 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	l.remote.committing = true
 	l.endpoint = endpoint
 	commit := l.remote.bind
+	// Queued under m.mu as the lease stops being pending, before any
+	// stream can open on it (AttachRemoteStream refuses pending leases),
+	// so stream_open always follows it. A failed commit releases the
+	// lease, whose ended frame follows this one.
+	tun := d.tun
+	view := l.view()
+	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
 	m.mu.Unlock()
+	tun.flush(seq)
 
 	// The commit evidence for the VM host: a PATCH it never gets for a
 	// pending reservation. Only then does it publish the endpoint to the VM.
@@ -211,10 +223,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		m.mu.Unlock()
 		return nil, fmt.Errorf("lease %s ended during bridge commit: %w", l.id, domain.ErrRemoteDeviceLeased)
 	}
-	tun := d.tun
-	view := l.view()
 	m.mu.Unlock()
-	tun.sendLeaseUpdated(d.id, &view)
 	m.opts.Log.Info("remote device leased to a vm on another node", "device", d.id, "lease", l.id, "generation", gen, "vm", g.vmID, "vm_node", rb.VMNodeID, "endpoint", endpoint)
 	return l, nil
 }
@@ -267,11 +276,13 @@ func (m *Manager) updateRemote(ctx context.Context, l *lease, exp time.Time, cal
 	}
 	rb := r.bind
 	m.mu.Unlock()
+	// A zero expiry on an extension is until_revoked.
+	rb.UntilRevoked = exp.IsZero()
 	if err := br.Update(ctx, rb, exp, caller); err != nil {
 		return err
 	}
 	m.mu.Lock()
-	l.remote.bind.ExpiresAt = exp
+	l.remote.bind.ExpiresAt, l.remote.bind.UntilRevoked = exp, exp.IsZero()
 	m.mu.Unlock()
 	return nil
 }

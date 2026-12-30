@@ -83,6 +83,9 @@ type AttachRecord struct {
 	Endpoint   string
 	// ExpiresAt is set by the first request only; repeats never move it.
 	ExpiresAt time.Time
+	// UntilRevoked: the lease has no deadline (ExpiresAt is zero); it ends
+	// only with its lease.
+	UntilRevoked bool
 }
 
 // AttachLedger binds create-time attach request_ids to their inputs and
@@ -116,11 +119,20 @@ func NewAttachLedger(now func() time.Time) *AttachLedger {
 // ErrRequestIDConflict; a pending one is ErrAttachPending. A committed
 // record whose expiry has passed is ended on the spot and conflicts.
 func (l *AttachLedger) Begin(requestID string, b AttachBinding, ttl time.Duration) (rec AttachRecord, fresh bool, err error) {
+	return l.BeginDuration(requestID, b, l.now().Add(ttl), false)
+}
+
+// BeginDuration is Begin with the first-write duration given as an absolute
+// deadline, or as untilRevoked (expiresAt then zero: no deadline).
+func (l *AttachLedger) BeginDuration(requestID string, b AttachBinding, expiresAt time.Time, untilRevoked bool) (rec AttachRecord, fresh bool, err error) {
+	if untilRevoked {
+		expiresAt = time.Time{}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	r, ok := l.records[requestID]
 	if !ok {
-		r = &AttachRecord{RequestID: requestID, Binding: b, State: AttachPending, ExpiresAt: l.now().Add(ttl)}
+		r = &AttachRecord{RequestID: requestID, Binding: b, State: AttachPending, ExpiresAt: expiresAt, UntilRevoked: untilRevoked}
 		l.records[requestID] = r
 		l.pending[requestID] = make(chan struct{})
 		return *r, true, nil
@@ -128,7 +140,7 @@ func (l *AttachLedger) Begin(requestID string, b AttachBinding, ttl time.Duratio
 	if r.Binding != b {
 		return AttachRecord{}, false, ErrRequestIDConflict
 	}
-	if r.State == AttachCommitted && !l.now().Before(r.ExpiresAt) {
+	if r.State == AttachCommitted && r.expired(l.now()) {
 		l.endLocked(r)
 	}
 	switch r.State {
@@ -158,7 +170,7 @@ func (l *AttachLedger) Commit(requestID, leaseID string, generation uint64, endp
 	if !ok || r.State != AttachPending {
 		return false
 	}
-	if !l.now().Before(r.ExpiresAt) {
+	if r.expired(l.now()) {
 		l.endLocked(r)
 		return false
 	}
@@ -197,7 +209,7 @@ func (l *AttachLedger) Committed(leaseID string) bool {
 	defer l.mu.Unlock()
 	for _, r := range l.records {
 		if r.LeaseID == leaseID {
-			return r.State == AttachCommitted && l.now().Before(r.ExpiresAt)
+			return r.State == AttachCommitted && !r.expired(l.now())
 		}
 	}
 	return false
@@ -228,4 +240,10 @@ func (l *AttachLedger) unblockLocked(requestID string) {
 		close(ch)
 		delete(l.pending, requestID)
 	}
+}
+
+// expired reports whether r's deadline has passed; an until_revoked record
+// has none.
+func (r *AttachRecord) expired(now time.Time) bool {
+	return !r.UntilRevoked && !now.Before(r.ExpiresAt)
 }

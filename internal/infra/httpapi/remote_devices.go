@@ -247,6 +247,12 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 			return
 		}
 		id := r.PathValue("id")
+		// The ingress node refuses a body naming no valid duration before
+		// resolving or forwarding to the device's node.
+		if _, err := validateExtendBody(&body, time.Now()); err != nil {
+			writeRemoteDeviceErrorFor(w, id, err)
+			return
+		}
 		if peers != nil {
 			owner, ok := resolveForPublic(w, r, mgr, peers, id)
 			if !ok {
@@ -282,18 +288,47 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 	}
 }
 
+// validateExtendBody checks that an extend body names exactly one duration:
+// ttl_sec > 0, an expires_at in the future, or until_revoked. It returns the
+// parsed deadline.
+func validateExtendBody(body *nexusv1.ExtendRemoteDeviceLeaseRequest, now time.Time) (time.Time, error) {
+	if body.GetTtlSec() < 0 {
+		return time.Time{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
+	}
+	exp, err := parseExpiry(body.GetExpiresAt())
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
+	}
+	set := 0
+	if body.GetTtlSec() > 0 {
+		set++
+	}
+	if !exp.IsZero() {
+		set++
+	}
+	if body.GetUntilRevoked() {
+		set++
+	}
+	switch {
+	case set == 0:
+		return time.Time{}, fmt.Errorf("ttl_sec, expires_at or until_revoked: required: %w", domain.ErrValidation)
+	case set > 1:
+		return time.Time{}, fmt.Errorf("ttl_sec, expires_at and until_revoked: give exactly one: %w", domain.ErrValidation)
+	case !exp.IsZero() && !exp.After(now):
+		return time.Time{}, fmt.Errorf("expires_at: must be in the future: %w", domain.ErrValidation)
+	}
+	return exp, nil
+}
+
 // extendRemoteDeviceLease extends device id's lease for the caller in ctx;
 // generation, when set, fences the lease.
 func extendRemoteDeviceLease(ctx context.Context, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), id string, body *nexusv1.ExtendRemoteDeviceLeaseRequest, generation uint64) (domain.RemoteDeviceLease, error) {
-	if body.TtlSec < 0 {
-		return domain.RemoteDeviceLease{}, fmt.Errorf("ttl_sec must be positive: %w", domain.ErrValidation)
-	}
-	exp, err := parseExpiry(body.ExpiresAt)
+	exp, err := validateExtendBody(body, time.Now())
 	if err != nil {
-		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
+		return domain.RemoteDeviceLease{}, err
 	}
 	return mgr.ExtendIf(ctx, remotedev.ExtendRequest{DeviceID: id, LeaseID: strings.TrimSpace(body.LeaseId), Generation: generation,
-		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp}, mayExtendLease(ctx, policy))
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, UntilRevoked: body.UntilRevoked}, mayExtendLease(ctx, policy))
 }
 
 func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy), peers RemoteDevicePeers) http.HandlerFunc {
@@ -413,7 +448,7 @@ func leaseRemoteDevice(ctx context.Context, mgr *remotedev.Manager, policy func(
 		return domain.RemoteDeviceLease{}, fmt.Errorf("%w: %w", err, domain.ErrValidation)
 	}
 	req := remotedev.LeaseRequest{DeviceID: id, VMRef: strings.TrimSpace(body.VmId), JobID: strings.TrimSpace(body.JobId),
-		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, CallerAuthorization: authorization}
+		TTL: time.Duration(body.TtlSec) * time.Second, ExpiresAt: exp, UntilRevoked: body.UntilRevoked, CallerAuthorization: authorization}
 	if p, ok := auth.PrincipalFromContext(ctx); ok {
 		req.Lessee = p.Subject
 	}

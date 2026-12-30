@@ -154,7 +154,7 @@ func TestTunnelFramesLowerCamelCaseAndStrictOutput(t *testing.T) {
 	}
 	raw := c.nextRaw(msgLeaseUpdated)
 	strict(t, raw, &upd)
-	if want := `{"type":"lease_updated","device_id":"` + id + `"}`; string(raw) != want {
+	if want := `{"type":"lease_updated","device_id":"` + id + `","lease_generation":"1"}`; string(raw) != want {
 		t.Fatalf("ended lease_updated = %s, want %s", raw, want)
 	}
 
