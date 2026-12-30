@@ -905,6 +905,15 @@ func (m *mockDriveStore) UpdateDriveTier(_ context.Context, id string, tier doma
 	return nil
 }
 
+func (m *mockDriveStore) UpdateDriveSize(_ context.Context, id string, size uint64) error {
+	d, ok := m.drives[id]
+	if !ok {
+		return domain.ErrNotFound
+	}
+	d.SizeBytes = size
+	return nil
+}
+
 func (m *mockDriveStore) UpdateDrivePinHot(_ context.Context, id string, pin bool) error {
 	d, ok := m.drives[id]
 	if !ok {

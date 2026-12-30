@@ -17,7 +17,7 @@ import (
 var (
 	// driveReadCaps: reading a drive's record (get, list).
 	driveReadCaps = []string{capDriveCreate, capVMLaunch, capVMExec}
-	// driveChangeCaps: attach, detach, clone, delete, pin-hot, stage-hot.
+	// driveChangeCaps: attach, detach, clone, delete, resize, pin-hot, stage-hot.
 	driveChangeCaps = []string{capDriveCreate}
 	// driveVMCaps: actions on a VM that copy, roll back or move its drives
 	// (export, snapshot, restore, clone-from-snapshot, migrate).

@@ -91,6 +91,13 @@ func itoa(n uint64) string {
 // storage quota.
 func newSpaceEnv(t *testing.T) (driveSnapEnv, *spaceStorage) {
 	t.Helper()
+	sp := newSpaceStorage()
+	return newSpaceEnvWith(t, sp, sp), sp
+}
+
+// newSpaceEnvWith is newSpaceEnv on storage st, whose fake volumes are sp's.
+func newSpaceEnvWith(t *testing.T, st domain.Storage, sp *spaceStorage) driveSnapEnv {
+	t.Helper()
 	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
 		{"principals": ["me"], "capabilities": ["drive:create", "vm:launch"], "vm_scope": {"owner": "self"},
 		 "limits": {"max_storage_gib": 2}},
@@ -105,13 +112,12 @@ func newSpaceEnv(t *testing.T) (driveSnapEnv, *spaceStorage) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	sp := newSpaceStorage()
 	now := snapClockStart
 	svc := app.NewVMService(store, newMockRuntime(), &cni.NoopNetwork{},
-		app.WithStorage(store, sp), app.WithDriveSnapshotStore(store), app.WithDriveSnapshotScheduleStore(store),
+		app.WithStorage(store, st), app.WithDriveSnapshotStore(store), app.WithDriveSnapshotScheduleStore(store),
 		app.WithStopClock(func() time.Time { return now }, func(time.Duration, func()) func() { return func() {} }))
 	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
-	return driveSnapEnv{svc: svc, store: store, fs: sp.fakeStorage, now: &now}, sp
+	return driveSnapEnv{svc: svc, store: store, fs: sp.fakeStorage, now: &now}
 }
 
 // The first snapshot puts the drive into its snapshot group, limited to its

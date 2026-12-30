@@ -284,7 +284,7 @@ var otherOps = []string{
 	"keyed-create-drive", "keyed-create-vm", "keyed-conditional-delete-drive", "keyed-conditional-delete-vm",
 	// Host-local drive credentials act on a drive, not a VM.
 	"enroll-drive-credential", "get-drive-credential", "retire-drive-credential", "protect-drive-credential",
-	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "stage-drive-hot", "set-drive-owner",
+	"create-drive", "list-drives", "get-drive", "delete-drive", "set-drive-pin-hot", "resize-drive", "stage-drive-hot", "set-drive-owner",
 	"list-drive-snapshots", "create-drive-snapshot", "get-drive-snapshot", "restore-drive-snapshot", "rollback-drive-snapshot",
 	"update-drive-snapshot", "delete-drive-snapshot", "set-drive-snapshot-space",
 	"list-drive-snapshot-schedules", "create-drive-snapshot-schedule", "get-drive-snapshot-schedule",
@@ -430,7 +430,7 @@ var mcpTools = map[string][]string{
 	"snapshot_restore": {`{"vm_id":"V","id":"snap"}`}, "snapshot_clone": {`{"vm_id":"V","id":"snap","name":"clone"}`},
 
 	"vm_create": nil, "vm_list": nil, "vm_get": nil, "vm_import": nil, "snapshot_list": nil, "health": nil,
-	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
+	"drive_create": nil, "drive_list": nil, "drive_get": nil, "drive_delete": nil, "drive_pin_hot": nil, "drive_resize": nil, "drive_stage_hot": nil, "drive_set_owner": nil,
 	// drive snapshots are checked on their drive's scope (internal/app tests)
 	"drive_snapshot_list": nil, "drive_snapshot_get": nil, "drive_snapshot_create": nil, "drive_snapshot_restore": nil,
 	"drive_snapshot_rollback": nil, "drive_snapshot_expire": nil, "drive_snapshot_delete": nil, "drive_snapshot_space": nil,

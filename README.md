@@ -1112,6 +1112,28 @@ Kata alike, so nothing in the VM can add, change or replace a file.
   file inside the VM is up to its `mode`, `uid` and `gid`, and to the users the
   VM's processes run as.
 
+### Resizing a drive
+
+A drive can grow or shrink while it stays attached, even to running VMs:
+
+```bash
+nexus drive resize tools 20G
+```
+
+- Nexus moves the volume's quota limit and, when the drive has snapshots, its
+  snapshot group's limit (size plus snapshot space), then records the new
+  `size_bytes`. Don't change the qgroup limits by hand: the recorded size would
+  no longer match them.
+- Growing needs room in the owner's storage quota for the extra bytes, and for
+  the extra snapshot space when that follows the drive's size.
+- Shrinking measures the drive first and fails if it uses more than the new
+  size (400), or if its usage can't be measured or trusted, for example while
+  the quota numbers need a rescan (409).
+- A cold drive can grow (it gets the new limit when it is staged back) but not
+  shrink; stage it hot first.
+- In the API it is `POST /v1/drives/{id}/resize` with `{"size": "20G"}`, over
+  MCP `drive_resize`. It needs `drive:create` for the drive.
+
 ### Sharing a drive between VMs
 
 A drive can be attached read-only to any number of VMs, plus writable to at most
@@ -1585,7 +1607,7 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:read` | list and get VMs (`GET /v1/vms`, `GET /v1/vms/{id}`), endpoints included; read-only, see [below](#who-can-read-a-vms-environment-and-logs) |
 | `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
-| `drive:create` | create, attach (read-only too), detach, clone, delete, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
+| `drive:create` | create, attach (read-only too), detach, clone, delete, resize, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
 | `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
 | `device:attach` | attach or detach an already-defined device; only the super-admin tier may grant it (see [Host devices](#host-devices)) |
 | `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
@@ -1640,7 +1662,7 @@ an owner.
 | Action | Capabilities whose scope must cover the drive |
 |--------|-----------------------------------------------|
 | get, list (others' drives are left out) | `drive:create`, `vm:launch` or `vm:exec` |
-| attach (read-only too), detach, clone, delete, pin-hot, stage-hot | `drive:create` |
+| attach (read-only too), detach, clone, delete, resize, pin-hot, stage-hot | `drive:create` |
 | export, snapshot, restore, clone a snapshot or migrate a VM: each attached drive | `drive:create` or `vm:launch` |
 
 - **New drives** are owned by the caller and may carry tags

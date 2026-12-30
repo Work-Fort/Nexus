@@ -94,6 +94,7 @@ func newDriveCmd(rt *Runtime) *cobra.Command {
 		newDriveAttachCmd(rt),
 		newDriveCloneCmd(rt),
 		newDriveDetachCmd(rt),
+		newDriveResizeCmd(rt),
 		newDrivePinHotCmd(rt),
 		newDriveSetOwnerCmd(rt),
 		newDriveStageHotCmd(rt),
@@ -123,6 +124,28 @@ func newDriveDetachCmd(rt *Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&vmRef, "vm", "", "VM (ID or name) to detach from; required when the drive is attached to several VMs")
 	return cmd
+}
+
+func newDriveResizeCmd(rt *Runtime) *cobra.Command {
+	return &cobra.Command{
+		Use:   "resize <id|name> <size>",
+		Short: "Grow or shrink a drive",
+		Long: "Change a drive's size (e.g. 20G), live: it may stay attached to running VMs.\n" +
+			"Shrinking fails if the drive uses more than the new size, or if its usage\n" +
+			"can't be measured. A cold drive can grow but not shrink.",
+		Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			d, err := rt.client().ResizeDrive(cmd.Context(), args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if rt.JSON {
+				return rt.printJSON(d)
+			}
+			fmt.Printf("Drive %s is %s\n", d.Name, formatBytes(d.SizeBytes))
+			return nil
+		},
+	}
 }
 
 func newDrivePinHotCmd(rt *Runtime) *cobra.Command {
