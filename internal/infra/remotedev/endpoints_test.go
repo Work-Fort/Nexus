@@ -75,12 +75,21 @@ func newTestEndpointWriterAt(t *testing.T, root string) *EndpointWriter {
 	return w
 }
 
+// Leak canaries for owner and lessee names. They contain uppercase letters,
+// hyphens and digits outside the lowercase base32 alphabet ([a-z2-7]) used by
+// random nxids, so a generated lease ID can never contain one by chance.
+const (
+	testVMOwner     = "vm-OWNER-99"
+	testDeviceOwner = "device-OWNER-01"
+	testLessee      = "lessee-BOB-99"
+)
+
 func vmResolver(id, inst string) VMResolver {
 	return func(_ context.Context, ref string) (VMNetwork, error) {
 		if ref != id {
 			return VMNetwork{}, domain.ErrNotFound
 		}
-		return VMNetwork{ID: id, IP: "127.0.0.1", Gateway: "127.0.0.1", Owner: "bob", InstanceID: inst}, nil
+		return VMNetwork{ID: id, IP: "127.0.0.1", Gateway: "127.0.0.1", Owner: testVMOwner, InstanceID: inst}, nil
 	}
 }
 
@@ -135,12 +144,12 @@ func TestEndpointsLocalLeaseLifecycle(t *testing.T) {
 	s, _ := readSnapshot(t, w, "vm1")
 	revs.next(s)
 
-	c := e.dial("alice")
+	c := e.dial(testDeviceOwner)
 	reg := c.register(adb("SERIAL-SECRET-1"))
 	ctx := context.Background()
 
 	// grant
-	l, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[0].ID, VMRef: "vm1", TTL: time.Hour, Lessee: "bob"})
+	l, err := e.m.Lease(ctx, LeaseRequest{DeviceID: reg[0].ID, VMRef: "vm1", TTL: time.Hour, Lessee: testLessee})
 	if err != nil {
 		t.Fatalf("lease: %v", err)
 	}
@@ -153,8 +162,11 @@ func TestEndpointsLocalLeaseLifecycle(t *testing.T) {
 	if ep.GetLeaseId() != l.LeaseID || ep.GetKind() != "adb" || ep.GetEndpoint() != l.Endpoint || ep.GetExpiresAt() == "" {
 		t.Fatalf("endpoint = %s (lease %+v)", raw, l)
 	}
-	for _, private := range []string{"SERIAL-SECRET-1", "alice", "bob", reg[0].ID, "token"} {
-		if strings.Contains(raw, private) {
+	// Mask the random lease ID so a lowercase canary such as "token" can
+	// never match inside it by chance.
+	masked := strings.ReplaceAll(raw, l.LeaseID, "<lease-id>")
+	for _, private := range []string{"SERIAL-SECRET-1", testDeviceOwner, testVMOwner, testLessee, reg[0].ID, "token"} {
+		if strings.Contains(masked, private) {
 			t.Fatalf("snapshot leaks %q: %s", private, raw)
 		}
 	}
