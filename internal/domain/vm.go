@@ -115,6 +115,12 @@ func SplitHostShareEntry(entry string) (name string, subpath []string, err error
 	return name, subpath, nil
 }
 
+// ValidHostShareSubpathSegment reports whether seg is a valid segment of a
+// host share subpath.
+func ValidHostShareSubpathSegment(seg string) bool {
+	return hostShareSubpathSegRe.MatchString(seg)
+}
+
 // ValidateHostShare checks that a configured HostShare has a safe name and clean absolute paths.
 func ValidateHostShare(s HostShare) error {
 	name := strings.TrimSpace(s.Name)

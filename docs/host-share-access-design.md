@@ -472,6 +472,9 @@ behave as before until an operator sets `restricted: true`.
 - **Q4:** Is a per-subject placeholder in `share_scope` wanted (for example
   `accounts/{subject}`, so each identity gets its own directory without one
   rule per identity)? Recommendation: not in this round; it can be added
-  later without breaking anything.
+  later without breaking anything. **Done later:** a whole subpath segment
+  `{subject}` expands to the caller's identity (the name a VM owner is checked
+  by); a name that is not a valid segment, such as `oidc:<subject>`, makes the
+  entry grant nothing.
 - **Q5:** Should `GET /v1/host-shares` (section 4.4) be part of this round, or
   a follow-up?
