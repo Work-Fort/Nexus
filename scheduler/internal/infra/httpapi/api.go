@@ -370,6 +370,8 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 		Summary: "One job: state, step results, log counts, results path and numbers-only spans"},
 		func(ctx context.Context, in *jobIDInput) (*jobOutput, error) { return detail(ctx, svc, in.ID) })
 
+	registerExecutionAttempts(api, svc)
+
 	huma.Register(api, huma.Operation{Method: http.MethodGet, Path: "/v1/jobs/{id}/render", OperationID: "render-stored-job",
 		Summary: "The unit a stored job installs and its diff against the baseline; changes nothing"},
 		func(ctx context.Context, in *jobIDInput) (*struct{ Body *service.RenderResult }, error) {

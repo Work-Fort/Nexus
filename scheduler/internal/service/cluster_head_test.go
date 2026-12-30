@@ -35,6 +35,7 @@ type fakeMember struct {
 	lost, lostDown, fail bool
 	labels               map[string]string
 	jobs                 map[string]*domain.Job
+	executions           map[string][]*domain.ExecutionAttempt
 	cancelled            []string
 	claimsAsked          int
 	// stall, when set, holds every ask for its placed jobs after the first one that finds the
@@ -130,6 +131,17 @@ func (f *fakeMembers) MemberJob(_ context.Context, name, id string) (*domain.Job
 	}
 	c := *j
 	return &c, nil
+}
+
+// MemberExecutions answers for a member's job with one finished execution of it.
+func (f *fakeMembers) MemberExecutions(_ context.Context, name, id string) ([]*domain.ExecutionAttempt, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, err := f.member(name)
+	if err != nil {
+		return nil, err
+	}
+	return m.executions[id], nil
 }
 
 func (f *fakeMembers) Placed(ctx context.Context, name, head string) ([]domain.PlacedJob, error) {

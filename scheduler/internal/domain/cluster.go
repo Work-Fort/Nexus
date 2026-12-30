@@ -27,6 +27,8 @@ type ClusterPeers interface {
 	Admit(ctx context.Context, member string, req AdmitRequest) (Admitted, error)
 	// MemberJob reads a member's job; ErrNotFound when it has none of that id.
 	MemberJob(ctx context.Context, member, id string) (*Job, error)
+	// MemberExecutions reads the execution attempts of a member's job.
+	MemberExecutions(ctx context.Context, member, id string) ([]*ExecutionAttempt, error)
 	// Placed lists the jobs the head placed on the member.
 	Placed(ctx context.Context, member, head string) ([]PlacedJob, error)
 	// CancelPlaced cancels a job the head placed on the member.

@@ -287,7 +287,12 @@ type containerProcess struct {
 	oom    bool
 	// timedOut: the step's own time limit stopped it
 	timedOut atomic.Bool
+	// exited: when the workload ended by its exit record, for a step found ended by Attach
+	exited time.Time
 }
+
+// ExitedAt is when a step that was found ended did end.
+func (p *containerProcess) ExitedAt() (time.Time, bool) { return p.exited, !p.exited.IsZero() }
 
 var (
 	_ domain.StepProcess = (*containerProcess)(nil)
@@ -295,7 +300,7 @@ var (
 )
 
 func newFinishedContainerProcess(r *ContainerRunner, h domain.StepHandle, rec rootdomain.ExitRecord) *containerProcess {
-	p := &containerProcess{r: r, h: h, done: make(chan struct{})}
+	p := &containerProcess{r: r, h: h, done: make(chan struct{}), exited: rec.FinishedAt}
 	p.finish(rec.ExitCode, rec.OOMKilled)
 	return p
 }

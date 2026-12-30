@@ -80,7 +80,12 @@ type watched struct {
 	marker string
 	// container: the step's named Podman container, removed when the step is stopped
 	container string
+	// exited: when the supervisor saw the command end, for a step found ended by Attach
+	exited time.Time
 }
+
+// ExitedAt is when a step that was found ended did end.
+func (w *watched) ExitedAt() (time.Time, bool) { return w.exited, !w.exited.IsZero() }
 
 func (d *Detached) Start(ctx context.Context, c domain.StepCommand) (domain.StepProcess, error) {
 	if len(c.Argv) == 0 || c.StatusPath == "" || c.Name == "" {
@@ -305,13 +310,13 @@ func (d *Detached) Attach(_ context.Context, h domain.StepHandle) (domain.StepPr
 		return nil, domain.StepGone
 	}
 	if st, ok := readStatus(h.Status); ok {
-		w := &watched{d: d, h: h, done: make(chan struct{})}
+		w := &watched{d: d, h: h, done: make(chan struct{}), exited: st.Finished}
 		w.finish(st.Exit)
 		return w, domain.StepFinished
 	}
 	if !d.alive(h) {
 		if st, ok := readStatus(h.Status); ok { // it ended between the two looks
-			w := &watched{d: d, h: h, done: make(chan struct{})}
+			w := &watched{d: d, h: h, done: make(chan struct{}), exited: st.Finished}
 			w.finish(st.Exit)
 			return w, domain.StepFinished
 		}

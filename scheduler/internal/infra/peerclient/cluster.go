@@ -8,7 +8,11 @@ import (
 	"net/http"
 	"net/url"
 
+	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/Work-Fort/Proto/wire"
+
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/execwire"
 )
 
 // The head's calls to its cluster's members (README, "Cluster: a head and members").
@@ -48,6 +52,23 @@ func (c *Client) MemberJob(ctx context.Context, member, id string) (*domain.Job,
 		return nil, err
 	}
 	return &j, nil
+}
+
+// MemberExecutions reads the execution attempts of a member's job. A member that does not
+// have the route yet answers 404, as for a job it does not have.
+func (c *Client) MemberExecutions(ctx context.Context, member, id string) ([]*domain.ExecutionAttempt, error) {
+	b, code, err := c.do(ctx, member, http.MethodGet, "/v1/jobs/"+url.PathEscape(id)+"/execution-attempts", nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := verdict(b, code); err != nil {
+		return nil, err
+	}
+	var m nexusv1.ListJobExecutionAttemptsResponse
+	if err := wire.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%w: the answer is not what the call returns", domain.ErrPeerUnreachable)
+	}
+	return execwire.Attempts(&m), nil
 }
 
 // Placed lists the jobs the head of that name placed on a member.

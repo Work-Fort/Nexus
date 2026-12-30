@@ -94,6 +94,8 @@ var Typed = map[string]Route{
 	"POST /v1/jobs":             {Callers: []string{flow}, Request: "workfort.nexus.v1.SubmitJobRequest", Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
 	"GET /v1/jobs/{id}":         {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
 	"POST /v1/jobs/{id}/cancel": {Callers: []string{flow}, Response: "workfort.nexus.v1.Job", Writer: WriterHandBuilt},
+	// what was recorded about each execution of a job; a head reads its members' too
+	"GET /v1/jobs/{id}/execution-attempts": {Callers: []string{flow, nexus}, Response: "workfort.nexus.v1.ListJobExecutionAttemptsResponse", Writer: WriterWire},
 	// Delegated job reads (Flow, delegated_job_read.proto): the bodies are decoded with the
 	// generated types; the answers are the direct routes' (the log is text/plain, the artifact
 	// link answers 503 until a signed-link backend exists).

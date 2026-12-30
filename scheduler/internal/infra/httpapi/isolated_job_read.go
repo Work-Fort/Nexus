@@ -37,6 +37,11 @@ func isolatedJobRead(api huma.API, svc *service.Service) func(huma.Context, func
 			_ = huma.WriteErr(api, ctx, http.StatusForbidden, "a forwarded request cannot read an isolated job")
 			return
 		}
+		if err == nil && op.OperationID == executionAttemptsOp {
+			// whoever reads the job reads this too: no executions are recorded for isolated jobs yet
+			writeExecutionAttempts(api, ctx, id, nil)
+			return
+		}
 		if err == nil && op.OperationID != "get-job" {
 			// Isolated jobs have no legacy outputs here: refuse rather than fall through to any
 			// host file, log or link, even for a reader the boundary admits.

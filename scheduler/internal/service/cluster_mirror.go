@@ -98,6 +98,7 @@ func (r *Runner) clusterCancelOnMember(work context.Context, j *domain.Job) {
 func (r *Runner) clusterAttemptEnded(work context.Context, j *domain.Job, state domain.JobState, code string) {
 	cr := j.Run.Cluster
 	cr.MemberState, cr.MemberError = state.String(), code
+	r.execs.placementEnded(j, state, code == domain.CodeMemberLost)
 	if state == domain.JobFailed && j.Spec.Place.Lane == domain.LaneBuild && domain.RetryableOnMember(code) && !j.CancelRequested && cr.Placements-1 < cr.Retries {
 		cr.History = append(cr.History, domain.ClusterAttempt{Member: cr.Member, MemberJob: cr.MemberJob, State: state.String(), Error: code})
 		r.log.Info("a placed build failed for its member's sake; it is placed again", "job", j.ID, "member", cr.Member, "error", code,

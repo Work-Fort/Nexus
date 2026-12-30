@@ -450,11 +450,12 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 // It returns the end state when the job cannot go on (final < 0 otherwise). Nothing is
 // restored: a background job holds no server.
 func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobState, string, error) {
-	cur := -1
+	cur, killed := -1, false
 	for i := range job.Run.Steps {
 		rec := &job.Run.Steps[i]
 		if rec.PID != 0 && rec.Out != "" {
 			if r.steps.KillOrphan(work, rec.PID, rec.Out) {
+				killed = true
 				r.log.Info("killed a left-over background step process", "job", job.ID, "pid", rec.PID)
 			}
 			rec.PID = 0
@@ -482,6 +483,7 @@ func (r *Runner) bgRecover(work context.Context, job *domain.Job) (domain.JobSta
 		!r.policy().Tools[job.Spec.Steps[cur].Tool].Resumable && !isReentrant && !job.Spec.IsBuild(): // a build's step is run again
 		final, code = domain.JobFailed, domain.CodeNotResumable
 	}
+	r.recoverExecution(work, job, cur, killed, final < 0)
 	if final >= 0 {
 		return final, code, nil
 	}
@@ -696,6 +698,7 @@ func (r *Runner) bgSpawn(ctx, work context.Context, b *backgroundLane, job *doma
 		} else {
 			err = r.runBackground(ctx, work, b, job, run, att, mode)
 		}
+		r.execs.settle(job)
 		if err != nil {
 			r.log.Error("job stopped", "lane", b.lane, "job", job.ID, "error", errText(err))
 		}
@@ -733,11 +736,14 @@ func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job
 	r.log.Info("background job running", "job", job.ID, "owner", job.Owner, "mode", mode)
 	if att != nil {
 		r.ledJob(job, domain.UsageStep, att.step)
+		r.execs.reattach(job, r.admitted(job), att.step, !att.finished, exitedAt(att.proc))
 		if run.pool == "" {
 			r.led.TakenOver(work, r.led.slotLaneOf(b.lane, run.slot), job.ID, !att.finished)
 		}
 	} else {
 		r.ledJob(job, domain.UsageSetup, -1)
+		r.execs.begin(job, r.admitted(job))
+		r.execs.enter(job, domain.PhaseSetup, -1)
 	}
 
 	todo := false
@@ -827,6 +833,7 @@ func (r *Runner) runBackground(ctx, work context.Context, b *backgroundLane, job
 		}
 		sig.setCurrent(job.ID, domain.JobCollecting.String(), "")
 		r.ledJob(job, domain.UsageCollect, -1)
+		r.execs.enter(job, domain.PhaseCollect, -1)
 	}
 	allOK := true
 	for _, rec := range job.Run.Steps {
