@@ -4,6 +4,8 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,4 +51,33 @@ func isolatedOps(rt *ctrd.Runtime, stateDir string) isolatedkata.Ops {
 		Listeners: isolatedkata.Listeners{L: l},
 		Sysctls:   isolatedteardown.HostSysctls{ProcRoot: "/proc"},
 	}}
+}
+
+// isolatedHostCheck is the live host check of the isolated runtime used by the trusted fixture
+// harness: Kata configured with QEMU only, the pinned host-owned gate present next to the daemon,
+// and the vsock namespace preflight passing.
+func isolatedHostCheck() func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		_, settings, err := ctrd.KataConfig(ctx, isolatedkata.RuntimeHandler)
+		if err != nil {
+			return "", fmt.Errorf("kata configuration: %w", err)
+		}
+		hv, ok := settings["hypervisor"].(map[string]any)
+		if _, qemu := hv["qemu"]; !ok || len(hv) != 1 || !qemu {
+			return "", errors.New("kata must be configured with the qemu hypervisor only")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		if fi, err := os.Stat(filepath.Join(filepath.Dir(exe), "nexus-isolated-gate")); err != nil || !fi.Mode().IsRegular() {
+			return "", errors.New("nexus-isolated-gate is not installed next to the daemon")
+		}
+		if err := vsockproof.Preflight("/proc"); err != nil {
+			return "", fmt.Errorf("vsock preflight: %w", err)
+		}
+		return "qemu", nil
+	}
 }

@@ -690,6 +690,61 @@ type IsolatedConfig struct {
 	// InferenceEndpoints is the allowlist of KATA_INFERENCE upstreams, keyed by endpoint name.
 	// Ceilings only: each use is authorized by a durable per-generation grant within them.
 	InferenceEndpoints map[string]domain.InferenceCeiling `koanf:"inference_endpoints"`
+	// TrustedFixtureHarness is the default-off restricted harness: when enabled, only isolated
+	// jobs matching a pinned fixture verbatim are submitted, admitted, started or advertised.
+	TrustedFixtureHarness TrustedFixtureHarnessConfig `koanf:"trusted_fixture_harness"`
+}
+
+// TrustedFixtureHarnessConfig is isolated.trusted_fixture_harness. Absent or enabled: false (the
+// default): no isolated capability is probed or advertised and every isolated job is refused.
+type TrustedFixtureHarnessConfig struct {
+	Enabled bool `koanf:"enabled"`
+	// AllowedSubmitters are the principals a static head accepts fixture isolated jobs from.
+	AllowedSubmitters []string `koanf:"allowed_submitters"`
+	// AllowedDiscoveryPeers are the peer identities that may observe this member's advertised
+	// isolated capabilities; every other peer is answered with none.
+	AllowedDiscoveryPeers []string `koanf:"allowed_discovery_peers"`
+	// Fixtures are the trusted immutable execution templates, keyed by name.
+	Fixtures map[string]domain.TrustedFixture `koanf:"fixtures"`
+}
+
+// validateTrustedFixtureHarness refuses an enabled harness without explicit non-empty
+// allowlists and fixtures, with an invalid fixture, or under a dynamic (auto) head.
+func (c *Config) validateTrustedFixtureHarness() error {
+	h := &c.Isolated.TrustedFixtureHarness
+	if !h.Enabled {
+		return nil
+	}
+	var probs []string
+	if len(h.AllowedSubmitters) == 0 || slices.Contains(h.AllowedSubmitters, "") {
+		probs = append(probs, "allowed_submitters: an explicit non-empty allowlist is required")
+	}
+	if len(h.AllowedDiscoveryPeers) == 0 || slices.Contains(h.AllowedDiscoveryPeers, "") {
+		probs = append(probs, "allowed_discovery_peers: an explicit non-empty allowlist is required")
+	}
+	if len(h.Fixtures) == 0 {
+		probs = append(probs, "fixtures: at least one trusted fixture template is required")
+	}
+	for _, name := range slices.Sorted(maps.Keys(h.Fixtures)) {
+		f := h.Fixtures[name]
+		f.Name = name
+		if err := f.Validate(); err != nil {
+			probs = append(probs, fmt.Sprintf("fixtures.%s: %v", name, err))
+		}
+		if f.Profile == domain.FixtureProfileKataInference {
+			if _, ok := c.Isolated.InferenceEndpoints[f.InferenceEndpoint]; !ok {
+				probs = append(probs, fmt.Sprintf("fixtures.%s.inference_endpoint: %q is not in isolated.inference_endpoints", name, f.InferenceEndpoint))
+			}
+		}
+		h.Fixtures[name] = f
+	}
+	if c.Cluster != nil && c.Cluster.Role == "auto" {
+		probs = append(probs, "cluster.role auto: the harness runs under a static head only (no Raft-elected isolated coordination)")
+	}
+	if len(probs) > 0 {
+		return fmt.Errorf("config: isolated.trusted_fixture_harness: %s", strings.Join(probs, "; "))
+	}
+	return nil
 }
 
 // loadInferenceEndpoints names every ceiling after its map key and refuses an invalid one.
@@ -1817,6 +1872,9 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("read configuration: %w", err)
 	}
 	if err := c.loadInferenceEndpoints(); err != nil {
+		return nil, err
+	}
+	if err := c.validateTrustedFixtureHarness(); err != nil {
 		return nil, err
 	}
 	c.DeniedHostPaths = whole.Strings("denied_host_paths")

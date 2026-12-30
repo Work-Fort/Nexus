@@ -25,6 +25,9 @@ func (s *Service) IsolatedCapabilities(ctx context.Context, peer string) (string
 		return "", nil, domain.ErrIsolatedHeadMismatch
 	}
 	caps := []domain.IsolatedCapability{}
+	if h := s.isoHarness; h != nil && !h.DiscoveryPeerAllowed(peer) {
+		return s.cfg.MachineName, caps, nil // unlisted peers never observe isolated capabilities
+	}
 	if s.isoAdvertise != nil && !s.isolatedQuarantined(ctx) {
 		caps = append(caps, s.isoAdvertise(ctx)...)
 	}

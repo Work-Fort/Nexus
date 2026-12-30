@@ -303,6 +303,14 @@ func (s *Service) RunIsolatedOffline(ctx context.Context, memberJobID string, st
 	if err := checkStepDrift(admitted, steps); err != nil {
 		return finish(domain.JobFailed.String(), "isolated_step_drift", "", err)
 	}
+	// Under the trusted fixture harness the resolved launch plan itself must match a pinned
+	// fixture verbatim at start, never relying on the head's or admission's checks alone.
+	if h := s.isoHarness; h != nil {
+		if _, err := domain.MatchTrustedFixtureLaunch(launchSteps(steps), h.Fixtures); err != nil {
+			return finish(domain.JobFailed.String(), "isolated_fixture_mismatch", "",
+				fmt.Errorf("isolated job %s: %w: %w", memberJobID, err, domain.ErrIsolatedFenceRefused))
+		}
+	}
 	// The release gate is the caller's live policy AND this node's quarantine latch; the ledger
 	// checks its own failed-cleanup quarantine inside the fence transaction as well.
 	policy := func() bool {

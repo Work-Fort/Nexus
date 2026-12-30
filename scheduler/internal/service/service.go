@@ -328,6 +328,8 @@ type Service struct {
 	isoProbe IsolatedCapabilityProbe
 	// isoAdvertise lists the verified isolated capabilities for discovery (nil: none).
 	isoAdvertise IsolatedCapabilityAdvertiser
+	// isoHarness is the trusted fixture harness (nil: not enabled).
+	isoHarness *TrustedFixtureHarness
 	// isoCeilings is the bootstrap inference endpoint allowlist (nil: no endpoint is allowed).
 	isoCeilings map[string]domain.InferenceCeiling
 	// isoQuarantine latches the isolated quarantine (orphan cleanup failed).
@@ -341,6 +343,8 @@ type Service struct {
 	isoLedger domain.IsolatedLedger
 	// isoReader reads isolated job snapshots (nil: the store has none).
 	isoReader domain.IsolatedJobReader
+	// isoHeadJobs persists a head's isolated jobs (nil: the store has none).
+	isoHeadJobs isolatedHeadJobCreator
 
 	cfg     Config
 	store   domain.Store
@@ -436,6 +440,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	ledger, _ := d.Store.(domain.JobEventLedger)    // before the wrappers, which do not carry it
 	isoLedger, _ := d.Store.(domain.IsolatedLedger) // before the wrappers, too
 	isoReader, _ := d.Store.(domain.IsolatedJobReader)
+	isoHeadJobs, _ := d.Store.(isolatedHeadJobCreator)
 	d.Store = workerStore{Store: watchedStore{Store: d.Store, changes: changes}}
 	fsm := &transitions{store: d.Store}
 	events := &jobEvents{sink: d.Events, ledger: ledger, publicURL: cfg.PublicURL, now: cfg.Now, log: d.Log}
@@ -486,7 +491,7 @@ func New(cfg Config, d Deps) (*Service, *Runner) {
 	for name, u := range d.PeerURLs {
 		peerURLs[name] = strings.TrimRight(u, "/")
 	}
-	s := &Service{isoLedger: isoLedger, isoReader: isoReader,
+	s := &Service{isoLedger: isoLedger, isoReader: isoReader, isoHeadJobs: isoHeadJobs,
 		cfg: cfg, store: d.Store, units: d.Machine, fsm: fsm, runner: r, changes: changes,
 		log: d.Log, note: d.Notifier, resv: r.resv, disk: r.disk, tier: r.tier,
 		outputs: d.Outputs, inv: d.Inventory, nodeCtrl: newNodeControl(cfg, d),

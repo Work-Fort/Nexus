@@ -82,6 +82,12 @@ func (s *Service) AdmitIsolatedPlacement(ctx context.Context, peer string, b dom
 		if _, err := domain.PlanInferenceChannel(b.Isolation, s.isoCeilings); err != nil {
 			return domain.AdmitRefusedCapability, err.Error()
 		}
+		if h := s.isoHarness; h != nil {
+			// Direct peer admission is checked here too, never only on the head.
+			if _, err := domain.MatchTrustedFixtureRaw(raw, h.Fixtures); err != nil {
+				return domain.AdmitRefusedCapability, err.Error()
+			}
+		}
 		if ok, why := s.isoProbe(ctx, b.Isolation); !ok {
 			return domain.AdmitRefusedCapability, why
 		}
@@ -150,6 +156,10 @@ func (s *Service) PreExecuteIsolated(ctx context.Context, memberJobID string) er
 	quarantined := s.isolatedQuarantined(ctx) // read before the ledger's write transaction
 	return l.PreExecuteIsolated(ctx, memberJobID, func(req domain.IsolationReq) bool {
 		if s.isoProbe == nil || quarantined {
+			return false
+		}
+		if h := s.isoHarness; h != nil && !domain.FixturesEnableProfile(h.Fixtures, req) {
+			s.log.Warn("isolated job refused at start: no trusted fixture admits its isolation", "job", memberJobID)
 			return false
 		}
 		if _, err := domain.PlanInferenceChannel(req, s.isoCeilings); err != nil {

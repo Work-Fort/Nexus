@@ -103,6 +103,9 @@ type Options struct {
 	// uses (teardown + independent verification, upload reconciliation, orphan cleanup). Nil:
 	// no isolated backend; any isolated row left to reconcile quarantines isolated work.
 	IsolatedSandboxOps service.IsolatedSandboxOps
+	// IsolatedHostCheck is the live host check of the isolated runtime. It is used only when
+	// isolated.trusted_fixture_harness is enabled; otherwise no capability is probed or advertised.
+	IsolatedHostCheck service.IsolatedHostCheck
 	// CSRIssuer reports csr_issuer in GET /v1/node/status.
 	CSRIssuer            func() rootdomain.CSRIssuerCapability
 	OnPeerPoolReady      func(pool *transport.EndpointPool)
@@ -868,6 +871,19 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	// KATA_INFERENCE is admitted and started only within the bootstrap endpoint ceilings
 	svc.SetInferenceCeilings(cfg.Isolated.InferenceEndpoints)
+	// Default off: the isolated probe and advertiser stay nil unless the restricted trusted
+	// fixture harness is enabled (validated at config load: explicit allowlists, pinned
+	// fixtures, static head only) and a host check is wired.
+	if h := cfg.Isolated.TrustedFixtureHarness; h.Enabled {
+		harness := &service.TrustedFixtureHarness{AllowedSubmitters: h.AllowedSubmitters,
+			AllowedDiscoveryPeers: h.AllowedDiscoveryPeers, Fixtures: h.Fixtures}
+		svc.SetTrustedFixtureHarness(harness)
+		if opts.IsolatedHostCheck != nil {
+			svc.SetIsolatedCapabilityProbe(service.HarnessCapabilityProbe(harness, cfg.Isolated.InferenceEndpoints, opts.IsolatedHostCheck))
+			svc.SetIsolatedCapabilityAdvertiser(service.HarnessCapabilityAdvertiser(harness, cfg.Isolated.InferenceEndpoints, opts.IsolatedHostCheck))
+		}
+		log.Warn("isolated trusted fixture harness enabled", "fixtures", len(h.Fixtures))
+	}
 	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
 	// apply or snapshot restore) without a restart
 	svc.OnCloudPoolsChange(func(pools domain.CloudPools) {

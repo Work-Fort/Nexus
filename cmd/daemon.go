@@ -223,6 +223,7 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			// Startup reconciliation of offline isolated jobs runs against the real host backend;
 			// isolated capability advertisement and probing stay off.
 			IsolatedSandboxOps: isolatedOps(vmRT.runtime, config.GlobalPaths.StateDir),
+			IsolatedHostCheck:  isolatedHostCheck(),
 			HiveClient:         hiveClientCredentials(),
 		}
 		if he := vmRT.firewall; he != nil {

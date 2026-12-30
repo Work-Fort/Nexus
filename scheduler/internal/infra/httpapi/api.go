@@ -278,6 +278,17 @@ func registerJobRoutes(api huma.API, svc *service.Service) {
 	huma.Register(api, huma.Operation{Method: http.MethodPost, Path: "/v1/jobs", OperationID: "submit-job",
 		Summary: "Check a job document and queue it", DefaultStatus: http.StatusCreated, MaxBodyBytes: 1 << 20, SkipValidateBody: true},
 		func(ctx context.Context, in *submitInput) (*submitOutput, error) {
+			if domain.RawJobHasIsolation(in.RawBody) {
+				// Restricted isolated head path only: never svc.Submit, never a dry run.
+				if in.DryRun {
+					return nil, huma.Error422UnprocessableEntity("an isolated job has no dry run")
+				}
+				id, err := svc.SubmitIsolatedFixture(ctx, in.RawBody)
+				if err != nil {
+					return nil, mapDomainErr(err)
+				}
+				return &submitOutput{Status: http.StatusCreated, Body: map[string]string{"id": id}}, nil
+			}
 			if in.DryRun {
 				res, err := svc.DryRun(ctx, in.RawBody)
 				if err != nil {
