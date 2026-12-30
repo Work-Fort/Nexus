@@ -701,6 +701,12 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 		_ = c.Close()
 		return
 	}
+	if l.authority != nil && l.authority.suspended {
+		m.mu.Unlock()
+		m.opts.Log.Info("remote device connection refused: authorization suspended", "lease", l.id, "device", l.dev.id)
+		_ = c.Close()
+		return
+	}
 	if max := maxStreams(l.dev.kind); max > 0 && len(l.streams) >= max {
 		m.mu.Unlock()
 		m.opts.Log.Info("remote device busy: second connection refused", "lease", l.id, "kind", l.dev.kind)
