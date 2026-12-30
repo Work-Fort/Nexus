@@ -134,3 +134,96 @@ func TestCloneDrive_UngroupedSourceStaysCoW(t *testing.T) {
 		}
 	}
 }
+
+// The six CloneDrive cases of the allow_full_copy contract: ungrouped
+// sources are CoW clones whatever the flag; grouped ones fail with 409
+// before any mutation unless allow_full_copy is true, when they are full
+// copies, and a refused copy (no space) never falls back to CoW.
+func TestCloneDrive_AllowFullCopyContract(t *testing.T) {
+	yes, no := true, false
+	cases := []struct {
+		name     string
+		grouped  bool
+		allow    *bool
+		copyErr  error
+		wantErr  bool
+		wantFull bool
+	}{
+		{name: "ungrouped/omitted"},
+		{name: "ungrouped/false", allow: &no},
+		{name: "ungrouped/true", allow: &yes},
+		{name: "grouped/omitted", grouped: true, wantErr: true},
+		{name: "grouped/false", grouped: true, allow: &no, wantErr: true},
+		{name: "grouped/true", grouped: true, allow: &yes, wantFull: true},
+		{name: "grouped/true/no-space", grouped: true, allow: &yes, wantFull: true, wantErr: true,
+			copyErr: fmt.Errorf("full copy needs more space: %w", domain.ErrInvalidState)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, gs := newGroupedCloneSvc(t)
+			ctx := context.Background()
+			src, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "src", Size: "100Mi", MountPath: "/work"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			gs.grouped["src"] = tc.grouped
+			gs.copyErr = tc.copyErr
+			p := app.CloneDriveParams{SourceVolumeRef: src.Name, Name: "dst"}
+			if tc.allow != nil {
+				p.AllowFullCopy = *tc.allow
+			}
+			before := len(gs.calls)
+			_, err = svc.CloneDrive(ctx, p)
+			tail := gs.calls[before:]
+			var full, cow bool
+			for _, c := range tail {
+				full = full || strings.HasPrefix(c, "FullCopyVolume")
+				cow = cow || strings.HasPrefix(c, "CloneVolume:") || strings.HasPrefix(c, "SnapshotVolume:")
+			}
+			if tc.wantErr {
+				if !errors.Is(err, domain.ErrInvalidState) {
+					t.Fatalf("err = %v, want ErrInvalidState", err)
+				}
+				if _, gerr := svc.GetDrive(ctx, "dst"); gerr == nil {
+					t.Fatal("clone record created")
+				}
+				if !tc.wantFull && len(tail) != 0 {
+					t.Fatalf("storage touched before refusing: %v", tail)
+				}
+			} else if err != nil {
+				t.Fatalf("CloneDrive: %v", err)
+			}
+			wantCoW := !tc.grouped
+			if full != tc.wantFull || cow != wantCoW {
+				t.Fatalf("full=%v cow=%v, calls = %v", full, cow, tail)
+			}
+		})
+	}
+}
+
+// A clone that retains its snapshot copies from that snapshot, not from a
+// second snapshot of the live drive.
+func TestCloneDrive_GroupedFullCopyFromRetainedSnapshot(t *testing.T) {
+	svc, gs := newGroupedCloneSvc(t)
+	ctx := context.Background()
+	src, err := svc.CreateDrive(ctx, domain.CreateDriveParams{Name: "src", Size: "100Mi", MountPath: "/work"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs.grouped["src"] = true
+	before := len(gs.calls)
+	if _, err := svc.CloneDrive(ctx, app.CloneDriveParams{
+		SourceVolumeRef: src.Name, Name: "dst", SnapshotName: "keep", AllowFullCopy: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tail := gs.calls[before:]
+	want := []string{
+		"SnapshotVolume:src->keep",
+		fmt.Sprintf("FullCopyVolumeSnapshot:keep->dst max=%d size=%d", src.SizeBytes, src.SizeBytes),
+		fmt.Sprintf("SetVolumeQuota:dst=%d", src.SizeBytes),
+	}
+	if strings.Join(tail, "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %v, want %v", tail, want)
+	}
+}

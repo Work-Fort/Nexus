@@ -494,6 +494,14 @@ func (s *fullCopySpaceStorage) FullCopyVolume(_ context.Context, src, dest strin
 	return nil
 }
 
+func (s *fullCopySpaceStorage) FullCopyVolumeSnapshot(_ context.Context, snap, dest string, _, _ uint64) error {
+	s.calls = append(s.calls, "FullCopyVolumeSnapshot:"+snap+"->"+dest)
+	s.volumes[dest] = true
+	return nil
+}
+
+var _ domain.VolumeFullCopier = (*fullCopySpaceStorage)(nil)
+
 func (s *fullCopySpaceStorage) FullCopyFromDriveSnapshot(_ context.Context, driveID, snapID, dest string, _, _ uint64) error {
 	s.calls = append(s.calls, "FullCopyFromDriveSnapshot:"+driveID+"/"+snapID+"->"+dest)
 	s.volumes[dest] = true
@@ -521,6 +529,54 @@ func TestRestoreDriveSnapshotFullCopy(t *testing.T) {
 		cow = cow || strings.HasPrefix(c, "CloneFromDriveSnapshot:")
 	}
 	if !full || cow {
+		t.Fatalf("calls = %v", e.fs.calls)
+	}
+}
+
+// A grouped snapshot restored without allow_full_copy fails with 409 before
+// storage is touched: no copy, no CoW clone, no record.
+func TestRestoreDriveSnapshotGroupedRefusedWithoutAllowFullCopy(t *testing.T) {
+	sp := newSpaceStorage()
+	e := newSpaceEnvWith(t, &fullCopySpaceStorage{sp}, sp)
+	e.drive(t, "state", "me", "state")
+	snap, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := len(e.fs.calls)
+	_, err = e.svc.RestoreDriveSnapshot(asCaller("me"), app.RestoreDriveSnapshotParams{SnapshotID: snap.ID, Name: "copy"})
+	if !errors.Is(err, domain.ErrInvalidState) || !strings.Contains(err.Error(), "allow_full_copy") {
+		t.Fatalf("err = %v, want ErrInvalidState naming allow_full_copy", err)
+	}
+	if extra := e.fs.calls[before:]; len(extra) != 0 {
+		t.Fatalf("storage touched before refusing: %v", extra)
+	}
+	if _, err := e.store.GetDriveByName(context.Background(), "copy"); err == nil {
+		t.Fatal("restored drive record created")
+	}
+}
+
+// allow_full_copy never forces a full copy of an ungrouped snapshot.
+func TestRestoreDriveSnapshotUngroupedStaysCoW(t *testing.T) {
+	sp := newSpaceStorage()
+	e := newSpaceEnvWith(t, &fullCopySpaceStorage{sp}, sp)
+	e.drive(t, "state", "me", "state")
+	snap, err := e.svc.CreateDriveSnapshot(asCaller("me"), app.CreateDriveSnapshotParams{DriveRef: "state"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(sp.members, "state") // a backend that keeps no group for it
+	if _, err := e.svc.RestoreDriveSnapshot(asCaller("me"), app.RestoreDriveSnapshotParams{
+		SnapshotID: snap.ID, Name: "copy", AllowFullCopy: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var full, cow bool
+	for _, c := range e.fs.calls {
+		full = full || strings.HasPrefix(c, "FullCopyFromDriveSnapshot:")
+		cow = cow || strings.HasPrefix(c, "CloneFromDriveSnapshot:")
+	}
+	if full || !cow {
 		t.Fatalf("calls = %v", e.fs.calls)
 	}
 }

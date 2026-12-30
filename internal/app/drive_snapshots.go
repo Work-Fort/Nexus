@@ -380,7 +380,21 @@ func (s *VMService) RestoreDriveSnapshot(ctx context.Context, p RestoreDriveSnap
 	}
 	defer quota.release()
 
-	if fc, ok := s.storage.(domain.VolumeFullCopier); ok && p.AllowFullCopy {
+	// A snapshot in its drive's group can't be CoW-cloned without sharing
+	// the group's data outside it: copy it when allowed, else refuse before
+	// touching storage. An ungrouped snapshot is always a CoW clone.
+	fc, canCopy := s.storage.(domain.VolumeFullCopier)
+	grouped := false
+	if canCopy {
+		if grouped, err = fc.VolumeInSnapshotGroup(ctx, src.Name); err != nil {
+			return nil, fmt.Errorf("snapshot group of drive %q: %w", src.Name, err)
+		}
+	}
+	if grouped && !p.AllowFullCopy {
+		return nil, fmt.Errorf("snapshot %s is in the snapshot group of drive %q, so a copy-on-write restore would share data with it; "+
+			"set allow_full_copy to restore it as a full copy: %w", snap.ID, src.Name, domain.ErrInvalidState)
+	}
+	if grouped {
 		err = fc.FullCopyFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name, sizeBytes, sizeBytes)
 	} else {
 		err = s.storage.CloneFromDriveSnapshot(ctx, snap.DriveID, snap.ID, p.Name)
