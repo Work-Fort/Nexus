@@ -16,7 +16,8 @@ func hardwarePolicy(t *testing.T) *auth.PolicyEngine {
 	t.Helper()
 	pe, err := auth.ParsePolicy([]byte(`{"nexus": [
 		{"principals": ["granted"], "capabilities": ["build:submit", "device:delegate"], "limits": {"job_device_classes": ["gpu"]}},
-		{"principals": ["plain"], "capabilities": ["build:submit", "device:delegate"], "limits": {"vm_device_classes": ["gpu"]}}
+		{"principals": ["plain"], "capabilities": ["build:submit", "device:delegate"], "limits": {"vm_device_classes": ["gpu"]}},
+		{"principals": ["group:gpu-people"], "capabilities": ["build:submit", "device:delegate"], "limits": {"job_device_classes": ["gpu"]}}
 	]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +73,13 @@ func TestSubmitHardwarePolicy(t *testing.T) {
 	forbidden("delegate to plain", as("granted", "apikey"), doc(direct+`,"principal":"plain"`))
 	forbidden("delegate by plain", as("plain", "apikey"), doc(direct+`,"principal":"granted"`))
 	allowed("delegate granted", as("granted", "apikey"), doc(direct+`,"principal":"granted"`))
+
+	// An OIDC person naming itself by its "oidc:<subject>" identity is checked as
+	// itself, with its groups, not as a bare name no rule matches.
+	person := auth.WithPrincipal(context.Background(), auth.Principal{Subject: "abc", AuthMethod: "oidc", Groups: []string{"gpu-people"}})
+	allowed("oidc self by identity", person, doc(direct+`,"principal":"oidc:abc"`))
+	allowed("oidc self by subject", person, doc(direct+`,"principal":"abc"`))
+	forbidden("oidc delegate to plain", person, doc(direct+`,"principal":"plain"`))
 
 	be.prof.Devices = []rootdomain.DeviceClass{rootdomain.DeviceClassGPU}
 	forbidden("profile", as("plain", "apikey"), be.buildDoc("hw"+strconv.Itoa(next()), "main"))

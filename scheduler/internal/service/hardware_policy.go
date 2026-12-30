@@ -4,7 +4,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"path"
+	"path/filepath"
 	"strings"
 
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
@@ -22,12 +22,17 @@ func (s *Service) mayUseHardware(ctx context.Context, spec *domain.JobSpec) erro
 	if !ok || (caller.AuthMethod == "loopback" && caller.Subject == "loopback") {
 		return nil
 	}
-	want := s.jobDeviceClasses(spec)
+	want, err := s.jobDeviceClasses(spec)
+	if err != nil {
+		return err
+	}
 	if len(want) == 0 {
 		return nil
 	}
 	principals := []rootdomain.Principal{caller}
-	if name := strings.TrimSpace(spec.Principal); name != "" && name != strings.TrimSpace(caller.Subject) {
+	// The caller naming itself, by subject or by its "oidc:<subject>" identity, is
+	// checked once as itself (with its groups), not again as a bare name.
+	if name := strings.TrimSpace(spec.Principal); name != "" && name != strings.TrimSpace(caller.Subject) && name != caller.Identity() {
 		principals = append(principals, rootdomain.Principal{Subject: name})
 	}
 	policy := s.authPolicy()
@@ -46,7 +51,7 @@ func (s *Service) mayUseHardware(ctx context.Context, spec *domain.JobSpec) erro
 // jobDeviceClasses are the hardware classes a job needs: its device classes (a build
 // profile's are merged into them) and those of its engine's devices. A job to place has
 // them in its placement block and document, read against this machine's configuration.
-func (s *Service) jobDeviceClasses(spec *domain.JobSpec) []rootdomain.DeviceClass {
+func (s *Service) jobDeviceClasses(spec *domain.JobSpec) ([]rootdomain.DeviceClass, error) {
 	want := append([]rootdomain.DeviceClass(nil), spec.DeviceClasses...)
 	engine := spec.Server.Engine
 	cfg := s.policy()
@@ -61,10 +66,14 @@ func (s *Service) jobDeviceClasses(spec *domain.JobSpec) []rootdomain.DeviceClas
 			} `json:"server"`
 			DeviceClasses []rootdomain.DeviceClass `json:"device_classes"`
 		}
-		// a field of another shape is the member's to refuse; the others are still read
-		_ = json.Unmarshal(pl.Doc, &doc)
+		// A document that can't be read here can't be checked, so it is refused.
+		if len(pl.Doc) > 0 {
+			if err := json.Unmarshal(pl.Doc, &doc); err != nil {
+				return nil, &domain.ValidationError{Problems: []string{"place: its job document can't be read to check its hardware: " + err.Error()}}
+			}
+		}
 		want = append(want, doc.DeviceClasses...)
-		if cfg.Builds != nil {
+		if cfg != nil && cfg.Builds != nil {
 			if prof := cfg.Builds.Profiles[doc.Build.Profile]; prof != nil {
 				want = append(want, prof.Devices...)
 			}
@@ -83,33 +92,19 @@ func (s *Service) jobDeviceClasses(spec *domain.JobSpec) []rootdomain.DeviceClas
 			}
 		}
 	}
-	return want
+	return want, nil
 }
 
+// evalSymlinks is replaced in tests.
+var evalSymlinks = filepath.EvalSymlinks
+
 // hardwareClassOf classifies a --device argument: a CDI name, or a host path with an
-// optional ":container:permissions".
+// optional ":container:permissions". A host path is classified by the node it links to,
+// as the VM service does.
 func hardwareClassOf(device string) rootdomain.DeviceClass {
 	device = strings.TrimSpace(device)
-	if _, class, _, ok := rootdomain.ParseCDIDevice(device); ok {
-		switch class {
-		case "gpu":
-			return rootdomain.DeviceClassGPU
-		case "npu", "accel":
-			return rootdomain.DeviceClassNPU
-		case "rdma", "infiniband":
-			return rootdomain.DeviceClassRDMA
-		}
-		return rootdomain.DeviceClassHost
+	if _, _, _, ok := rootdomain.ParseCDIDevice(device); ok {
+		return rootdomain.ClassifyHardware(device, nil)
 	}
-	host, _, _ := strings.Cut(device, ":")
-	host = path.Clean(host)
-	switch {
-	case host == "/dev/kfd", host == "/dev/dri", strings.HasPrefix(host, "/dev/dri/"), strings.HasPrefix(host, "/dev/nvidia"):
-		return rootdomain.DeviceClassGPU
-	case strings.HasPrefix(host, "/dev/accel"):
-		return rootdomain.DeviceClassNPU
-	case host == "/dev/infiniband", strings.HasPrefix(host, "/dev/infiniband/"):
-		return rootdomain.DeviceClassRDMA
-	}
-	return rootdomain.DeviceClassHost
+	return rootdomain.ClassifyHardware(rootdomain.DeviceArgHostPath(device), evalSymlinks)
 }

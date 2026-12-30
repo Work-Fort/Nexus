@@ -22,13 +22,14 @@ type hardwareCheck struct {
 	classes []domain.DeviceClass
 }
 
-// checkHardwarePolicy refuses VM hardware the policy doesn't grant. The owner's
-// limits apply when the policy knows the owner, else the caller's. A regular VM
+// checkHardwarePolicy refuses VM hardware the policy doesn't grant. A VM with an
+// owner is checked against the owner's limits only, and is refused when no rule
+// names the owner (a revoked owner); an unowned VM against the caller's. A regular VM
 // needs every class in vm_device_classes; a persistent VM needs
 // allow_persistent_hardware, every class in persistent_device_classes, and room
 // under max_persistent_hardware_vms. Job grants never count. Without a bound
 // policy, for the loopback caller, with no hardware, or for a daemon call (no
-// caller) on a VM whose owner the policy doesn't name, nothing is refused.
+// caller) on a VM without an owner, nothing is refused.
 func (s *VMService) checkHardwarePolicy(ctx context.Context, pe domain.AppPolicy, c hardwareCheck) error {
 	if pe == nil || !pe.Bound() || len(c.classes) == 0 {
 		return nil
@@ -43,20 +44,25 @@ func (s *VMService) checkHardwarePolicy(ctx context.Context, pe domain.AppPolicy
 		matched bool
 		who     = owner
 	)
-	if owner != "" && (!hasCaller || owner != caller.Subject) {
-		limits, matched = pe.EffectiveLimits(domain.Principal{Subject: owner})
-	}
-	if !matched && hasCaller {
+	switch {
+	case owner != "":
+		// A VM with an owner holds hardware on the owner's grant alone: a caller's
+		// (an admin's, or the daemon's own restart) never stands in for an owner
+		// the policy no longer names.
+		p := domain.Principal{Subject: owner}
+		if hasCaller && (owner == strings.TrimSpace(caller.Subject) || owner == caller.Identity()) {
+			p = caller // the owner itself, with its groups
+		}
+		limits, matched = pe.EffectiveLimits(p)
+	case hasCaller:
 		limits, matched = pe.EffectiveLimits(caller)
 		who = caller.Subject
+	default:
+		// The daemon's own call (crash restart, boot recovery) for a VM without
+		// an owner: there is no principal to check.
+		return nil
 	}
 	if !matched {
-		if !hasCaller {
-			// The daemon's own call (crash restart, boot recovery, in-process
-			// admin) for a VM whose owner the policy doesn't name: there is no
-			// principal to check. A named owner is checked above.
-			return nil
-		}
 		return fmt.Errorf("hardware access denied by policy for %q: %w", who, domain.ErrForbidden)
 	}
 	if !c.persistent {

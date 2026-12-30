@@ -177,3 +177,39 @@ func TestHardwarePolicy_PersistentHardwareCapCountsVMsOnce(t *testing.T) {
 	}
 	hwForbidden(t, "third persistent hardware VM", svc.AttachDevice(ctx, "dri2", c.ID))
 }
+
+// A VM whose owner the policy no longer names holds no hardware on anyone
+// else's grant: neither an admin's start nor the daemon's own restart falls
+// back to a wider principal.
+func TestHardwarePolicy_RevokedOwnerFailsClosed(t *testing.T) {
+	before := hwPolicy(t, `{"nexus": [
+		{"principals": ["agent"], "capabilities": ["vm:launch", "device:attach"], "limits": {"vm_device_classes": ["gpu"]}},
+		{"principals": ["admin"], "capabilities": ["*"], "limits": {"vm_device_classes": ["gpu"], "allow_persistent_hardware": true, "persistent_device_classes": ["gpu"]}}]}`)
+	revoked := hwPolicy(t, `{"nexus": [
+		{"principals": ["admin"], "capabilities": ["*"], "limits": {"vm_device_classes": ["gpu"], "allow_persistent_hardware": true, "persistent_device_classes": ["gpu"]}}]}`)
+	var cur atomic.Pointer[auth.PolicyEngine]
+	cur.Store(before)
+	svc, store, _, devStore := newSvcWithDevices()
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return cur.Load() }))
+	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
+
+	ctx := hwCtx("agent")
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{Name: "owned"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AttachDevice(ctx, "kfd", vm.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(context.Background(), vm.ID); got.Owner != "agent" {
+		t.Fatalf("owner = %q, want agent", got.Owner)
+	}
+
+	cur.Store(revoked)
+	hwForbidden(t, "admin start of revoked owner's GPU VM", svc.StartVM(hwCtx("admin"), vm.ID))
+	got, _ := store.Get(context.Background(), vm.ID)
+	hwForbidden(t, "daemon restart of revoked owner's GPU VM", svc.StartAgain(context.Background(), got))
+	if err := svc.DetachDevice(hwCtx("admin"), "kfd"); err != nil {
+		t.Fatalf("detach after revocation: %v", err)
+	}
+}
