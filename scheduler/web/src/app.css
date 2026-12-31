@@ -3211,6 +3211,34 @@ void-table.ls-scroll {
   margin-left: auto;
 }
 
+/* the host shares: a share and where a VM finds it, side by side where there is room */
+.ls-shares {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ls-shares > li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0 var(--void-space-4);
+  padding: var(--void-space-2) 0;
+  border-bottom: var(--ls-hairline);
+}
+
+/* a whole sentence: it wraps on a phone */
+void-badge[data-field="storage-stale"] {
+  max-width: 100%;
+  height: auto;
+  padding-block: var(--void-space-1);
+  border-radius: var(--void-radius-md);
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+}
+
 /* quiet buttons: their text, not their edge, lines up with the VM's */
 .ls-vm-foot,
 .ls-vm-back {

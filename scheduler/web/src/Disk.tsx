@@ -2,6 +2,7 @@ import { For, Show, createEffect, createSignal, createStore, reconcile } from "s
 import { api, ApiError, type DiskModel, type DiskTiering, type DiskRoot, type DiskStatus, type DiskVolume } from "./api";
 import { queue, seq, toast } from "./store";
 import { coldName, intakeWords, moveWords, size } from "./format";
+import { StorageUsagePanel } from "./StorageUsage";
 import { Empty, Icons, PageHead, Panel, Rel, listen } from "./ui";
 
 const GiB = 1024 ** 3;
@@ -448,6 +449,17 @@ export function Disk() {
         </void-alert>
       </Show>
 
+      <Show when={st()?.enabled && st()!.volumes.length > 0}>
+        <section class="ls-volumes" aria-label="Volumes">
+          <For each={st()?.volumes ?? []}>{(v) => <Volume v={v} />}</For>
+        </section>
+        <p class="ls-muted ls-small ls-num" data-field="read-time">
+          Free space read <Rel iso={st()?.read_at} />, on every poll. Model sizes are from the last scan, which runs every {st()?.scan_minutes} min at the lowest priority.
+        </p>
+      </Show>
+
+      <StorageUsagePanel />
+
       <Show
         when={st()?.enabled}
         fallback={
@@ -459,14 +471,6 @@ export function Disk() {
           </Show>
         }
       >
-        <Show when={(st()?.volumes.length ?? 0) > 0}>
-          <section class="ls-volumes" aria-label="Volumes">
-            <For each={st()?.volumes ?? []}>{(v) => <Volume v={v} />}</For>
-          </section>
-          <p class="ls-muted ls-small ls-num" data-field="read-time">
-            Free space read <Rel iso={st()?.read_at} />, on every poll. Model sizes are from the last scan, which runs every {st()?.scan_minutes} min at the lowest priority.
-          </p>
-        </Show>
         <Show when={st()?.tiering}>{(t) => <Tiering t={t()} />}</Show>
         <For each={st()?.model_roots ?? []}>{(r) => <Root root={r} scanned={scanned()} />}</For>
       </Show>

@@ -12,7 +12,7 @@ export default defineConfig({
   testDir: "e2e",
   // screenshot specs run only on their own: "mise run scheduler:screens" sets NEXUS_SCREENS;
   // NEXUS_SCREENS=cluster or NEXUS_SCREENS=vm-logs picks that view's screenshots instead
-  testMatch: process.env.NEXUS_SCREENS === "cluster" ? "cluster-vms.spec.ts" : process.env.NEXUS_SCREENS === "vm-logs" ? "vm-logs-screens.spec.ts" : process.env.NEXUS_SCREENS ? "screens.spec.ts" : /[\\/](walkthrough|busy|design-guide|jobs-shell|row-actions|scoped-styles|vm-logs)\.spec\.ts$/,
+  testMatch: process.env.NEXUS_SCREENS === "cluster" ? "cluster-vms.spec.ts" : process.env.NEXUS_SCREENS === "vm-logs" ? "vm-logs-screens.spec.ts" : process.env.NEXUS_SCREENS ? "screens.spec.ts" : /[\\/](walkthrough|busy|design-guide|jobs-shell|row-actions|parity|scoped-styles|vm-logs)\.spec\.ts$/,
   outputDir: "e2e/test-results",
   workers: 1, // one daemon, one browser: keep the machine quiet
   fullyParallel: false,

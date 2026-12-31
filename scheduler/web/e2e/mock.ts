@@ -20,6 +20,8 @@ export interface MockState {
   // snapshotAdmin false: /v1/auth/me says the caller does not hold drive:snapshot-admin (absent:
   // the page finds no /v1/auth/me and offers everything, as without a policy)
   snapshotAdmin?: boolean;
+  // vmOwnerAdmin: /v1/auth/me (served with snapshotAdmin) says the caller may change a VM's owner
+  vmOwnerAdmin?: boolean;
   build?: string; // the build id of the page it serves (none: the page cannot tell builds apart)
 }
 
@@ -238,7 +240,7 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       res.setHeader("Content-Type", "application/json");
 
       if (path === "/v1/auth/me" && state.snapshotAdmin !== undefined) {
-        res.end(JSON.stringify({ authenticated: true, subject: "agent-a", can_console: true, is_admin: false, can_snapshot_admin: state.snapshotAdmin }));
+        res.end(JSON.stringify({ authenticated: true, subject: "agent-a", can_console: true, is_admin: false, can_snapshot_admin: state.snapshotAdmin, can_set_vm_owner: state.vmOwnerAdmin ?? false }));
         return;
       }
 
@@ -542,6 +544,42 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
 
       if (path === "/v1/cluster/consensus") {
         res.end(JSON.stringify(buildNodeStatus().consensus));
+        return;
+      }
+
+      // one page of buckets per kind, as a daemon with many of them answers
+      if (path === "/v1/storage/usage") {
+        const second = reqUrl.searchParams.get("page_token") === "p2";
+        const buckets = second
+          ? [
+              { kind: "artifact", id: "job-41", live_bytes: String(700 * 1024 ** 2) },
+              { kind: "artifact", id: "job-42", live_bytes: String(324 * 1024 ** 2) },
+            ]
+          : [
+              { kind: "drive", id: "drv-data", name: "runner-data", live_bytes: String(9 * 1024 ** 3) },
+              { kind: "drive", id: "drv-tools", name: "shared-tools", live_bytes: String(3 * 1024 ** 3) },
+            ];
+        res.end(
+          JSON.stringify({
+            service: "nexus",
+            as_of: "2026-12-10T12:00:00Z",
+            incomplete: true,
+            incomplete_reason: "STORAGE_INCOMPLETE_REASON_NOT_MEASURED",
+            buckets,
+            ...(second ? {} : { next_page_token: "p2" }),
+          }),
+        );
+        return;
+      }
+
+      if (path === "/v1/host-shares") {
+        res.end(
+          JSON.stringify([
+            { name: "accounts", container_path: "/run/accounts", writable: true, subpaths_only: true, restricted: true, attachable: true, attachable_subpaths: ["team-a", "team-c/x"] },
+            { name: "cache", container_path: "/cache", writable: true, restricted: true, attachable: false },
+            { name: "models", container_path: "/models", writable: false, auto_attach: true, attachable: true },
+          ]),
+        );
         return;
       }
 

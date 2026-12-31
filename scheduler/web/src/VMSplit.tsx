@@ -3,19 +3,20 @@
 import { For, Loading, Show, createMemo, createSignal, flush, lazy } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { VMItem } from "./api";
-import { listen } from "./ui";
+import { RowMenu, RowMenuItem, listen } from "./ui";
 
 const VMLogPane = lazy(() => import("./VMLogPane"), { export: "VMLogPane" });
 
 export interface VMAction {
   id: string;
   label: string;
-  icon: () => JSX.Element;
+  icon?: () => JSX.Element;
   run: () => void;
   disabled?: boolean;
   title?: string;
   // life: changes whether the VM runs. look: opens something. danger: cannot be undone.
-  group: "life" | "look" | "danger";
+  // more: rarely needed, in the "More actions" menu.
+  group: "life" | "look" | "danger" | "more";
 }
 
 const glyph = (path: JSX.Element) => (
@@ -136,12 +137,13 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
           title={a().title}
           ref={listen("void-click", () => a().run())}
         >
-          {a().icon()}
+          {a().icon?.()}
           {a().label}
         </void-button>
       )}
     </For>
   );
+  const more = () => props.actions.filter((a) => a.group === "more");
   return (
     <section class="ls-vm-detail" aria-label={props.vm.name} data-card="vm-detail">
       <Show when={props.onBack}>
@@ -172,7 +174,20 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
       </Loading>
       <footer class="ls-vm-bar ls-vm-foot">
         {buttons("look")}
-        <span class="ls-vm-acts">{buttons("danger")}</span>
+        <span class="ls-vm-acts">
+          {buttons("danger")}
+          <Show when={more().length > 0}>
+            <RowMenu action="vm-menu">
+              <For each={more()} keyed={(a) => a.id}>
+                {(a) => (
+                  <RowMenuItem action={a().id} disabled={a().disabled} onSelect={() => a().run()}>
+                    {a().label}
+                  </RowMenuItem>
+                )}
+              </For>
+            </RowMenu>
+          </Show>
+        </span>
       </footer>
     </section>
   );

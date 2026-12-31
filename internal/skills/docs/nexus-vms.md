@@ -120,8 +120,15 @@ nexus vm export web --output web.tar.zst
 nexus vm import web.tar.zst
 ```
 
-Snapshots have no CLI command. Use the HTTP API (or the MCP tools `snapshot_create`, `snapshot_list`,
-`snapshot_restore`, `snapshot_clone` and `snapshot_delete`). The VM must be stopped to take one.
+```sh
+nexus vm snapshot create web before-upgrade   # the VM must be stopped
+nexus vm snapshot list web
+nexus vm snapshot restore web before-upgrade  # also rolls back its attached drives; the VM must be stopped
+nexus vm snapshot delete web before-upgrade
+```
+
+Cloning a VM from a snapshot has no CLI command: use the HTTP API or the MCP tool `snapshot_clone` (the others are
+`snapshot_create`, `snapshot_list`, `snapshot_restore` and `snapshot_delete`).
 
 | Method and path | |
 |---|---|
@@ -141,6 +148,8 @@ nexus drive attach data --vm web
 nexus drive attach data --vm reader --read-only   # any number of readers, at most one writer
 nexus drive detach data --vm web                  # --vm is needed with several attachments
 nexus drive clone data data-copy                  # copy-on-write
+nexus drive resize data 20G                       # live, it may stay attached
+nexus storage usage                               # what jobs, VMs and drives hold on this node's disks
 ```
 
 Cloning a drive that a running VM can write needs `--allow-live`, and the copy is only crash-consistent.

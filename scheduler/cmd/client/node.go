@@ -445,6 +445,7 @@ use "nexus node cordon".`,
 	telemCmd.Flags().BoolVar(&telemJSON, "json", false, "print the answer as JSON")
 
 	root.AddCommand(status, lend, reclaim, taint,
+		nodeMemberCmd(c),
 		cordonVerb("cordon", "Mark node unschedulable for new workloads", true),
 		cordonVerb("uncordon", "Mark node schedulable again", false),
 		drain,

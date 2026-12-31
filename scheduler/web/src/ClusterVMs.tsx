@@ -17,6 +17,7 @@ import { navigate, readOnly } from "./store";
 import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, TabCount, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
+import { HostShares } from "./HostShares";
 import { VMSplit, glyphs, type VMAction } from "./VMSplit";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
@@ -134,6 +135,20 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     setCloneName(`${d.name}-clone`);
     setCloneAsk(d);
   };
+  const [resizeAsk, setResizeAsk] = createSignal<DriveItem | null>(null);
+  const [newSize, setNewSize] = createSignal("");
+  const askResize = (d: DriveItem) => {
+    setNewSize("");
+    setResizeAsk(d);
+  };
+  // The VM as it was when its dialog opened: its owner then is the one the change replaces.
+  const [ownerAsk, setOwnerAsk] = createSignal<VMItem | null>(null);
+  const [newOwner, setNewOwner] = createSignal("");
+  const askOwner = (vm: VMItem) => {
+    setNewOwner(vm.owner ?? "");
+    setOwnerAsk(vm);
+  };
+  const [canSetVMOwner, setCanSetVMOwner] = createSignal(false);
   // The drive whose snapshots are shown (#/drives/<id> opens it).
   const [snapDriveID, setSnapDriveID] = createSignal<string | null>(null);
   const [canSnapshotAdmin, setCanSnapshotAdmin] = createSignal(false);
@@ -225,13 +240,16 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     if (authRes.status === "fulfilled") {
       setCanConsole(Boolean(authRes.value?.can_console));
       setCanSnapshotAdmin(Boolean(authRes.value?.can_snapshot_admin));
+      setCanSetVMOwner(Boolean(authRes.value?.can_set_vm_owner));
     } else if (authRes.reason instanceof ApiError) {
       if (authRes.reason.status === 404 || authRes.reason.status === 501) {
         setCanConsole(true);
         setCanSnapshotAdmin(true);
+        setCanSetVMOwner(true);
       } else if (authRes.reason.status === 401 || authRes.reason.status === 403) {
         setCanConsole(false);
         setCanSnapshotAdmin(false);
+        setCanSetVMOwner(false);
       }
     }
 
@@ -300,6 +318,8 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
       out.push({ id: "vm-console", label: "Console", icon: glyphs.console, group: "look", disabled: busy, run: () => setConsoleVM(vm) });
     out.push({ id: "vm-snapshots", label: "Snapshots", icon: glyphs.snapshots, group: "look", run: () => void openSnapshots(vm.id) });
     out.push({ id: "delete-vm", label: "Delete", icon: glyphs.remove, group: "danger", disabled: busy, run: () => setDeleteVMAsk(vm) });
+    if (!readOnly() && canSetVMOwner() && (vm.state === "stopped" || vm.state === "created"))
+      out.push({ id: "change-vm-owner", label: "Change owner…", group: "more", disabled: busy, run: () => askOwner(vm) });
     return out;
   };
 
@@ -983,6 +1003,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                 <RowMenuItem action="clone-drive" disabled={busyAction() !== null} onSelect={() => askClone(d())}>
                                   Clone…
                                 </RowMenuItem>
+                                <RowMenuItem action="resize-drive" disabled={busyAction() !== null} onSelect={() => askResize(d())}>
+                                  Resize…
+                                </RowMenuItem>
                                 <RowMenuItem action="drive-snapshots" onSelect={() => toggleDriveSnapshots(d().id)}>
                                   Snapshots
                                 </RowMenuItem>
@@ -1023,88 +1046,91 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         </void-tabs-content>
 
         <void-tabs-content value="nfs">
-          <Panel
-            card="cluster-nfs"
-            title="Shared Storage (NFSv4)"
-            count={(nfs() ?? []).length}
-            flush={(nfs() ?? []).length > 0}
-          >
-            <Show
-              when={(nfs() ?? []).length > 0}
-              fallback={<p class="ls-muted ls-pad">No NFSv4 shared mounts configured on this node.</p>}
+          <div class="ls-stack">
+            <Panel
+              card="cluster-nfs"
+              title="Shared Storage (NFSv4)"
+              count={(nfs() ?? []).length}
+              flush={(nfs() ?? []).length > 0}
             >
-              <void-table class="ls-table ls-scroll" data-field="nfs-table">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Mount point</th>
-                      <th>Transport</th>
-                      <th>Status</th>
-                      <th>Source</th>
-                      <th class="ls-write">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <For each={nfs() ?? []}>
-                      {(m) => (
-                        <tr>
-                          <td class="ls-name">{m.name}</td>
-                          <td class="ls-mono ls-small">{m.mount_point}</td>
-                          <td>
-                            <Show when={m.active_transport}>
-                              <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
-                                {m.active_transport!.toUpperCase()}
-                              </void-badge>
-                            </Show>
-                          </td>
-                          <td data-field="nfs-state">
-                            {/* a failed mount differs from an unmounted one by its shape too, not only by its color */}
-                            <Show
-                              when={!m.mounted && m.error}
-                              fallback={<void-state color={m.mounted ? "success" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>}
-                            >
-                              <span class="ls-failed-state" data-field="nfs-failed">
-                                <Icons.warning /> unmounted
-                              </span>
-                            </Show>
-                            <Show when={!m.mounted && m.error}>
-                              <span class="ls-sub ls-small ls-error">{m.error}</span>
-                            </Show>
-                          </td>
-                          <td class="ls-mono ls-small ls-muted">{m.source}</td>
-                          <td class="ls-write">
-                            <Show
-                              when={m.mounted}
-                              fallback={
+              <Show
+                when={(nfs() ?? []).length > 0}
+                fallback={<p class="ls-muted ls-pad">No NFSv4 shared mounts configured on this node.</p>}
+              >
+                <void-table class="ls-table ls-scroll" data-field="nfs-table">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Name</th>
+                        <th>Mount point</th>
+                        <th>Transport</th>
+                        <th>Status</th>
+                        <th>Source</th>
+                        <th class="ls-write">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <For each={nfs() ?? []}>
+                        {(m) => (
+                          <tr>
+                            <td class="ls-name">{m.name}</td>
+                            <td class="ls-mono ls-small">{m.mount_point}</td>
+                            <td>
+                              <Show when={m.active_transport}>
+                                <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
+                                  {m.active_transport!.toUpperCase()}
+                                </void-badge>
+                              </Show>
+                            </td>
+                            <td data-field="nfs-state">
+                              {/* a failed mount differs from an unmounted one by its shape too, not only by its color */}
+                              <Show
+                                when={!m.mounted && m.error}
+                                fallback={<void-state color={m.mounted ? "success" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>}
+                              >
+                                <span class="ls-failed-state" data-field="nfs-failed">
+                                  <Icons.warning /> unmounted
+                                </span>
+                              </Show>
+                              <Show when={!m.mounted && m.error}>
+                                <span class="ls-sub ls-small ls-error">{m.error}</span>
+                              </Show>
+                            </td>
+                            <td class="ls-mono ls-small ls-muted">{m.source}</td>
+                            <td class="ls-write">
+                              <Show
+                                when={m.mounted}
+                                fallback={
+                                  <void-button
+                                    size="sm"
+                                    disabled={busyAction() !== null}
+                                    ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
+                                  >
+                                    Mount
+                                  </void-button>
+                                }
+                              >
                                 <void-button
                                   size="sm"
                                   disabled={busyAction() !== null}
-                                  ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
+                                  ref={listen("void-click", () =>
+                                    void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))
+                                  )}
                                 >
-                                  Mount
+                                  Unmount
                                 </void-button>
-                              }
-                            >
-                              <void-button
-                                size="sm"
-                                disabled={busyAction() !== null}
-                                ref={listen("void-click", () =>
-                                  void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))
-                                )}
-                              >
-                                Unmount
-                              </void-button>
-                            </Show>
-                          </td>
-                        </tr>
-                      )}
-                    </For>
-                  </tbody>
-                </table>
-              </void-table>
-            </Show>
-          </Panel>
+                              </Show>
+                            </td>
+                          </tr>
+                        )}
+                      </For>
+                    </tbody>
+                  </table>
+                </void-table>
+              </Show>
+            </Panel>
+            <HostShares />
+          </div>
         </void-tabs-content>
       </void-tabs>
 
@@ -1270,6 +1296,49 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
             <label class="ls-form-field">
               <span class="ls-label">New drive name</span>
               <input type="text" autofocus data-field="clone-name" value={cloneName()} onInput={(e) => setCloneName(e.currentTarget.value)} />
+            </label>
+          </ActionDialog>
+        )}
+      </Show>
+      <Show when={resizeAsk()}>
+        {(d) => (
+          <ActionDialog
+            card="drive-resize"
+            title="Resize drive"
+            submit="Resize"
+            disabled={!newSize().trim() || busyAction() !== null}
+            onClose={() => setResizeAsk(null)}
+            onSubmit={() => {
+              const [target, wanted] = [d(), newSize().trim()];
+              void runAction(`Resize ${target.name}`, () => api.resizeDrive(target.id, wanted));
+            }}
+          >
+            <label class="ls-form-field">
+              <span class="ls-label">New size</span>
+              <input type="text" autofocus data-field="new-size" aria-describedby="drive-resize-help" value={newSize()} onInput={(e) => setNewSize(e.currentTarget.value)} />
+            </label>
+            <p id="drive-resize-help" class="ls-muted ls-small">
+              Enter a larger size such as 20G or 4096M.
+            </p>
+          </ActionDialog>
+        )}
+      </Show>
+      <Show when={ownerAsk()}>
+        {(vm) => (
+          <ActionDialog
+            card="vm-owner"
+            title="Change VM owner"
+            submit="Save"
+            disabled={!newOwner().trim() || newOwner().trim() === (vm().owner ?? "") || busyAction() !== null}
+            onClose={() => setOwnerAsk(null)}
+            onSubmit={() => {
+              const [target, owner] = [vm(), newOwner().trim()];
+              void runAction(`Change owner of ${target.name}`, () => api.setVMOwner(target.id, owner, target.owner ?? ""));
+            }}
+          >
+            <label class="ls-form-field">
+              <span class="ls-label">New owner</span>
+              <input type="text" autofocus data-field="new-owner" value={newOwner()} onInput={(e) => setNewOwner(e.currentTarget.value)} />
             </label>
           </ActionDialog>
         )}
