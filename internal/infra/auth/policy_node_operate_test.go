@@ -50,8 +50,11 @@ func TestNodeOperateRoutes(t *testing.T) {
 			t.Errorf("builder POST %s allowed", path)
 		}
 	}
-	if ok, _ := pe.Evaluate(who("keyadmin"), http.MethodPost, "/v1/admin/reload"); ok {
-		t.Error("key:admin alone may no longer reload")
+	// admins of either tier may reload, and only that
+	for _, path := range operate {
+		if ok, _ := pe.Evaluate(who("keyadmin"), http.MethodPost, path); ok != (path == "/v1/admin/reload") {
+			t.Errorf("keyadmin POST %s allowed = %v", path, ok)
+		}
 	}
 	// a node:operate route under another method stays node:admin
 	if ok, _ := pe.Evaluate(who("operator"), http.MethodDelete, "/v1/node/cordon"); ok {

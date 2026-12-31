@@ -37,10 +37,11 @@ type PolicyWrite struct {
 	ExpectedRevision *int64
 	// DryRun validates (and checks the tier) without storing anything.
 	DryRun bool
-	// Tier is the caller's admin tier: delegated admins may not touch the super-admin tier.
+	// Tier is the caller's admin tier: delegated admins may not grant, change or revoke
+	// super-admin rights; everything else is theirs to change.
 	Tier rootdomain.AdminTier
-	// CallerNames are the names a policy may use for the caller (the policy identities of the caller), so a
-	// delegated admin may not change a rule or group that applies to itself.
+	// CallerNames are the names a policy may use for the caller (the policy identities of the
+	// caller).
 	CallerNames []string
 }
 
@@ -180,8 +181,13 @@ func (s *Service) SetPolicy(ctx context.Context, w PolicyWrite) (PolicySetResult
 		return PolicySetResult{}, fmt.Errorf("active revision is %d, expected %d: %w", latest, *w.ExpectedRevision, domain.ErrPolicyConflict)
 	}
 	if w.Tier == rootdomain.TierDelegated {
-		if err := s.policyRules.CheckDelegatedChange([]byte(active.RawPolicy), raw, s.bootstrapAdmins, w.callerNames()); err != nil {
-			return PolicySetResult{}, &domain.ForbiddenError{Reason: "delegated admins may not change the super-admin tier: " + err.Error()}
+		current := []byte(active.RawPolicy)
+		if !hasActive && s.policyHolder != nil {
+			// The first revision replaces the legacy policy, super-admins included.
+			current = s.policyHolder.LegacyPolicy()
+		}
+		if err := s.policyRules.CheckDelegatedChange(current, raw, s.bootstrapAdmins, w.callerNames()); err != nil {
+			return PolicySetResult{}, &domain.ForbiddenError{Reason: "delegated admins may not change super-admin rights: " + err.Error()}
 		}
 	}
 

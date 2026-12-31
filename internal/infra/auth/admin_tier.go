@@ -18,8 +18,8 @@ import (
 const (
 	// CapPolicyAdmin marks a protected super-admin: may change any part of the policy.
 	CapPolicyAdmin = "policy:admin"
-	// CapPolicyDelegate marks a delegated operations admin: may onboard and manage agents (API
-	// keys, ordinary policy rules) but never touch the super-admin tier.
+	// CapPolicyDelegate marks a delegated operations admin: may do everything a super-admin may
+	// (policy, API keys, reload) except grant, change or revoke super-admin rights.
 	CapPolicyDelegate = "policy:delegate"
 	// CapKeyAdmin marks a delegated operations admin that manages API keys.
 	CapKeyAdmin = "key:admin"
@@ -138,10 +138,9 @@ func (a *AdminAuthority) Tier(p Principal, authenticated bool) AdminTier {
 	return TierNone
 }
 
-// IsProtectedIdentity reports whether identity (an API key / principal subject) belongs to the
-// super-admin tier, so a delegated admin may not mint, register or revoke its keys: a bootstrap
-// admin, a holder of policy:admin or "*", or a holder of any protected capability (node:admin,
-// vm:privileged, vm:nested-containers, key:admin, policy:delegate, ...).
+// IsProtectedIdentity reports whether identity (an API key / principal subject) is a super-admin,
+// so a delegated admin may not mint, register or revoke its keys: a bootstrap admin or a holder
+// of policy:admin or "*". Holders of any other capability are not protected.
 func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
@@ -155,74 +154,55 @@ func (a *AdminAuthority) IsProtectedIdentity(identity string) bool {
 	if pe == nil {
 		return false
 	}
-	if ok, _ := pe.CheckCapability(p, CapPolicyAdmin); ok {
-		return true
+	ok, _ := pe.CheckCapability(p, CapPolicyAdmin) // "*" implies it
+	return ok
+}
+
+// AdminCallerNames returns the names a policy rule or group may use for p: its identity, email,
+// peer ID and the groups its token carries (in both the bare and "group:" spellings).
+func AdminCallerNames(p Principal) []string {
+	ids := (&PolicyEngine{}).expandIdentities(p)
+	out := make([]string, 0, len(ids))
+	for id := range ids {
+		out = append(out, id)
 	}
-	for _, c := range protectedCapabilities {
-		if ok, _ := pe.CheckCapability(p, c); ok {
-			return true
-		}
-	}
-	return false
+	sort.Strings(out)
+	return out
 }
 
 // ErrDelegatedPolicyChange is wrapped by CheckDelegatedPolicyChange refusals.
 var ErrDelegatedPolicyChange = errors.New("change reserved for super-admins")
 
 // CheckDelegatedPolicyChange reports whether a delegated operations admin may replace oldRaw
-// with newRaw. Delegated admins may edit ordinary nexus rules and groups, but not:
-//   - seed the first policy (oldRaw empty),
-//   - change acls,
-//   - add, remove or change any rule granting "*" or policy:admin (the super-admin rules),
-//   - add, remove or change an ordinary rule naming a protected identity or group,
-//   - change a group whose name is protected (named by a super-admin rule or a bootstrap admin,
-//     or reachable from such a group), or
-//   - change the membership of any group a protected identity belongs to,
-//   - add, remove or change any rule granting a protected capability (host-share:attach,
-//     drive:snapshot-admin, node:admin, vm:privileged, vm:nested-containers, image:import, build:profile,
-//     node:operate, key:admin, admin:keys, policy:delegate, device:use or device:delegate), or change a group
-//     such a rule names (or a group reachable from it). Delegated admins therefore cannot
-//     widen their own tier either,
-//   - add, remove or change any rule that applies to an admin of either tier (a holder of "*",
-//     policy:admin, policy:delegate, key:admin or admin:keys, a bootstrap admin, or the caller,
-//     named by caller: see AdminCallerNames), before or after the change, by name, group,
-//     "group:" spelling or "*", nor change a group such an admin belongs to,
-//   - turn limits.allow_root on (turning it off stays allowed),
-//   - widen the limits a principal some rule already named had (see checkLimitsWiden;
-//     narrowing stays allowed, and a newly onboarded principal may get any limits),
-//   - add, remove or change a rule granting vm:exec, vm:launch, vm:delete or vm:logs without a
-//     vm_scope, change a group it names, or widen the vm_scope an identity or group already
-//     had for one of them (a new narrow vm_scope stays allowed), or
-//   - change or remove a policy assertion test (adding one stays allowed).
-func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, caller []string) error {
-	if len(strings.TrimSpace(string(oldRaw))) == 0 {
-		return fmt.Errorf("seeding the first policy: %w", ErrDelegatedPolicyChange)
-	}
-	oldDoc, err := decodePolicyDocument(oldRaw)
-	if err != nil {
-		return fmt.Errorf("decode active policy: %w", err)
+// with newRaw. The single boundary is super-admin rights: everything else in the policy
+// (every other capability, scopes, limits, tests, acls, their own rules) is theirs to edit.
+// Refused are only:
+//   - adding, removing or changing a rule granting "*" or policy:admin (a super-admin rule),
+//   - adding, removing or changing a rule naming a super-admin principal or group: one named by
+//     a super-admin rule or a bootstrap admin, or reachable from such a group,
+//   - changing such a group, or any group listing a super-admin, and
+//   - changing who an ACL-only policy makes super-admin (see checkACLOnlySuper).
+//
+// An empty oldRaw is an empty policy: a delegated admin may seed one that has no super-admin
+// rules and names no bootstrap admin. The caller's names don't matter to the boundary: a
+// delegated admin may edit rules and groups that apply to itself.
+func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, _ []string) error {
+	var oldDoc PolicyDocument
+	if len(strings.TrimSpace(string(oldRaw))) > 0 {
+		var err error
+		if oldDoc, err = decodePolicyDocument(oldRaw); err != nil {
+			return fmt.Errorf("decode active policy: %w", err)
+		}
 	}
 	newDoc, err := decodePolicyDocument(newRaw)
 	if err != nil {
 		return err
 	}
-	if canonicalJSON(oldDoc.ACLs) != canonicalJSON(newDoc.ACLs) {
-		return fmt.Errorf("acls changed: %w", ErrDelegatedPolicyChange)
+	if err := checkACLOnlySuper(oldDoc, newDoc); err != nil {
+		return err
 	}
-	oldSuper, newSuper := superRules(oldDoc), superRules(newDoc)
-	if strings.Join(oldSuper, "\n") != strings.Join(newSuper, "\n") {
+	if strings.Join(superRules(oldDoc), "\n") != strings.Join(superRules(newDoc), "\n") {
 		return fmt.Errorf("super-admin rules (granting \"*\" or %s) changed: %w", CapPolicyAdmin, ErrDelegatedPolicyChange)
-	}
-
-	for _, c := range protectedCapabilities {
-		if a, b := rulesGranting(oldDoc, c), rulesGranting(newDoc, c); strings.Join(a, "\n") != strings.Join(b, "\n") {
-			return fmt.Errorf("rules granting %s changed: %w", c, ErrDelegatedPolicyChange)
-		}
-	}
-	for _, prefix := range protectedCapabilityPrefixes {
-		if a, b := rulesGrantingPrefix(oldDoc, prefix), rulesGrantingPrefix(newDoc, prefix); strings.Join(a, "\n") != strings.Join(b, "\n") {
-			return fmt.Errorf("rules granting %s* changed: %w", prefix, ErrDelegatedPolicyChange)
-		}
 	}
 
 	protected := map[string]bool{}
@@ -237,42 +217,31 @@ func CheckDelegatedPolicyChange(oldRaw, newRaw []byte, bootstrap, caller []strin
 	if a, b := rulesNaming(oldDoc, protected), rulesNaming(newDoc, protected); strings.Join(a, "\n") != strings.Join(b, "\n") {
 		return fmt.Errorf("rules naming a super-admin changed: %w", ErrDelegatedPolicyChange)
 	}
-	if g := changedGuardedGroup(protected, true, oldDoc, newDoc); g != "" {
+	if g := changedProtectedGroup(protected, oldDoc, newDoc); g != "" {
 		return fmt.Errorf("group %q is protected (super-admin tier): %w", g, ErrDelegatedPolicyChange)
 	}
-
-	// Who holds a protected capability is super-admin tier too, so the groups those
-	// rules name may not change either.
-	for _, c := range protectedCapabilities {
-		holders := map[string]bool{}
-		for _, doc := range []PolicyDocument{oldDoc, newDoc} {
-			for _, r := range doc.Nexus {
-				if !grantsSuper(r) && grantsCapability(r, c) {
-					addNames(holders, r.Principals...)
-				}
-			}
-		}
-		closeOverGroups(holders, oldDoc, newDoc)
-		if g := changedGuardedGroup(holders, false, oldDoc, newDoc); g != "" {
-			return fmt.Errorf("group %q grants %s (super-admin tier): %w", g, c, ErrDelegatedPolicyChange)
-		}
-	}
-	if err := checkRule2(oldDoc, newDoc, bootstrap, caller); err != nil {
-		return err
-	}
-	if err := checkAllowRoot(oldDoc, newDoc); err != nil {
-		return err
-	}
-	if err := checkLimitsWiden(oldDoc, newDoc); err != nil {
-		return err
-	}
-	if err := checkVMScopes(oldDoc, newDoc); err != nil {
-		return err
-	}
-	return checkPolicyTests(oldRaw, newRaw)
+	return nil
 }
 
-// Strong capabilities that only the super-admin tier may grant.
+// checkACLOnlySuper guards policies without nexus rules, where whoever an acl lets PUT the
+// policy is a super-admin (see Tier). Making a policy ACL-only is refused even when its acls
+// stay as they are: a delegated admin may have widened those earlier, while nexus rules made
+// them harmless. An ACL-only policy may not change its acls or gain nexus rules, which would
+// take those rights away. With nexus rules before and after, acls grant no tier and are free
+// to edit.
+func checkACLOnlySuper(oldDoc, newDoc PolicyDocument) error {
+	oldOnly := len(oldDoc.Nexus) == 0 && len(oldDoc.ACLs) > 0
+	newOnly := len(newDoc.Nexus) == 0 && len(newDoc.ACLs) > 0
+	switch {
+	case oldOnly != newOnly:
+		return fmt.Errorf("switching to or from an acl-only policy, whose acls decide who is super-admin: %w", ErrDelegatedPolicyChange)
+	case newOnly && canonicalJSON(oldDoc.ACLs) != canonicalJSON(newDoc.ACLs):
+		return fmt.Errorf("acls of an acl-only policy, which decide who is super-admin, changed: %w", ErrDelegatedPolicyChange)
+	}
+	return nil
+}
+
+// Node and build administration capabilities. Any admin may grant them.
 const (
 	// CapNodeAdmin administers a node (and stands in for most narrower capabilities).
 	CapNodeAdmin = capNodeAdmin
@@ -287,23 +256,30 @@ const (
 	CapDeviceAttach = "device:attach"
 )
 
-// protectedCapabilities are the capabilities, besides "*" and policy:admin, that only the
-// super-admin tier may grant or widen: a delegated admin may not add, remove or change a
-// rule granting one, nor change the groups such rules name. device:use and device:delegate are
-// protected because they let their holder lease other identities' devices or act for another
-// identity's principal.
-var protectedCapabilities = []string{
-	CapHostShareAttach,
-	CapDriveSnapshotAdmin,
-	CapNodeAdmin,
-	CapVMPrivileged,
-	CapVMNestedContainers,
-	CapImageImport,
-	CapBuildProfile,
-	CapNodeOperate,
+// knownCapabilities are the capability names the policy engine checks, besides "*". Scoped job
+// capabilities (job:submit:project:<id> and the like) are families, not listed.
+var knownCapabilities = []string{
+	CapPolicyAdmin,
+	CapPolicyDelegate,
 	CapKeyAdmin,
 	CapAdminKeys,
-	CapPolicyDelegate,
+	CapNodeAdmin,
+	CapNodeOperate,
+	CapHostShareAttach,
+	CapDriveSnapshotAdmin,
+	capDriveCreate,
+	CapVMPrivileged,
+	CapVMNestedContainers,
+	capVMLaunch,
+	capVMExec,
+	"vm:delete",
+	CapVMLogs,
+	CapVMRead,
+	CapVMMetrics,
+	CapVMPreview,
+	CapImageImport,
+	"build:submit",
+	CapBuildProfile,
 	CapDeviceUse,
 	CapDeviceDelegate,
 	CapDeviceAttach,
@@ -312,24 +288,22 @@ var protectedCapabilities = []string{
 	CapJobAssertProject,
 }
 
-// protectedCapabilityPrefixes are families of scoped capabilities (one per project or team)
-// that only the super-admin tier may grant or widen, like protectedCapabilities.
-var protectedCapabilityPrefixes = []string{CapJobSubmitProjectPrefix, CapJobReadProjectPrefix, CapJobReadTeamPrefix}
-
-// rulesGrantingPrefix returns the canonical rules granting a capability starting with prefix.
-func rulesGrantingPrefix(doc PolicyDocument, prefix string) []string {
-	var out []string
-	for _, r := range doc.Nexus {
-		for _, c := range r.Capabilities {
-			if strings.HasPrefix(strings.TrimSpace(c), prefix) {
-				out = append(out, canonicalRule(r))
-				break
-			}
-		}
-	}
+// KnownCapabilities returns every capability name the policy engine checks, sorted, with
+// "*" first.
+func KnownCapabilities() []string {
+	out := append([]string(nil), knownCapabilities...)
 	sort.Strings(out)
-	return out
+	return append([]string{"*"}, out...)
 }
+
+// ProtectedCapabilities returns the capabilities, besides "*" and policy:admin, that only a
+// super-admin may grant: none, by design. A super-admin differs from a delegated admin only in
+// granting and revoking super-admin rights.
+func ProtectedCapabilities() []string { return nil }
+
+// IsProtectedCapability reports whether only a super-admin may grant c: "*" and policy:admin,
+// the two that make their holder a super-admin.
+func IsProtectedCapability(c string) bool { return c == "*" || c == CapPolicyAdmin }
 
 // grantsCapability reports whether rule grants capability c by name.
 func grantsCapability(rule NexusPolicyRule, c string) bool {
@@ -373,9 +347,9 @@ func closeOverGroups(set map[string]bool, docs ...PolicyDocument) {
 	}
 }
 
-// changedGuardedGroup returns a group that guarded covers (by name, or, with byMember,
-// because it lists a guarded member) and whose membership or existence differs between oldDoc and newDoc, or "".
-func changedGuardedGroup(guarded map[string]bool, byMember bool, oldDoc, newDoc PolicyDocument) string {
+// changedProtectedGroup returns a group that is protected, by its own name or because it lists a
+// protected member, and whose membership or existence differs between oldDoc and newDoc, or "".
+func changedProtectedGroup(protected map[string]bool, oldDoc, newDoc PolicyDocument) string {
 	names := map[string]bool{}
 	for n := range oldDoc.Groups {
 		names[n] = true
@@ -389,17 +363,17 @@ func changedGuardedGroup(guarded map[string]bool, byMember bool, oldDoc, newDoc 
 	}
 	sort.Strings(sorted)
 	for _, g := range sorted {
-		isGuarded := guarded[normIdentity(g)]
-		if !isGuarded && byMember {
+		isProtected := protected[normIdentity(g)]
+		if !isProtected {
 			for _, doc := range []PolicyDocument{oldDoc, newDoc} {
 				for _, m := range doc.Groups[g] {
-					if guarded[normIdentity(m)] {
-						isGuarded = true
+					if protected[normIdentity(m)] {
+						isProtected = true
 					}
 				}
 			}
 		}
-		if !isGuarded {
+		if !isProtected {
 			continue
 		}
 		_, inOld := oldDoc.Groups[g]
@@ -411,24 +385,17 @@ func changedGuardedGroup(guarded map[string]bool, byMember bool, oldDoc, newDoc 
 	return ""
 }
 
-// rulesGranting returns the canonical rules granting capability c by name, sorted.
-func rulesGranting(doc PolicyDocument, c string) []string {
-	var out []string
-	for _, r := range doc.Nexus {
-		if grantsCapability(r, c) {
-			out = append(out, canonicalRule(r))
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
 // normIdentity reduces a group key, group member or rule principal to the bare name the
-// policy engine resolves it to: surrounding whitespace and one "group:" prefix (itself
+// policy engine resolves it to: surrounding whitespace and every "group:" prefix (each
 // optionally padded) are dropped, so "superadmins ", " group:superadmins" and
-// "group: superadmins" all normalize to "superadmins".
+// "group: superadmins" all normalize to "superadmins". So does "group:group:superadmins": the
+// engine also knows members of a group with that key as "group:superadmins".
 func normIdentity(s string) string {
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(s), "group:"))
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "group:") {
+		s = strings.TrimSpace(strings.TrimPrefix(s, "group:"))
+	}
+	return s
 }
 
 // DecodePolicyDocument decodes a HuJSON policy document without validating it.

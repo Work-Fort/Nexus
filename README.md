@@ -1069,9 +1069,8 @@ host_shares:
   policy fail to load. Share names aren't checked against the
   configuration, because the policy is cluster-wide and shares are per node: a
   misspelled name grants nothing.
-- Only a super admin (`policy:admin`) can add, change or remove a rule that
-  grants `host-share:attach`, or change a group such a rule names. Delegated
-  admins can't hand out access to host directories.
+- Any admin, delegated ones included, can add, change or remove a rule that
+  grants `host-share:attach` (see [admin tiers](#storing-the-policy-in-the-database)).
 - Unrestricted shares are unchanged: `vm:launch` on the VM is enough, and
   `host-share:attach` is never needed for them.
 - Without a policy with `nexus` rules, a restricted share is open to every
@@ -1309,8 +1308,8 @@ nexus drive snapshot-space data 20Gi           # snapshot admins
   each VM it is attached to). None of these loses data: a rollback first takes
   a `pre-rollback` snapshot, and newer snapshots stay.
 - Deleting a snapshot, changing its expiry, managing schedules and setting
-  snapshot space need **`drive:snapshot-admin`** covering the drive. Only the
-  super-admin tier may grant it; `*` and `node:admin` imply it.
+  snapshot space need **`drive:snapshot-admin`** covering the drive; `*` and
+  `node:admin` imply it.
 - Schedules run at fixed UTC times: multiples of `--interval` (at least `15m`)
   since the Unix epoch, plus `--offset`. Each keeps, per drive, its newest
   `--keep` snapshots, and with `--max-age` also expires older ones (the newest
@@ -1712,11 +1711,11 @@ capabilities of that rule. If any matching rule grants a capability without a
 | `vm:exec` | exec, streaming exec, console, a health check that runs a command (with `vm:launch`); this also reads and writes whatever the VM's host shares expose |
 | `vm:delete` | delete a VM or a snapshot |
 | `vm:read` | list and get VMs (`GET /v1/vms`, `GET /v1/vms/{id}`), endpoints included; read-only, see [below](#who-can-read-a-vms-environment-and-logs) |
-| `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`); only the super-admin tier may grant it |
-| `vm:nested-containers` | run [nested containers](#running-containers-inside-a-vm) in a Kata VM (with `vm:launch`), without the rest of `vm:privileged`; only the super-admin tier may grant it |
+| `vm:privileged` | give a VM [more rights than usual](#privileged-vms) (with `vm:launch`) |
+| `vm:nested-containers` | run [nested containers](#running-containers-inside-a-vm) in a Kata VM (with `vm:launch`), without the rest of `vm:privileged` |
 | `drive:create` | create, attach (read-only too), detach, clone, delete, resize, pin-hot or stage-hot a drive; take, restore or roll back a [drive snapshot](#drive-snapshots); the scope covers the drive by its own owner and tags (see [Who may use a drive](#who-may-use-a-drive)) |
-| `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space; only the super-admin tier may grant it (see [Drive snapshots](#drive-snapshots)) |
-| `device:attach` | attach or detach an already-defined device; only the super-admin tier may grant it (see [Host devices](#host-devices)) |
+| `drive:snapshot-admin` | delete a drive snapshot or change its expiry, manage snapshot schedules, set a drive's snapshot space (see [Drive snapshots](#drive-snapshots)) |
+| `device:attach` | attach or detach an already-defined device (see [Host devices](#host-devices)) |
 | `host-share:attach` | attach a [restricted host share](#restricted-shares); limited by `share_scope`, not `vm_scope` |
 
 `vm:launch` on a VM includes attaching any configured [host share](#host-shares)
@@ -1743,7 +1742,7 @@ rule for each of these capabilities; an `acls` rule alone is not enough for it.
   or importing an archive that carries devices) chooses the host path, so it
   needs **`node:admin`**.
 - **Attaching** or detaching an already-defined device needs
-  **`device:attach`**. Only the super-admin tier may grant it.
+  **`device:attach`**.
 - Devices that expose host memory, I/O ports, firmware, CPU registers or raw
   storage are refused for **everyone**, local callers and node admins
   included: `/dev/mem`, `/dev/kmem`, `/dev/port`, `/dev/nvram`,
@@ -1986,33 +1985,26 @@ admins.
 | Tier | Who | May |
 |------|-----|-----|
 | super-admin | `auth.bootstrap_admins`, `policy:admin` or `*`, loopback | everything |
-| delegated operations admin | `policy:delegate`, `key:admin` or `admin:keys` | onboard and manage agents: their API keys, ordinary `nexus` rules and groups |
+| delegated operations admin | `policy:delegate`, `key:admin` or `admin:keys` | everything a super-admin may do with the policy, API keys and `POST /v1/admin/reload`, except grant, change or revoke super-admin rights |
 
-A delegated admin may not seed the first policy, change `acls`, add, remove or
-change a rule granting `*` or `policy:admin`, change a rule or a group naming a
-super-admin (or a group nested in such a group), or mint, register or revoke an
-API key of a super-admin identity. Such requests get 403.
+The only thing reserved for super-admins is super-admin rights themselves. A
+delegated admin gets 403 when a request would:
 
-A delegated admin also may not:
+- add, remove or change a rule granting `*` or `policy:admin`;
+- add, remove or change a rule or group naming a super-admin: a bootstrap admin,
+  or a principal or group (nested ones included) that such a rule names. That
+  covers adding anyone to a super-admin group and adding a super-admin to
+  another group;
+- switch to or from a policy with only `acls`, or change the `acls` of one:
+  without `nexus` rules, whoever the `acls` let `PUT /v1/admin/policy` is a
+  super-admin. With `nexus` rules, `acls` are free to edit;
+- create, register or revoke an API key of a super-admin.
 
-- add, remove or change a rule or group that applies to any admin of either tier
-  (themselves included), before or after the change. That covers a rule naming
-  an admin by name, email, group (nested or written `group:<name>`) or `*`, and a
-  group an admin belongs to, such as by adding an admin to a group;
-- turn `limits.allow_root` on, by a rule or by adding a member to a group such a
-  rule names (turning it off stays allowed);
-- add, remove or change a rule granting `vm:exec`, `vm:launch`, `vm:delete` or
-  `vm:logs` without a `vm_scope` (which covers every VM), or change a group it
-  names;
-- widen the `vm_scope` an identity or group already has for one of those
-  capabilities, by a rule or by a group membership. A new narrow `vm_scope`,
-  such as `{"owner": "self"}` for a new agent's own VMs, stays allowed;
-- widen the limits a principal already had: a larger or unlimited (`0`) cap,
-  or turning `gpu`, `allow_do_not_reap` or `allow_root` on, by changing its rule
-  or adding another rule naming it. Narrowing stays allowed, and a newly
-  onboarded principal may get any limits except `allow_root`;
-- change or remove an entry of the policy's top-level `tests` array (adding one
-  stays allowed).
+Everything else is theirs to change, their own rules included: every other
+capability with or without a scope, `limits` (also `allow_root`), `tests`, and
+rollbacks to earlier revisions. They may also seed the first policy within the
+same boundary; while `auth.policy_url` or `auth.policy_file` still applies, that
+policy's super-admins must stay as they are.
 
 **Shared policy API (`workfort.policy.v1`).** The same revision store is also
 served at `/v1/policy/shared` in the shared WorkFort policy contract (ProtoJSON
@@ -2021,12 +2013,12 @@ served at `/v1/policy/shared` in the shared WorkFort policy contract (ProtoJSON
 | Method | Path | Does |
 |--------|------|------|
 | `GET` | `/v1/policy/shared` | the active snapshot: revision, `hujson` and the structured `policy` (revision 0 when none is stored) |
-| `PUT` | `/v1/policy/shared` | save `draft.hujson` with `base_revision` (or `If-Match`): 200 saved, 409 stale revision, 422 invalid, 403 when a delegated admin's diff touches the super-admin tier (nothing is saved) |
+| `PUT` | `/v1/policy/shared` | save `draft.hujson` with `base_revision` (or `If-Match`): 200 saved, 409 stale revision, 422 invalid, 403 when a delegated admin's diff changes super-admin rights (nothing is saved) |
 | `POST` | `/v1/policy/shared/validate` | the same checks for the caller's tier, never saves |
 | `POST` | `/v1/policy/shared/eval` | may `principal` hold `permission` (all known capabilities when empty), under the active policy or a `draft` |
-| `GET` | `/v1/policy/shared/capabilities` | every capability, `privileged` for those only super-admins may grant |
+| `GET` | `/v1/policy/shared/capabilities` | every capability, `privileged` for those only super-admins may grant (`*` and `policy:admin`) |
 | `GET` | `/v1/policy/shared/revisions`, `/revisions/{revision}` | revision history (`?before=&limit=`) and snapshots |
-| `POST` | `/v1/policy/shared/rollback` | super-admins only: save an earlier revision again |
+| `POST` | `/v1/policy/shared/rollback` | save an earlier revision again; 403 when a delegated admin's rollback would change super-admin rights |
 
 Structured drafts (`draft.policy`) are refused with 422: Nexus rules carry
 limits and scopes the structured form cannot express, so send HuJSON.
@@ -2176,8 +2168,7 @@ and the MCP job tools.
   Without `artifact_links` the route answers a typed 503 and gives no link.
 - **Explicit-only grants:** `job:delegated_read`, `job:assert_project`,
   `job:submit:project:*`, `job:read:project:*` and `job:read:team:*` are granted
-  only by name, never by `*` or `node:admin`. Like `job:read_all`, only the
-  super-admin tier may grant them.
+  only by name, never by `*` or `node:admin`.
 - **Jobs without a submitter:** jobs submitted without authentication (local host,
   no policy) and jobs stored before `submitted_by` was recorded. When a policy is
   in force only callers that read every job read them.
@@ -2239,9 +2230,6 @@ podman save --format oci-archive ghcr.io/example/adjutant:1.2.3 | nexus image im
   its registry host, or is on a rule that
   doesn't grant `image:import`, that grants `*` or `node:admin`, or that is for
   `*` or `cluster:peers`.
-- **Granting it:** `image:import` belongs to the super-admin policy tier, like
-  `host-share:attach`: a delegated operations admin can't grant it or change
-  the rules that grant it.
 - **Peers:** the local host and cluster peers are not limited, as for
   `job_scope`.
 

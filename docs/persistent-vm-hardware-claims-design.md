@@ -103,8 +103,6 @@ it (#workfort#3788, #workfort#3794, #workfort#3796) are in sections 3 to 5.
   (`vm_owner.go:127`) and through `enforcePersistentPolicy`
   (`vm_service.go:3759`). `reserve-memory` needs `AllowDoNotReap` as well. No
   check joins persistence and hardware.
-- Admin tier changes (`internal/infra/auth/admin_tier_limits.go`) treat
-  `!before.GPU && after.GPU` as a widening that needs a higher tier.
 - The description mentions DB-backed runtime policy (`wi_79c28d5f`). This design
   doesn't depend on it. The new limits are fields of `NexusPolicyLimits`, so
   they travel wherever those limits are stored.
@@ -257,9 +255,8 @@ Semantics (#workfort#3794, #workfort#3796):
 - **Merging across rules:** `allow_persistent_hardware` is ORed, each class list
   is united only with the same list, and the cap follows `mergeCap`, so an
   unrelated rule's 0 can't lift it.
-- **Admin tiers:** turning `allow_persistent_hardware` on, adding a class to any
-  list or raising the cap counts as a widening in `admin_tier_limits.go`. So does
-  removing the policy's last hardware limit, which opens hardware to everyone.
+- **Admin tiers:** any policy admin, delegated ones included, may change these
+  limits, except on a rule that grants or names a super-admin.
 - **Validation:** unknown classes and a negative cap are refused at policy load.
 
 **Scheduler jobs:** `Submit` checks the effective request, after build-profile

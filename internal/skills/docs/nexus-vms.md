@@ -252,7 +252,7 @@ it attach it, plus `*`, `node:admin`, the local host and cluster peers. `share_s
 - A whole subpath segment `{subject}` stands for the caller's name: `accounts/{subject}` gives `alice` `accounts/alice`
   and `bob` `accounts/bob`. VM owners are checked by the same name. A name that isn't a valid segment (OIDC persons,
   `oidc:<subject>`) gets nothing from that entry.
-- Only a super admin (`policy:admin`) can change rules that grant `host-share:attach`.
+- Any policy admin (`policy:admin` or `policy:delegate`) can change rules that grant `host-share:attach`.
 - Without a policy with `nexus` rules a restricted share is open to everyone (the daemon logs a warning).
 - Create, `PUT`/`PATCH` shares and import check the entries they **add**; a refusal is 403 with
   `"code": "share_not_permitted"`, never naming the host path. Removing a share needs no grant. A migration is checked

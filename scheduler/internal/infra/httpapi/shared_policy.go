@@ -25,8 +25,8 @@ const SharedPolicyPath = "/v1/policy/shared"
 const SharedPolicyCapability = "workfort.policy.v1"
 
 // registerSharedPolicy mounts the shared workfort.policy.v1 policy API on the same revision
-// store and tier checks as /v1/admin/policy. Writes go to the Raft leader through write;
-// rollback is super-admin only.
+// store and tier checks as /v1/admin/policy. Writes, rollback included, go to
+// the Raft leader through write.
 func registerSharedPolicy(mux *http.ServeMux, ap *adminPolicyAPI, guard, write func(http.HandlerFunc) http.Handler) {
 	sp := &sharedPolicyAPI{svc: ap.svc}
 	mux.Handle("GET "+SharedPolicyPath, guard(sp.get))
@@ -405,12 +405,9 @@ func (s *sharedPolicyAPI) revision(rw http.ResponseWriter, r *http.Request) {
 	writeProto(rw, http.StatusOK, &policyv1.GetPolicyRevisionResponse{Snapshot: snapshot(rev)})
 }
 
-// rollback re-stores an earlier revision as a new one; super-admins only.
+// rollback re-stores an earlier revision as a new one. Like any write, a
+// delegated admin's is refused when it would change super-admin rights.
 func (s *sharedPolicyAPI) rollback(rw http.ResponseWriter, r *http.Request) {
-	if adminFromContext(r.Context()).tier != auth.TierSuper {
-		problem(rw, http.StatusForbidden, "forbidden", "rolling the policy back is reserved for super-admins")
-		return
-	}
 	var req policyv1.RollbackPolicyRequest
 	if !readProto(rw, r, &req) {
 		return

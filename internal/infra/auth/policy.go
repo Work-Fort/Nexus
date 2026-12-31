@@ -71,6 +71,8 @@ type PolicyEngine struct {
 	// names are the identities named anywhere in the policy (acl src, nexus
 	// principals, group members), to spot the deprecated bare OIDC subject form.
 	names map[string]bool
+	// raw is the document the engine was parsed from.
+	raw []byte
 	// warnedBare holds the bare OIDC subjects already warned about.
 	warnedBare sync.Map
 }
@@ -205,6 +207,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		nexusRules:    nexusRules,
 		protectedTags: protectedTags,
 		names:         names,
+		raw:           append([]byte(nil), raw...),
 	}
 	if err := pe.checkScopesSparePeers(); err != nil {
 		return nil, err
@@ -326,7 +329,7 @@ func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 }
 
 // mergeMatchingLimits merges the limits of every rule match accepts, as EffectiveLimits
-// describes; the delegated-tier limits guard uses it too, so both read limits the same way.
+// describes.
 func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bool) (NexusPolicyLimits, bool) {
 	var (
 		matched   bool
@@ -529,8 +532,8 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	if method == http.MethodPost && isNodeOperateRoute(reqPath) {
 		caps := []string{CapNodeOperate, CapNodeAdmin}
 		if reqPath == "/v1/admin/reload" {
-			// super-admins keep the reload they had as admins; the handler checks the same
-			caps = append(caps, CapPolicyAdmin)
+			// admins of either tier may reload; the handler checks the same
+			caps = append(caps, CapPolicyAdmin, CapPolicyDelegate, CapKeyAdmin, CapAdminKeys)
 		}
 		return caps, false
 	}

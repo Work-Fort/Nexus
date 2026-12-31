@@ -363,8 +363,7 @@ restricted entry against the VM's **owner**:
   (no-auth design), and a restricted share is open to all. A warning is logged
   at start.
 - **Delegated admins:** a `policy:delegate` admin can write ordinary rules,
-  including `host-share:attach` grants. Whether grants for *writable* shares
-  need the super-admin tier is open question Q1.
+  including `host-share:attach` grants, for writable shares too (Q1).
 - **Subpath escape:** grants match on cleaned path segments. The host-side
   symlink check (`checkSubpathOnHost`) still runs after the grant check, so a
   symlink can't lead from a granted subpath into an ungranted one.
@@ -458,12 +457,9 @@ behave as before until an operator sets `restricted: true`.
 
 ## 9. Open questions for @workfort
 
-- **Q1:** Should a `host-share:attach` grant that covers a *writable*
-  restricted share need the super-admin tier (`policy:admin`), so delegated
-  admins can't hand out write access to host directories? Recommendation: yes,
-  enforced in `CheckDelegatedPolicyChange`. Because the policy doesn't know
-  which shares are writable on which node, the simple form is "any
-  `host-share:attach` rule is super-tier".
+- **Q1 (decided: no):** Should a `host-share:attach` grant that covers a
+  *writable* restricted share need a super-admin (`policy:admin`)? Any policy
+  admin may grant it: only super-admin rights are reserved for super-admins.
 - **Q2:** `restricted` + `auto_attach`: refuse (recommended, simplest), or
   attach automatically only to VMs whose caller is granted?
 - **Q3:** When should the default of `host-share-start-check` move from `warn`

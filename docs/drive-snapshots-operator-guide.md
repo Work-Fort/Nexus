@@ -59,10 +59,10 @@ A minimal shape that protects agents' drives (adapt the names):
 }
 ```
 
-- **Only the super-admin tier may grant `drive:snapshot-admin`.** A delegated
-  admin (`policy:delegate`, `key:admin`) can neither add it to a rule nor
-  change who holds it, so it can't mint a key that deletes backups. Store the
-  policy as a super-admin:
+- **Any policy admin may grant `drive:snapshot-admin`**, delegated admins
+  (`policy:delegate`, `key:admin`) included. They can also mint keys for its
+  holders, so give those capabilities only to identities you trust with
+  backups. Store the policy:
 
   ```sh
   nexus policy check permissions.hujson tests.hujson

@@ -2,7 +2,6 @@
 package auth
 
 import (
-	"errors"
 	"strings"
 	"testing"
 )
@@ -53,24 +52,17 @@ func TestMayActFor(t *testing.T) {
 	}
 }
 
-// device:use permits acting for other identities, so a delegated admin can
-// neither grant it nor change who holds it.
-func TestDelegatedAdminCannotGrantDeviceUse(t *testing.T) {
+// device:use and device:delegate are ordinary grants for a delegated admin.
+func TestDelegatedAdminGrantsDeviceUse(t *testing.T) {
 	t.Parallel()
 	edit := func(old, new string) string { return strings.Replace(actForPolicy, old, new, 1) }
-	refused := map[string]string{
-		"grant to agents": edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch", "device:use"]}`),
+	const agents = `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"`
+	for name, n := range map[string]string{
+		"grant to agents": edit(agents, agents+`, "device:use"`),
 		"new rule":        edit(`"nexus": [`, `"nexus": [{"principals": ["opsbot"], "capabilities": ["device:use"]},`),
 		"drop the rule":   edit(`{"principals": ["service-flow"], "capabilities": ["vm:launch", "device:use", "device:delegate"]},`, ``),
-		"grant delegate":  edit(`{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]}`, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch", "device:delegate"]}`),
-	}
-	for name, n := range refused {
-		if err := CheckDelegatedPolicyChange([]byte(actForPolicy), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
-			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
-		}
-	}
-	ok := edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`)
-	if err := CheckDelegatedPolicyChange([]byte(actForPolicy), []byte(ok), nil, nil); err != nil {
-		t.Errorf("ordinary change refused: %v", err)
+		"grant delegate":  edit(agents, agents+`, "device:delegate"`),
+	} {
+		mustAllowDelegated(t, name, actForPolicy, n)
 	}
 }
