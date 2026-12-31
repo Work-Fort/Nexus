@@ -296,7 +296,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 		}
 		spec := remotedev.BridgeSpec{LeaseID: req.GetLeaseId(), Generation: req.GetLeaseGeneration(), DeviceID: req.GetDeviceId(), DeviceNodeID: req.GetDeviceNodeId(),
 			VMID: target.VMID, VMInstanceID: target.VMInstanceID, BridgeToken: req.GetBridgeToken(), ExpiresAt: exp, UntilRevoked: req.GetUntilRevoked(),
-			DeviceKind: req.GetDeviceKind()}
+			DeviceKind: req.GetDeviceKind(), Shared: standing}
 		endpoint, err := host.Create(r.Context(), spec, tid)
 		if err != nil {
 			writePeerError(w, bridgeErrorCode(err), err.Error())

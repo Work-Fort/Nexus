@@ -4,11 +4,18 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
+	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	nexusv1 "github.com/Work-Fort/Proto/gen/go/workfort/nexus/v1"
+	"github.com/gorilla/websocket"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/remotedev"
@@ -30,46 +37,115 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-// With peer authentication on, B's running VM gets A's device through the
-// real peer routes though nobody called B: the VM's runs_as identity has no
-// access of its own to the VM, and B's own request stands in for a caller.
+// With peer authentication on, B's running VMs get A's device through the
+// real peer routes though nobody called B: the VMs' runs_as identity has no
+// access of its own to them, and B's own request stands in for a caller.
+// Both see the device, and A gives it to one connection at a time.
 func TestStandingGrantAttachAcrossAuthenticatedNodes(t *testing.T) {
 	nodes := newTestClusterWith(t, clusterOpts{authz: standingAuthz{}}, "a", "b")
 	a, b := nodes["a"], nodes["b"]
-	_, id := connectDevice(t, a, "STANDING")
+	tun, id := connectDevice(t, a, "STANDING")
+	var maxOpen atomic.Int32
+	go echoDevice(tun, &maxOpen)
 	wireCreateTime(t, a, b, id, "STANDING")
 	b.host.OnBridgeEnded(b.mgr.CrossLeaseEnded)
 
 	at := time.UnixMilli(1_000_000).UTC()
-	inst := remotedev.VMInstanceID("vm-b", at)
 	w := remotedev.NewEndpointWriter(t.TempDir(), nil)
 	b.mgr.SetEndpointWriter(w)
 	b.host.SetEndpointWriter(w)
-	if _, err := w.Prepare("vm-b", inst); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { b.mgr.Close(); w.Remove("vm-b") })
+	t.Cleanup(b.mgr.Close)
+	var vms []*domain.VM
 	b.vms.mu.Lock()
-	b.vms.vms["vm-b"] = remotedev.BridgeVM{ID: "vm-b", InstanceID: inst, IP: "127.0.0.1", Gateway: "127.0.0.1", RunsAs: "scope-dev"}
 	b.vms.deny["scope-dev"] = true
+	for _, vm := range []string{"vm-1", "vm-2"} {
+		inst := remotedev.VMInstanceID(vm, at)
+		if _, err := w.Prepare(vm, inst); err != nil {
+			t.Fatal(err)
+		}
+		b.vms.vms[vm] = remotedev.BridgeVM{ID: vm, InstanceID: inst, IP: "127.0.0.1", Gateway: "127.0.0.1", RunsAs: "scope-dev"}
+		vms = append(vms, &domain.VM{ID: vm, State: domain.VMStateRunning, StartedAt: &at, IP: "127.0.0.1", Gateway: "127.0.0.1", RunsAs: "scope-dev"})
+	}
 	b.vms.mu.Unlock()
-	b.mgr.StartStandingGrants(func(context.Context) ([]*domain.VM, error) {
-		return []*domain.VM{{ID: "vm-b", State: domain.VMStateRunning, StartedAt: &at, IP: "127.0.0.1", Gateway: "127.0.0.1", RunsAs: "scope-dev"}}, nil
-	})
+	b.mgr.StartStandingGrants(func(context.Context) ([]*domain.VM, error) { return vms, nil })
 
-	waitUntil(t, "the attach", func() bool { return deviceLeased(a, id) && b.host.Active() == 1 && len(b.mgr.EnvForVM("vm-b")) == 1 })
+	endpoint := func(vm string) string { return b.mgr.EnvForVM(vm)["NEXUS_DEVICE_ADB"] }
+	waitUntil(t, "both attaches", func() bool { return b.host.Active() == 2 && endpoint("vm-1") != "" && endpoint("vm-2") != "" })
+	if deviceLeased(a, id) {
+		t.Fatal("advertising alone holds the device")
+	}
+	dial := func(vm string) net.Conn {
+		c, err := net.DialTimeout("tcp", endpoint(vm), 2*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Close() })
+		_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := c.Write([]byte(vm)); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	read := func(c net.Conn, want string) {
+		t.Helper()
+		buf := make([]byte, len(want))
+		if _, err := io.ReadFull(c, buf); err != nil || string(buf) != want {
+			t.Fatalf("read %q, %v; want %q", buf, err, want)
+		}
+	}
+	c1 := dial("vm-1")
+	read(c1, "vm-1")
 	d, _ := a.mgr.Get(id)
-	if l := d.Lease; l == nil || !l.UntilRevoked || l.ExpiresAt != nil || l.Lessee != "scope-dev" || l.VMID != "vm-b" {
+	if l := d.Lease; l == nil || !l.UntilRevoked || l.ExpiresAt != nil || l.Lessee != "scope-dev" || l.VMID != "vm-1" {
 		t.Fatalf("A's lease = %+v", d.Lease)
 	}
-	if spec, _, ok := b.host.Get(d.Lease.LeaseID); !ok || !spec.UntilRevoked {
-		t.Fatalf("B's bridge = %+v %v", spec, ok)
+	c2 := dial("vm-2")
+	_ = c2.SetReadDeadline(time.Now().Add(150 * time.Millisecond))
+	if n, err := c2.Read(make([]byte, 1)); n != 0 || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("vm-2 did not wait: %d %v", n, err)
 	}
 
-	b.mgr.ReleaseVM(context.Background(), "vm-b")
+	// The holder stops: its bridge goes, the other VM has its turn.
+	b.mgr.ReleaseVM(context.Background(), "vm-1")
+	_ = c2.SetReadDeadline(time.Now().Add(5 * time.Second))
+	read(c2, "vm-2")
+	if d, _ := a.mgr.Get(id); d.Lease == nil || d.Lease.VMID != "vm-2" {
+		t.Fatalf("A's lease = %+v", d.Lease)
+	}
+	b.mgr.ReleaseVM(context.Background(), "vm-2")
 	waitUntil(t, "A's lease to end", func() bool { return !deviceLeased(a, id) })
 	if b.host.Active() != 0 {
 		t.Fatal("bridge left after ReleaseVM")
+	}
+	if n := maxOpen.Load(); n != 1 {
+		t.Fatalf("%d streams at once", n)
+	}
+}
+
+// echoDevice accepts every stream of ws and echoes its data; maxOpen is the
+// largest number of streams open at once.
+func echoDevice(ws *websocket.Conn, maxOpen *atomic.Int32) {
+	open := map[float64]bool{}
+	for {
+		typ, data, err := ws.ReadMessage()
+		if err != nil {
+			return
+		}
+		if typ == websocket.BinaryMessage {
+			_ = ws.WriteMessage(typ, data)
+			continue
+		}
+		var m map[string]any
+		_ = json.Unmarshal(data, &m)
+		sid, _ := m["stream_id"].(float64)
+		switch m["type"] {
+		case "stream_open":
+			open[sid] = true
+			maxOpen.Store(max(maxOpen.Load(), int32(len(open))))
+			_ = ws.WriteJSON(map[string]any{"type": "stream_ready", "stream_id": uint32(sid)})
+		case "stream_close":
+			delete(open, sid)
+		}
 	}
 }
 

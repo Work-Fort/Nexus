@@ -209,7 +209,7 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 			writePeerError(w, rdpUnavailable, "create-time attach is not available on this node")
 			return
 		}
-		attachWithLedger(ctx, w, mgr.AttachLedger(), binder, req.GetRequestId(), b, dur)
+		attachWithLedger(ctx, w, mgr.AttachLedger(), binder, req.GetRequestId(), b, dur, isStandingGrant(req.GetCaller()))
 	}
 }
 
@@ -218,7 +218,7 @@ func handlePeerRemoteDeviceAttach(mgr *remotedev.Manager, policy func(context.Co
 // rechecked by the caller) returns the original lease and expiry; changed
 // inputs or an ended request_id conflict; an in-flight one waits briefly,
 // then answers 503 without a second reservation.
-func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remotedev.AttachLedger, binder remotedev.AttachBinder, requestID string, b remotedev.AttachBinding, dur attachDuration) {
+func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remotedev.AttachLedger, binder remotedev.AttachBinder, requestID string, b remotedev.AttachBinding, dur attachDuration, shared bool) {
 	rec, fresh, err := ledger.BeginDuration(requestID, b, dur.expiresAt, dur.untilRevoked)
 	if errors.Is(err, remotedev.ErrAttachPending) {
 		if ch := ledger.Wait(requestID); ch != nil {
@@ -244,7 +244,7 @@ func attachWithLedger(ctx context.Context, w http.ResponseWriter, ledger *remote
 		return
 	}
 	if fresh {
-		bound, berr := binder(ctx, remotedev.AttachBindRequest{RequestID: requestID, Binding: b, ExpiresAt: rec.ExpiresAt, UntilRevoked: rec.UntilRevoked})
+		bound, berr := binder(ctx, remotedev.AttachBindRequest{RequestID: requestID, Binding: b, ExpiresAt: rec.ExpiresAt, UntilRevoked: rec.UntilRevoked, Shared: shared})
 		if berr != nil {
 			ledger.Cancel(requestID)
 			writePeerLeaseError(w, b.DeviceID, berr)

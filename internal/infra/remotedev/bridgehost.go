@@ -68,6 +68,19 @@ type BridgeSpec struct {
 	UntilRevoked bool
 	// DeviceKind is the device's kind ("adb"), published to the VM.
 	DeviceKind string
+	// Shared: a standing-grant binding this node asked for. Several VMs
+	// here may have one on the same device; its node serializes their use.
+	Shared bool
+}
+
+// bindingKey is what at most one bridge is bound for: the device, or for a
+// shared binding the device on one VM.
+func (s BridgeSpec) bindingKey() string {
+	k := fenceKey(s.DeviceNodeID, s.DeviceID)
+	if s.Shared {
+		k += "\x00" + s.VMID
+	}
+	return k
 }
 
 func (s BridgeSpec) sameBinding(o BridgeSpec) bool {
@@ -312,7 +325,13 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	if !spec.ExpiresAt.IsZero() && !spec.ExpiresAt.After(h.opts.Now()) {
 		return "", ErrBridgeExpired
 	}
-	key := fenceKey(spec.DeviceNodeID, spec.DeviceID)
+	key := spec.bindingKey()
+	// A shared bridge has no generation fence: those of other VMs overtake
+	// it. It is bound only while this node asks for it, the device node
+	// confirms that very lease, and no DELETE named it.
+	stale := func() bool {
+		return (!spec.Shared && spec.Generation <= h.fences[key]) || h.deleteFencedLocked(spec, transportPeer)
+	}
 
 	h.mu.Lock()
 	if b, ok := h.bridges[spec.LeaseID]; ok && !b.closed {
@@ -331,7 +350,7 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 			return "", ErrBridgeUnauthorizedPeer
 		}
 	}
-	if spec.Generation <= h.fences[key] || h.deleteFencedLocked(spec, transportPeer) {
+	if stale() {
 		h.mu.Unlock()
 		return "", ErrBridgeStaleGeneration
 	}
@@ -388,18 +407,20 @@ func (h *BridgeHost) Create(ctx context.Context, spec BridgeSpec, transportPeer 
 	// Fence first: once this generation is seen, no older or equal create
 	// may bind, even after this bridge is torn down.
 	h.mu.Lock()
-	if spec.Generation <= h.fences[key] || h.deleteFencedLocked(spec, transportPeer) {
+	if stale() {
 		h.mu.Unlock()
 		return "", ErrBridgeStaleGeneration
 	}
-	h.fences[key] = spec.Generation
-	if err := h.saveFencesLocked(); err != nil {
-		h.mu.Unlock()
-		return "", fmt.Errorf("%w: persist bridge fence: %w", domain.ErrUnavailable, err)
+	if !spec.Shared {
+		h.fences[key] = spec.Generation
+		if err := h.saveFencesLocked(); err != nil {
+			h.mu.Unlock()
+			return "", fmt.Errorf("%w: persist bridge fence: %w", domain.ErrUnavailable, err)
+		}
 	}
 	var older []*hostBridge
 	for _, b := range h.bridges {
-		if !b.closed && fenceKey(b.spec.DeviceNodeID, b.spec.DeviceID) == key {
+		if !b.closed && b.spec.bindingKey() == key {
 			older = append(older, b)
 		}
 	}

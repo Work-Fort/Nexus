@@ -212,9 +212,7 @@ func (t *tunnel) renewDevices() {
 		if m.devices[d.id] == d {
 			delete(m.devices, d.id)
 		}
-		if d.lease != nil {
-			ended = append(ended, d.lease)
-		}
+		ended = append(ended, d.leasesLocked()...)
 	}
 	m.mu.Unlock()
 	for _, l := range ended {
@@ -323,9 +321,9 @@ func (m *Manager) dropDevice(d *device, reason string) {
 	if m.devices[d.id] == d {
 		delete(m.devices, d.id)
 	}
-	l := d.lease
+	ls := d.leasesLocked()
 	m.mu.Unlock()
-	if l != nil {
+	for _, l := range ls {
 		m.release(l, reason)
 	}
 	m.releaseDevices([]*device{d}, reason)

@@ -186,9 +186,7 @@ func (t *tunnel) cleanup() {
 		if m.devices[d.id] == d {
 			delete(m.devices, d.id)
 		}
-		if d.lease != nil {
-			leases = append(leases, d.lease)
-		}
+		leases = append(leases, d.leasesLocked()...)
 	}
 	streams := make([]*stream, 0, len(t.streams))
 	for _, s := range t.streams {
@@ -364,9 +362,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 			delete(m.devices, d.id)
 		}
 		dropped = append(dropped, d)
-		if d.lease != nil {
-			ended = append(ended, d.lease)
-		}
+		ended = append(ended, d.leasesLocked()...)
 	}
 	var fresh []string
 	for _, k := range order {
@@ -383,9 +379,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 				delete(m.devices, other.id)
 				delete(other.tun.devices, k)
 				moved = append(moved, other)
-				if other.lease != nil {
-					ended = append(ended, other.lease)
-				}
+				ended = append(ended, other.leasesLocked()...)
 			}
 		}
 	}
@@ -696,6 +690,15 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 		_ = c.Close()
 		return
 	}
+	if l.shared {
+		// It holds the device only while it is connected.
+		var ok bool
+		if c, ok = m.claimShared(l, c); !ok {
+			_ = c.Close()
+			return
+		}
+		defer m.endSession(l)
+	}
 	m.mu.Lock()
 	t := l.dev.tun
 	if l.closed || m.devices[l.dev.id] != l.dev {
@@ -704,7 +707,7 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 		_ = c.Close()
 		return
 	}
-	if l.authority != nil && l.authority.suspended {
+	if l.authority != nil && l.authority.suspended && (!l.shared || m.unverifiableLocked(l)) {
 		m.mu.Unlock()
 		m.opts.Log.Info("remote device connection refused: authorization suspended", "lease", l.id, "device", l.dev.id)
 		_ = c.Close()
@@ -745,6 +748,10 @@ func (m *Manager) handleConn(l *lease, c net.Conn) {
 	var werr error
 	seq := t.enqueue(open, &werr)
 	m.mu.Unlock()
+	if l.shared {
+		// Fully closed before the device goes to the next connection.
+		defer s.close("connection closed", sideTCP, true)
+	}
 
 	t.flush(seq)
 	if err := werr; err != nil {
@@ -779,6 +786,9 @@ func (s *stream) pumpToTCP() {
 		case <-s.done:
 			return
 		case b := <-s.out:
+			if !s.awaitAuthorized() {
+				return
+			}
 			// Count before writing: the TCP peer can read the bytes and
 			// close its socket before Write returns, and the close path
 			// logs the counter.
@@ -800,6 +810,9 @@ func (s *stream) pumpFromTCP() {
 	for {
 		n, err := s.tcp.Read(buf)
 		if n > 0 {
+			if !s.awaitAuthorized() {
+				return
+			}
 			// Count before sending: the client can receive the frame and
 			// answer with stream_close before sendBinary returns, and the
 			// close path logs the counter.
@@ -831,12 +844,12 @@ func streamBinding(id uint32, l *lease) (*nexusv1.RemoteDeviceStreamOpenFrame, e
 	if recipient != "" && recipient == l.lentBy {
 		return nil, fmt.Errorf("recipient is the lender")
 	}
-	if l.id == "" || l.generation == 0 || l.dev.kind == "" || l.dev.id == "" || recipient == "" {
+	if l.leaseID() == "" || l.generation == 0 || l.dev.kind == "" || l.dev.id == "" || recipient == "" {
 		if l.dev.kind == domain.RemoteDeviceKindADB {
 			return f, nil
 		}
 		return nil, fmt.Errorf("lease %q (generation %d, kind %q) has no verified recipient or generation", l.id, l.generation, l.dev.kind)
 	}
-	f.LeaseId, f.LeaseGeneration, f.Kind, f.Recipient = l.id, l.generation, l.dev.kind, recipient
+	f.LeaseId, f.LeaseGeneration, f.Kind, f.Recipient = l.leaseID(), l.generation, l.dev.kind, recipient
 	return f, nil
 }

@@ -144,7 +144,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	now := m.opts.Now().UTC()
 	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: g.ownerLend, vmID: g.vmID, jobID: g.jobID, leasedAt: now,
-		streams: make(map[uint32]*stream)}
+		streams: make(map[uint32]*stream), shared: g.shared}
 	if g.ttl > 0 {
 		exp := now.Add(g.ttl)
 		if !g.expiresAt.IsZero() {
@@ -176,12 +176,28 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 
 	// Record the pending reservation before asking the VM host.
 	m.mu.Lock()
-	d.reserved = false
+	if !l.shared {
+		d.reserved = false
+	}
 	if cur, ok := m.devices[d.id]; !ok || cur != d {
 		m.mu.Unlock()
 		return nil, domain.ErrRemoteDeviceNotFound
 	}
-	d.lease = l
+	if l.shared && d.exclusiveForLocked(l.vmID) {
+		m.mu.Unlock()
+		if obls != nil {
+			// The VM host was asked for nothing yet.
+			if err := obls.Clear(l.id, gen); err != nil {
+				m.opts.Log.Warn("remote device cleanup obligation not cleared", "lease", l.id, "err", err)
+			}
+		}
+		return nil, errTaken
+	}
+	if l.shared {
+		d.shared = append(d.shared, l)
+	} else {
+		d.lease = l
+	}
 	m.leases[l.id] = l
 	recheck := m.registerAuthorityLocked(l, g.authority)
 	if g.ttl > 0 {
@@ -191,6 +207,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	if recheck {
 		m.scheduleRecheck(l)
 	}
+	m.releaseSharedOf(d, l.vmID, l)
 
 	endpoint, err := br.Bind(ctx, rb)
 	if err != nil {
@@ -209,10 +226,14 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	// Queued under m.mu as the lease stops being pending, before any
 	// stream can open on it (AttachRemoteStream refuses pending leases),
 	// so stream_open always follows it. A failed commit releases the
-	// lease, whose ended frame follows this one.
+	// lease, whose ended frame follows this one. A shared binding is
+	// reported when it takes the device.
 	tun := d.tun
 	view := l.view()
-	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
+	var seq uint64
+	if !l.shared {
+		seq = tun.queueLeaseUpdated(d.id, l.generation, &view)
+	}
 	m.mu.Unlock()
 	tun.flush(seq)
 
