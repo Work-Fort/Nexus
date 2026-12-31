@@ -417,26 +417,31 @@ func TestResourceYieldWakesAndResumes(t *testing.T) {
 func TestResourceYieldWaitsWhileDown(t *testing.T) {
 	t.Parallel()
 	e, _ := rscEnv(t)
+	e.cfg.Policy.Resources["harness"].ReadyTimeout = time.Minute // longer than run waits: a slow machine does not end the wait
+	e.build()
+	// The host is up for the step's start and a wake does not bring it back. This is set before
+	// the run, not while the step runs: the step can end before the test sees it running.
 	e.resPut("ready", "1")
+	e.resPut("ready_after", "1000000")
 	e.submit(e.needy("y2", "needy", 0, "--exit-first", "69", "--lose", e.resPath("ready")))
 	listed := false
-	hook := func() { e.resPut("never", "1") } // the host is up for the step's start and does not come back
 	e.run(func() bool {
 		if e.job("y2").State == domain.JobPaused && !listed {
-			time.Sleep(150 * time.Millisecond)
 			st := e.status()
-			if len(st.Waiting) != 1 || st.Waiting[0].Job != "y2" || st.Waiting[0].Why != "yielded" || st.State != domain.ResourceWaking {
+			if st.State != domain.ResourceWaking {
+				return false // parked, and the wake has not started yet
+			}
+			if len(st.Waiting) != 1 || st.Waiting[0].Job != "y2" || st.Waiting[0].Why != "yielded" {
 				t.Errorf("status: %+v", st)
 			}
 			if q, _ := e.svc.Queue(context.Background()); len(q.Resources) != 1 || len(q.PausedJobs) != 1 || q.PausedJobs[0].WaitingFor != "harness" {
 				t.Errorf("queue: %+v", q)
 			}
 			listed = true
-			e.resDel("never")
 			e.resPut("ready", "1")
 		}
 		return e.is("y2", domain.JobDone)()
-	}, hook)
+	}, nil)
 	if !listed {
 		t.Fatal("never waiting")
 	}
@@ -451,11 +456,12 @@ func TestResourceYieldThenReadyTimeoutStaysPaused(t *testing.T) {
 	e.build()
 	ctx := context.Background()
 	e.resPut("ready", "1")
+	e.resPut("ready_after", "1000000") // set before the run: a wake does not bring the host back
 	e.submit(e.needy("s1", "needy", 0, "--exit-first", "69", "--lose", e.resPath("ready")))
 	e.run(func() bool {
 		p := e.job("s1").Run.Pause
 		return p != nil && p.WaitFailed != ""
-	}, func() { e.resPut("never", "1") })
+	}, nil)
 	s1 := e.job("s1")
 	eq(t, "state", s1.State, domain.JobPaused)
 	eq(t, "error", s1.Error, "")
@@ -472,7 +478,6 @@ func TestResourceYieldThenReadyTimeoutStaysPaused(t *testing.T) {
 		t.Errorf("queue: %+v", q.PausedJobs)
 	}
 	// it is not resumed by itself, even when the resource comes back later
-	e.resDel("never")
 	e.resPut("ready", "1")
 	e.run(func() bool { time.Sleep(300 * time.Millisecond); return true }, nil)
 	eq(t, "still paused", e.job("s1").State, domain.JobPaused)
