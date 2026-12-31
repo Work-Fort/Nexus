@@ -831,7 +831,8 @@ func (v *VM) MemoryLimitMiB() int {
 
 // VMEndpoint is a network endpoint a VM declares: a port something inside the
 // VM listens on. A "metrics" endpoint of a running VM is listed by
-// GET /v1/sd/prometheus and scraped through Nexus.
+// GET /v1/sd/prometheus and scraped through Nexus. A "preview" endpoint is
+// reached through /v1/vms/{id}/endpoints/{name}/proxy/.
 type VMEndpoint struct {
 	Name     string   `json:"name"`
 	Port     int      `json:"port"`

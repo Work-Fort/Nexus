@@ -698,6 +698,29 @@ scrape_configs:
       - url: https://<node>:8443/v1/sd/prometheus
 ```
 
+#### Preview endpoints
+
+An endpoint with the role `preview` (protocol `http` or `https`) is reached
+through Nexus at `/v1/vms/{id}/endpoints/{name}/proxy/`, on any node of the
+cluster:
+
+```json
+{"name": "app", "port": 5173, "protocol": "http", "roles": ["preview"]}
+```
+
+Requests of any common method, WebSockets and event streams included, go to
+the endpoint's port inside the VM with the path below `/proxy` and the query as
+they were sent. The caller needs `vm:preview` (or `node:admin`), which honours
+`vm_scope`. Nexus answers 403 for a VM outside that scope, 404 for an endpoint
+without the role, and 503 while the VM is not running. When the VM stops or is
+deleted, open connections end.
+
+The VM never sees the caller's credentials: `Authorization`,
+`Proxy-Authorization`, `Cookie`, `Origin`, `X-Forwarded-*` and `X-Nexus-*` are
+removed. Redirects are returned to the caller, not followed. `Set-Cookie`,
+`Clear-Site-Data` and `Service-Worker-Allowed` are removed from responses, as
+they would affect the whole origin Nexus is served from.
+
 #### Publishing endpoints on host ports
 
 A node can publish VM endpoints on its own host ports, so a gateway reaches

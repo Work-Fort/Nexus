@@ -66,6 +66,19 @@ var routeCapabilities = map[string][]string{
 	"PUT /v1/vms/{id}/tags":        {"vm:launch"},
 	"PUT /v1/vms/{id}/owner":       {"node:admin"},
 
+	"GET /v1/vms/{id}/endpoints/{name}/proxy":               {"node:admin", "vm:preview"},
+	"GET /v1/vms/{id}/endpoints/{name}/proxy/{path...}":     {"node:admin", "vm:preview"},
+	"POST /v1/vms/{id}/endpoints/{name}/proxy":              {"node:admin", "vm:preview"},
+	"POST /v1/vms/{id}/endpoints/{name}/proxy/{path...}":    {"node:admin", "vm:preview"},
+	"PUT /v1/vms/{id}/endpoints/{name}/proxy":               {"node:admin", "vm:preview"},
+	"PUT /v1/vms/{id}/endpoints/{name}/proxy/{path...}":     {"node:admin", "vm:preview"},
+	"PATCH /v1/vms/{id}/endpoints/{name}/proxy":             {"node:admin", "vm:preview"},
+	"PATCH /v1/vms/{id}/endpoints/{name}/proxy/{path...}":   {"node:admin", "vm:preview"},
+	"DELETE /v1/vms/{id}/endpoints/{name}/proxy":            {"node:admin", "vm:preview"},
+	"DELETE /v1/vms/{id}/endpoints/{name}/proxy/{path...}":  {"node:admin", "vm:preview"},
+	"OPTIONS /v1/vms/{id}/endpoints/{name}/proxy":           {"node:admin", "vm:preview"},
+	"OPTIONS /v1/vms/{id}/endpoints/{name}/proxy/{path...}": {"node:admin", "vm:preview"},
+
 	"GET /v1/drives":        {read},
 	"POST /v1/drives":       {"drive:create"},
 	"POST /v1/keyed/drives": {"drive:create"},
@@ -154,7 +167,7 @@ func grantingCapabilities(t *testing.T, method, path string) []string {
 	var granting []string
 	for _, c := range []string{
 		unrelated, "admin:keys", "build:submit", "device:attach", "drive:create",
-		"drive:snapshot-admin", "key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics",
+		"drive:snapshot-admin", "key:admin", "node:admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics", "vm:preview",
 	} {
 		doc, err := json.Marshal(auth.PolicyDocument{Nexus: []auth.NexusPolicyRule{
 			{Principals: []string{"caller"}, Capabilities: []string{c}},
@@ -194,6 +207,10 @@ func TestRouteCapabilities(t *testing.T) {
 		// not one matching an action, nor one holding an escaped slash.
 		for _, name := range []string{"ref-1", "a/b", "exec", "stream", "console", "heartbeat"} {
 			path := fillPath(tmpl, name)
+			if strings.Contains(tmpl, "/proxy") && strings.Contains(name, "/") {
+				// Matched by position: only the path below the proxy holds slashes.
+				path = strings.Replace(fillPath(tmpl, "ref-1"), "/proxy/ref-1", "/proxy/"+name, 1)
+			}
 			if got := grantingCapabilities(t, method, path); !slices.Equal(got, want) {
 				t.Errorf("%s %s (route %q) is granted by %v, want %v", method, path, pattern, got, want)
 			}
@@ -235,7 +252,7 @@ func wantScoped(pattern string, caps []string) []string {
 func scopedCapabilities(t *testing.T, method, path string) []string {
 	t.Helper()
 	var out []string
-	for _, c := range []string{"build:submit", "device:attach", "drive:create", "drive:snapshot-admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics"} {
+	for _, c := range []string{"build:submit", "device:attach", "drive:create", "drive:snapshot-admin", "vm:delete", "vm:exec", "vm:launch", "vm:metrics", "vm:preview"} {
 		pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["caller"], "capabilities": ["` + c + `"], "vm_scope": {"tags": ["in"]}}]}`))
 		if err != nil {
 			t.Fatal(err)

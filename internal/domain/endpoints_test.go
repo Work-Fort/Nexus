@@ -12,6 +12,7 @@ func TestValidateEndpoints(t *testing.T) {
 	ok := []VMEndpoint{
 		{Name: "metrics", Port: 9100, Protocol: "http", Roles: []string{"metrics"}},
 		{Name: "ui", Port: 443, Protocol: "https", Roles: []string{"ui", "x.y_z"}, Path: "/"},
+		{Name: "app", Port: 5173, Protocol: "http", Roles: []string{"preview"}},
 		{Name: "db", Port: 65535, Protocol: "tcp"},
 		{Name: "dns", Port: 53, Protocol: "udp"},
 	}
@@ -33,6 +34,8 @@ func TestValidateEndpoints(t *testing.T) {
 		"path":           {{Name: "a", Port: 1, Protocol: "http", Path: "metrics"}},
 		"path on tcp":    {{Name: "a", Port: 1, Protocol: "tcp", Path: "/m"}},
 		"metrics on tcp": {{Name: "a", Port: 1, Protocol: "tcp", Roles: []string{"metrics"}}},
+		"preview on tcp": {{Name: "a", Port: 1, Protocol: "tcp", Roles: []string{"preview"}}},
+		"preview on tls": {{Name: "a", Port: 1, Protocol: "tls", Roles: []string{"ui", "preview"}}},
 	}
 	for name, eps := range bad {
 		if err := ValidateEndpoints(eps); !errors.Is(err, ErrValidation) {

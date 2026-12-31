@@ -299,6 +299,8 @@ func TestVMReadIsReadOnly(t *testing.T) {
 		{"HEAD", "/v1/vms/vm-1/exec/stream", false},
 		{"DELETE", "/v1/vms/vm-1", false},
 		{"GET", "/v1/vms/vm-1/endpoints/web/metrics", false},
+		{"GET", "/v1/vms/vm-1/endpoints/web/proxy", false},
+		{"GET", "/v1/vms/vm-1/endpoints/web/proxy/logs", false},
 		{"GET", "/v1/sd/prometheus", false},
 	} {
 		if ok, why := pe.Evaluate(p, tc.method, tc.path); ok != tc.want {
@@ -311,5 +313,42 @@ func TestVMReadIsReadOnly(t *testing.T) {
 	}
 	if a := pe.VMLogAccess(p); a.All() || a.Allows("registry", nil) {
 		t.Error("vm:read granted env/logs access")
+	}
+}
+
+// vm:preview reaches everything below a preview proxy, whatever the path there
+// looks like, and no other route.
+func TestVMPreviewRoutes(t *testing.T) {
+	pe, err := ParsePolicy([]byte(`{"nexus": [
+		{"principals": ["viewer"], "capabilities": ["vm:preview"]},
+		{"principals": ["dev"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "vm:metrics"]}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "/v1/vms/vm-1/endpoints/app/proxy"
+	for _, tc := range []struct {
+		method, path string
+		preview      bool
+	}{
+		{"GET", base, true},
+		{"GET", base + "/", true},
+		{"GET", base + "/console", true},
+		{"GET", base + "/endpoints/x/metrics", true},
+		{"POST", base + "/a/exec", true},
+		{"PUT", base + "/owner", true},
+		{"DELETE", base + "/hold", true},
+		{"OPTIONS", base + "/x", true},
+		{"POST", "/v1/vms/vm-1/endpoints/app/proxyx", false},
+		{"DELETE", "/v1/vms/vm-1", false},
+		{"DELETE", "/v1/vms/vm-1/snapshots/endpoints/app/proxy", false},
+		{"POST", "/v1/vms/vm-1/exec", false},
+		{"GET", "/v1/vms/vm-1/endpoints/app/metrics", false},
+	} {
+		for who, want := range map[string]bool{"viewer": tc.preview, "dev": !tc.preview} {
+			if ok, why := pe.Evaluate(Principal{Subject: who, AuthMethod: "apikey"}, tc.method, tc.path); ok != want {
+				t.Errorf("%s %s %s = %v (%s), want %v", who, tc.method, tc.path, ok, why, want)
+			}
+		}
 	}
 }

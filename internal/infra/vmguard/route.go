@@ -54,6 +54,9 @@ type Route struct {
 	attach     bool
 	// imageBody marks a request whose body names the image a VM is to run.
 	imageBody bool
+	// preview marks a request to a VM's preview endpoint: it needs a rule that
+	// grants caps, and the path below the proxy keeps its escapes.
+	preview bool
 	// mint marks a routeTokens request that also needs vm:exec.
 	mint bool
 }
@@ -145,6 +148,13 @@ func ParseRoute(method, path string) Route {
 		return Route{kind: routeRemote, caps: []string{"vm:launch"}, creates: createsFromArchive}
 	}
 
+	if auth.IsVMPreviewPath(path) {
+		// Whatever the method and the path below it, this only reaches the
+		// VM's preview endpoint. It leaves the VM as it is.
+		r.kind, r.caps, r.opaque, r.preview = routeAction, []string{auth.CapVMPreview}, true, true
+		return r
+	}
+
 	is := func(want ...string) bool { return slices.Equal(r.rest, want) }
 	switch {
 	case is("console"), read && is("exec", "stream"): // WebSockets that run commands
@@ -205,6 +215,8 @@ func (r Route) Access(pe *auth.PolicyEngine, p auth.Principal) (access auth.VMAc
 	switch {
 	case r.kind == routeLogs:
 		return pe.VMLogAccess(p), true
+	case r.preview:
+		return pe.VMGrantedAccess(p, r.caps...), true
 	case len(r.caps) > 0:
 		return pe.VMActionAccess(p, r.caps...), true
 	}

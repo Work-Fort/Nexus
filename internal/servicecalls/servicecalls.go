@@ -168,6 +168,7 @@ const (
 	mount        = "a prefix mount; the routes behind it are listed one by one"
 	probe        = "a health probe for load balancers and monitoring"
 	externalTool = "read by a tool outside WorkFort (Prometheus service discovery)"
+	previewProxy = "a VM's own content, proxied for browsers"
 	dispatch     = "dispatches to routes ServeMux cannot register side by side; the routes behind it are listed one by one"
 )
 
@@ -425,6 +426,19 @@ var ClientOnly = map[string]string{
 	"GET /v1/prometheus/targets":                    externalTool,
 	"GET /v1/sd/prometheus":                         externalTool,
 	"GET /v1/vms/{id}/endpoints/{name}/metrics":     notJSON + " (Prometheus metrics text, scraped by Prometheus)",
+
+	"GET /v1/vms/{id}/endpoints/{name}/proxy":               previewProxy,
+	"GET /v1/vms/{id}/endpoints/{name}/proxy/{path...}":     previewProxy,
+	"POST /v1/vms/{id}/endpoints/{name}/proxy":              previewProxy,
+	"POST /v1/vms/{id}/endpoints/{name}/proxy/{path...}":    previewProxy,
+	"PUT /v1/vms/{id}/endpoints/{name}/proxy":               previewProxy,
+	"PUT /v1/vms/{id}/endpoints/{name}/proxy/{path...}":     previewProxy,
+	"PATCH /v1/vms/{id}/endpoints/{name}/proxy":             previewProxy,
+	"PATCH /v1/vms/{id}/endpoints/{name}/proxy/{path...}":   previewProxy,
+	"DELETE /v1/vms/{id}/endpoints/{name}/proxy":            previewProxy,
+	"DELETE /v1/vms/{id}/endpoints/{name}/proxy/{path...}":  previewProxy,
+	"OPTIONS /v1/vms/{id}/endpoints/{name}/proxy":           previewProxy,
+	"OPTIONS /v1/vms/{id}/endpoints/{name}/proxy/{path...}": previewProxy,
 }
 
 // Lookup returns the typed route registered as method and path.
