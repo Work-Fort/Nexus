@@ -135,17 +135,26 @@ func TestCommandsManifestIsAValidV1Manifest(t *testing.T) {
 		}
 		byName[name] = c
 	}
+	// the slash menu shows the app name beside each command, so descriptions leave it out
+	for name, want := range map[string]string{
+		"cluster":  "See machines and waiting jobs",
+		"machines": "See machines and hardware",
+		"job":      "Open a job",
+		"vm":       "Open a MicroVM",
+	} {
+		if got := byName[name]["description"]; got != want {
+			t.Errorf("%s description = %q, want %q", name, got, want)
+		}
+	}
 	cl := byName["cluster"]
 	clAction, _ := cl["action"].(map[string]any)
 	if cl["usage"] != "/cluster" || cl["requires_arg"] != nil || cl["shareable"] != true ||
-		cl["description"] != "Show Nexus cluster, queue, and node status summary" ||
 		len(clAction) != 2 || clAction["kind"] != "markdown" || clAction["endpoint"] != "/v1/commands/cluster" {
 		t.Errorf("cluster: %v", cl)
 	}
 	mc := byName["machines"]
 	mcAction, _ := mc["action"].(map[string]any)
 	if mc["usage"] != "/machines" || mc["requires_arg"] != nil || mc["shareable"] != false ||
-		mc["description"] != "Open Nexus machines and hardware overview" ||
 		len(mcAction) != 2 || mcAction["kind"] != "navigate" || mcAction["route"] != "/machines" {
 		t.Errorf("machines: %v", mc)
 	}

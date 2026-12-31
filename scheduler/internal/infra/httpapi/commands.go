@@ -42,7 +42,7 @@ func commandManifest() *commonv1.SlashCommandManifest {
 		Commands: []*commonv1.SlashCommand{
 			{
 				Name:        "cluster",
-				Description: "Show Nexus cluster, queue, and node status summary",
+				Description: "See machines and waiting jobs",
 				Usage:       "/cluster",
 				Shareable:   proto.Bool(true),
 				Action: &commonv1.SlashCommandAction{
@@ -52,7 +52,7 @@ func commandManifest() *commonv1.SlashCommandManifest {
 			},
 			{
 				Name:        "machines",
-				Description: "Open Nexus machines and hardware overview",
+				Description: "See machines and hardware",
 				Usage:       "/machines",
 				Shareable:   proto.Bool(false),
 				Action: &commonv1.SlashCommandAction{
@@ -62,7 +62,7 @@ func commandManifest() *commonv1.SlashCommandManifest {
 			},
 			{
 				Name:                "job",
-				Description:         "Open a Nexus job",
+				Description:         "Open a job",
 				Usage:               "/job <id>",
 				ArgPlaceholder:      "job",
 				RequiresArg:         true,
@@ -76,7 +76,7 @@ func commandManifest() *commonv1.SlashCommandManifest {
 			},
 			{
 				Name:                "vm",
-				Description:         "Open a Nexus microVM",
+				Description:         "Open a MicroVM",
 				Usage:               "/vm <name>",
 				ArgPlaceholder:      "vm",
 				RequiresArg:         true,
