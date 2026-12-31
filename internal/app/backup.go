@@ -509,7 +509,7 @@ func (s *VMService) ImportVM(ctx context.Context, r io.Reader, strictDevices boo
 	if err := s.checkNodeAdmits(manifest.VM.Tags); err != nil {
 		return nil, err
 	}
-	shareMounts, err := s.hostShareMountsForVM(&domain.VM{Name: manifest.VM.Name, Owner: owner, Shares: manifest.VM.Shares})
+	shareMounts, err := s.hostShareMountsForVM(ctx, &domain.VM{Name: manifest.VM.Name, Owner: owner, Shares: manifest.VM.Shares})
 	if err != nil {
 		return nil, err
 	}

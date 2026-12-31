@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/log"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/bytesize"
@@ -250,6 +251,12 @@ type VMService struct {
 	// statHostPath checks that a host share's host_path exists before a VM
 	// starts. Tests replace it so they never touch the host.
 	statHostPath func(string) (os.FileInfo, error)
+	// checkSubpath checks a host share's subpath on the host.
+	checkSubpath func(parent, sub domain.HostShare) error
+	// hostProbeTimeout bounds each look at a host share's path, and hostProbes
+	// holds those in progress (see probeHostShare).
+	hostProbeTimeout time.Duration
+	hostProbes       singleflight.Group
 
 	// holds are the local ownership holds (nil: every VM may start, as before
 	// ownership). outbox makes cluster reports durable (nil: reported directly).
@@ -412,7 +419,11 @@ func NewVMService(store domain.VMStore, runtime domain.Runtime, network domain.N
 		vmLocks:         make(map[string]*vmLock),
 		secretSets:      make(map[string]*secretSet),
 		statHostPath:    os.Stat,
+		checkSubpath:    checkSubpathOnHost,
 		outboxKick:      make(chan struct{}, 1),
+
+		hostProbeTimeout: defaultHostProbeTimeout,
+
 		config: VMServiceConfig{
 			DefaultImage:   "docker.io/library/alpine:latest",
 			DefaultRuntime: "io.containerd.runc.v2",
@@ -625,6 +636,12 @@ func (s *VMService) removeRemoteDeviceRuntime(vmID string) {
 // exists before a VM starts (os.Stat by default).
 func WithHostPathStat(stat func(string) (os.FileInfo, error)) func(*VMService) {
 	return func(s *VMService) { s.statHostPath = stat }
+}
+
+// WithHostPathTimeout sets how long a look at a host share's path on the host
+// may take before the share counts as unresponsive (5 seconds by default).
+func WithHostPathTimeout(d time.Duration) func(*VMService) {
+	return func(s *VMService) { s.hostProbeTimeout = d }
 }
 
 // WithConfig sets the VMService configuration.
@@ -1106,7 +1123,7 @@ func (s *VMService) CreateVM(ctx context.Context, params domain.CreateVMParams) 
 	if err := s.checkResultingOwnerShares(vm.Owner, params.Shares); err != nil {
 		return nil, err
 	}
-	shareNames, shareMounts, err := s.resolveHostShareMounts(params.Shares)
+	shareNames, shareMounts, err := s.resolveHostShareMounts(ctx, params.Shares)
 	if err != nil {
 		return nil, err
 	}
@@ -1388,7 +1405,7 @@ func (s *VMService) startVMLocked(ctx context.Context, id string, opts *StartVMO
 		}
 	}
 
-	if err := s.checkVMHostShares(vm); err != nil {
+	if err := s.checkVMHostShares(ctx, vm); err != nil {
 		return err
 	}
 	releaseMem, err := s.checkStartHeadroom(ctx, vm)
@@ -1549,7 +1566,7 @@ func (s *VMService) buildStartOptsAt(ctx context.Context, vm *domain.VM, first *
 	if first != nil {
 		startedAt = first.startedAt
 	}
-	shareMounts, err := s.hostShareMountsForVM(vm)
+	shareMounts, err := s.hostShareMountsForVM(ctx, vm)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -2371,7 +2388,7 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 		}
 	}
 
-	if err := s.checkVMHostShares(vm); err != nil {
+	if err := s.checkVMHostShares(ctx, vm); err != nil {
 		return nil, err
 	}
 	// Recreating the container acquires its hardware again.
@@ -2449,7 +2466,7 @@ func (s *VMService) UpdateImageWithOptions(ctx context.Context, ref, newImage st
 	if s.config.Metrics.NodeExporterPath != "" {
 		createOpts = append(createOpts, domain.WithMounts([]domain.Mount{s.nodeExporterMount()}))
 	}
-	shareMounts, err := s.hostShareMountsForVM(vm)
+	shareMounts, err := s.hostShareMountsForVM(ctx, vm)
 	if err != nil {
 		return nil, err
 	}
@@ -2711,7 +2728,7 @@ func (s *VMService) changeShares(ctx context.Context, ref string, change func(cu
 	if err := s.checkResultingOwnerShares(vm.Owner, requested); err != nil {
 		return nil, err
 	}
-	names, _, err := s.resolveHostShareMounts(requested)
+	names, _, err := s.resolveHostShareMounts(ctx, requested)
 	if err != nil {
 		return nil, err
 	}
@@ -3401,7 +3418,7 @@ func (s *VMService) SyncDNS(ctx context.Context) error {
 // recreateContainer replaces the containerd container for a VM, keeping its rootfs,
 // applying the current set of attached drives as mounts and devices.
 func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error {
-	if err := s.checkVMHostShares(vm); err != nil {
+	if err := s.checkVMHostShares(ctx, vm); err != nil {
 		return err
 	}
 	var mounts []domain.Mount
@@ -3422,7 +3439,7 @@ func (s *VMService) recreateContainer(ctx context.Context, vm *domain.VM) error 
 	if s.config.Metrics.NodeExporterPath != "" {
 		mounts = append(mounts, s.nodeExporterMount())
 	}
-	shareMounts, err := s.hostShareMountsForVM(vm)
+	shareMounts, err := s.hostShareMountsForVM(ctx, vm)
 	if err != nil {
 		return err
 	}
@@ -4289,10 +4306,34 @@ func (s *VMService) hostShareAllowlist() map[string]domain.HostShare {
 	return byName
 }
 
+// defaultHostProbeTimeout is how long a look at a host share's path may take.
+const defaultHostProbeTimeout = 5 * time.Second
+
+// probeHostShare runs probe, which looks at sh's path on the host, and returns
+// its error. System calls on a hung filesystem (such as a dead NFS mount)
+// can't be interrupted, and callers hold the VM's lock, so it gives up with
+// ErrUnavailable once hostProbeTimeout passes or ctx is done, leaving the probe
+// behind. Later calls with the same kind and share join a probe that is still
+// stuck, so retries don't pile up blocked threads.
+func (s *VMService) probeHostShare(ctx context.Context, kind string, sh domain.HostShare, probe func() error) error {
+	done := s.hostProbes.DoChan(kind+"\x00"+sh.Name+"\x00"+sh.HostPath, func() (any, error) {
+		return nil, probe()
+	})
+	timer := time.NewTimer(s.hostProbeTimeout)
+	defer timer.Stop()
+	select {
+	case res := <-done:
+		return res.Err
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	return fmt.Errorf("host share %q host_path %q is unresponsive: %w", sh.Name, sh.HostPath, domain.ErrUnavailable)
+}
+
 // selectHostShare returns the share that entry, "<share>" or
 // "<share>/<subpath>", selects from byName. found is false if there is no such
 // share. Below a share, the host is checked too: see checkSubpathOnHost.
-func selectHostShare(byName map[string]domain.HostShare, entry string) (sh domain.HostShare, found bool, err error) {
+func (s *VMService) selectHostShare(ctx context.Context, byName map[string]domain.HostShare, entry string) (sh domain.HostShare, found bool, err error) {
 	name, _, isSub := strings.Cut(entry, "/")
 	parent, ok := byName[name]
 	if !ok {
@@ -4302,7 +4343,9 @@ func selectHostShare(byName map[string]domain.HostShare, entry string) (sh domai
 		return domain.HostShare{}, true, err
 	}
 	if isSub {
-		if err := checkSubpathOnHost(parent, sh); err != nil {
+		// A probe left behind must not read sh, which the return overwrites.
+		sub := sh
+		if err := s.probeHostShare(ctx, "subpath", sub, func() error { return s.checkSubpath(parent, sub) }); err != nil {
 			return domain.HostShare{}, true, err
 		}
 	}
@@ -4347,7 +4390,7 @@ func hostShareToMount(sh domain.HostShare) domain.Mount {
 	}
 }
 
-func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []domain.Mount, error) {
+func (s *VMService) resolveHostShareMounts(ctx context.Context, requested []string) ([]string, []domain.Mount, error) {
 	byName := s.hostShareAllowlist()
 	selected := make(map[string]domain.HostShare)
 
@@ -4361,7 +4404,7 @@ func (s *VMService) resolveHostShareMounts(requested []string) ([]string, []doma
 		if name == "" {
 			continue
 		}
-		sh, ok, err := selectHostShare(byName, name)
+		sh, ok, err := s.selectHostShare(ctx, byName, name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -4433,16 +4476,17 @@ func checkHostShareNesting(shares []domain.HostShare) error {
 
 // checkVMHostShares validates vm's host shares before its container is started
 // or recreated: VMs created before the nesting check existed may still carry
-// nested read-only shares, and a share's host_path may have gone away. Only a
-// host_path that does not exist is an error; other stat failures are logged.
-func (s *VMService) checkVMHostShares(vm *domain.VM) error {
+// nested read-only shares, and a share's host_path may have gone away. A
+// host_path that does not exist or does not respond is an error; other stat
+// failures are logged.
+func (s *VMService) checkVMHostShares(ctx context.Context, vm *domain.VM) error {
 	// Under enforce, refuse before any work is done or the host is looked at.
 	// Under warn the refused entries are logged once, by hostShareMountsForVM,
 	// which every start and rebuild goes through.
 	if err := s.checkResultingOwnerShares(vm.Owner, vm.Shares); err != nil {
 		return err
 	}
-	shares, err := s.hostSharesForVM(vm)
+	shares, err := s.hostSharesForVM(ctx, vm)
 	if err != nil {
 		return err
 	}
@@ -4450,10 +4494,22 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 		return err
 	}
 	for _, sh := range shares {
-		if err := domain.CheckDeniedHostPath(sh.HostPath, s.config.DeniedHostPaths); err != nil {
-			return fmt.Errorf("host share %q: %w", sh.Name, err)
+		// This resolves symlinks on the host, so it can hang like the stat.
+		if err := s.probeHostShare(ctx, "denied", sh, func() error {
+			if err := domain.CheckDeniedHostPath(sh.HostPath, s.config.DeniedHostPaths); err != nil {
+				return fmt.Errorf("host share %q: %w", sh.Name, err)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
-		if _, err := s.statHostPath(sh.HostPath); err != nil {
+		if err := s.probeHostShare(ctx, "stat", sh, func() error {
+			_, err := s.statHostPath(sh.HostPath)
+			return err
+		}); err != nil {
+			if errors.Is(err, domain.ErrUnavailable) {
+				return err
+			}
 			if errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("host share %q host_path %q does not exist: %w", sh.Name, sh.HostPath, domain.ErrValidation)
 			}
@@ -4469,11 +4525,11 @@ func (s *VMService) checkVMHostShares(vm *domain.VM) error {
 // hostShareMountsForVM returns the mounts of vm's host shares. Every start,
 // restart and container rebuild goes through it, so it also re-checks the
 // restricted entries against the VM's owner (checkOwnerShares).
-func (s *VMService) hostShareMountsForVM(vm *domain.VM) ([]domain.Mount, error) {
+func (s *VMService) hostShareMountsForVM(ctx context.Context, vm *domain.VM) ([]domain.Mount, error) {
 	if err := s.checkOwnerShares(vm); err != nil {
 		return nil, err
 	}
-	shares, err := s.hostSharesForVM(vm)
+	shares, err := s.hostSharesForVM(ctx, vm)
 	if err != nil {
 		return nil, err
 	}
@@ -4487,7 +4543,7 @@ func (s *VMService) hostShareMountsForVM(vm *domain.VM) ([]domain.Mount, error) 
 // hostSharesForVM returns the configured shares vm selected, in its order,
 // skipping names no longer configured. An entry that the share's configuration
 // no longer permits, or a subpath that fails its check on the host, is an error.
-func (s *VMService) hostSharesForVM(vm *domain.VM) ([]domain.HostShare, error) {
+func (s *VMService) hostSharesForVM(ctx context.Context, vm *domain.VM) ([]domain.HostShare, error) {
 	if vm == nil || len(vm.Shares) == 0 {
 		return nil, nil
 	}
@@ -4500,7 +4556,7 @@ func (s *VMService) hostSharesForVM(vm *domain.VM) ([]domain.HostShare, error) {
 			continue
 		}
 		seen[name] = true
-		sh, ok, err := selectHostShare(byName, name)
+		sh, ok, err := s.selectHostShare(ctx, byName, name)
 		if err != nil {
 			return nil, err
 		}
