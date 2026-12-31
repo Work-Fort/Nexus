@@ -1746,7 +1746,9 @@ func NonVoterAddrs(peers []PeerConfig) []string {
 	return out
 }
 
-const peerQueueCap = 64
+// peerQueueCap bounds each peer's outbound queue. It leaves room for the burst of proposals of a
+// node that joins or reconnects and reports every VM, drive and network it has.
+const peerQueueCap = 512
 
 type outboundMsg struct {
 	peer PeerConfig
