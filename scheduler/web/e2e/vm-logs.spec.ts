@@ -13,9 +13,9 @@ test.afterAll(() => srv.close());
 test("the log reconnects from its last offset without a gap or a repeat", async ({ page }) => {
   const requests: string[] = [];
   await routeLogs(page, requests);
-  const dialog = await openLogs(page, srv.url);
+  const log = await openLogs(page, srv.url);
   expect(requests).toEqual(["?follow=true", "?follow=true&offset=90"]);
-  const text: string = await dialog.locator("void-log-view").evaluate((el: any) => el.text);
+  const text: string = await log.locator("void-log-view").evaluate((el: any) => el.text);
   expect(text.split("\n")).toEqual([
     "boot: starting",
     "ok network up",
@@ -25,10 +25,11 @@ test("the log reconnects from its last offset without a gap or a repeat", async 
     "service ready",
   ]);
   // markup in a line is text, not elements
-  await expect(dialog.locator("void-log-view-body b, void-log-view-body script")).toHaveCount(0);
-  await expect(dialog.locator("void-log-view-body")).toContainText("<b>not bold</b>");
-  await dialog.locator("void-dialog-actions void-button", { hasText: "Close" }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(log.locator("void-log-view-body b, void-log-view-body script")).toHaveCount(0);
+  await expect(log.locator("void-log-view-body")).toContainText("<b>not bold</b>");
+  // the list reloads every few seconds; the log goes on, and is not read again
+  for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().endsWith("/v1/vms"));
+  expect(requests).toHaveLength(2);
 });
 
 test("a log that is not captured says why", async ({ page }) => {
@@ -37,8 +38,28 @@ test("a log that is not captured says why", async ({ page }) => {
   );
   await page.goto(`${srv.url}/ui/#/cluster`);
   await page.locator("void-tabs-trigger[value='vms']").click();
-  await page.locator("void-button[data-action='vm-logs']").first().click();
-  const dialog = page.locator("[data-card='vm-logs']");
-  await expect(dialog.locator("[data-field='logs-error']")).toHaveText("the VM's output is not being captured: runtime");
-  await expect(dialog.locator("[data-field='logs-state']")).toHaveText("error");
+  await page.locator("[data-vm-id='vm-01']").click();
+  const log = page.locator("[data-card='vm-log']");
+  await expect(log.locator("[data-field='logs-error']")).toHaveText("the VM's output is not being captured: runtime");
+  await expect(log.locator("[data-field='logs-state']")).toHaveText("error");
+  await expect(log.locator("[data-action='logs-reconnect']")).toBeVisible();
+});
+
+test("a stopped VM's log goes on when the VM runs again; no log is followed on another tab", async ({ page }) => {
+  const requests: string[] = [];
+  let state = "stopped";
+  await routeLogs(page, requests);
+  await page.route("**/v1/vms", (r) => r.fulfill({ json: [{ id: "vm-01", name: "worker", state, image: "debian:13", ip: "", created_at: "2026-12-10T10:00:00Z" }] }));
+  await page.route("**/v1/vms/vm-01/start", (r) => ((state = "running"), r.fulfill({ json: {} })));
+  await page.goto(`${srv.url}/ui/#/cluster`);
+  await expect(page.locator("[data-vm-id]")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  expect(requests).toEqual([]);
+  await page.locator("void-tabs-trigger[value='vms']").click();
+  const log = page.locator("[data-card='vm-log']");
+  await expect(log.locator("[data-field='logs-state']")).toHaveText("stopped");
+  await expect(log.locator("[data-action='logs-reconnect']")).toHaveCount(0);
+  expect(requests).toHaveLength(2);
+  await page.locator("[data-action='start-vm']").click();
+  await expect.poll(() => requests.at(-1)).toBe("?follow=true&offset=140");
 });

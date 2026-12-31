@@ -1,4 +1,4 @@
-import { For, Show, Loading, createEffect, createMemo, createSignal, lazy, onSettled } from "solid-js";
+import { For, Show, Loading, createEffect, createMemo, createSignal, flush, lazy, onSettled } from "solid-js";
 import {
   ApiError,
   api,
@@ -17,6 +17,7 @@ import { navigate, readOnly } from "./store";
 import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
+import { VMSplit, glyphs, type VMAction } from "./VMSplit";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
   return err instanceof ApiError && (err.status === 404 || err.status === 501 || err.status === 503);
@@ -40,7 +41,6 @@ function formatGiB(bytes: number): string {
 // The terminal is a third of the page's code and only the console needs it: it is fetched when
 // a console is opened, not before the queue can be painted.
 const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
-const VMLogModal = lazy(() => import("./VMLogModal"), { export: "VMLogModal" });
 
 // The route of each tab, and the tab a route opens.
 const tabRoutes: Record<string, string> = { cluster: "#/cluster", vms: "#/vms", drives: "#/drives", nfs: "#/nfs" };
@@ -81,7 +81,6 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [canConsole, setCanConsole] = createSignal(false);
   const [consoleVM, setConsoleVM] = createSignal<VMItem | null>(null);
-  const [logVM, setLogVM] = createSignal<VMItem | null>(null);
   // The VM whose Interrupt button was clicked, waiting for the confirm dialog.
   const [interruptAsk, setInterruptAsk] = createSignal<VMItem | null>(null);
   // The held VM whose Release (resume = false) or Resume (resume = true) was clicked, waiting for confirmation.
@@ -268,6 +267,42 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
   const stopVM = (vm: VMItem) => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id));
 
+  // What can be done with a VM in the state it is in.
+  const vmActions = (vm: VMItem): VMAction[] => {
+    const busy = busyAction() !== null;
+    const out: VMAction[] = [];
+    if (vm.state === "paused")
+      out.push({
+        id: "resume-vm",
+        label: "Resume",
+        icon: glyphs.start,
+        group: "life",
+        disabled: busy,
+        title: vm.held ? "Continue the interrupted command" : undefined,
+        // A held VM is resumed by releasing its hold with resume, after confirmation.
+        run: () => (vm.held ? setReleaseAsk({ vm, resume: true }) : void runAction(`Resume ${vm.name}`, () => api.resumeVM(vm.id))),
+      });
+    if (vm.state === "running" || vm.state === "paused")
+      out.push({ id: "stop-vm", label: "Stop", icon: glyphs.stop, group: "life", disabled: busy, run: () => stopVM(vm) });
+    else
+      out.push({
+        id: "start-vm",
+        label: "Start",
+        icon: glyphs.start,
+        group: "life",
+        disabled: busy || vm.held,
+        title: vm.held ? "Release the hold to start this VM" : undefined,
+        run: () => void runAction(`Start ${vm.name}`, () => api.startVM(vm.id)),
+      });
+    if (vm.state === "running") out.push({ id: "interrupt-vm", label: "Interrupt", icon: glyphs.interrupt, group: "life", disabled: busy, run: () => setInterruptAsk(vm) });
+    if (vm.held) out.push({ id: "release-vm", label: "Release hold", icon: glyphs.release, group: "life", disabled: busy, run: () => setReleaseAsk({ vm, resume: false }) });
+    if (!readOnly() && canConsole() && vm.state === "running")
+      out.push({ id: "vm-console", label: "Console", icon: glyphs.console, group: "look", disabled: busy, run: () => setConsoleVM(vm) });
+    out.push({ id: "vm-snapshots", label: "Snapshots", icon: glyphs.snapshots, group: "look", run: () => void openSnapshots(vm.id) });
+    out.push({ id: "delete-vm", label: "Delete", icon: glyphs.remove, group: "danger", disabled: busy, run: () => setDeleteVMAsk(vm) });
+    return out;
+  };
+
   const openSnapshots = async (vmID: string) => {
     if (snapVMID() === vmID) {
       setSnapVMID(null);
@@ -280,6 +315,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     } catch (err) {
       setNotice({ kind: "error", text: err instanceof Error ? err.message : "Failed to load snapshots." });
     }
+    // the panel opens under the VM, often below the screen's edge
+    flush();
+    snapPanel?.scrollIntoView({ block: "nearest" });
   };
 
   const lending = () => node()?.lend?.mode === "lending";
@@ -288,7 +326,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     if (!id) return "default";
     return networks().find((n) => n.id === id)?.name || id;
   };
-  const snapVM = () => (vms() ?? []).find((v) => v.id === snapVMID());
+  // The snapshots shown are those of the VM shown.
+  const snapVM = () => (shownVM()?.id === snapVMID() ? shownVM() : undefined);
+  let snapPanel: HTMLDivElement | undefined;
 
   // The VM a #/vms/<id> link points at: by id, or by name when no id matches.
   const focusID = () => props.focusVMID ?? "";
@@ -299,21 +339,22 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     return list.find((v) => v.id === want) ?? list.find((v) => v.name === want);
   });
   const vmNotFound = () => focusID() !== "" && vms() !== null && !vmsDisabled() && !focusedVM();
-  // Scroll the focused row into view once per focus target, when its tab is shown.
-  let vmRows: HTMLTableSectionElement | undefined;
-  let scrolledTo = "";
-  createEffect(
-    () => [focusID(), focusedVM()?.id ?? "", activeTab()] as const,
-    ([want, id, tab]) => {
-      if (!want) scrolledTo = "";
-      if (!want || !id || tab !== "vms" || scrolledTo === want) return;
-      scrolledTo = want;
-      requestAnimationFrame(() => {
-        const row = vmRows?.querySelector<HTMLElement>(`tr[data-vm-id="${CSS.escape(id)}"]`);
-        row?.scrollIntoView({ block: "nearest" });
-      });
-    },
-  );
+  // The list and a VM do not fit side by side: one of them is shown (as in app.css).
+  const narrowScreen = window.matchMedia("(max-width: 760px)");
+  const [narrow, setNarrow] = createSignal(narrowScreen.matches);
+  onSettled(() => {
+    const change = () => setNarrow(narrowScreen.matches);
+    narrowScreen.addEventListener("change", change);
+    return () => narrowScreen.removeEventListener("change", change);
+  });
+  // The VM shown beside the list: the one the address names, else, where there is room, the one
+  // shown before or the first. None while another tab is open, so that no log is followed unseen.
+  const shownVM = createMemo<VMItem | undefined>((before) => {
+    if (activeTab() !== "vms") return undefined;
+    if (focusID() || narrow()) return focusedVM();
+    const list = vms() ?? [];
+    return list.find((v) => v.id === before?.id) ?? list[0];
+  });
 
   return (
     <>
@@ -709,130 +750,21 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                   when={(vms() ?? []).length > 0}
                   fallback={<p class="ls-muted ls-pad">No microVMs defined on this node.</p>}
                 >
-                  <void-table class="ls-table ls-scroll" data-field="vms-table">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Name</th>
-                          <th>Node</th>
-                          <th>Network</th>
-                          <th>State</th>
-                          <th>IP</th>
-                          <th>Image</th>
-                          <th class="ls-write">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody ref={(el) => (vmRows = el)}>
-                        <For each={vms() ?? []} keyed={(vm) => vm.id}>
-                          {(vm) => (
-                            <tr data-vm-id={vm().id} data-focused={focusedVM()?.id === vm().id ? "true" : undefined}>
-                              <td class="ls-mono">{vm().name}</td>
-                              <td class="ls-mono ls-small">{vm().node_id || "local"}</td>
-                              <td class="ls-mono ls-small">{netNameByID(vm().network_id)}</td>
-                              <td>
-                                <span
-                                  class="ls-state"
-                                  data-state={vm().state === "running" ? "running" : vm().state === "error" ? "failed" : "paused"}
-                                >
-                                  <i class="ls-dot" />
-                                  {vm().state}
-                                </span>
-                                <Show when={vm().held}>
-                                  {" "}
-                                  <void-badge size="sm" color="error" data-field="vm-held">
-                                    held
-                                  </void-badge>
-                                </Show>
-                              </td>
-                              <td class="ls-mono ls-small">{vm().ip || "—"}</td>
-                              <td class="ls-mono ls-small ls-muted">{vm().image}</td>
-                              <td class="ls-write">
-                                <div class="ls-actions-inline ls-rowbar">
-                                  <Show
-                                    when={vm().state === "running" || vm().state === "paused"}
-                                    fallback={
-                                      <void-button
-                                        size="sm"
-                                        data-action="start-vm"
-                                        disabled={busyAction() !== null || vm().held}
-                                        title={vm().held ? "Release the hold to start this VM" : undefined}
-                                        ref={listen("void-click", () => void runAction(`Start ${vm().name}`, () => api.startVM(vm().id)))}
-                                      >
-                                        Start
-                                      </void-button>
-                                    }
-                                  >
-                                    <Show
-                                      when={vm().state === "paused"}
-                                      fallback={
-                                        <void-button size="sm" data-action="stop-vm" disabled={busyAction() !== null} ref={listen("void-click", () => stopVM(vm()))}>
-                                          Stop
-                                        </void-button>
-                                      }
-                                    >
-                                      <void-button
-                                        size="sm"
-                                        variant="filled"
-                                        data-action="resume-vm"
-                                        disabled={busyAction() !== null}
-                                        title={vm().held ? "Continue the interrupted command" : undefined}
-                                        ref={listen("void-click", () =>
-                                          // A held VM is resumed by releasing its hold with resume, after confirmation.
-                                          vm().held
-                                            ? setReleaseAsk({ vm: vm(), resume: true })
-                                            : void runAction(`Resume ${vm().name}`, () => api.resumeVM(vm().id)),
-                                        )}
-                                      >
-                                        Resume
-                                      </void-button>
-                                    </Show>
-                                  </Show>
-                                  <void-button size="sm" variant="outline" data-action="vm-logs" ref={listen("void-click", () => setLogVM(vm()))}>
-                                    Logs
-                                  </void-button>
-                                  <RowMenu action="vm-menu">
-                                    <Show when={!readOnly() && canConsole() && vm().state === "running"}>
-                                      <RowMenuItem action="vm-console" disabled={busyAction() !== null} onSelect={() => setConsoleVM(vm())}>
-                                        Console
-                                      </RowMenuItem>
-                                    </Show>
-                                    <RowMenuItem action="vm-snapshots" onSelect={() => void openSnapshots(vm().id)}>
-                                      Snapshots
-                                    </RowMenuItem>
-                                    <Show when={vm().state === "running"}>
-                                      <RowMenuItem action="interrupt-vm" disabled={busyAction() !== null} onSelect={() => setInterruptAsk(vm())}>
-                                        Interrupt
-                                      </RowMenuItem>
-                                    </Show>
-                                    <Show when={vm().state === "paused"}>
-                                      <RowMenuItem action="stop-vm" disabled={busyAction() !== null} onSelect={() => stopVM(vm())}>
-                                        Stop
-                                      </RowMenuItem>
-                                    </Show>
-                                    <Show when={vm().held}>
-                                      <RowMenuItem action="release-vm" disabled={busyAction() !== null} onSelect={() => setReleaseAsk({ vm: vm(), resume: false })}>
-                                        Release hold
-                                      </RowMenuItem>
-                                    </Show>
-                                    <void-dropdown-menu-separator />
-                                    <RowMenuItem action="delete-vm" destructive disabled={busyAction() !== null} onSelect={() => setDeleteVMAsk(vm())}>
-                                      Delete
-                                    </RowMenuItem>
-                                  </RowMenu>
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </For>
-                      </tbody>
-                    </table>
-                  </void-table>
+                  <VMSplit
+                    vms={vms() ?? []}
+                    shown={shownVM()}
+                    narrow={narrow()}
+                    network={netNameByID}
+                    actions={vmActions}
+                    onShow={(id) => navigate(id === null ? "#/vms" : `#/vms/${encodeURIComponent(id)}`)}
+                  />
                 </Show>
               </Show>
             </Panel>
 
             <Show when={snapVM()}>
               {(vm) => (
+                <div ref={(el) => (snapPanel = el)}>
                 <Panel
                   card="vm-snapshots"
                   title={`Snapshots · ${vm().name}`}
@@ -913,6 +845,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     </Show>
                   </div>
                 </Panel>
+                </div>
               )}
             </Show>
           </div>
@@ -1274,7 +1207,10 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
             onClose={() => setDeleteVMAsk(null)}
             onSubmit={() => {
               const target = vm();
-              void runAction(`Delete ${target.name}`, () => api.deleteVM(target.id));
+              void runAction(`Delete ${target.name}`, async () => {
+                await api.deleteVM(target.id);
+                if (focusedVM()?.id === target.id) navigate("#/vms", { replace: true });
+              });
             }}
           >
             <p>Delete {vm().name}? This removes the VM and cannot be undone.</p>
@@ -1351,13 +1287,6 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         {(vm) => (
           <Loading>
             <VMConsoleModal vm={vm()} onClose={() => setConsoleVM(null)} />
-          </Loading>
-        )}
-      </Show>
-      <Show when={logVM()}>
-        {(vm) => (
-          <Loading>
-            <VMLogModal vm={vm()} onClose={() => setLogVM(null)} />
           </Loading>
         )}
       </Show>

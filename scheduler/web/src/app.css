@@ -2576,18 +2576,6 @@ void-table.ls-scroll {
   height: 100%;
 }
 
-/* ---------- a VM row picked by a #/vms/<id> link ---------- */
-
-.ls-table tr[data-focused="true"] > td {
-  background: var(--void-color-bg-accent);
-}
-
-.ls-table tr[data-focused="true"] > td:first-child {
-  box-shadow: inset 3px 0 0 var(--void-color-accent);
-  padding-left: var(--void-space-3);
-  font-weight: var(--void-weight-semibold);
-}
-
 /* ---------- row actions: at most three controls on one line, the rest in the row's menu ---------- */
 .ls-actions-inline.ls-rowbar,
 [data-field="drive-schedules-table"] .ls-actions-inline {
@@ -2625,7 +2613,203 @@ void-table.ls-scroll {
   }
 }
 
-/* The VM log viewer: the log takes the dialog's height, not a fixed 24rem. */
+/* ---------- MicroVMs: the list, and the chosen VM beside it (VMSplit.tsx) ---------- */
+.ls-vm-split[data-open] {
+  display: grid;
+  grid-template-columns: minmax(16rem, 24rem) minmax(0, 1fr);
+}
+
+/* beside a VM the list is as tall as the VM and scrolls on its own, however long it is */
+.ls-vm-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ls-vm-split[data-open] .ls-vm-list {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 4.5rem;
+}
+
+.ls-vm-find {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) var(--void-space-4) var(--void-space-3) 0;
+  border-bottom: var(--ls-hairline);
+}
+
+.ls-vm-find input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 2rem;
+  padding: 0 var(--void-space-3);
+  border: 1px solid var(--void-color-border-strong);
+  border-radius: var(--void-radius-sm);
+  background: var(--void-color-bg);
+  color: var(--void-color-text);
+  font: inherit;
+  font-size: var(--void-text-sm);
+}
+
+/* the chosen VM stays in sight at the edge of the list it is scrolled past */
+.ls-vm-list > [data-shown] {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  background: var(--void-color-bg);
+  box-shadow: 0 -1px 0 var(--void-color-border);
+}
+
+.ls-vm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--void-space-1) var(--void-space-3);
+  width: 100%;
+  padding: var(--void-space-3) var(--void-space-4);
+  border: 0;
+  border-bottom: var(--ls-hairline);
+  background: none;
+  font: inherit;
+  font-size: var(--void-text-sm);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ls-vm-row:focus-visible {
+  outline: 2px solid var(--void-color-border-focus);
+  outline-offset: -2px;
+}
+
+.ls-vm-row:hover {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-vm-row[aria-current="true"] {
+  background: var(--void-color-bg-accent);
+  box-shadow: inset 3px 0 0 var(--void-color-accent);
+}
+
+.ls-vm-name,
+.ls-vm-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-vm-name {
+  font-weight: var(--void-weight-medium);
+  color: var(--void-color-text);
+}
+
+.ls-vm-sub {
+  grid-column: 1 / -1;
+}
+
+.ls-vm-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+}
+
+.ls-vm-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+  min-width: 0;
+  padding: var(--void-space-4) 0 var(--void-space-4) var(--void-space-6);
+  border-left: var(--ls-hairline);
+}
+
+.ls-vm-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-3);
+}
+
+.ls-vm-bar h3 {
+  min-width: 0;
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.ls-vm-acts {
+  display: flex;
+  gap: var(--void-space-2);
+  margin-left: auto;
+}
+
+/* quiet buttons: their text, not their edge, lines up with the VM's */
+.ls-vm-foot,
+.ls-vm-back {
+  margin-inline: calc(-1 * var(--void-space-2));
+}
+
+.ls-vm-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--void-space-3) var(--void-space-8);
+  margin: 0;
+}
+
+.ls-vm-facts dd {
+  margin: var(--void-space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+
+.ls-vm-logpane {
+  min-width: 0;
+}
+
+.ls-vm-logerr {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  margin-bottom: var(--void-space-3);
+}
+
+.ls-vm-logerr .ls-console-err {
+  flex: 1 1 auto;
+  margin: 0;
+}
+
+.ls-vm-logerr void-button {
+  margin-left: auto;
+}
+
+/* the log takes the height the rest of the screen leaves */
 .ls-vm-log {
-  --void-log-view-height: min(60vh, 480px);
+  --void-log-view-height: clamp(17rem, calc(100vh - 39rem), 45rem);
+}
+
+@media (max-width: 760px) {
+  .ls-vm-split[data-open] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ls-vm-find {
+    padding-right: 0;
+  }
+
+  .ls-vm-row {
+    padding-inline: var(--void-space-2);
+  }
+
+  .ls-vm-detail {
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  header.ls-vm-bar > .ls-vm-acts {
+    width: 100%;
+    margin-left: 0;
+  }
 }

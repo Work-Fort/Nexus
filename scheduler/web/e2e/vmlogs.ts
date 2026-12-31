@@ -1,4 +1,4 @@
-// Log stream fixtures and helpers shared by vm-logs.spec.ts and vm-logs-screens.spec.ts.
+// Log stream fixtures and helpers of vm-logs.spec.ts.
 import { expect, type Page, type Route } from "@playwright/test";
 
 interface Ev {
@@ -46,9 +46,9 @@ export async function routeLogs(page: Page, requests: string[]) {
 export async function openLogs(page: Page, url: string) {
   await page.goto(`${url}/ui/#/cluster`);
   await page.locator("void-tabs-trigger[value='vms']").click();
-  await page.locator("void-button[data-action='vm-logs']").first().click();
-  const dialog = page.locator("[data-card='vm-logs']");
-  await expect(dialog.locator("[data-field='logs-state']")).toHaveText("stopped");
-  return dialog;
+  await page.locator("[data-vm-id='vm-01']").click();
+  const log = page.locator("[data-card='vm-log']");
+  await expect(log.locator("[data-field='logs-state']")).toHaveText("stopped");
+  return log;
 }
 
