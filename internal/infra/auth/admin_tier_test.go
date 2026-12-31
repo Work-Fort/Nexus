@@ -244,7 +244,7 @@ func TestAdminAuthorityEmptyPolicyWithBootstrapAdmins(t *testing.T) {
 
 func TestDelegatedStrongCapabilityChangesAreSuperTier(t *testing.T) {
 	t.Parallel()
-	for _, c := range []string{CapNodeAdmin, CapVMPrivileged, CapImageImport, CapBuildProfile, CapNodeOperate, CapHostShareAttach, CapDriveSnapshotAdmin} {
+	for _, c := range []string{CapNodeAdmin, CapVMPrivileged, CapVMNestedContainers, CapImageImport, CapBuildProfile, CapNodeOperate, CapHostShareAttach, CapDriveSnapshotAdmin} {
 		t.Run(c, func(t *testing.T) {
 			t.Parallel()
 			base := strings.Replace(tierPolicy, `"agents": ["builder"],`, `"agents": ["builder"], "strong": ["s1", "group:inner"], "inner": ["s2"],`, 1)

@@ -15,7 +15,6 @@ const (
 	capVMLaunch     = "vm:launch"
 	capVMExec       = "vm:exec"
 	capVMDelete     = "vm:delete"
-	capVMPrivileged = domain.CapVMPrivileged
 	capDriveCreate  = "drive:create"
 	capDeviceAttach = "device:attach"
 )
@@ -140,18 +139,19 @@ func (s *VMService) authorizeNewVM(ctx context.Context, owner string, tags []str
 // authorizePrivileged checks that the caller may hand out the rights of a VM
 // with this owner, these tags and these settings. runtime is the resolved one.
 func (s *VMService) authorizePrivileged(ctx context.Context, owner string, tags []string, runtime string, init, nestedContainers bool) error {
-	if !domain.NeedsPrivileged(runtime, init, nestedContainers) {
+	caps := domain.PrivilegedCaps(runtime, init, nestedContainers)
+	if len(caps) == 0 {
 		return nil
 	}
 	p, pe := s.CallerPolicy(ctx)
-	if pe.VMGrantedAccess(p, capVMPrivileged).Allows(owner, tags) {
+	if pe.VMGrantedAccess(p, caps...).Allows(owner, tags) {
 		return nil
 	}
 	what := "init mode (which a template turns on) without a Kata runtime"
 	if nestedContainers {
 		what = "nested_containers"
 	}
-	return fmt.Errorf("%s needs the %s permission for this VM: %w", what, capVMPrivileged, domain.ErrForbidden)
+	return fmt.Errorf("%s needs the %s permission for this VM: %w", what, strings.Join(caps, " or "), domain.ErrForbidden)
 }
 
 // authorizeHealthCommand checks that the caller may give a new VM a health

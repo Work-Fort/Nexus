@@ -26,12 +26,30 @@ func WantsInit(init bool, templateName string) bool {
 	return init || templateName != ""
 }
 
-// NeedsPrivileged reports whether a VM has rights that only a caller with the
-// vm:privileged permission may hand out: init mode has CAP_SYS_ADMIN, which
-// without Kata is on the host's kernel, and nested containers need more than a
-// VM normally gets. runtime is the resolved one.
+// NeedsPrivileged reports whether a VM has rights that a caller needs a
+// permission of PrivilegedCaps to hand out. runtime is the resolved one.
 func NeedsPrivileged(runtime string, init, nestedContainers bool) bool {
-	return nestedContainers || (init && !IsKataRuntime(runtime))
+	return len(PrivilegedCaps(runtime, init, nestedContainers)) > 0
+}
+
+// PrivilegedCaps returns the permissions of which a caller needs any one to
+// hand out a VM's rights, or none if vm:launch is enough. Init mode has
+// CAP_SYS_ADMIN, which without Kata is on the host's kernel, so only
+// vm:privileged allows it there. Nested containers need more than a VM normally
+// gets, but with Kata that ends at the VM's own kernel, so
+// vm:nested-containers is enough. runtime is the resolved one: "" counts as
+// not Kata.
+func PrivilegedCaps(runtime string, init, nestedContainers bool) []string {
+	switch {
+	case !init && !nestedContainers:
+		return nil
+	case !IsKataRuntime(runtime):
+		return []string{CapVMPrivileged}
+	case nestedContainers:
+		return []string{CapVMNestedContainers, CapVMPrivileged}
+	default:
+		return nil
+	}
 }
 
 // ValidateNestedContainers refuses nested containers on any runtime but Kata.

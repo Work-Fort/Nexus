@@ -122,9 +122,8 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			}
 		}
 	}
-	privileged := c.Policy.VMGrantedAccess(c.Principal, auth.CapVMPrivileged)
 	creates := route.creates
-	if privileged.All() {
+	if c.Policy.VMGrantedAccess(c.Principal, auth.CapVMPrivileged).All() {
 		creates = createsNone
 	}
 	// The body is read once, by whichever check needs it first.
@@ -145,7 +144,7 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 		if refusal != nil {
 			return nil, refusal
 		}
-		if refusal := checkPrivileged(settings); refusal != nil {
+		if refusal := checkPrivileged(c, settings); refusal != nil {
 			return nil, refusal
 		}
 	}
@@ -203,9 +202,10 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 			return nil, refusal
 		}
 	}
-	if creates == createsFromVM && vm.needsPrivileged() {
+	if caps := vm.privilegedCaps(); creates == createsFromVM && len(caps) > 0 {
+		granted := c.Policy.VMGrantedAccess(c.Principal, caps...)
 		// A clone would belong to the peer, so a scope can't cover it.
-		if clone := route.kind == routeRemote; clone || !privileged.Allows(vm.Owner, vm.Tags) {
+		if clone := route.kind == routeRemote; !granted.All() && (clone || !granted.Allows(vm.Owner, vm.Tags)) {
 			return nil, needsPrivilegedRefusal(clone)
 		}
 	}
