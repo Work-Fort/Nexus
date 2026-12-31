@@ -149,7 +149,6 @@ test("a VM console marks it while it is open", async ({ page }) => {
   await embed(page, "/cluster");
   await page.locator("void-tabs-trigger[value='vms']").click();
   await expectStaysIdle(page);
-  await page.locator("[data-action='vm-menu']").first().click();
   await page.locator("[data-action='vm-console']").first().click();
   const dialog = page.locator("[data-card='vm-console']");
   await expect(dialog.locator("[data-field='console-state']")).toHaveText("connected");

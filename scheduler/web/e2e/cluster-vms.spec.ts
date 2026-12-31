@@ -255,7 +255,10 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
   }
 });
 
-test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and focus a row", async ({ browser }) => {
+// the VM shown beside the list
+const shown = '[data-vm-id][aria-current="true"]';
+
+test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and show a VM", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
   const srv = await startMockServer({ lending: false, cordoned: false });
   const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
@@ -269,22 +272,22 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
     await expect(page.locator(clusterLink)).toHaveAttribute("aria-current", "page");
     await expect.poll(() => activeTab(page)).toBe("vms");
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toBeVisible();
-    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await expect(page.locator('[data-vm-id="vm-01"]')).toBeVisible();
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/vm-02")}`);
     await expect.poll(() => activeTab(page)).toBe("vms");
-    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
-    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(1);
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
+    await expect(page.locator(shown)).toHaveCount(1);
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/forts/default/nexus/vms/vm-01")}`);
     await expect.poll(() => activeTab(page)).toBe("vms");
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
 
     // trailing slash: /nexus/vms/ is the list, /nexus/jobs/ the queue.
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/")}`);
     await expect.poll(() => activeTab(page)).toBe("vms");
-    await expect(page.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/jobs/")}`);
     await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
 
@@ -296,13 +299,12 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
     await expect.poll(() => activeTab(page)).toBe("cluster");
     await deepLink({ serviceRoute: "/vms/vm-01" });
     await expect.poll(() => activeTab(page)).toBe("vms");
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await deepLink("/nexus#/vms/vm-02");
-    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).not.toHaveAttribute("data-focused", /.*/);
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
     // by name when no id matches
     await deepLink({ serviceRoute: "/vms/ci-runner-alpha" });
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await deepLink({ serviceRoute: "/cluster" });
     await expect.poll(() => activeTab(page)).toBe("cluster");
     // manual tab clicks still work and stay put until the route changes
@@ -313,14 +315,14 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
     await page.locator('void-tabs-trigger[value="vms"]').click();
     await expect.poll(() => activeTab(page)).toBe("vms");
     await deepLink({ serviceRoute: "/vms/vm-02" });
-    await expect(page.locator('tr[data-vm-id="vm-02"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
     await page.locator('void-tabs-trigger[value="nfs"]').click();
     await expect.poll(() => activeTab(page)).toBe("nfs");
     await page.waitForTimeout(300);
     await expect.poll(() => activeTab(page)).toBe("nfs");
     await ctx.close();
 
-    // 3. Standalone hash routes, focused-row screenshots, and a VM that is not there.
+    // 3. Standalone hash routes, screenshots of the VM named, and a VM that is not there.
     for (const theme of ["light", "dark"] as const) {
       for (const vp of [
         { name: "1440", width: 1440, height: 900 },
@@ -339,7 +341,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
         await p.goto(`${srv.url}/ui/#/vms/vm-01`);
         await expect(p.locator(clusterLink)).toHaveAttribute("aria-current", "page");
         await expect.poll(() => activeTab(p)).toBe("vms");
-        await expect(p.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+        await expect(p.locator('[data-card="vm-detail"] h3')).toHaveText("ci-runner-alpha");
         await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
         await p.waitForTimeout(300);
         await p.screenshot({ path: join(shotsDir, `vms-focused-${vp.name}-${theme}.png`), fullPage: true });
@@ -352,11 +354,11 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and fo
     const p = await c.newPage();
     await p.goto(`${srv.url}/ui/#/vms`);
     await expect.poll(() => activeTab(p)).toBe("vms");
-    await expect(p.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await expect(p.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
     await p.goto(`${srv.url}/ui/#/vms/no-such-vm`);
     await expect(p.locator('[data-card="vm-not-found"]')).toContainText("no-such-vm");
-    await expect(p.locator('tr[data-focused="true"]')).toHaveCount(0);
+    await expect(p.locator(shown)).toHaveCount(0);
     await p.screenshot({ path: join(shotsDir, `vms-not-found-1440-light.png`), fullPage: true });
     await p.locator('[data-action="clear-vm-focus"]').click();
     await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
@@ -392,9 +394,9 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
       await expect.poll(() => activeTab(page)).toBe(tab);
       expect(await where(page)).toEqual({ path: `${base}${sub}`, hash: "" });
     }
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveCount(1);
+    await expect(page.locator('[data-vm-id="vm-01"]')).toHaveCount(1);
     await page.goto(`${srv.url}${base}/vms/vm-01`);
-    await expect(page.locator('tr[data-vm-id="vm-01"]')).toHaveAttribute("data-focused", "true");
+    await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await page.goto(`${srv.url}${base}/disk`);
     await expect(h1(page)).toHaveText("Disks and models");
     expect(await where(page)).toEqual({ path: `${base}/disk`, hash: "" });
@@ -519,9 +521,9 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         }, theme);
         await page.goto(`${srv.url}/ui/#/cluster`);
         await page.locator('void-tabs-trigger[value="vms"]').click();
-        const row = page.locator('tr[data-vm-id="vm-01"]');
+        await page.locator('[data-vm-id="vm-01"]').click();
+        const row = page.locator('[data-card="vm-detail"]');
         await expect(row).toContainText("running");
-        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="interrupt-vm"]').click();
 
         const dialog = page.locator('[data-card="vm-interrupt-confirm"]');
@@ -552,11 +554,9 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
         await expect(row.locator('[data-field="vm-held"]')).toHaveCount(0);
 
         // Release of an interrupted VM stops it, after saying so.
-        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="interrupt-vm"]').click();
         await dialog.locator('[data-action="confirm-interrupt"]').click();
         await expect(row).toContainText("paused");
-        await row.locator('[data-action="vm-menu"]').click();
         await row.locator('[data-action="release-vm"]').click();
         await expect(ask.locator('[data-field="release-effect"]')).toContainText("stopped, never thawed");
         await expect(ask.locator('[data-action="confirm-release"]')).toHaveText("Stop and release");

@@ -1,13 +1,8 @@
-import { Show, createSignal, onSettled } from "solid-js";
+import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import { listen } from "./ui";
 import type { VMItem } from "./api";
 import { at } from "./machine";
 import { readLogEvents, type LogEvent } from "./vmlog";
-
-interface VMLogModalProps {
-  vm: VMItem;
-  onClose: () => void;
-}
 
 type LogState = "connecting" | "connected" | "ended" | "error";
 
@@ -34,11 +29,12 @@ interface LogViewElement extends HTMLElement {
 const retryFirstMs = 500;
 const retryMaxMs = 10_000;
 
-// VMLogModal follows GET /v1/vms/{id}/logs?follow=true. A dropped stream reconnects from the
+// VMLogPane follows GET /v1/vms/{id}/logs?follow=true. A dropped stream reconnects from the
 // offset of the last event it showed (the server starts again at that event, which is skipped),
 // so no line is lost or shown twice. When the log was reset under it (a snapshot restored, a new
-// start), the first event comes back below that offset, and the log goes on from there.
-export function VMLogModal(props: VMLogModalProps) {
+// start), the first event comes back below that offset, and the log goes on from there. A log that
+// ended goes on when its VM runs again.
+export function VMLogPane(props: { vm: VMItem }) {
   const [connState, setConnState] = createSignal<LogState>("connecting");
   const [statusLabel, setStatusLabel] = createSignal("connecting");
   const [errorMsg, setErrorMsg] = createSignal<string | null>(null);
@@ -155,53 +151,52 @@ export function VMLogModal(props: VMLogModalProps) {
     void connect();
   };
 
+  createEffect(
+    () => props.vm.state,
+    (now, before) => {
+      if (before !== undefined && now !== before && now === "running" && (connState() === "ended" || connState() === "error")) reconnect();
+    },
+  );
+
   return (
-    <void-dialog open size="lg" data-card="vm-logs" ref={listen("void-close", () => props.onClose())}>
-      <void-dialog-title>
-        <div class="ls-console-head">
-          <span>Logs · {props.vm.name}</span>
-          <void-badge size="sm" variant="outline" color={stateBadgeColor(connState())} data-field="logs-state">
-            {statusLabel()}
-          </void-badge>
-        </div>
-      </void-dialog-title>
-      <void-dialog-body>
-        <Show when={errorMsg()}>
-          {(msg) => <p class="ls-console-err" data-field="logs-error">{msg()}</p>}
-        </Show>
-        <void-log-view class="ls-vm-log" follow show-time max-lines={50000} data-field="vm-log" ref={(el: LogViewElement) => (view = el)}>
-          <void-log-view-header>
-            <void-log-view-title>{props.vm.name}</void-log-view-title>
-            <void-log-view-search>
-              <input type="search" />
-            </void-log-view-search>
-            <void-log-view-count></void-log-view-count>
-            <void-log-view-previous>
-              <button type="button"></button>
-            </void-log-view-previous>
-            <void-log-view-next>
-              <button type="button"></button>
-            </void-log-view-next>
-            <void-log-view-copy>
-              <button type="button"></button>
-            </void-log-view-copy>
-          </void-log-view-header>
-          <void-log-view-body></void-log-view-body>
-          <void-log-view-latest>
-            <button type="button"></button>
-          </void-log-view-latest>
-        </void-log-view>
-      </void-dialog-body>
-      <void-dialog-actions>
-        <Show when={connState() === "error" || connState() === "ended"}>
-          <void-button size="sm" variant="outline" ref={listen("void-click", reconnect)}>
+    <div class="ls-vm-logpane" data-card="vm-log">
+      <Show when={connState() === "error" || (connState() === "ended" && props.vm.state === "running")}>
+        <div class="ls-vm-logerr">
+          <Show when={errorMsg()}>
+            {(msg) => <p class="ls-console-err" data-field="logs-error">{msg()}</p>}
+          </Show>
+          <void-button size="sm" variant="outline" data-action="logs-reconnect" ref={listen("void-click", reconnect)}>
             Reconnect
           </void-button>
-        </Show>
-        <void-button size="sm" ref={listen("void-click", () => props.onClose())}>
-          Close
-        </void-button>
-      </void-dialog-actions>
-    </void-dialog>
+        </div>
+      </Show>
+      <void-log-view class="ls-vm-log" follow show-time max-lines={50000} data-field="vm-log" ref={(el: LogViewElement) => (view = el)}>
+        <void-log-view-header>
+          <void-log-view-title>
+            Logs{" "}
+            <void-badge size="sm" variant="outline" color={stateBadgeColor(connState())} data-field="logs-state">
+              {statusLabel()}
+            </void-badge>
+          </void-log-view-title>
+          <void-log-view-search>
+            <input type="search" placeholder="Search" />
+          </void-log-view-search>
+          <void-log-view-count></void-log-view-count>
+          <void-log-view-previous>
+            <button type="button"></button>
+          </void-log-view-previous>
+          <void-log-view-next>
+            <button type="button"></button>
+          </void-log-view-next>
+          <void-log-view-copy>
+            <button type="button"></button>
+          </void-log-view-copy>
+        </void-log-view-header>
+        <void-log-view-body></void-log-view-body>
+        <void-log-view-latest>
+          <button type="button"></button>
+        </void-log-view-latest>
+      </void-log-view>
+    </div>
   );
 }

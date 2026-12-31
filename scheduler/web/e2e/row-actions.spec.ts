@@ -1,6 +1,7 @@
-// The rows of VMs, drives and drive snapshots show at most three controls; the rest is in the
-// row's "More actions" menu, a destructive Delete last and asked about. No line of any screen
-// holds more than four controls, wide or narrow.
+// The rows of drives and drive snapshots show at most three controls; the rest is in the row's
+// "More actions" menu, a destructive Delete last and asked about. A VM's row has none: its actions
+// stand beside its log, in the VM shown next to the list. No line of any screen holds more than
+// four controls, wide or narrow.
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -46,13 +47,36 @@ async function oneLine(controls: Locator) {
   expect(new Set(tops).size, `tops ${tops}`).toBe(1);
 }
 
-const vmRow = (page: Page, id: string) => page.locator(`tr[data-vm-id="${id}"]`);
+const vmDetail = (page: Page) => page.locator("[data-card='vm-detail']");
+const vmActions = (page: Page) => vmDetail(page).locator("void-button:not([data-action='vm-back']):not([data-action='logs-reconnect'])");
+const actionsOf: Record<string, string[]> = {
+  run: ["Stop", "Interrupt", "Console", "Snapshots", "Delete"],
+  stop: ["Start", "Snapshots", "Delete"],
+  pause: ["Resume", "Stop", "Snapshots", "Delete"],
+  held: ["Resume", "Stop", "Release hold", "Snapshots", "Delete"],
+  free: ["Start", "Snapshots", "Delete"],
+};
+const exactly = (names: string[]) => names.map((n) => new RegExp(`^\\s*${n}\\s*$`));
 const driveRow = (page: Page, name: string) => page.locator("[data-field='drives-table'] tbody tr", { hasText: name }).first();
 const snapRow = (page: Page) => page.locator("tr[data-snapshot='before-upgrade']");
 const more = (row: Locator) => row.getByRole("button", { name: "More actions" });
 const items = (row: Locator) => row.locator("void-dropdown-menu-item");
 const item = (row: Locator, name: string) => items(row).filter({ hasText: new RegExp(`^\\s*${name}\\s*$`) });
 const card = (page: Page, name: string) => page.locator(`void-dialog[data-card='${name}']`);
+
+// showVM shows a VM beside the list; on a phone it takes the list's place, which is gone back to first.
+async function showVM(page: Page, id: string, key = false) {
+  const press = async (el: Locator) => {
+    if (!key) return el.click();
+    await el.focus();
+    await page.keyboard.press("Enter");
+  };
+  const row = page.locator(`[data-vm-id="${id}"]`);
+  const back = page.locator("[data-action='vm-back']");
+  if (await back.isVisible()) await press(back);
+  await press(row);
+  await expect(vmDetail(page).locator("h3")).toHaveText(vms.find((v) => v.id === id)!.name);
+}
 
 async function pick(row: Locator, name: string) {
   await more(row).click();
@@ -75,13 +99,20 @@ for (const viewport of sizes) {
   test.describe(`${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport });
 
-    test("ClusterVMs VM rows never show more than 4 controls on one line", async ({ page }) => {
+    test("the MicroVMs list has no row buttons, and a VM never shows more than 4 controls on one line", async ({ page }) => {
       await openTab(page, "#/vms");
-      for (const [id, names] of [["run", ["Stop", "Logs", ""]], ["stop", ["Start", "Logs", ""]], ["pause", ["Resume", "Logs", ""]], ["held", ["Resume", "Logs", ""]]] as const) {
-        await expect(vmRow(page, id).locator("void-button")).toHaveText([...names]);
-        await oneLine(vmRow(page, id).locator("void-button"));
+      await expect(page.locator("[data-vm-id]")).toHaveCount(5);
+      await expect(page.locator("[data-field='vms-list'] void-button")).toHaveCount(0);
+      await expect(page.locator("[data-field='vm-search']")).toHaveCount(0); // a short list needs none
+      for (const [id, names] of Object.entries(actionsOf)) {
+        await showVM(page, id);
+        await expect(vmActions(page)).toHaveText(exactly(names));
+        await expect(vmDetail(page).locator("[data-field='vm-log']")).toBeVisible();
+        await oneLine(vmDetail(page).locator("header void-button"));
+        await oneLine(vmDetail(page).locator("footer void-button"));
+        expect(await crowded(page)).toEqual([]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
       }
-      expect(await crowded(page)).toEqual([]);
     });
 
     test("ClusterVMs drive rows never show more than 4 controls on one line", async ({ page }) => {
@@ -118,45 +149,86 @@ for (const viewport of sizes) {
       }
     });
 
-    test("every VM menu item works by click and by keyboard, Delete last and confirmed", async ({ page }) => {
+    test("every VM action works by click and by keyboard, Delete last and confirmed", async ({ page }) => {
       await page.routeWebSocket(/\/console/, (ws) => ws.send("$ "));
       const calls = await openTab(page, "#/vms");
-      await expect(items(vmRow(page, "run"))).toHaveText(["Console", "Snapshots", "Interrupt", "Delete"]);
-      await expect(items(vmRow(page, "stop"))).toHaveText(["Snapshots", "Delete"]);
-      await expect(items(vmRow(page, "pause"))).toHaveText(["Snapshots", "Stop", "Delete"]);
-      await expect(items(vmRow(page, "held"))).toHaveText(["Snapshots", "Stop", "Release hold", "Delete"]);
-      for (const by of [pick, (row: Locator, name: string) => pickByKey(page, row, name)]) {
-        await by(vmRow(page, "run"), "Console");
+      const press = async (id: string, name: string, key: boolean) => {
+        await showVM(page, id, key);
+        const button = vmActions(page).filter({ hasText: exactly([name])[0] });
+        if (!key) return button.click();
+        await button.focus();
+        await page.keyboard.press("Enter");
+      };
+      const notice = page.locator("[data-card='cluster-notice']");
+      for (const key of [false, true]) {
+        await press("run", "Console", key);
         await card(page, "vm-console").locator("void-dialog-actions void-button", { hasText: "Close" }).click();
         await expect(card(page, "vm-console")).toHaveCount(0);
 
-        await by(vmRow(page, "run"), "Snapshots");
-        await expect(page.locator("[data-card='vm-snapshots']")).toContainText("vm-running");
-        await page.locator("[data-card='vm-snapshots'] void-button", { hasText: "Close" }).click();
+        await press("run", "Snapshots", key);
+        const snaps = page.locator("[data-card='vm-snapshots']");
+        await expect(snaps).toContainText("vm-running");
+        await expect(snaps).toBeInViewport();
+        await snaps.locator("void-button", { hasText: "Close" }).click();
 
-        await by(vmRow(page, "run"), "Interrupt");
+        await press("run", "Interrupt", key);
         await card(page, "vm-interrupt-confirm").locator("[data-action='cancel-interrupt']").click();
 
-        await by(vmRow(page, "held"), "Release hold");
+        await press("held", "Release hold", key);
         await card(page, "vm-release-confirm").locator("[data-action='cancel-release']").click();
-
+        await press("held", "Resume", key); // continues the interrupted command: asked about
+        await card(page, "vm-release-confirm").locator("[data-action='cancel-release']").click();
         expect(calls.splice(0)).toEqual([]);
-        await by(vmRow(page, "pause"), "Stop");
-        await expect.poll(() => calls.splice(0)).toEqual(["POST /v1/vms/pause/stop"]);
-        await expect(page.locator("[data-card='cluster-notice']")).toContainText("Stop vm-paused succeeded");
 
-        await by(vmRow(page, "run"), "Delete");
+        for (const [id, name, path] of [["pause", "Stop", "stop"], ["pause", "Resume", "resume"], ["run", "Stop", "stop"], ["stop", "Start", "start"]]) {
+          await press(id, name, key);
+          await expect.poll(() => calls.splice(0)).toEqual([`POST /v1/vms/${id}/${path}`]);
+          await expect(notice).toContainText(`${name} ${vms.find((v) => v.id === id)!.name} succeeded`);
+        }
+
+        await press("run", "Delete", key);
         const ask = card(page, "vm-delete-confirm");
         await expect(ask.locator("void-dialog-title")).toContainText("Delete VM");
         await expect(ask.locator("p")).toHaveText("Delete vm-running? This removes the VM and cannot be undone.");
         await ask.locator("void-button", { hasText: "Cancel" }).click();
         await expect(ask).toHaveCount(0);
         expect(calls).toEqual([]);
-        await by(vmRow(page, "run"), "Delete");
+        await press("run", "Delete", key);
         await ask.locator("void-dialog-actions void-button", { hasText: "Delete" }).click();
         await expect.poll(() => calls.splice(0)).toEqual(["DELETE /v1/vms/run"]);
-        await expect(page.locator("[data-card='cluster-notice']")).toContainText("Delete vm-running succeeded");
+        await expect(notice).toContainText("Delete vm-running succeeded");
+        // the address no longer names the VM that is gone
+        await expect.poll(() => page.evaluate(() => location.hash)).toBe("#/vms");
       }
+    });
+
+    test("a list of 1,000 VMs is searched, and scrolls beside the VM shown", async ({ page }) => {
+      const many = Array.from({ length: 1000 }, (_, i) => ({ ...vm(`m${i}`, `agent-${String(i).padStart(4, "0")}`, i % 3 ? "running" : "stopped"), image: `registry.example/team/agents/very-long-image-name-for-a-worker:2026.12.${i}` }));
+      await openTab(page, "#/vms");
+      await page.route("**/v1/vms", (r) => r.fulfill({ json: many }));
+      await page.goto(`${srv.url}/ui/#/vms/m700`);
+      await page.reload();
+      await expect(vmDetail(page).locator("h3")).toHaveText("agent-0700");
+      await expect(vmDetail(page).locator("dd").last()).toHaveText(many[700].image);
+      const wide = viewport.width > 760;
+      if (!wide) await page.locator("[data-action='vm-back']").click();
+      await expect(page.locator("[data-field='vm-search-count']")).toHaveText("1000/1000");
+      if (wide) {
+        // the list does not make the page longer, and the VM shown stays in sight in it
+        const list = page.locator("[data-field='vms-list']");
+        expect((await list.boundingBox())!.height).toBeLessThan(viewport.height);
+        for (const top of [0, 1e6]) {
+          await list.evaluate((el, y) => void (el.scrollTop = y), top);
+          await expect(list.locator("[aria-current='true']")).toBeInViewport({ ratio: 1 });
+        }
+      }
+      await page.getByRole("searchbox", { name: "Search" }).first().fill("agent-0042");
+      await expect(page.locator("[data-vm-id]")).toHaveCount(1);
+      await expect(page.locator("[data-field='vm-search-count']")).toHaveText("1/1000");
+      await page.locator("[data-vm-id='m42']").click();
+      await expect(vmDetail(page).locator("h3")).toHaveText("agent-0042");
+      expect(await crowded(page)).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     });
 
     test("every drive action works by click and by keyboard, Delete last and confirmed", async ({ page }) => {
@@ -268,11 +340,11 @@ for (const viewport of sizes) {
 }
 
 test("a row's menu stays open while the lists reload, and Escape returns to its button", async ({ page }) => {
-  await openTab(page, "#/vms");
-  const row = vmRow(page, "run");
+  await openTab(page, "#/drives");
+  const row = driveRow(page, "spare");
   await more(row).click();
   await expect(item(row, "Delete")).toBeVisible();
-  for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().endsWith("/v1/vms"));
+  for (let i = 0; i < 2; i++) await page.waitForResponse((r) => r.url().endsWith("/v1/drives"));
   await page.waitForTimeout(200);
   await expect(item(row, "Delete")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -280,10 +352,30 @@ test("a row's menu stays open while the lists reload, and Escape returns to its 
   await expect(more(row)).toBeFocused();
   // a dialog opened from the menu gives the focus back too
   await pickByKey(page, row, "Delete");
-  await expect(card(page, "vm-delete-confirm")).toBeVisible();
+  await expect(card(page, "drive-delete-confirm")).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(card(page, "vm-delete-confirm")).toHaveCount(0);
+  await expect(card(page, "drive-delete-confirm")).toHaveCount(0);
   await expect(more(row)).toBeFocused();
+});
+
+test("a phone shows the list or one VM: Show all VMs, Back and the focus lead between them", async ({ page }) => {
+  await page.setViewportSize(sizes[1]);
+  await openTab(page, "#/vms");
+  await expect(page.locator("[data-vm-id]")).toHaveCount(5);
+  await expect(vmDetail(page)).toHaveCount(0); // none is opened unasked
+  await page.locator("[data-vm-id='pause']").focus();
+  await page.keyboard.press("Enter");
+  await expect(vmDetail(page).locator("h3")).toHaveText("vm-paused");
+  await expect(page.locator("[data-vm-id]")).toHaveCount(0);
+  const back = page.locator("[data-action='vm-back']");
+  await expect(back).toHaveText(/Show all VMs/);
+  await expect.poll(() => back.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-vm-id='pause']")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(vmDetail(page)).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("[data-vm-id]")).toHaveCount(5);
 });
 
 test("without snapshot administration a snapshot offers Restore and Roll back only", async ({ page }) => {
@@ -304,10 +396,9 @@ test("row action screenshots", async ({ browser }) => {
       await page.addInitScript((theme) => localStorage.setItem("nexus-theme", theme), colorScheme);
       const shot = (name: string) => page.waitForTimeout(250).then(() => page.screenshot({ path: join(dir, `${name}-${viewport.width}-${colorScheme}.png`) }));
       await openTab(page, "#/vms");
-      await more(vmRow(page, "held")).scrollIntoViewIfNeeded();
-      await more(vmRow(page, "held")).click();
-      await shot("vm-menu");
-      await item(vmRow(page, "held"), "Delete").click();
+      await showVM(page, "held");
+      await shot("vm-detail");
+      await vmDetail(page).locator("[data-action='delete-vm']").click();
       await shot("vm-delete");
       await page.keyboard.press("Escape");
       await page.goto(`${srv.url}/ui/#/drives`);
