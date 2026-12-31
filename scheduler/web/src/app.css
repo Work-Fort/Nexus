@@ -41,42 +41,62 @@ body {
   font-feature-settings: "cv11", "ss01";
 }
 
-/* ---------- top bar ---------- */
+/* ---------- the shell: a sidebar, and the screen beside it ---------- */
+
+.ls-app {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  width: 100%;
+  min-height: 100vh;
+}
 
 .ls-nav {
+  position: sticky;
+  top: 0;
+  z-index: var(--void-z-sticky);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: var(--void-space-5);
-  width: 100%;
-  max-width: var(--ls-measure);
-  margin: 0 auto;
-  padding: 0 var(--ls-gutter);
-  min-height: 3rem;
+  height: 100vh;
+  padding: var(--void-space-5) var(--void-space-4);
+  overflow-y: auto;
+  background: var(--void-color-bg-secondary);
+  border-right: var(--ls-hairline);
 }
 
 .ls-brand {
   display: inline-flex;
   align-items: center;
-  gap: var(--void-space-2);
-  font-family: var(--void-font-mono);
-  font-weight: var(--void-weight-bold);
+  gap: var(--void-space-3);
+  padding: 0 var(--void-space-3);
+  font-weight: var(--void-weight-semibold);
   font-size: var(--void-text-md);
-  letter-spacing: var(--void-tracking-tight);
   color: var(--void-color-text);
   text-decoration: none;
 }
 
 .ls-navlinks {
   display: flex;
+  flex-direction: column;
   gap: var(--void-space-1);
 }
 
 .ls-navlinks a {
-  padding: var(--void-space-1) var(--void-space-3);
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  min-height: 2.25rem;
+  padding: 0 var(--void-space-3);
   border-radius: var(--void-radius-md);
   color: var(--void-color-text-secondary);
   text-decoration: none;
-  font-weight: var(--void-weight-medium);
+  white-space: nowrap;
+}
+
+.ls-navlinks a > svg {
+  flex-shrink: 0;
 }
 
 .ls-navlinks a:hover {
@@ -86,16 +106,523 @@ body {
 
 .ls-navlinks a[aria-current="page"] {
   color: var(--void-color-text);
-  background: var(--void-color-bg-accent);
+  background: color-mix(in srgb, var(--void-color-text) 9%, transparent);
+  box-shadow: inset 2px 0 0 var(--void-color-accent);
+}
+
+.ls-navcount {
+  margin-left: auto;
+}
+
+.ls-navgroup {
+  padding: var(--void-space-4) var(--void-space-3) var(--void-space-1);
+  font-size: var(--void-text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--void-color-text-secondary);
 }
 
 .ls-host {
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-1);
+  margin-top: auto;
+  padding-left: var(--void-space-3);
+}
+
+.ls-host > .ls-dot {
+  margin-right: var(--void-space-1);
+}
+
+.ls-host > void-button {
+  margin-left: auto;
+}
+
+/* a long machine name gives way; the warning and the theme stay in view */
+.ls-host > :is(.ls-dot, void-popover, void-button) {
+  flex-shrink: 0;
+}
+
+.ls-host > .ls-machine-pick {
+  min-width: 0;
+}
+
+.ls-host > .ls-machine-pick select {
+  max-width: 100%;
+  padding-inline: var(--void-space-1);
+  text-overflow: ellipsis;
+}
+
+/* yellow: Voidable's warning colour is an orange */
+.ls-nologin svg {
+  color: color-mix(in srgb, var(--void-amber-400) calc(100% * var(--void-scheme-dark)), var(--void-amber-700));
+}
+
+@media (min-width: 901px) {
+  .ls-app[data-embedded="true"] {
+    height: 100%;
+  }
+
+  .ls-app[data-embedded="true"] > .ls-nav {
+    height: 100%;
+    position: static;
+  }
+
+  .ls-app[data-embedded="true"] > .ls-main {
+    overflow-y: auto;
+  }
+}
+
+/* a narrow screen: the brand and the machine in one line, the screens in a strip under it */
+@media (max-width: 900px) {
+  .ls-app {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ls-nav {
+    flex: 0 0 auto;
+    flex-flow: row wrap;
+    align-items: center;
+    gap: var(--void-space-1) var(--void-space-3);
+    height: auto;
+    padding: var(--void-space-2) var(--ls-gutter);
+    overflow: visible;
+    border-right: 0;
+    border-bottom: var(--ls-hairline);
+  }
+
+  .ls-brand {
+    padding: 0;
+  }
+
+  .ls-host {
+    margin: 0 0 0 auto;
+    padding: 0;
+  }
+
+  .ls-navlinks {
+    order: 1;
+    flex: 1 0 100%;
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ls-navlinks::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ls-navlinks a {
+    flex: 0 0 auto;
+    gap: var(--void-space-2);
+  }
+
+  /* in a row the chosen screen has its line below */
+  .ls-navlinks a[aria-current="page"] {
+    box-shadow: inset 0 -2px 0 var(--void-color-accent);
+  }
+
+  .ls-navgroup {
+    display: none;
+  }
+
+  /* in a host the machine stands at the end of the strip: one line in all */
+  .ls-app[data-embedded="true"] > .ls-nav {
+    flex-wrap: nowrap;
+  }
+
+  .ls-app[data-embedded="true"] .ls-navlinks {
+    order: 0;
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+}
+
+/* ---------- a banner: a dot, a title and a sentence, a button ---------- */
+
+.ls-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+  padding: var(--void-space-3) var(--void-space-4);
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-lg);
+}
+
+.ls-main > .ls-banner {
+  margin-top: var(--void-space-4);
+}
+
+.ls-banner > .ls-dot {
+  animation: none;
+}
+
+.ls-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ls-banner-text strong {
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-banner > void-button {
+  flex-shrink: 0;
+}
+
+/* ---------- jobs: the head, what is taken, and the list beside the chosen job ---------- */
+
+.ls-main[data-view="jobs"] {
+  max-width: none;
+  padding-bottom: 0;
+}
+
+.ls-jobs {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: var(--void-space-4);
+  min-width: 0;
+  min-height: 0;
+  padding-top: var(--void-space-4);
+}
+
+.ls-jobs-head {
+  display: flex;
+  align-items: center;
+  gap: var(--void-space-3);
+}
+
+.ls-jobs-head h1 {
+  margin-right: var(--void-space-2);
+  font-size: var(--void-text-xl);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-jobs-head input {
+  flex: 0 1 18rem;
+  min-width: 4rem;
+  height: 2.25rem;
+  padding: 0 var(--void-space-3);
+  border: 1px solid var(--void-color-border-strong);
+  border-radius: var(--void-radius-md);
+  background: var(--void-color-bg);
+  color: var(--void-color-text);
+  font: inherit;
+}
+
+.ls-jobs-head void-button,
+.ls-jobs-head void-dropdown-menu {
+  flex-shrink: 0;
+}
+
+.ls-capacity {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--void-space-3) var(--void-space-6);
+}
+
+.ls-meter {
+  gap: var(--void-space-3);
+  min-width: 0;
+  padding: var(--void-space-4) var(--void-space-5);
+}
+
+.ls-meter :is(h2, p) {
+  margin: 0;
+}
+
+.ls-meter h2 {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-meter p {
+  line-height: 1.2;
+}
+
+.ls-meter strong {
+  margin-right: var(--void-space-1);
+  font-size: 1.625rem;
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-meter .ls-bar {
+  height: 8px;
+}
+
+.ls-job-row .ls-bar {
+  grid-column: 1 / -1;
+  height: 4px;
+}
+
+.ls-meter .ls-bar i,
+.ls-job-row .ls-bar i,
+.ls-segments .ls-bar i {
+  background: var(--void-color-accent);
+}
+
+.ls-jobs-split {
+  display: grid;
+  grid-template-columns: minmax(17rem, 23rem) minmax(0, 1fr);
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0 calc(-1 * var(--ls-gutter));
+  border-top: var(--ls-hairline);
+}
+
+.ls-jobs-side {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  /* the tabs keep a small lead of their own: with it the first one starts where the job names do */
+  --ls-side-inset: calc(var(--ls-gutter) - var(--void-space-2));
+  padding: var(--void-space-3) var(--ls-side-inset) 0;
+  overflow-y: auto;
+  border-right: var(--ls-hairline);
+}
+
+.ls-jobs-list,
+.ls-jobs-side :is(.ls-jobs-more, .ls-jobs-empty) {
+  margin-inline: calc(-1 * var(--ls-side-inset));
+}
+
+.ls-job-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--void-space-1) var(--void-space-3);
+  width: 100%;
+  padding: var(--void-space-3) var(--ls-gutter);
+  border: 0;
+  border-bottom: var(--ls-hairline);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ls-job-row:hover {
+  background: var(--void-color-bg-hover);
+}
+
+.ls-job-row[aria-current="true"] {
+  background: color-mix(in srgb, var(--void-color-text) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--void-color-accent);
+}
+
+.ls-job-row:focus-visible {
+  outline-offset: -2px;
+}
+
+.ls-job-row-name,
+.ls-job-row-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ls-job-row-name {
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-job-row-sub {
+  grid-column: 1 / -1;
+}
+
+.ls-jobs-more {
+  padding: var(--void-space-3) var(--ls-gutter);
+}
+
+.ls-jobs-detail {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ls-jobs-empty {
+  padding: clamp(3rem, 16vh, 9rem) var(--ls-gutter) var(--void-space-12);
+  text-align: center;
+}
+
+.ls-jobs-empty-title {
+  padding-bottom: var(--void-space-2);
+  font-size: var(--void-text-md);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-job-pane {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-4);
+  padding: var(--void-space-4) var(--ls-gutter) var(--void-space-6);
+}
+
+.ls-job-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--void-space-2) var(--void-space-3);
+}
+
+.ls-job-bar h2 {
+  min-width: 0;
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.ls-job-acts {
+  display: flex;
   align-items: center;
   gap: var(--void-space-2);
+  margin-left: auto;
+}
+
+.ls-job-pane :is(h2, h3, p),
+.ls-jobs-empty p,
+.ls-banner p {
+  margin: 0;
+}
+
+.ls-job-lead strong {
+  margin-right: var(--void-space-1);
+  font-size: var(--void-text-2xl);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-segments {
+  display: flex;
+  gap: var(--void-space-1);
+}
+
+.ls-segments void-tooltip {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* the bar is 6px high; the pointer finds it in 24px */
+.ls-segments void-tooltip-trigger {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-block: -9px;
+  padding-block: 9px;
+}
+
+.ls-segments .ls-bar {
+  height: 6px;
+}
+
+.ls-job-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--void-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ls-job-steps .ls-state {
+  display: flex;
+  gap: var(--void-space-3);
+  white-space: normal;
+  font-weight: inherit;
+  color: var(--void-color-text-secondary);
+}
+
+.ls-job-steps .ls-state:is([aria-current], [data-state="failed"]) {
+  font-weight: var(--void-weight-semibold);
+  color: var(--void-color-text);
+}
+
+.ls-job-steps [data-state="pending"] > .ls-dot {
+  background: var(--ls-waiting);
+  box-shadow: none;
+}
+
+.ls-job-steptime {
+  margin-left: auto;
+}
+
+.ls-job-log {
+  border: var(--ls-hairline);
+  border-radius: var(--void-radius-lg);
+  overflow: hidden;
+}
+
+.ls-job-log h3 {
+  padding: var(--void-space-2) var(--void-space-4);
+  border-bottom: var(--ls-hairline);
+  font-size: var(--void-text-sm);
+  font-weight: var(--void-weight-regular);
+  color: var(--void-color-text-secondary);
+}
+
+.ls-job-log > p {
+  padding: var(--void-space-3) var(--void-space-4) 0;
+}
+
+.ls-job-log pre[data-field] {
+  max-height: 24rem;
+  min-height: 4rem;
+  margin: 0;
+  padding: var(--void-space-3) var(--void-space-4);
+  overflow: auto;
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
-  color: var(--void-color-text-secondary);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ls-job-pane void-button[data-action="jobs-back"] {
+  margin-left: calc(-1 * var(--void-space-3));
+}
+
+/* the list and the job scroll on their own, each as tall as the screen leaves */
+@media (min-width: 901px) {
+  .ls-main[data-view="jobs"] {
+    height: 100vh;
+  }
+
+  .ls-app[data-embedded="true"] > .ls-main[data-view="jobs"] {
+    height: 100%;
+  }
+
+  .ls-main[data-view="jobs"] {
+    gap: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .ls-jobs-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ls-jobs-split[data-alone] {
+    border-top: 0;
+  }
+
+  .ls-jobs-side {
+    border-right: 0;
+  }
+
+  .ls-capacity {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--void-space-3);
+  }
+
+  .ls-capacity > :is([data-card="cap-memory"], [data-card="cap-server"]) {
+    grid-column: 1 / -1;
+  }
+
+  .ls-meter {
+    padding-inline: var(--void-space-4);
+  }
 }
 
 [data-field="stalled"] {
@@ -975,13 +1502,6 @@ void-table.ls-scroll {
   padding: 0 0 var(--void-space-2);
 }
 
-/* Voidable's inactive tab label is below AA contrast on this background */
-.ls-panel void-tabs [role="tab"]:not([aria-selected="true"]) {
-  color: var(--void-color-text-secondary);
-}
-
-
-
 .ls-code {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-xs);
@@ -1153,54 +1673,11 @@ void-button[data-action="priority"] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
   }
-
-  .ls-brand span {
-    display: none;
-  }
 }
 
 @media (max-width: 760px) {
-  .ls-nav {
-    gap: var(--void-space-2);
-    flex-wrap: nowrap;
-    min-height: 2.75rem;
-  }
-
-  .ls-navlinks {
-    flex: 1 1 auto;
-    min-width: 0;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  .ls-navlinks::-webkit-scrollbar {
-    display: none;
-  }
-
-  .ls-navlinks a {
-    flex: 0 0 auto;
-    padding: var(--void-space-1) var(--void-space-2);
-    white-space: nowrap;
-  }
-
   .ls-cards td[data-label] > void-button {
     justify-self: start;
-  }
-
-  .ls-host {
-    flex: 0 0 auto;
-    padding-bottom: 0;
-  }
-
-  .ls-hostaddr {
-    display: none;
-  }
-
-  .ls-machine {
-    max-width: 8.5rem;
   }
 
   .ls-headline,
@@ -1432,7 +1909,7 @@ void-button[data-action="priority"] {
    while there is no note. */
 void-toast-container.ls-notes {
   position: sticky;
-  top: calc(4rem + var(--void-space-2)); /* below the bar, which stays in sight as well */
+  top: 0; /* more would push the first note onto the page's head */
   z-index: var(--void-z-sticky);
   inset-inline: auto;
   bottom: auto;
@@ -1513,7 +1990,7 @@ void-toast-container.ls-notes void-toast {
   }
 
   .ls-states-table td[data-label="Description"] {
-    min-width: 12rem;
+    min-width: 9rem;
   }
 }
 
@@ -2214,6 +2691,7 @@ html[data-readonly] [data-action="new-job"],
 html[data-readonly] [data-action="cancel"],
 html[data-readonly] [data-action="cancel-background"],
 html[data-readonly] [data-action="requeue"],
+html[data-readonly] [data-action="retry"],
 html[data-readonly] [data-action="clear-the-halt"],
 html[data-readonly] [data-action="priority"],
 html[data-readonly] [data-action="resume-job"],
@@ -2319,8 +2797,7 @@ void-textarea,
 /* ---------- cluster unified memory & 360px mobile safety ---------- */
 
 html,
-body,
-.ls-app {
+body {
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -2349,38 +2826,6 @@ body,
 
 .ls-main {
   width: 100%;
-}
-
-void-tabs {
-  display: block;
-  max-width: 100%;
-  min-width: 0;
-}
-
-void-tabs-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--void-space-1);
-  max-width: 100%;
-}
-
-@media (max-width: 760px) {
-  void-tabs-list {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-
-  void-tabs-list::-webkit-scrollbar {
-    display: none;
-  }
-
-  void-tabs-trigger {
-    flex: 0 0 auto;
-    white-space: nowrap;
-  }
 }
 
 void-table.ls-scroll {
@@ -2524,11 +2969,6 @@ void-table.ls-scroll {
   .ls-machine-pick select,
   .ls-mlabels-inline {
     max-width: 100%;
-  }
-
-  .ls-navlinks a {
-    padding: var(--void-space-1) var(--void-space-2);
-    font-size: var(--void-text-xs);
   }
 }
 

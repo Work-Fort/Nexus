@@ -33,7 +33,7 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
         }, theme);
 
         await page.goto(`${srv.url}/ui/#/`);
-        await expect(page.locator("void-nav-bar")).toContainText("nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Nexus");
         await expect(page.locator('[data-field="machine-select"]')).toContainText("primary-node");
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `phase7-queue-${vp.name}-${theme}.png`), fullPage: true });
@@ -97,10 +97,10 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await expect(page.locator(".ls-brand")).toHaveCount(0);
     await expect(page.locator(".ls-hostaddr")).toHaveCount(0);
     await expect(page.locator("body")).not.toContainText("This page has no login");
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Nexus Cluster");
+    await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
 
     const navMetrics = await page.evaluate(() => {
-      const nav = document.querySelector("void-nav-bar");
+      const nav = document.querySelector(".ls-nav");
       const app = document.querySelector(".ls-app");
       const cs = app ? getComputedStyle(app) : null;
       return {
@@ -118,23 +118,24 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
 
     // 2. HTTP 401 shows explicit authentication error state + Retry instead of spinning forever.
     await expect(page.locator('[data-card="connection-error"]')).toContainText("HTTP 401");
-    await expect(page.locator('[data-card="queue-error"]')).toContainText("valid authentication credentials required");
+    await expect(page.locator('[data-card="connection-error"]')).toContainText("valid authentication credentials required");
     await expect(page.locator('void-spinner[label="Loading the queue"]')).toHaveCount(0);
 
-    // 3. Tapping Cluster & VMs switches view even under 401 errors.
-    await page.locator('a[data-action="cluster"]').click();
+    // 3. Tapping MicroVMs switches view even under 401 errors, and the Cluster tab beside it says the same.
+    await page.locator('a[data-action="vms"]').click();
+    await page.locator('void-tabs-trigger[value="cluster"]').click();
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
     await expect(page.locator('[data-card="cluster-load-error"]')).toContainText("HTTP 401");
     await expect(page.locator('[data-field="umem-error"]')).toContainText("HTTP 401");
 
-    // 4. Switching back to Queue & recovering to 200 shows real machine title (primary-node).
-    await page.locator('a[data-action="queue"]').click();
+    // 4. Switching back to Jobs & recovering to 200 clears the error.
+    await page.locator('a[data-action="jobs"]').click();
     state.unauthorized = false;
-    await page.locator('[data-action="retry-queue"]').click();
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
-    await expect(page.locator('[data-card="queue-error"]')).toHaveCount(0);
+    await page.locator('[data-action="retry-banner"]').click();
+    await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
+    await expect(page.locator('[data-card="connection-error"]')).toHaveCount(0);
 
-    // 5. Even when a host listener calls history.pushState on link click, Cluster & VMs switches cleanly.
+    // 5. Even when a host listener calls history.pushState on link click, MicroVMs switches cleanly.
     await page.evaluate(() => {
       document.addEventListener("click", (e) => {
         const a = (e.target as Element | null)?.closest?.("a[href]");
@@ -143,7 +144,8 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
         }
       });
     });
-    await page.locator('a[data-action="cluster"]').click();
+    await page.locator('a[data-action="vms"]').click();
+    await page.locator('void-tabs-trigger[value="cluster"]').click();
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
     await expect(page.locator('[data-card="unified-memory"]')).toContainText("384 GiB across 2/2 nodes");
 
@@ -187,7 +189,7 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus#/jobs")}`);
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
+    await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
 
     await ctx.close();
   } finally {
@@ -262,7 +264,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
   mkdirSync(shotsDir, { recursive: true });
   const srv = await startMockServer({ lending: false, cordoned: false });
   const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
-  const clusterLink = 'a[data-action="cluster"]';
+  const vmsLink = 'a[data-action="vms"]';
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const page = await ctx.newPage();
@@ -270,7 +272,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
     // 1. mount(el, { route }) with Scope's canonical VM routes.
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms")}`);
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
-    await expect(page.locator(clusterLink)).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(vmsLink)).toHaveAttribute("aria-current", "page");
     await expect.poll(() => activeTab(page)).toBe("vms");
     await expect(page.locator('[data-vm-id="vm-01"]')).toBeVisible();
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
@@ -284,12 +286,12 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
     await expect.poll(() => activeTab(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
 
-    // trailing slash: /nexus/vms/ is the list, /nexus/jobs/ the queue.
+    // trailing slash: /nexus/vms/ is the list, /nexus/jobs/ the Jobs screen.
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/")}`);
     await expect.poll(() => activeTab(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/jobs/")}`);
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("primary-node");
+    await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
 
     // 2. workfort:deep-link while Cluster & VMs is already mounted.
     const deepLink = (detail: unknown) =>
@@ -339,7 +341,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
           }
         }, theme);
         await p.goto(`${srv.url}/ui/#/vms/vm-01`);
-        await expect(p.locator(clusterLink)).toHaveAttribute("aria-current", "page");
+        await expect(p.locator(vmsLink)).toHaveAttribute("aria-current", "page");
         await expect.poll(() => activeTab(p)).toBe("vms");
         await expect(p.locator('[data-card="vm-detail"] h3')).toHaveText("ci-runner-alpha");
         await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
@@ -374,7 +376,7 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
   const srv = await startMockServer({ lending: false, cordoned: false });
   const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
   const where = (page: import("@playwright/test").Page) => page.evaluate(() => ({ path: location.pathname + location.search, hash: location.hash }));
-  const h1 = (page: import("@playwright/test").Page) => page.locator(".ls-pagehead h1");
+  const h1 = (page: import("@playwright/test").Page) => page.locator(".ls-main h1");
   const base = "/forts/default/nexus";
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
@@ -409,12 +411,10 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
 
     // 2. In-app navigation pushes clean path URLs (no hash).
     await page.goto(`${srv.url}${base}`);
-    await expect(h1(page)).toHaveText("primary-node");
+    await expect(h1(page)).toHaveText("Jobs");
     const historyStart = await page.evaluate(() => history.length);
-    await page.locator('a[data-action="cluster"]').click();
+    await page.locator('a[data-action="vms"]').click();
     await expect(h1(page)).toHaveText("Cluster & VMs");
-    expect(await where(page)).toEqual({ path: `${base}/cluster`, hash: "" });
-    await page.locator('void-tabs-trigger[value="vms"]').click();
     await expect.poll(() => where(page)).toEqual({ path: `${base}/vms`, hash: "" });
     await page.locator('void-tabs-trigger[value="drives"]').click();
     await expect.poll(() => where(page)).toEqual({ path: `${base}/drives`, hash: "" });
@@ -428,12 +428,12 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     await page.locator('a[data-action="networks"]').click();
     await expect(h1(page)).toHaveText("Networks & VPN");
     expect(await where(page)).toEqual({ path: `${base}/networks`, hash: "" });
-    await page.locator('a[data-action="queue"]').click();
-    await expect(h1(page)).toHaveText("primary-node");
+    await page.locator('a[data-action="jobs"]').click();
+    await expect(h1(page)).toHaveText("Jobs");
     expect(await where(page)).toEqual({ path: base, hash: "" });
     // clicking the screen already shown adds no history entry
-    await page.locator('a[data-action="queue"]').click();
-    expect(await page.evaluate(() => history.length)).toBe(historyStart + 8);
+    await page.locator('a[data-action="jobs"]').click();
+    expect(await page.evaluate(() => history.length)).toBe(historyStart + 7);
 
     // 3. Back and Forward restore screens and tabs (popstate).
     await page.goBack();

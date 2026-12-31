@@ -2,8 +2,9 @@ import { For, Show, createEffect, createSignal, onSettled, createStore, reconcil
 import { api, type MemoryClaims, type PeerRow, type QueueState } from "./api";
 import { gibWords, memoryWords } from "./format";
 import { viewing, switchMachine } from "./machine";
-import { loadPeers, peers } from "./store";
-import { Empty, Icons, PageHead, listen } from "./ui";
+import { loadPeers, peers, queue } from "./store";
+import { MachineStatus } from "./MachineStatus";
+import { PageHead, listen } from "./ui";
 
 // One machine as the overview shows it: this daemon's own queue, or a peer's as that peer
 // answered this daemon a moment ago.
@@ -86,16 +87,16 @@ export function Machines() {
         <span class="ls-muted ls-small" data-field="machines-note">
           Read through this daemon: <span class="ls-mono">{peers()?.self || location.host}</span>
         </span>
+        <Show when={!peers()?.peers.length && pairs(queue()?.labels).length > 0}>
+          <span class="ls-mono ls-small ls-muted" data-field="machine-labels" title="machine.labels of this daemon">
+            {pairs(queue()?.labels)
+              .map(([k, v]) => `${k}=${v}`)
+              .join(" ")}
+          </span>
+        </Show>
       </PageHead>
       <Show
         when={(peers()?.peers.length ?? 0) > 0}
-        fallback={
-          <Show when={self()}>
-            <Empty icon={<Icons.idle />} title="This daemon has no peers.">
-              List the other machines in <span class="ls-mono">peers.list</span> of the daemon's configuration to see them here.
-            </Empty>
-          </Show>
-        }
       >
         <div class="ls-resources" data-field="machines">
           <For each={cards()}>
@@ -175,6 +176,7 @@ export function Machines() {
           </For>
         </div>
       </Show>
+      <MachineStatus />
     </>
   );
 }

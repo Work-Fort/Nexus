@@ -1427,6 +1427,7 @@ export const api = {
   engineLog: (id: string, tail: number) => textCall(`${job(id)}/engine-log?tail=${tail}`),
   queue: () => call<QueueState>("GET", "/v1/queue"),
   order: () => call<{ jobs: QueueEntry[] }>("GET", "/v1/queue/order"),
+  active: () => call<{ jobs: JobSummary[] }>("GET", "/v1/jobs?state=installing,running,collecting,restoring,paused&limit=200"),
   finished: (limit: number) => call<{ jobs: JobSummary[]; total: number }>("GET", `/v1/jobs?state=done,failed,cancelled&limit=${limit}`),
   states: (limit: number, offset: number) => call<StateList>("GET", `/v1/states?limit=${limit}&offset=${offset}`),
   state: (name: string) => call<StateDetail>("GET", "/v1/states/" + encodeURIComponent(name)),

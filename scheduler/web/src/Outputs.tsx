@@ -7,6 +7,10 @@ import { queue, toast } from "./store";
 import { size } from "./format";
 import { Empty, Icons, Panel, Rel, copyText, listen } from "./ui";
 
+// showFiles makes the next job page open its Output panel on the files.
+let filesFirst = false;
+export const showFiles = () => void (filesFirst = true);
+
 const TAIL = 200;
 const KEEP = 512 * 1024; // what a followed log keeps in the page
 
@@ -351,6 +355,8 @@ function EngineLog(props: { job: JobDetail }) {
 
 // JobOutputs is the panel; it renders nothing while the daemon does not serve outputs.
 export function JobOutputs(props: { job: JobDetail }) {
+  const first = filesFirst ? "files" : "log";
+  filesFirst = false;
   const engineRuns = () => queue()?.engine?.job === props.job.id;
   return (
     <Show when={queue()?.outputs_enabled}>
@@ -358,7 +364,7 @@ export function JobOutputs(props: { job: JobDetail }) {
         {/* the tabs are built again when the engine's tab comes or goes */}
         <Show when={engineRuns() ? "engine" : "plain"} keyed>
           {(kind) => (
-            <void-tabs value="log">
+            <void-tabs value={first}>
               <void-tabs-list>
                 <void-tabs-trigger value="log">Step log</void-tabs-trigger>
                 <void-tabs-trigger value="files">Files</void-tabs-trigger>
