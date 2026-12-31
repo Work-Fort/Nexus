@@ -36,6 +36,19 @@ function stepTime(s: Step): string {
   return clock((Date.parse(s.result.finished_at) - Date.parse(s.result.started_at)) / 1000);
 }
 
+// A finger does not hover: a tap shows the tooltip until the next touch elsewhere.
+function showOnTap(e: PointerEvent) {
+  const tip = e.currentTarget as HTMLElement & { open: boolean };
+  if (e.pointerType !== "touch") return;
+  tip.open = true;
+  const away = (next: PointerEvent) => {
+    if (tip.contains(next.target as Node)) return;
+    tip.open = false;
+    document.removeEventListener("pointerdown", away, true);
+  };
+  document.addEventListener("pointerdown", away, true);
+}
+
 export function JobPane(props: { row: JobRow; onBack?: () => void }) {
   const [job, setJob] = createSignal<JobDetail | null>(null);
   const [error, setError] = createSignal("");
@@ -195,9 +208,14 @@ export function JobPane(props: { row: JobRow; onBack?: () => void }) {
         >
           <For each={steps()} keyed={false}>
             {(s) => (
-              <span class="ls-bar" data-determinate={String(fill(s()) !== undefined)}>
-                <i style={fill(s()) === undefined ? undefined : { width: `${Math.round(fill(s())! * 100)}%` }} />
-              </span>
+              <void-tooltip side="top" ref={listen("pointerup", showOnTap)}>
+                <void-tooltip-trigger>
+                  <span class="ls-bar" data-determinate={String(fill(s()) !== undefined)}>
+                    <i style={fill(s()) === undefined ? undefined : { width: `${Math.round(fill(s())! * 100)}%` }} />
+                  </span>
+                </void-tooltip-trigger>
+                <void-tooltip-content class="ls-num">{[s().name, s().state, stepTime(s())].filter(Boolean).join(" · ")}</void-tooltip-content>
+              </void-tooltip>
             )}
           </For>
         </div>

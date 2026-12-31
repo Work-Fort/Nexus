@@ -65,6 +65,7 @@ interface Options {
   order?: object[];
   recent?: object[];
   peers?: object;
+  me?: object;
 }
 
 // openJobs shows the page over that queue and records what it asks the daemon to change.
@@ -91,6 +92,7 @@ async function openJobs(page: Page, o: Options = {}, address = "#/"): Promise<st
       const jobs = url.searchParams.get("state")?.includes("done") ? (o.recent ?? recent) : [summary("render-episode-14", "kaz", "running")];
       return r.fulfill({ json: { jobs, total: jobs.length } });
     }
+    if (path === "/v1/auth/me" && o.me) return r.fulfill({ json: o.me });
     if (path === "/v1/changes") return; // the long poll stays open
     if (path === "/v1/vms") return r.fulfill({ json: [{ id: "vm-1", name: "ci-runner", state: "running" }, { id: "vm-2", name: "sandbox", state: "stopped" }] });
     if (path === "/v1/drives") return r.fulfill({ json: [{ id: "drv-1", name: "data" }] });
@@ -205,6 +207,104 @@ test("TestJobsMasterDetailTabsAndActions", async ({ page }) => {
   await expect(page).toHaveURL(/#\/job\/render-episode-14$/);
 });
 
+const height = (page: Page, selector: string) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().height);
+const left = (page: Page, selector: string) => page.locator(selector).first().evaluate((el) => el.getBoundingClientRect().left);
+
+test("TestJobsCapacityCardsAndBars", async ({ page }) => {
+  for (const viewport of [desktop, phone]) {
+    await page.setViewportSize(viewport);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await openJobs(page);
+    await expect(page.locator("void-card.ls-meter h2")).toHaveText(["Memory claimed", "Builds", "Background"]);
+    await expect(rows(page)).toHaveCount(3);
+    expect(await height(page, ".ls-meter .ls-bar")).toBe(8);
+    expect(await height(page, ".ls-job-row .ls-bar")).toBe(4);
+    expect(await page.locator(".ls-meter strong").first().evaluate((el) => getComputedStyle(el).fontSize)).toBe("26px");
+    // the first tab starts where the job names do
+    expect(Math.abs((await left(page, "void-tabs-trigger")) - (await left(page, ".ls-job-row-name")))).toBeLessThanOrEqual(1);
+    const [memory, builds, background] = await page.locator(".ls-meter").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+    expect(builds.top).toBe(background.top);
+    if (viewport === phone) expect(memory.right).toBe(background.right);
+    else expect(memory.top).toBe(builds.top);
+    expect(await fits(page)).toBe(true);
+  }
+});
+
+test("TestJobsStepBarTooltips", async ({ page, browser }) => {
+  await page.setViewportSize(desktop);
+  await openJobs(page);
+  const tips = page.locator(".ls-segments void-tooltip-content");
+  await expect(tips).toHaveCount(4);
+  expect(await height(page, ".ls-segments .ls-bar")).toBe(6);
+  expect(await height(page, ".ls-segments void-tooltip-trigger")).toBe(24);
+  // the four parts fill the width of the pane
+  const widths = await page.locator(".ls-segments .ls-bar").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().width));
+  expect(widths.reduce((a, b) => a + b, 0)).toBeGreaterThan(0.95 * (await page.locator(".ls-job-lead").evaluate((el) => el.clientWidth)));
+  // the pointer rests 10px under the middle of the bar, outside its 6px
+  const bar = (await page.locator(".ls-segments .ls-bar").nth(2).boundingBox())!;
+  await page.mouse.move(bar.x + bar.width / 2, bar.y + 13);
+  await expect(tips.nth(2)).toBeVisible();
+  await expect(tips.nth(2)).toHaveText(/^03-frames · running · 11:\d\d$/);
+  const tip = (await tips.nth(2).boundingBox())!;
+  expect(tip.y + tip.height).toBeLessThanOrEqual(bar.y);
+  expect(Math.abs(tip.x + tip.width / 2 - (bar.x + bar.width / 2))).toBeLessThanOrEqual(2);
+  await page.mouse.move(5, 5);
+  await expect(tips.nth(2)).toBeHidden();
+  await expect(tips.nth(3)).toHaveText("04-encode · pending"); // no time before it starts
+  await expect(page.locator(".ls-segments [tabindex]")).toHaveCount(0); // no extra tab stops
+
+  const context = await browser.newContext({ viewport: phone, hasTouch: true, isMobile: true });
+  const touch = await context.newPage();
+  await openJobs(touch);
+  await row(touch, "render-episode-14").tap();
+  const touched = touch.locator(".ls-segments void-tooltip-content");
+  await touch.locator(".ls-segments void-tooltip-trigger").first().tap();
+  await expect(touched.first()).toBeVisible();
+  await expect(touched.first()).toHaveText("01-fetch · ok · 0:48");
+  expect(await fits(touch)).toBe(true);
+  await touch.locator("[data-field='job-lead']").tap();
+  await expect(touched.first()).toBeHidden();
+  await context.close();
+});
+
+test("TestShellNoLoginWarning", async ({ page }) => {
+  for (const viewport of [desktop, phone]) {
+    await page.setViewportSize(viewport);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await openJobs(page);
+    const note = page.locator("[data-field='no-login-note']");
+    await expect(page.locator(".ls-foot")).toHaveCount(0);
+    await expect(note).toBeHidden();
+    await action(page, "no-login").click();
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText("This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address.");
+    const box = (await note.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    // it leaves its triangle uncovered
+    const mark = (await action(page, "no-login").boundingBox())!;
+    if (viewport === phone) expect(box.y).toBeGreaterThanOrEqual(mark.y + mark.height);
+    else expect(box.y + box.height).toBeLessThanOrEqual(mark.y);
+    await page.keyboard.press("Escape");
+    await expect(note).toBeHidden();
+
+    // a long machine name does not push it out of the sidebar
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await openJobs(page, { peers: { ...peerList, self: "render-workstation-basement-01" } });
+    await expect(page.locator("[data-field='machine-select']")).toBeVisible();
+    const right = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().right);
+    expect(await right("[data-action='theme']")).toBeLessThanOrEqual(await right(".ls-nav"));
+
+    // someone signed in: the warning would not be true
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    const asked = page.waitForResponse(/\/v1\/auth\/me/);
+    await openJobs(page, { me: { authenticated: true, subject: "kaz", can_console: true, is_admin: true } });
+    await asked;
+    await expect(rows(page)).toHaveCount(3);
+    await expect(action(page, "no-login")).toHaveCount(0);
+  }
+});
+
 test("a machine with a model server has States, its server and the lane to reserve", async ({ page }) => {
   await openJobs(page, { queue: { no_model_server: false } });
   await expect(nav(page, "states")).toBeVisible();
@@ -283,7 +383,7 @@ test("pictures of the Jobs screen in the Aurora theme", async ({ browser }) => {
   const dir = process.env.NEXUS_SHOTS;
   test.skip(!dir, "NEXUS_SHOTS names no directory");
   mkdirSync(dir!, { recursive: true });
-  const picture = async (name: string, o: { size?: typeof desktop; light?: boolean; data?: Options; address?: string; tab?: string; job?: string } = {}) => {
+  const picture = async (name: string, o: { size?: typeof desktop; light?: boolean; data?: Options; address?: string; tab?: string; job?: string; hover?: string; press?: string } = {}) => {
     const context = await browser.newContext({ viewport: o.size ?? desktop, deviceScaleFactor: 2, colorScheme: o.light ? "light" : "dark" });
     const page = await context.newPage();
     await openJobs(page, o.data, o.address);
@@ -291,12 +391,17 @@ test("pictures of the Jobs screen in the Aurora theme", async ({ browser }) => {
     await page.evaluate(() => document.documentElement.setAttribute("data-void-theme", "aurora"));
     if (o.tab) await tab(page, o.tab).click();
     if (o.job) await row(page, o.job).click();
+    if (o.press) await action(page, o.press).click();
+    if (o.hover) await page.locator(o.hover).hover();
     await page.waitForTimeout(700);
     await page.screenshot({ path: `${dir}/${name}.png` });
     await context.close();
   };
   await picture("jobs-running-dark");
   await picture("jobs-running-light", { light: true });
+  await picture("jobs-step-tooltip-dark", { hover: ".ls-segments void-tooltip:nth-child(3) void-tooltip-trigger" });
+  await picture("jobs-no-login-dark", { press: "no-login" });
+  await picture("jobs-phone-no-login-dark", { size: phone, press: "no-login" });
   await picture("jobs-queued-dark", { tab: "queued" });
   await picture("jobs-recent-dark", { tab: "recent" });
   await picture("jobs-paused-dark", { tab: "queued", data: { queue: { paused: true } } });

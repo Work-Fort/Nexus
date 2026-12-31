@@ -1140,8 +1140,12 @@ test("25 pause and resume from the job's own page; notes cover nothing and expir
   await button(head, "cancel").click();
   await d.waitJob("slowpz", "cancelled");
 
-  // the foot warns of a page without a login and says nothing else
-  await expect(page.locator(".ls-foot")).toHaveText("This page has no login.");
+  // the triangle beside the machine warns of a page without a login; nothing stands at the foot
+  await button(page, "no-login").click();
+  await expect(page.locator("[data-field='no-login-note']")).toBeVisible();
+  await expect(page.locator("[data-field='no-login-note']")).toHaveText("This page has no login.");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ls-foot")).toHaveCount(0);
 });
 
 test("26 a job for another model family: [Service] settings and a stopped companion unit", async ({ page }) => {

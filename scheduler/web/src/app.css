@@ -134,6 +134,25 @@ body {
   margin-left: auto;
 }
 
+/* a long machine name gives way; the warning and the theme stay in view */
+.ls-host > :is(.ls-dot, void-popover, void-button) {
+  flex-shrink: 0;
+}
+
+.ls-host > .ls-machine-pick {
+  min-width: 0;
+}
+
+.ls-host > .ls-machine-pick select {
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+/* yellow: Voidable's warning colour is an orange */
+.ls-nologin svg {
+  color: color-mix(in srgb, var(--void-amber-400) calc(100% * var(--void-scheme-dark)), var(--void-amber-700));
+}
+
 @media (min-width: 901px) {
   .ls-app[data-embedded="true"] {
     height: 100%;
@@ -193,6 +212,11 @@ body {
   .ls-navlinks a {
     flex: 0 0 auto;
     gap: var(--void-space-2);
+  }
+
+  /* in a row the chosen screen has its line below */
+  .ls-navlinks a[aria-current="page"] {
+    box-shadow: inset 0 -2px 0 var(--void-color-accent);
   }
 
   .ls-navgroup {
@@ -297,15 +321,37 @@ body {
 }
 
 .ls-meter {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-content: start;
-  gap: var(--void-space-2);
+  gap: var(--void-space-3);
+  min-width: 0;
+  padding: var(--void-space-4) var(--void-space-5);
 }
 
-.ls-meter .ls-bar,
+.ls-meter :is(h2, p) {
+  margin: 0;
+}
+
+.ls-meter h2 {
+  font-size: var(--void-text-lg);
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-meter p {
+  line-height: 1.2;
+}
+
+.ls-meter strong {
+  margin-right: var(--void-space-1);
+  font-size: 1.625rem;
+  font-weight: var(--void-weight-semibold);
+}
+
+.ls-meter .ls-bar {
+  height: 8px;
+}
+
 .ls-job-row .ls-bar {
   grid-column: 1 / -1;
+  height: 4px;
 }
 
 .ls-meter .ls-bar i,
@@ -327,9 +373,16 @@ body {
   display: block;
   min-width: 0;
   min-height: 0;
-  padding-top: var(--void-space-3);
+  /* the tabs keep a small lead of their own: with it the first one starts where the job names do */
+  --ls-side-inset: calc(var(--ls-gutter) - var(--void-space-2));
+  padding: var(--void-space-3) var(--ls-side-inset) 0;
   overflow-y: auto;
   border-right: var(--ls-hairline);
+}
+
+.ls-jobs-list,
+.ls-jobs-side :is(.ls-jobs-more, .ls-jobs-empty) {
+  margin-inline: calc(-1 * var(--ls-side-inset));
 }
 
 .ls-job-row {
@@ -441,8 +494,22 @@ body {
   gap: var(--void-space-1);
 }
 
-.ls-segments .ls-bar {
+.ls-segments void-tooltip {
   flex: 1 1 0;
+  min-width: 0;
+}
+
+/* the bar is 6px high; the pointer finds it in 24px */
+.ls-segments void-tooltip-trigger {
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-block: -9px;
+  padding-block: 9px;
+}
+
+.ls-segments .ls-bar {
+  height: 6px;
 }
 
 .ls-job-steps {
@@ -521,10 +588,6 @@ body {
     height: 100%;
   }
 
-  .ls-main[data-view="jobs"] > .ls-foot {
-    padding-bottom: var(--void-space-2);
-  }
-
   .ls-main[data-view="jobs"] {
     gap: 0;
   }
@@ -544,7 +607,16 @@ body {
   }
 
   .ls-capacity {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--void-space-3);
+  }
+
+  .ls-capacity > :is([data-card="cap-memory"], [data-card="cap-server"]) {
+    grid-column: 1 / -1;
+  }
+
+  .ls-meter {
+    padding-inline: var(--void-space-4);
   }
 }
 

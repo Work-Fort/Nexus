@@ -242,13 +242,13 @@ function Capacity() {
     return s.installed === "state" ? (s.installed_state ?? "") : s.installed === "foreign" ? "Changed outside Nexus" : s.installed === "variant" ? "Variant" : s.installed === "baseline" ? "Baseline" : "Unknown";
   };
   const meter = (card: string, label: string, used: string, of: string, value: number) => (
-    <div class="ls-meter" data-card={card}>
-      <span class="ls-muted">{label}</span>
-      <span class="ls-num">
-        <strong>{used}</strong> <span class="ls-muted">of {of}</span>
-      </span>
+    <void-card class="ls-meter" data-card={card}>
+      <h2>{label}</h2>
       <Bar value={value} label={label} text={`${used} of ${of}`} />
-    </div>
+      <p class="ls-num">
+        <strong>{used}</strong> <span class="ls-muted">of {of}</span>
+      </p>
+    </void-card>
   );
   return (
     <div class="ls-capacity" data-field="capacity">
@@ -260,12 +260,12 @@ function Capacity() {
         {(n) => <>{meter("cap-background", "Background", String((q()?.background ?? []).length), `${n()} ${slots(n())}`, (q()?.background ?? []).length / n())}</>}
       </Show>
       <Show when={!q()?.no_model_server}>
-        <div class="ls-meter" data-card="cap-server">
-          <span class="ls-muted">Model server</span>
+        <void-card class="ls-meter" data-card="cap-server">
+          <h2>Model server</h2>
           <a href="#/machines" class="ls-break">
             {serverWords()}
           </a>
-        </div>
+        </void-card>
       </Show>
     </div>
   );

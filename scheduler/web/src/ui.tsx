@@ -22,6 +22,7 @@ export const Icons = {
       <path d="M7.5 7.5h.01M7.5 16.5h.01" stroke-width="2.4" />
     </svg>
   ),
+  warning: () => icon(<path d="M8 2.2 14.6 13.6H1.4zM8 6.6v3.2M8 11.7v.01" />),
   // the sidebar
   jobs: () => icon(<path d="M2.5 4h11M2.5 8h11M2.5 12h6.5" />),
   vms: () => icon(<path d="M2.5 3h11v7.5h-11zM8 10.5V13M5.5 13h5" />),

@@ -86,6 +86,15 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
       clearTimeout(timer);
     };
   });
+  // Whether the caller is signed in; undefined until the daemon said so. One without the route has no login.
+  const [signedIn, setSignedIn] = createSignal<boolean | undefined>(undefined);
+  onSettled(() => {
+    api.authMe().then(
+      (me) => void setSignedIn(me.authenticated),
+      () => void setSignedIn(false),
+    );
+  });
+  const noLogin = () => !props.embedded && signedIn() === false && ![401, 403].includes(queueError()?.status ?? 0);
   const jobCount = () => runningRows().length + queuedRows().length;
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
   const onAppClick = (e: MouseEvent) => {
@@ -153,6 +162,21 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
                 </For>
               </select>
             </label>
+          </Show>
+          <Show when={noLogin()}>
+            {/* below the bar of a phone; at the foot of the sidebar there is no room, and it turns upwards */}
+            <void-popover side="bottom" align="start" class="ls-nologin">
+              <void-popover-trigger>
+                <void-button size="sm" variant="ghost" data-action="no-login" aria-label="Warning: this page has no login">
+                  <Icons.warning />
+                </void-button>
+              </void-popover-trigger>
+              <void-popover-content data-field="no-login-note">
+                <Show when={queue()?.outputs_enabled} fallback="This page has no login.">
+                  This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address.
+                </Show>
+              </void-popover-content>
+            </void-popover>
           </Show>
           <Show when={!props.embedded}>
             <void-button
@@ -285,13 +309,6 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
           </Switch>
         </Errored>
 
-        <Show when={!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403}>
-          <p class="ls-foot">
-            <Show when={queue()?.outputs_enabled} fallback="This page has no login.">
-              <span data-field="outputs-note">This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address.</span>
-            </Show>
-          </p>
-        </Show>
         <Show when={route() === "#/machines" && queue()?.version}>
           <p class="ls-foot">
             <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
