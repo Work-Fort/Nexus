@@ -395,7 +395,6 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
           <void-button
             class="ls-write"
             data-action="toggle-lend"
-            size="sm"
             title={
               lending()
                 ? "Cancel the preemptible jobs using lent memory and restore the desktop reserve. Ordinary jobs keep running."
@@ -413,7 +412,6 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
           <void-button
             class="ls-write"
             data-action="toggle-cordon"
-            size="sm"
             disabled={readOnly() || busyAction() !== null}
             ref={listen("void-click", () =>
               void runAction(cordoned() ? "Uncordon" : "Cordon", () => api.nodeCordon(!cordoned()))
@@ -424,7 +422,6 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
           <void-button
             class="ls-write"
             data-action="drain-node"
-            size="sm"
             disabled={readOnly() || busyAction() !== null}
             ref={listen("void-click", () => void runAction("Drain node", () => api.nodeDrain()))}
           >
@@ -1033,7 +1030,7 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
         <div class="ls-stack">
           <Panel
             card="cluster-nfs"
-            title="Shared Storage (NFSv4)"
+            title="NFS mounts"
             count={(nfs() ?? []).length}
             flush={(nfs() ?? []).length > 0}
           >
@@ -1041,7 +1038,7 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
               when={(nfs() ?? []).length > 0}
               fallback={<p class="ls-muted ls-pad">No NFSv4 shared mounts configured on this node.</p>}
             >
-              <void-table class="ls-table ls-scroll" data-field="nfs-table">
+              <void-table class="ls-table ls-scroll ls-cards ls-nfs-table" data-field="nfs-table">
                 <table>
                   <thead>
                     <tr>
@@ -1058,12 +1055,12 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
                       {(m) => (
                         <tr>
                           <td class="ls-name">{m.name}</td>
-                          <td class="ls-mono ls-small">{m.mount_point}</td>
-                          <td>
+                          <td class="ls-mono ls-small" data-label="Mount point">{m.mount_point}</td>
+                          <td data-label="Transport">
                             <Show when={m.active_transport}>
-                              <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
-                                {m.active_transport!.toUpperCase()}
-                              </void-badge>
+                              <Show when={m.active_transport === "rdma"} fallback={<void-tag>{m.active_transport!.toUpperCase()}</void-tag>}>
+                                <void-badge color="info" variant="outline">RDMA</void-badge>
+                              </Show>
                             </Show>
                           </td>
                           <td data-field="nfs-state">
@@ -1080,13 +1077,12 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
                               <span class="ls-sub ls-small ls-error">{m.error}</span>
                             </Show>
                           </td>
-                          <td class="ls-mono ls-small ls-muted">{m.source}</td>
+                          <td class="ls-mono ls-small ls-muted" data-label="Source">{m.source}</td>
                           <td class="ls-write">
                             <Show
                               when={m.mounted}
                               fallback={
                                 <void-button
-                                  size="sm"
                                   disabled={busyAction() !== null}
                                   ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
                                 >
@@ -1095,7 +1091,6 @@ export function ClusterVMs(props: { route: string; focusVMID?: string }) {
                               }
                             >
                               <void-button
-                                size="sm"
                                 disabled={busyAction() !== null}
                                 ref={listen("void-click", () =>
                                   void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))

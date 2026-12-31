@@ -98,7 +98,21 @@ test("the memory panel says each state in a word, and lists as many VMs as the c
   await expect(page.locator("[data-field='nav-count-vms']")).toHaveText("3");
   await expect(page.locator("a[href='#/vms']")).toContainText("3");
 
+  // the states share one left edge at the row's right end; the runtime is a gray tag, not a green badge
+  const dots = await vms.locator("void-state").evaluateAll((all) => all.map((el) => Math.round(el.getBoundingClientRect().left)));
+  expect(new Set(dots).size).toBe(1);
+  for (const row of await vms.all()) expect(await row.evaluate((el) => el.lastElementChild!.localName)).toBe("void-state");
+  await expect(vms.locator("void-tag")).toHaveText(["kata-clh", "containerd", "kata-clh"]);
+  await expect(vms.locator("void-badge")).toHaveCount(0);
+
+  // the free part of the bars and its key are filled with one gray
+  const free = await page.locator(".ls-umem-seg-free").evaluateAll((all) => all.map((el) => getComputedStyle(el).backgroundColor));
+  expect(new Set(free).size).toBe(1);
+  expect(free[0]).not.toMatch(/^rgba\(0, 0, 0, 0\)$|transparent/);
+
+  const legend = (await page.locator(".ls-umem-legend").boundingBox())!;
   const cards = (await page.locator(".ls-umem-compare").boundingBox())!;
+  expect(Math.round(cards.y - legend.y - legend.height)).toBe(32);
   const line = (await page.locator("[data-field='umem-nodes']").boundingBox())!;
   expect(Math.round(line.y - cards.y - cards.height)).toBe(24);
 });
@@ -119,6 +133,34 @@ test("a mount's state is a dot and a word, a failed one a triangle and a word", 
   // the dot is drawn by the theme
   expect(await states.first().locator("void-state").evaluate((el) => getComputedStyle(el, "::before").width)).toBe("8px");
   await shot(page, "shared-storage");
+});
+
+test("the node's and the mounts' buttons have Voidable's normal size", async ({ page }) => {
+  await open(page, "#/machines");
+  for (const action of ["toggle-lend", "toggle-cordon", "drain-node"]) await expect(page.locator(`[data-action='${action}']`)).toHaveAttribute("size", "md");
+  await open(page, "#/nfs");
+  await expect(page.locator("[data-card='cluster-nfs'] h2")).toContainText("NFS mounts");
+  const buttons = page.locator("[data-field='nfs-table'] void-button");
+  await expect(buttons).toHaveText(["Unmount", "Mount", "Mount"]);
+  for (const b of await buttons.all()) await expect(b).toHaveAttribute("size", "md");
+});
+
+test("on a phone each mount is a block: name and state, the mount point, the button", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page, "#/nfs");
+  const rows = page.locator("[data-field='nfs-table'] tbody tr");
+  await expect(rows).toHaveCount(3);
+  for (const row of await rows.all()) {
+    const name = (await row.locator("td").first().boundingBox())!;
+    const state = (await row.locator("void-state, [data-field='nfs-failed']").boundingBox())!;
+    const point = (await row.locator("[data-label='Mount point']").boundingBox())!;
+    const button = (await row.locator("void-button").boundingBox())!;
+    expect(state.y).toBeLessThan(name.y + name.height);
+    expect(point.y).toBeGreaterThanOrEqual(name.y + name.height);
+    expect(button.y).toBeGreaterThan(point.y);
+    for (const b of [name, state, point, button]) expect(b.x + b.width).toBeLessThanOrEqual(390);
+  }
+  expect(await page.locator("[data-field='nfs-table']").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("the cluster's pages have no tabs, and the sidebar counts what each holds", async ({ page }) => {

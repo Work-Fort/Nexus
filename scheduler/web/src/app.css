@@ -2899,8 +2899,9 @@ void-table.ls-scroll {
   background: var(--ls-variant);
 }
 
+/* the free part of a bar and its key in the legend: one gray, seen in both themes */
 .ls-umem-seg-free {
-  background: transparent;
+  background: color-mix(in srgb, var(--void-color-text) 20%, var(--void-color-bg));
 }
 
 .ls-umem-legend {
@@ -2918,6 +2919,8 @@ void-table.ls-scroll {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--void-space-4);
   align-items: start;
+  /* 32px under the legend, the gap of the stack included */
+  margin-top: calc(var(--void-space-8) - var(--void-space-3));
 }
 
 .ls-umem-card {
@@ -2946,6 +2949,25 @@ void-table.ls-scroll {
 .ls-umem-item:first-child {
   border-top: 0;
   padding-top: 0;
+}
+
+/* a VM's facts wrap among themselves; its state keeps the row's right end, the dots in one line */
+.ls-umem-item:has(> .ls-umem-vm) {
+  flex-wrap: nowrap;
+}
+
+.ls-umem-vm {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--void-space-2);
+  min-width: 0;
+}
+
+.ls-umem-item > [data-field="umem-vm-state"] {
+  flex: none;
+  min-width: 5rem;
 }
 
 .ls-umem-nodes {
@@ -3074,6 +3096,47 @@ void-table.ls-scroll {
   .ls-cards td.ls-card-half[data-label]:not(:empty) {
     grid-template-columns: max-content minmax(0, 1fr);
     column-gap: var(--void-space-2);
+  }
+}
+
+/* ---------- NFS mounts on a phone: name and state, the reason of a failure, where it is, the button ---------- */
+@media (max-width: 760px) {
+  .ls-nfs-table.ls-cards tbody tr:not(.ls-restart) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+    row-gap: var(--void-space-2);
+    padding: var(--void-space-4) 0;
+  }
+
+  .ls-nfs-table.ls-cards td:first-child {
+    grid-column: 1;
+    grid-row: 1;
+    font-weight: var(--void-weight-medium);
+    overflow-wrap: anywhere;
+  }
+
+  /* the state sits beside the name, the reason of a failure on a line of its own */
+  .ls-nfs-table.ls-cards td[data-field="nfs-state"] {
+    display: contents;
+  }
+
+  .ls-nfs-table td[data-field="nfs-state"] > :is(void-state, .ls-failed-state) {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .ls-nfs-table td[data-field="nfs-state"] > .ls-sub {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    overflow-wrap: anywhere;
+  }
+
+  .ls-nfs-table.ls-cards td[data-label]:not([data-label="Job"]):not(:empty) {
+    grid-template-columns: 6rem minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .ls-nfs-table td[data-label] > :is(void-badge, void-tag) {
+    justify-self: start;
   }
 }
 
