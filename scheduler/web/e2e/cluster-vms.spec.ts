@@ -75,7 +75,7 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
     await page.goto(`${srv.url}/ui/#/cluster`);
     await expect(page.locator('[data-action="toggle-lend"]')).toContainText("Lend memory");
     await page.locator('[data-action="toggle-lend"]').click();
-    await expect(page.locator('[data-field="badge-lending"]')).toContainText("lending memory");
+    await expect(page.locator('[data-field="node-attributes"]')).toContainText("lending memory");
     await expect(page.locator('[data-action="toggle-lend"]')).toContainText("Reclaim memory");
     await ctx.close();
   } finally {
@@ -597,7 +597,7 @@ test("memory lending: Cluster & VMs in both states (reserved and lending) at 144
           await page.goto(`${srv.url}/ui/#/cluster`);
           const toggle = page.locator('[data-action="toggle-lend"]');
           await expect(toggle).toContainText(lending ? "Reclaim memory" : "Lend memory");
-          await expect(page.locator('[data-field="badge-lending"]')).toHaveCount(lending ? 1 : 0);
+          await expect(page.locator('[data-field="node-attributes"]')).toHaveText(lending ? "lending memory · raft leader" : "raft leader");
           // the toggle's label stays on one line
           const box = await toggle.boundingBox();
           expect(box?.height ?? 999).toBeLessThanOrEqual(48);

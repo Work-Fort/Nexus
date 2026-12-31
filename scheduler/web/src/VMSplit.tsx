@@ -98,7 +98,7 @@ export function VMSplit(props: {
               {(vm) => (
                 <div role="listitem" data-shown={props.shown?.id === vm().id ? "" : undefined}>
                   <button type="button" class="ls-vm-row" data-vm-id={vm().id} aria-current={props.shown?.id === vm().id ? "true" : undefined} onClick={() => show(vm().id)}>
-                    <span class="ls-mono ls-vm-name">{vm().name}</span>
+                    <span class="ls-name ls-vm-name">{vm().name}</span>
                     <VMState vm={vm()} />
                     <span class="ls-mono ls-small ls-muted ls-vm-sub">{facts(vm()).join(" · ")}</span>
                   </button>
@@ -153,7 +153,7 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
         </div>
       </Show>
       <header class="ls-vm-bar">
-        <h3 class="ls-mono">{props.vm.name}</h3>
+        <h3 class="ls-name">{props.vm.name}</h3>
         <VMState vm={props.vm} />
         <span class="ls-vm-acts">{buttons("life")}</span>
       </header>

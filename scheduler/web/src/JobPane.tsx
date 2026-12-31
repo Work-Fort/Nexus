@@ -249,7 +249,7 @@ function PriorityDialog(props: { id: string; value: number; onClose: () => void 
   return (
     <ActionDialog card="job-priority" title="Change priority" submit="Change priority" onSubmit={() => void save()} onClose={props.onClose}>
       <p>
-        Priority of <span class="ls-mono">{props.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
+        Priority of <span class="ls-name">{props.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
       </p>
       <void-field label="Priority">
         <void-number-input

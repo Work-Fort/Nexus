@@ -38,7 +38,7 @@ export function ReleaseServer(props: { job: PausedJob }) {
           <void-dialog-body>
             <div class="ls-stack" style={{ "white-space": "normal", "text-align": "left" }}>
               <p>
-                <span class="ls-mono">{props.job.id}</span> is paused and holds the server, so no other job runs. Releasing it stops the engine or server and restores the baseline, and
+                <span class="ls-name">{props.job.id}</span> is paused and holds the server, so no other job runs. Releasing it stops the engine or server and restores the baseline, and
                 other jobs run. The job stays paused. Resume starts its server again (the variant is installed once more) and the job waits for its turn by priority.
               </p>
             </div>

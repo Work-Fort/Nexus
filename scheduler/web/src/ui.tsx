@@ -78,6 +78,15 @@ export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Elem
   );
 }
 
+// TabCount is how many things a tab holds: a small quiet number after its name, never in brackets.
+export function TabCount(props: { name: string; n: number }) {
+  return (
+    <span class="ls-num ls-small ls-muted" data-field={`count-${props.name}`}>
+      {props.n}
+    </span>
+  );
+}
+
 // KindBadge shows the kind a job set for itself: its machine time counts under that kind in the Usage report.
 export function KindBadge(props: { kind: string | undefined }) {
   return (
@@ -89,12 +98,15 @@ export function KindBadge(props: { kind: string | undefined }) {
   );
 }
 
-// PageHead is the strip under the top bar: where you are, and the main actions.
-export function PageHead(props: { crumb: string; title: JSX.Element; children?: JSX.Element }) {
+// PageHead is the strip under the top bar: where you are, and the main actions. A crumb that would
+// only repeat the title is left out.
+export function PageHead(props: { crumb?: string; title: JSX.Element; children?: JSX.Element }) {
   return (
     <div class="ls-pagehead">
       <div>
-        <div class="ls-crumb">{props.crumb}</div>
+        <Show when={props.crumb}>
+          <div class="ls-crumb">{props.crumb}</div>
+        </Show>
         <h1>{props.title}</h1>
       </div>
       <span class="ls-grow" />
