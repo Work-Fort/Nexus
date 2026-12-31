@@ -84,6 +84,11 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	if route.kind == routeOther {
 		return nil, nil
 	}
+	if route.preview && c.Principal.IsOIDC() {
+		// With or without a policy: the peer would take the request as this
+		// host's own, not as a person's.
+		return nil, forbidden(domain.ErrPreviewServicesOnly.Error())
+	}
 	if route.kind == routeTokens {
 		return authorizeTokens(r, c, peer, route)
 	}

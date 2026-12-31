@@ -26,7 +26,11 @@ const previewPolicy = `{
 		{"principals": ["allviewer"], "capabilities": ["vm:preview"]},
 		{"principals": ["scraper"], "capabilities": ["vm:metrics"]},
 		{"principals": ["launcher"], "capabilities": ["vm:launch", "vm:exec", "vm:delete", "vm:read"]},
-		{"principals": ["operator"], "capabilities": ["node:admin"]}
+		{"principals": ["operator"], "capabilities": ["node:admin"]},
+		{"principals": ["pylon"], "capabilities": ["vm:preview"]},
+		{"principals": ["oidc:super"], "capabilities": ["*"]},
+		{"principals": ["oidc:admin"], "capabilities": ["node:admin"]},
+		{"principals": ["oidc:person"], "capabilities": ["vm:preview"]}
 	]
 }`
 
@@ -71,6 +75,9 @@ func newUpstream(t *testing.T) *upstream {
 			w.Header().Set("Set-Cookie", "a=b; Path=/")
 			w.Header().Set("Service-Worker-Allowed", "/")
 			w.Header().Set("X-App", "yes")
+			w.Header().Add("Content-Security-Policy", "default-src * 'unsafe-inline' 'unsafe-eval'")
+			w.Header().Add("Content-Security-Policy", "script-src *")
+			w.Header().Set("Content-Security-Policy-Report-Only", "default-src *; report-uri /csp")
 			w.WriteHeader(http.StatusTeapot)
 			_, _ = io.WriteString(w, r.Method+":"+string(body))
 		}
@@ -374,6 +381,88 @@ func TestPreviewStreamEndsWithVM(t *testing.T) {
 		case <-done:
 		case <-time.After(10 * time.Second):
 			t.Error("the stream is still open after the VM stopped")
+		}
+	})
+}
+
+// A person's browser never runs a preview on the Nexus origin: OIDC callers are
+// refused whatever they are granted, and what a service gets is sandboxed. The
+// Sec-Fetch-* headers a gateway forwards from its browsers change nothing.
+func TestNexusPreviewProxyRejectsDirectBrowserAndHumanCallers(t *testing.T) {
+	t.Parallel()
+	eachPlace(t, func(t *testing.T, front, owner *scopeNode) {
+		u := newUpstream(t)
+		addPreviewVM(t, owner, u, "mine", "agent")
+		const path = "/v1/vms/mine/endpoints/app/proxy/"
+
+		wsURL := "ws" + strings.TrimPrefix(front.srv.URL, "http") + path + "hmr"
+		dialer := websocket.Dialer{HandshakeTimeout: 10 * time.Second}
+
+		for _, person := range []string{"oidc:super", "oidc:admin", "oidc:person"} {
+			for name, fetch := range map[string][]string{
+				"plain":      nil,
+				"navigation": {"Sec-Fetch-Dest", "document", "Sec-Fetch-Mode", "navigate"},
+			} {
+				for _, method := range []string{http.MethodGet, http.MethodPost} {
+					code, body := request(t, front, person, method, path, "", fetch...)
+					if code != http.StatusForbidden || !strings.Contains(body, domain.ErrPreviewServicesOnly.Error()) {
+						t.Errorf("%s %s %s = %d %s, want 403", person, name, method, code, body)
+					}
+				}
+				hdr := http.Header{"Authorization": {"Bearer " + auth.KeyPrefix + person}}
+				for i := 0; i < len(fetch); i += 2 {
+					hdr.Set(fetch[i], fetch[i+1])
+				}
+				ws, resp, err := dialer.Dial(wsURL, hdr)
+				if err == nil {
+					ws.Close()
+				}
+				if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+					t.Errorf("%s %s WebSocket: %v %v, want 403", person, name, resp, err)
+				}
+			}
+		}
+		if len(u.reqs) != 0 {
+			t.Fatalf("%d refused requests reached the VM", len(u.reqs))
+		}
+
+		// A service with a client certificate, passing on its browser's headers.
+		service := http.Header{testCertHeader: {"pylon.agents.example.net"},
+			"Sec-Fetch-Dest": {"iframe"}, "Sec-Fetch-Mode": {"navigate"}, "Sec-Fetch-Site": {"cross-site"}}
+		req, err := http.NewRequest(http.MethodGet, front.srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = service.Clone()
+		resp, err := front.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusTeapot || string(body) != "GET:" {
+			t.Fatalf("service = %d %s", resp.StatusCode, body)
+		}
+		if csp := resp.Header.Values("Content-Security-Policy"); !slices.Equal(csp, []string{"sandbox"}) {
+			t.Errorf("Content-Security-Policy = %q, want only sandbox", csp)
+		}
+		if ro := resp.Header.Values("Content-Security-Policy-Report-Only"); len(ro) != 0 {
+			t.Errorf("Content-Security-Policy-Report-Only passed on: %q", ro)
+		}
+		if got := <-u.reqs; got.Header.Get("Sec-Fetch-Dest") != "iframe" {
+			t.Errorf("Sec-Fetch-Dest reached the VM as %q", got.Header.Get("Sec-Fetch-Dest"))
+		}
+
+		ws, resp, err := dialer.Dial(wsURL, service)
+		if err != nil {
+			t.Fatalf("service WebSocket: %v (%v)", err, resp)
+		}
+		defer ws.Close()
+		if err := ws.WriteMessage(websocket.TextMessage, []byte("hi")); err != nil {
+			t.Fatal(err)
+		}
+		if _, out, err := ws.ReadMessage(); err != nil || string(out) != "echo:hi" {
+			t.Errorf("echo = %q %v", out, err)
 		}
 	})
 }

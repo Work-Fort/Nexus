@@ -45,14 +45,22 @@ func (s *VMService) CheckMetrics(ctx context.Context, vm *domain.VM) error {
 // PreviewAccess returns the VMs whose preview endpoints the caller may reach:
 // those a rule granting vm:preview covers (node:admin covers every VM). Unlike
 // MetricsAccess it needs the grant itself, not only that the request was
-// admitted: a preview reaches whatever the VM serves, with any method.
+// admitted: a preview reaches whatever the VM serves, with any method. A person
+// authenticated by OIDC gets none, whatever the policy grants: previews are for
+// services, which serve them to browsers from an origin of their own.
 func (s *VMService) PreviewAccess(ctx context.Context) domain.VMAccess {
 	p, pe := s.CallerPolicy(ctx)
+	if p.IsOIDC() {
+		return domain.NoVMAccess()
+	}
 	return pe.VMGrantedAccess(p, domain.CapVMPreview)
 }
 
 // CheckPreview reports whether the caller may reach vm's preview endpoints.
 func (s *VMService) CheckPreview(ctx context.Context, vm *domain.VM) error {
+	if p, _ := s.CallerPolicy(ctx); p.IsOIDC() {
+		return domain.ErrPreviewServicesOnly
+	}
 	if !s.PreviewAccess(ctx).Allows(vm.Owner, vm.Tags) {
 		return errOutOfScope([]string{domain.CapVMPreview})
 	}
