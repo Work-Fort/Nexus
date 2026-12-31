@@ -39,7 +39,7 @@ func registerPublishRoutes(api huma.API, svc *app.VMService) {
 		Path:        "/v1/node/publish",
 		Summary:     "Set how this node publishes VM endpoints on host ports",
 		Description: "Stores the publish settings and applies them at once. Every endpoint whose roles are not only " +
-			"metrics gets a host port from the range on each publish address, reachable only from the allowed sources. " +
+			"metrics or preview gets a host port from the range on each publish address, reachable only from the allowed sources. " +
 			"The node's advertised address must be one of the publish addresses. Empty settings stop publishing.",
 		Tags: []string{"Node"},
 	}, func(ctx context.Context, input *struct {

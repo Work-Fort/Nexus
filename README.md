@@ -724,9 +724,11 @@ they would affect the whole origin Nexus is served from.
 #### Publishing endpoints on host ports
 
 A node can publish VM endpoints on its own host ports, so a gateway reaches
-them without routing to the VM network. Every endpoint whose roles are not
-only `metrics` (and whose protocol is not `udp`) gets a host port; its
-`address` on get, list, the event stream and webhooks is
+them without routing to the VM network. Every endpoint gets a host port, except
+one whose protocol is `udp` and one whose roles are only `metrics`, `preview` or
+both, which is reached through Nexus instead. An endpoint that has another role
+beside `preview` is published, and its host port does not check `vm:preview`. The
+endpoint's `address` on get, list, the event stream and webhooks is
 `<advertised address>:<host port>`, and it is empty while the endpoint is not
 published.
 
