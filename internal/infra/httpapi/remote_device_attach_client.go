@@ -31,6 +31,13 @@ type CreateTimeBridges interface {
 	RecoverAttachCommit(ctx context.Context, deviceID, vmID, instanceID string) (string, uint64, error)
 }
 
+// StandingBridges is the part of CreateTimeBridges a standing-grant attach
+// needs: the bridge calls it causes carry no user, so this node accepts them
+// only for what it is asking for itself.
+type StandingBridges interface {
+	ExpectStandingAttach(a remotedev.StandingAttach) (done func())
+}
+
 // DefaultCreateTimeAttachTTL is the first-write ttl of a create-time
 // attach when PeerCrossNodeAttacher.TTL is zero.
 const DefaultCreateTimeAttachTTL = time.Hour
@@ -88,6 +95,15 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	if caller != nil && caller.GetOriginNodeId() != self {
 		// Single hop: only a caller that entered at this node is sent.
 		return remotedev.CrossNodeLease{}, fmt.Errorf("caller entered at another node: %w", domain.ErrForbidden)
+	}
+	if req.StandingGrant {
+		sb, ok := a.Bridges.(StandingBridges)
+		if !ok || !req.UntilRevoked || req.VMID == "" {
+			return remotedev.CrossNodeLease{}, fmt.Errorf("standing-grant attach needs a VM run and no deadline: %w", domain.ErrValidation)
+		}
+		caller = standingGrantCaller(req.Principal, self)
+		defer sb.ExpectStandingAttach(remotedev.StandingAttach{DeviceNodeID: c.NodeID, DeviceID: c.DeviceID,
+			VMID: req.VMID, VMInstanceID: req.VMInstanceID, Principal: req.Principal})()
 	}
 	ttl := a.TTL
 	if ttl <= 0 {
@@ -154,7 +170,13 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	if !a.Bridges.MarkAttachCommitted(leaseID, gen) {
 		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: no bridge is bound here for lease %s", domain.ErrUnavailable, leaseID)
 	}
-	return remotedev.CrossNodeLease{Endpoint: resp.GetEndpoint(), Release: release}, nil
+	out := remotedev.CrossNodeLease{Endpoint: resp.GetEndpoint(), Release: release, LeaseID: leaseID}
+	if g, ok := a.Bridges.(interface {
+		Get(leaseID string) (remotedev.BridgeSpec, remotedev.BridgeVM, bool)
+	}); ok {
+		out.Live = func() bool { _, _, live := g.Get(leaseID); return live }
+	}
+	return out, nil
 }
 
 // attachClientError maps a device node's /attach refusal onto the errors
@@ -175,7 +197,7 @@ func attachClientError(c remotedev.CrossNodeCandidate, err error) error {
 	case rdpStaleEpoch:
 		return fmt.Errorf("device %s on node %s: stale registration epoch: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
 	case rdpRequestIDConflict:
-		return fmt.Errorf("device %s on node %s: request_id conflict: %w", c.DeviceID, c.NodeID, domain.ErrConflict)
+		return fmt.Errorf("device %s on node %s: %w: %w", c.DeviceID, c.NodeID, remotedev.ErrRequestIDConflict, domain.ErrConflict)
 	case rdpVMNotFound, rdpUnavailable:
 		// The device matched but its node could not bridge it back here
 		// (e.g. this node's bridge refused the VM): keep the peer's code

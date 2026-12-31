@@ -58,6 +58,9 @@ type CrossNodeLeaseRequest struct {
 	// sent to the device's node.
 	BindIP   string
 	ClientIP string
+	// StandingGrant: this node asks on its own for a running VM, on the
+	// strength of Principal's standing grant; no caller stands behind it.
+	StandingGrant bool
 }
 
 // crossNodeRequestID derives the stable request_id of one device
@@ -82,6 +85,10 @@ type CrossNodeLease struct {
 	// Release ends the owner node's lease and this node's bridge. It must be
 	// idempotent and safe to call after the lease ended on its own.
 	Release func(ctx context.Context, reason string)
+	// LeaseID is the owner node's lease, if known, and Live, if set, reports
+	// whether its bridge is still bound here.
+	LeaseID string
+	Live    func() bool
 }
 
 // CrossNodeAttacher attaches devices other cluster nodes own.
@@ -102,8 +109,12 @@ type crossLease struct {
 	vmID     string
 	jobID    string
 	endpoint string
-	release  func(ctx context.Context, reason string)
-	done     bool
+	leaseID  string
+	// vmInstance and deviceID are set for standing-grant leases.
+	vmInstance string
+	deviceID   string
+	release    func(ctx context.Context, reason string)
+	done       bool
 }
 
 // SetCrossNodeAttacher enables attaching devices other nodes own; nil
@@ -112,6 +123,7 @@ func (m *Manager) SetCrossNodeAttacher(a CrossNodeAttacher) {
 	m.mu.Lock()
 	m.xattach = a
 	m.mu.Unlock()
+	m.WakeStandingGrants()
 }
 
 func (m *Manager) crossNodeAttacher() CrossNodeAttacher {
@@ -172,7 +184,7 @@ func (m *Manager) acquireCrossNode(ctx context.Context, a CrossNodeAttacher, sel
 			if kind == "" {
 				kind = sel.Kind
 			}
-			return &crossLease{kind: kind, vmID: req.VMID, jobID: req.JobID, endpoint: xl.Endpoint, release: xl.Release}, nil
+			return &crossLease{kind: kind, vmID: req.VMID, jobID: req.JobID, endpoint: xl.Endpoint, leaseID: xl.LeaseID, release: xl.Release}, nil
 		case errors.As(err, &d):
 			denied = d
 		case errors.Is(err, domain.ErrRemoteDeviceLeased):

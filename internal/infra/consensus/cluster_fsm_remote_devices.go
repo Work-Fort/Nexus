@@ -229,57 +229,60 @@ func decodeRemoteDevicePayload(cmd CoordinationCommand, v any) error {
 }
 
 // applyRemoteDeviceLocked applies the remote-device ops; handled is false for other ops.
-func (f *ClusterFSM) applyRemoteDeviceLocked(cmd CoordinationCommand) (handled bool, err error) {
+// changed reports that which devices are connected or leased may have changed, which a plain
+// renewal of a live row does not.
+func (f *ClusterFSM) applyRemoteDeviceLocked(cmd CoordinationCommand) (handled, changed bool, err error) {
 	ts := entryMillis(cmd)
 	switch cmd.Op {
 	case OpClaimRemoteDevice:
 		var p RemoteDeviceClaim
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
-		return true, f.claimRemoteDeviceLocked(cmd, p, ts)
+		return true, true, f.claimRemoteDeviceLocked(cmd, p, ts)
 	case OpReleaseRemoteDevice:
 		var p RemoteDeviceRef
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
 		cur, err := f.checkRemoteDeviceRefLocked(cmd, p)
 		if err != nil {
-			return true, err
+			return true, false, err
 		}
 		_, err = f.x().Exec(
 			`UPDATE cluster_remote_devices SET active = 0, lease_json = '', liveness_expires_at = 0,
 			 projection_revision = ?, updated_at = ? WHERE device_key = ?`,
 			int64(cur.ProjectionRevision+1), ts, p.DeviceKey,
 		)
-		return true, err
+		return true, true, err
 	case OpRenewRemoteDevice:
 		var p RemoteDeviceRenew
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
-		if _, err := f.checkRemoteDeviceRefLocked(cmd, p.RemoteDeviceRef); err != nil {
-			return true, err
+		cur, err := f.checkRemoteDeviceRefLocked(cmd, p.RemoteDeviceRef)
+		if err != nil {
+			return true, false, err
 		}
-		_, err := f.x().Exec(
+		_, err = f.x().Exec(
 			`UPDATE cluster_remote_devices SET liveness_expires_at = MAX(liveness_expires_at, ?), updated_at = ?,
 			 last_renewed_at = ?,
 			 label = CASE WHEN ? THEN ? ELSE label END, busy = CASE WHEN ? THEN ? ELSE busy END
 			 WHERE device_key = ?`, p.LivenessExpiresAt, ts, ts,
 			boolInt(p.Set), p.Label, boolInt(p.Set), boolInt(p.Busy), p.DeviceKey,
 		)
-		return true, err
+		return true, !cur.LiveAt(ts), err
 	case OpSyncRemoteDeviceLease:
 		var p RemoteDeviceLeaseSync
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
 		cur, err := f.checkRemoteDeviceRefLocked(cmd, p.RemoteDeviceRef)
 		if err != nil {
-			return true, err
+			return true, false, err
 		}
 		if cur.ProjectionRevision != p.ExpectedProjectionRevision {
-			return true, &ConflictError{Check: CheckStaleProjectionRevision, Epoch: cur.RegistrationEpoch,
+			return true, false, &ConflictError{Check: CheckStaleProjectionRevision, Epoch: cur.RegistrationEpoch,
 				Detail: p.DeviceKey + ": projection revision moved on"}
 		}
 		lease := strings.TrimSpace(string(p.Lease))
@@ -295,43 +298,43 @@ func (f *ClusterFSM) applyRemoteDeviceLocked(cmd CoordinationCommand) (handled b
 			 last_stream_close_json = CASE WHEN ? <> '' THEN ? ELSE last_stream_close_json END
 			 WHERE device_key = ?`, lease, int64(cur.ProjectionRevision+1), ts, closeJSON, closeJSON, p.DeviceKey,
 		)
-		return true, err
+		return true, true, err
 	case OpRecordNodeCapability:
 		var p NodeCapabilityPayload
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
 		if p.NodeID == "" || p.Capability == "" {
-			return true, invalidCommand("record node capability: node_id and capability are required")
+			return true, false, invalidCommand("record node capability: node_id and capability are required")
 		}
 		if cmd.NodeID != "" && cmd.NodeID != p.NodeID {
-			return true, remoteDeviceConflict(CheckProposerMismatch, p.NodeID, "proposer is not the node")
+			return true, false, remoteDeviceConflict(CheckProposerMismatch, p.NodeID, "proposer is not the node")
 		}
 		_, err := f.x().Exec(
 			`INSERT INTO cluster_node_capabilities(node_id, capability) VALUES (?, ?) ON CONFLICT DO NOTHING`,
 			p.NodeID, p.Capability,
 		)
-		return true, err
+		return true, false, err
 	case OpPrepareRemoteDeviceCutover:
 		var p RemoteDeviceCutoverPayload
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
-		return true, f.prepareCutoverLocked(p)
+		return true, false, f.prepareCutoverLocked(p)
 	case OpRecordRemoteDeviceCoverage:
 		var p RemoteDeviceCoverage
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
-		return true, f.recordCoverageLocked(cmd, p)
+		return true, false, f.recordCoverageLocked(cmd, p)
 	case OpActivateRemoteDeviceCutover:
 		var p RemoteDeviceCutoverPayload
 		if err := decodeRemoteDevicePayload(cmd, &p); err != nil {
-			return true, err
+			return true, false, err
 		}
-		return true, f.activateCutoverLocked(p)
+		return true, true, f.activateCutoverLocked(p)
 	}
-	return false, nil
+	return false, false, nil
 }
 
 // checkProposerLocked requires the proposing node to be the named owner and a live non-witness
@@ -826,4 +829,23 @@ func (f *ClusterFSM) RemoteDeviceCoverageRecorded(nodeID, cutoverID string) (boo
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// SetRemoteDeviceObserver registers fn (nil removes it), which is told, after the entry commits,
+// that devices may have been connected, disconnected, leased or freed anywhere in the cluster,
+// and after a snapshot restore. It runs on the apply path, without the FSM lock: it must not
+// block.
+func (f *ClusterFSM) SetRemoteDeviceObserver(fn func()) {
+	f.observerMu.Lock()
+	f.remoteDevObs = fn
+	f.observerMu.Unlock()
+}
+
+func (f *ClusterFSM) notifyRemoteDevices() {
+	f.observerMu.RLock()
+	fn := f.remoteDevObs
+	f.observerMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }

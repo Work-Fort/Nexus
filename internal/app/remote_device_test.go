@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -482,5 +483,37 @@ func TestCreateVMPreparedRunRecordsCaller(t *testing.T) {
 				t.Fatalf("prepared %+v, want caller %q", prep.prepared, tc.want)
 			}
 		})
+	}
+}
+
+// Every way a VM becomes running tells the hook, so its standing grants are
+// honored: an explicit start, a restart after a crash and a boot start.
+func TestVMRunningHook(t *testing.T) {
+	e, _ := newRemoteDeviceCrashEnv(t)
+	var calls atomic.Int32
+	e.svc.SetVMRunningHook(func() { calls.Add(1) })
+	p := remoteDeviceParams()
+	p.RestartPolicy = domain.RestartPolicyAlways
+	id := e.run(p)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d calls after the start, want 1", n)
+	}
+	e.crash(id)
+	e.clock.advance(5 * time.Second)
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("%d calls after the restart, want 2", n)
+	}
+
+	store := newMockStore()
+	net := &mockNetworkForRestart{setupResult: &domain.NetworkInfo{IP: "172.16.0.50", Gateway: "172.16.0.1"}}
+	svc := app.NewVMService(store, &mockRuntimeForRestart{}, net)
+	calls.Store(0)
+	svc.SetVMRunningHook(func() { calls.Add(1) })
+	store.Create(context.Background(), &domain.VM{ //nolint:errcheck
+		ID: "vm-boot", Name: "boot", State: domain.VMStateStopped, IP: "172.16.0.10", Gateway: "172.16.0.1", RestartPolicy: domain.RestartPolicyOnBoot,
+	})
+	svc.RestoreVMs(context.Background())
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d calls after the boot start, want 1", n)
 	}
 }

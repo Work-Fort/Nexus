@@ -152,6 +152,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 		}
 		l.expiresAt = &exp
 	}
+	l.untilRevoked = g.untilRevoked && g.ttl == 0
 	rb := RemoteBind{LeaseID: l.id, Generation: gen, DeviceID: d.id, DeviceKind: d.kind, DeviceSerial: d.serial, DeviceOwner: d.owner,
 		VMNodeID: g.remote.NodeID, VMID: g.remote.VMID, VMInstanceID: g.remote.InstanceID, JobID: g.remote.JobID, AttemptID: g.remote.AttemptID,
 		BridgeToken: tok, Caller: g.remote.Caller, UntilRevoked: l.untilRevoked}

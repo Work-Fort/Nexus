@@ -89,6 +89,7 @@ type ClusterFSM struct {
 	configObserver ConfigObserver
 	revokeObserver APIKeyRevokeObserver
 	nodeSchedObs   NodeScheduleObserver
+	remoteDevObs   func()
 }
 
 const clusterFSMSchema = `
@@ -400,8 +401,11 @@ func (f *ClusterFSM) apply(cmd CoordinationCommand) (notify func(), err error) {
 		}
 		return func() { f.notifyAPIKeyRevoked([]ClusterAPIKeyRevocation{rev}) }, nil
 	}
-	if handled, err := f.applyRemoteDeviceLocked(cmd); handled {
-		return nil, err
+	if handled, changed, err := f.applyRemoteDeviceLocked(cmd); handled {
+		if err != nil || !changed {
+			return nil, err
+		}
+		return f.notifyRemoteDevices, nil
 	}
 	if err := f.applyRowLocked(cmd); err != nil {
 		return nil, err
@@ -805,6 +809,7 @@ func (f *ClusterFSM) Restore(data []byte) error {
 	if len(revs) > 0 {
 		f.notifyAPIKeyRevoked(revs)
 	}
+	f.notifyRemoteDevices()
 	// node schedule observers learn every restored node's cordon and taints
 	for _, rec := range snap.Nodes {
 		if rec.ID != "" && !rec.Removed {

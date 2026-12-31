@@ -228,7 +228,8 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpUnauthorized, "device_node_id is not the transport peer")
 			return
 		}
-		caller, code, err := relayedCaller(r, req.GetCaller())
+		caller, standing, code, err := bridgeCaller(r, host, vms, req.GetCaller(), remotedev.StandingAttach{DeviceNodeID: req.GetDeviceNodeId(),
+			DeviceID: req.GetDeviceId(), VMID: target.VMID, VMInstanceID: target.VMInstanceID})
 		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
@@ -289,7 +290,7 @@ func handlePeerBridgeCreate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpValidation, "vm_id must be the canonical vm id")
 			return
 		}
-		if !vms.MayUse(r.Context(), caller, vm) {
+		if !standing && !vms.MayUse(r.Context(), caller, vm) {
 			writePeerError(w, rdpForbidden, "caller may not use this vm")
 			return
 		}
@@ -335,7 +336,8 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 			writePeerError(w, rdpUnauthorized, "not the lease's device node")
 			return
 		}
-		caller, code, err := relayedCaller(r, req.GetCaller())
+		caller, standing, code, err := bridgeCaller(r, host, vms, req.GetCaller(), remotedev.StandingAttach{DeviceNodeID: cur.DeviceNodeID,
+			DeviceID: cur.DeviceID, VMID: cur.VMID, VMInstanceID: cur.VMInstanceID})
 		if err != nil {
 			writePeerError(w, code, err.Error())
 			return
@@ -368,7 +370,7 @@ func handlePeerBridgeUpdate(host *remotedev.BridgeHost, vms RemoteDeviceVMs) htt
 				return
 			}
 			// Extension rechecks the caller's live VM authorization.
-			if !vms.MayUse(r.Context(), caller, vm) {
+			if !standing && !vms.MayUse(r.Context(), caller, vm) {
 				writePeerError(w, rdpForbidden, "caller may no longer use this vm")
 				return
 			}

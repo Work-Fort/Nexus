@@ -15,7 +15,8 @@ import (
 // nodes own, from the replicated ownership after a linearizable read, with
 // zero peer RPCs. Before the cutover, or when peers cannot read the
 // ownership, it lists none, so cross-node attach stays off. A failed read
-// (quorum loss) is an error: attach fails closed.
+// (quorum loss) is an error: attach fails closed. An empty sel lists every
+// device.
 func ClusterRemoteDeviceCandidates(ctx context.Context, peers RemoteDevicePeers, sel domain.RemoteDeviceSelector) ([]remotedev.CrossNodeCandidate, error) {
 	if peers == nil {
 		return nil, nil
@@ -38,7 +39,7 @@ func ClusterRemoteDeviceCandidates(ctx context.Context, peers RemoteDevicePeers,
 		if !r.LiveAt(now) || r.OwnerNodeID == "" || r.OwnerNodeID == self {
 			continue
 		}
-		if r.Kind != sel.Kind || (sel.Owner != "" && r.DeviceOwner != sel.Owner) || (sel.Serial != "" && r.Serial != sel.Serial) {
+		if (sel.Kind != "" && r.Kind != sel.Kind) || (sel.Owner != "" && r.DeviceOwner != sel.Owner) || (sel.Serial != "" && r.Serial != sel.Serial) {
 			continue
 		}
 		leased := len(r.Lease) > 0 && string(r.Lease) != "null"

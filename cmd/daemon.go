@@ -829,6 +829,10 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 		return vmNet, nil
 	})
 	h.remoteDevices = rdev
+	// Devices follow standing grants: a VM that starts gets what its runs_as
+	// identity may use.
+	svc.SetVMRunningHook(rdev.WakeStandingGrants)
+	rdev.StartStandingGrants(func(ctx context.Context) ([]*domain.VM, error) { return store.List(ctx, domain.VMFilter{}) })
 	if err := svc.SyncDNS(context.Background()); err != nil {
 		return nil, fmt.Errorf("sync dns: %w", err)
 	}
