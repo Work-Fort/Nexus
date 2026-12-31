@@ -4,7 +4,7 @@
 // Changes an agent may make (take, restore, roll back) are offered to everyone who may write;
 // deleting snapshots, changing their expiry, schedules and snapshot space only to
 // drive:snapshot-admin holders. The daemon checks every action again.
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import {
   api,
@@ -431,9 +431,12 @@ export function DriveSnapshotsPanel(props: {
     }
     if (schedRes.status === "fulfilled") setSchedules((schedRes.value ?? []).filter((sc) => scheduleCoversDrive(sc, props.drive)));
   };
-  // Another drive picked: start over with its lists (on mount too).
+  // Another drive picked: start over with its lists (on mount too). The page's poll brings a new
+  // object for the same drive; the memo keeps that from starting over, which would close an open
+  // dialog, menu or form.
+  const driveID = createMemo(() => props.drive.id);
   createEffect(
-    () => props.drive.id,
+    driveID,
     () => {
       setSnapshots(null);
       setShowScheduleForm(false);
