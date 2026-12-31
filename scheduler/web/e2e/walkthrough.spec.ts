@@ -29,8 +29,10 @@ async function shot(page: Page, name: string) {
   expect.soft(await crowded(page), `more than 4 controls on one line in ${name}`).toEqual([]);
 }
 
-// A note (toast) lies over nothing that is read: no heading, no card.
+// A note (toast) lies over nothing that is read: no heading, no card. That is so at the top of the
+// page; on a page scrolled down (to a control below the fold) the strip stays in view over it.
 async function noteCoversNothing(page: Page) {
+  await page.evaluate(() => window.scrollTo(0, 0));
   const covered = await page.evaluate(() => {
     const hit: string[] = [];
     for (const note of document.querySelectorAll("void-toast")) {

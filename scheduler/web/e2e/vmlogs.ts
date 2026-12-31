@@ -44,8 +44,7 @@ export async function routeLogs(page: Page, requests: string[]) {
 }
 
 export async function openLogs(page: Page, url: string) {
-  await page.goto(`${url}/ui/#/cluster`);
-  await page.locator("void-tabs-trigger[value='vms']").click();
+  await page.goto(`${url}/ui/#/vms`);
   await page.locator("[data-vm-id='vm-01']").click();
   const log = page.locator("[data-card='vm-log']");
   await expect(log.locator("[data-field='logs-state']")).toHaveText("stopped");

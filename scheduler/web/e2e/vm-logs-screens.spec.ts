@@ -1,4 +1,4 @@
-// Review screenshots of the MicroVMs tab: the list, a VM with its live log, and a long list
+// Review screenshots of the MicroVMs page: the list, a VM with its live log, and a long list
 // (1440x900 and 390x844, light and dark).
 // Runs only on its own: NEXUS_SCREENS=vm-logs (see playwright.config.ts).
 import { mkdirSync } from "node:fs";
@@ -19,7 +19,7 @@ const lines = ["systemd[1]: Reached target network-online.target", "systemd[1]: 
 for (let job = 4181; job < 4187; job++) lines.push(`worker: job ${job} started`, `worker: job ${job} finished in ${job % 40} s`);
 lines.push("worker: waiting for the next job");
 
-test("screenshots of the MicroVMs tab", async ({ browser }) => {
+test("screenshots of the MicroVMs page", async ({ browser }) => {
   const shots = process.env.NEXUS_SHOTS ?? resolve(process.cwd(), "e2e/screenshots");
   mkdirSync(shots, { recursive: true });
   for (const theme of ["light", "dark"] as const) {

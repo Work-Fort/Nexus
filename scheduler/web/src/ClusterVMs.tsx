@@ -14,10 +14,12 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { navigate, readOnly } from "./store";
-import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, TabCount, listen } from "./ui";
+import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
 import { HostShares } from "./HostShares";
+import { MachineCards } from "./Machines";
+import { MachineStatus } from "./MachineStatus";
 import { VMSplit, glyphs, type VMAction } from "./VMSplit";
 
 function isOptionalEndpointMissing(err: unknown): boolean {
@@ -43,35 +45,21 @@ function formatGiB(bytes: number): string {
 // a console is opened, not before the queue can be painted.
 const VMConsoleModal = lazy(() => import("./VMConsoleModal"), { export: "VMConsoleModal" });
 
-// The route of each tab, and the tab a route opens.
-const tabRoutes: Record<string, string> = { cluster: "#/cluster", vms: "#/vms", drives: "#/drives", nfs: "#/nfs" };
-function tabOfRoute(r: string): string {
-  if (r === "#/vms" || r.startsWith("#/vms/")) return "vms";
-  if (r === "#/drives" || r.startsWith("#/drives/")) return "drives";
-  if (r === "#/nfs") return "nfs";
-  if (r === "#/cluster") return "cluster";
-  return "";
+// The pages ClusterVMs shows. They share one poll and the same dialogs, so one component holds them.
+const titles = { machines: "Machines", vms: "MicroVMs", drives: "Drives", storage: "Shared storage" };
+type View = keyof typeof titles;
+
+// clusterView is the page a route opens; undefined for a route of another screen. #/cluster (the
+// address of a former tab) is the Machines page.
+export function clusterView(route: string): View | undefined {
+  if (route === "#/machines" || route === "#/cluster") return "machines";
+  if (route === "#/vms" || route.startsWith("#/vms/")) return "vms";
+  if (route === "#/drives" || route.startsWith("#/drives/")) return "drives";
+  return route === "#/nfs" ? "storage" : undefined;
 }
 
-export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
-  const [activeTab, setActiveTab] = createSignal("cluster");
-  // A deep link picks the tab when the route changes (on mount too); clicks on the tabs are left
-  // alone until the route changes again.
-  createEffect(
-    () => props.route ?? "",
-    (r) => {
-      const tab = tabOfRoute(r);
-      if (tab) setActiveTab(tab);
-    },
-  );
-  // A tab click records the tab in the address, unless the route already shows it (a
-  // #/vms/<id> link stays as it is while the MicroVMs tab is clicked again).
-  const onTabChange = (e: CustomEvent<{ value: string }>) => {
-    const tab = e.detail?.value;
-    if (typeof tab !== "string" || !(tab in tabRoutes)) return; // a control inside a tab
-    setActiveTab(tab);
-    if (tabOfRoute(props.route ?? "") !== tab) navigate(tabRoutes[tab]);
-  };
+export function ClusterVMs(props: { route: string; focusVMID?: string }) {
+  const view = createMemo<View>(() => clusterView(props.route) ?? "machines");
   const [node, setNode] = createSignal<NodeStatusSnapshot | null>(null);
   const [consensus, setConsensus] = createSignal<ConsensusStatus | null>(null);
   const [clusterState, setClusterState] = createSignal<ClusterStateSnapshot | null>(null);
@@ -153,7 +141,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [snapDriveID, setSnapDriveID] = createSignal<string | null>(null);
   const [canSnapshotAdmin, setCanSnapshotAdmin] = createSignal(false);
   createEffect(
-    () => props.route ?? "",
+    () => props.route,
     (r) => {
       if (r.startsWith("#/drives/")) setSnapDriveID(decodeURIComponent(r.slice("#/drives/".length)) || null);
     },
@@ -166,15 +154,18 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   };
 
   let vmEndpointsMissing = false;
+  // Only the MicroVMs and Drives pages show the VM service's lists: undefined is one not asked for.
   const load = async () => {
+    const list = <T,>(ask: () => Promise<T[]>): Promise<T[] | undefined> =>
+      view() !== "vms" && view() !== "drives" ? Promise.resolve(undefined) : vmEndpointsMissing ? Promise.resolve([]) : ask();
     const [nodeRes, consRes, stateRes, nfsRes, vmsRes, drivesRes, netsRes, authRes] = await Promise.allSettled([
       api.nodeStatus(),
       api.consensus(),
       api.clusterState(),
       api.nfsStatus(),
-      vmEndpointsMissing ? Promise.resolve([] as VMItem[]) : api.vms(),
-      vmEndpointsMissing ? Promise.resolve([] as DriveItem[]) : api.drives(),
-      vmEndpointsMissing ? Promise.resolve([] as VirtualNetworkItem[]) : api.networks(),
+      list(api.vms),
+      list(api.drives),
+      list(api.networks),
       api.authMe(),
     ]);
 
@@ -199,7 +190,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
       setClusterState(stateRes.value);
     }
 
-    if (nodeRes.status === "fulfilled" || stateRes.status === "fulfilled" || vmsRes.status === "fulfilled") {
+    if (nodeRes.status === "fulfilled" || stateRes.status === "fulfilled" || (vmsRes.status === "fulfilled" && vmsRes.value)) {
       setLoadError(null);
     } else {
       const firstErr =
@@ -220,21 +211,23 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     }
 
     if (vmsRes.status === "fulfilled") {
-      setVmsDisabled(false);
-      setVms(vmsRes.value ?? []);
+      if (vmsRes.value !== undefined) {
+        setVmsDisabled(vmEndpointsMissing);
+        setVms(vmsRes.value ?? []);
+      }
     } else if (isOptionalEndpointMissing(vmsRes.reason)) {
       setVmsDisabled(true);
       setVms([]);
     }
 
     if (drivesRes.status === "fulfilled") {
-      setDrives(drivesRes.value ?? []);
+      if (drivesRes.value !== undefined) setDrives(drivesRes.value ?? []);
     } else if (isOptionalEndpointMissing(drivesRes.reason)) {
       setDrives([]);
     }
 
     if (netsRes.status === "fulfilled") {
-      setNetworks(netsRes.value ?? []);
+      if (netsRes.value !== undefined) setNetworks(netsRes.value ?? []);
     }
 
     if (authRes.status === "fulfilled") {
@@ -268,6 +261,16 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   });
+
+  // Another page: its lists are read at once, and what an action said stays with the page it was made on.
+  createEffect(
+    view,
+    () => {
+      setNotice(null);
+      void load();
+    },
+    { defer: true },
+  );
 
   const runAction = async (label: string, fn: () => Promise<unknown>) => {
     setBusyAction(label);
@@ -377,9 +380,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
     return () => narrowScreen.removeEventListener("change", change);
   });
   // The VM shown beside the list: the one the address names, else, where there is room, the one
-  // shown before or the first. None while another tab is open, so that no log is followed unseen.
+  // shown before or the first. None on another page, so that no log is followed unseen.
   const shownVM = createMemo<VMItem | undefined>((before) => {
-    if (activeTab() !== "vms") return undefined;
+    if (view() !== "vms") return undefined;
     if (focusID() || narrow()) return focusedVM();
     const list = vms() ?? [];
     return list.find((v) => v.id === before?.id) ?? list[0];
@@ -387,12 +390,11 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
   return (
     <>
-      <PageHead title="Cluster & VMs">
-        <Show when={node()}>
+      <PageHead title={titles[view()]}>
+        <Show when={view() === "machines" && node()}>
           <void-button
             class="ls-write"
             data-action="toggle-lend"
-            size="sm"
             title={
               lending()
                 ? "Cancel the preemptible jobs using lent memory and restore the desktop reserve. Ordinary jobs keep running."
@@ -410,7 +412,6 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
           <void-button
             class="ls-write"
             data-action="toggle-cordon"
-            size="sm"
             disabled={readOnly() || busyAction() !== null}
             ref={listen("void-click", () =>
               void runAction(cordoned() ? "Uncordon" : "Cordon", () => api.nodeCordon(!cordoned()))
@@ -421,11 +422,32 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
           <void-button
             class="ls-write"
             data-action="drain-node"
-            size="sm"
             disabled={readOnly() || busyAction() !== null}
             ref={listen("void-click", () => void runAction("Drain node", () => api.nodeDrain()))}
           >
             Drain node
+          </void-button>
+        </Show>
+        <Show when={view() === "vms" && !vmsDisabled()}>
+          <void-button
+            class="ls-write"
+            size="sm"
+            variant="filled"
+            disabled={readOnly() || busyAction() !== null}
+            ref={listen("void-click", () => setShowCreateVM((v) => !v))}
+          >
+            {showCreateVM() ? "Close form" : "New VM"}
+          </void-button>
+        </Show>
+        <Show when={view() === "drives" && !vmsDisabled()}>
+          <void-button
+            class="ls-write"
+            size="sm"
+            variant="filled"
+            disabled={readOnly() || busyAction() !== null}
+            ref={listen("void-click", () => setShowCreateDrive((v) => !v))}
+          >
+            {showCreateDrive() ? "Close form" : "New drive"}
           </void-button>
         </Show>
       </PageHead>
@@ -454,572 +476,629 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
         )}
       </Show>
 
-      <void-tabs
-        value={activeTab()}
-        ref={listen("void-change", onTabChange)}
-      >
-        <void-tabs-list>
-          <void-tabs-trigger value="cluster">Cluster & Consensus</void-tabs-trigger>
-          <void-tabs-trigger value="vms">
-            MicroVMs <TabCount name="vms" n={(vms() ?? []).length} />
-          </void-tabs-trigger>
-          <void-tabs-trigger value="drives">
-            Drives <TabCount name="drives" n={(drives() ?? []).length} />
-          </void-tabs-trigger>
-          <void-tabs-trigger value="nfs">
-            Storage (NFS) <TabCount name="nfs" n={(nfs() ?? []).length} />
-          </void-tabs-trigger>
-        </void-tabs-list>
-
-        <void-tabs-content value="cluster">
-          <div class="ls-stack">
-            <UnifiedMemoryPanel clusterState={clusterState()} />
-            <Panel
-              card="cluster-node"
-              title="Node & Consensus"
-              meta={<Show when={node()}><span class="ls-name">{node()!.name}</span></Show>}
-              actions={
-                <Show when={node()}>
-                  <div class="ls-row">
-                    <Show when={nodeAttributes()}>
-                      <span class="ls-small ls-muted" data-field="node-attributes">
-                        {nodeAttributes()}
-                      </span>
-                    </Show>
-                    <Show when={cordoned()}>
-                      <void-state color="warning" data-field="node-state">
-                        cordoned
-                      </void-state>
-                    </Show>
-                  </div>
-                </Show>
-              }
-            >
-              <Show
-                when={node()}
-                fallback={<p class="ls-muted ls-pad">Waiting for node governance status from the daemon.</p>}
-              >
-                {(n) => (
-                  <dl class="ls-resource-facts" data-field="node-facts">
-                    <dt>Node role</dt>
-                    <dd>{n().schedule.ephemeral ? "transient / ephemeral" : "permanent cluster member"}</dd>
-                    <dt>Scheduling</dt>
-                    <dd>{n().schedule.cordoned ? (n().schedule.draining ? "cordoned · draining" : "cordoned") : "schedulable"}</dd>
-                    <dt>Desktop memory</dt>
-                    <dd>{lending() ? `lending (${n().lend?.borrowed_preemptible_gib ?? 0} GiB to preemptible jobs)` : "reserved for the desktop"}</dd>
-                    <dt>Consensus</dt>
-                    <dd class="ls-mono ls-small">
-                      <Show when={consensus()?.enabled} fallback={<span class="ls-muted">single-node (Raft off)</span>}>
-                        term {consensus()!.term ?? 0} · commit {consensus()!.commit_index ?? 0} · leader{" "}
-                        {consensus()!.leader_id || (consensus()!.leader ? n().name : "unknown")}
-                        <Show when={consensus()!.holding_vip && consensus()!.vip_cidr}>
-                          {` · VIP ${consensus()!.vip_cidr}`}
-                        </Show>
-                      </Show>
-                    </dd>
-                    <Show when={(n().schedule.taints ?? []).length > 0}>
-                      <dt>Taints</dt>
-                      <dd class="ls-mono ls-small">
-                        {n().schedule.taints!.map((t) => `${t.key}${t.value ? `=${t.value}` : ""}:${t.effect}`).join(", ")}
-                      </dd>
-                    </Show>
-                    <Show when={(n().rdma_ports ?? []).length > 0}>
-                      <dt>RDMA links</dt>
-                      <dd class="ls-mono ls-small">
-                        {n().rdma_ports!.map((p) => `${p.ibdev}:${p.port} (${p.state}${p.link_layer ? `, ${p.link_layer}` : ""})`).join(", ")}
-                      </dd>
-                    </Show>
-                  </dl>
-                )}
-              </Show>
-            </Panel>
-
-            <Panel
-              card="cluster-members"
-              title="Cluster Quorum & Members"
-              count={(clusterState()?.nodes ?? []).length}
-              flush={(clusterState()?.nodes ?? []).length > 0}
-            >
-              <Show
-                when={(clusterState()?.nodes ?? []).length > 0}
-                fallback={<p class="ls-muted ls-pad">No replicated cluster members recorded yet.</p>}
-              >
-                <void-table class="ls-table ls-scroll" data-field="members-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Node ID</th>
-                        <th>Raft ID</th>
-                        <th>Role</th>
-                        <th>Address</th>
-                        <th>Status</th>
-                        <th class="ls-write">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={clusterState()?.nodes ?? []}>
-                        {(m) => (
-                          <tr>
-                            <td class="ls-name">{m.id}</td>
-                            <td class="ls-num">{m.raft_id}</td>
-                            <td>
-                              <void-badge
-                                color={m.role === "voter" ? "success" : m.role === "witness" ? "info" : "default"}
-                                variant="outline"
-                              >
-                                {m.role}
-                              </void-badge>
-                            </td>
-                            <td class="ls-mono ls-small">{m.addr}</td>
-                            <td class="ls-small">
-                              {m.cordoned ? (m.draining ? "cordoned · draining" : "cordoned") : m.ephemeral ? "ephemeral" : "ready"}
-                            </td>
-                            <td class="ls-write">
-                              <void-button
-                                size="sm"
-                                disabled={busyAction() !== null}
-                                ref={listen("void-click", () =>
-                                  void runAction(`Remove member ${m.id}`, () => api.removeClusterMember(m.id))
-                                )}
-                              >
-                                Remove
-                              </void-button>
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </void-table>
-              </Show>
-
-              <Show when={consensus()?.enabled && !readOnly()}>
-                <form
-                  class="ls-form-grid ls-pad ls-write"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const form = e.currentTarget;
-                    void runAction(`Add member ${memberID().trim()}`, async () => {
-                      await api.addClusterMember({
-                        id: memberID().trim(),
-                        addr: memberAddr().trim(),
-                        role: memberRole(),
-                      });
-                      setMemberID("");
-                      setMemberAddr("");
-                      markSaved(form); // the role stays chosen
-                    });
-                  }}
-                >
-                  <label class="ls-form-field">
-                    <span class="ls-label">Node ID</span>
-                    <input type="text" required placeholder="node-3" value={memberID()} onInput={(e) => setMemberID(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Address</span>
-                    <input type="text" required placeholder="https://10.0.0.3:8377" value={memberAddr()} onInput={(e) => setMemberAddr(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Role</span>
-                    <select value={memberRole()} onChange={(e) => setMemberRole(e.currentTarget.value as "voter" | "witness" | "non_voter")}>
-                      <option value="voter">voter</option>
-                      <option value="witness">witness</option>
-                      <option value="non_voter">non_voter</option>
-                    </select>
-                  </label>
-                  <div class="ls-actions-inline">
-                    <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
-                      Add member
-                    </void-button>
-                  </div>
-                </form>
-              </Show>
-            </Panel>
-          </div>
-        </void-tabs-content>
-
-        <void-tabs-content value="vms">
-          <div class="ls-stack">
-            <Panel
-              card="cluster-vms"
-              title="MicroVMs"
-              count={(vms() ?? []).length}
-              flush={(vms() ?? []).length > 0 && !showCreateVM()}
-              actions={
-                <Show when={!vmsDisabled()}>
-                  <void-button
-                    class="ls-write"
-                    size="sm"
-                    variant="filled"
-                    disabled={readOnly() || busyAction() !== null}
-                    ref={listen("void-click", () => setShowCreateVM((v) => !v))}
-                  >
-                    {showCreateVM() ? "Close form" : "New VM"}
-                  </void-button>
-                </Show>
-              }
-            >
-              <Show when={showCreateVM()}>
-                <form
-                  class="ls-form-grid ls-pad ls-subpanel ls-write"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const tags = vmTags()
-                      .split(",")
-                      .map((t) => t.trim())
-                      .filter(Boolean);
-                    void runAction(`Create VM ${vmName().trim()}`, async () => {
-                      await api.createVM({
-                        name: vmName().trim(),
-                        image: vmImage().trim() || undefined,
-                        runtime: vmRuntime().trim() || undefined,
-                        network_id: vmNetworkID().trim() || undefined,
-                        root_size: vmRootSize().trim() || undefined,
-                        restart_policy: vmRestartPolicy(),
-                        init: vmInit(),
-                        tags: tags.length ? tags : undefined,
-                      });
-                      setVmName("");
-                      setVmTags("");
-                      setShowCreateVM(false);
-                    });
-                  }}
-                >
-                  <label class="ls-form-field">
-                    <span class="ls-label">Name</span>
-                    <input type="text" required placeholder="worker-1" value={vmName()} onInput={(e) => setVmName(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">OCI Image</span>
-                    <input type="text" value={vmImage()} onInput={(e) => setVmImage(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Runtime (optional)</span>
-                    <input type="text" placeholder="default (runc / kata)" value={vmRuntime()} onInput={(e) => setVmRuntime(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Virtual Network</span>
-                    <select value={vmNetworkID()} onChange={(e) => setVmNetworkID(e.currentTarget.value)}>
-                      <option value="">Default CNI bridge</option>
-                      <For each={networks()}>
-                        {(net) => (
-                          <option value={net.id}>
-                            {net.name} ({net.cidr})
-                          </option>
-                        )}
-                      </For>
-                    </select>
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Root Size (optional)</span>
-                    <input type="text" placeholder="2G" value={vmRootSize()} onInput={(e) => setVmRootSize(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Restart Policy</span>
-                    <select value={vmRestartPolicy()} onChange={(e) => setVmRestartPolicy(e.currentTarget.value)}>
-                      <option value="none">none</option>
-                      <option value="on-boot">on-boot</option>
-                      <option value="always">always</option>
-                    </select>
-                  </label>
-                  <label class="ls-form-field">
-                    <span class="ls-label">Tags</span>
-                    <input type="text" placeholder="agent, prod" value={vmTags()} onInput={(e) => setVmTags(e.currentTarget.value)} />
-                  </label>
-                  <label class="ls-inline">
-                    <void-switch
-                      checked={vmInit()}
-                      color="info"
-                      ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setVmInit(e.detail.checked))}
-                    >
-                      Provision init script
-                    </void-switch>
-                  </label>
-                  <div class="ls-actions-inline">
-                    <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
-                      Create VM
-                    </void-button>
-                  </div>
-                </form>
-              </Show>
-
-              <Show when={vmNotFound()}>
-                <void-alert color="info" data-card="vm-not-found">
-                  <void-alert-description>
-                    <span class="ls-row">
-                      <span>
-                        No microVM <span class="ls-mono">{focusID()}</span> on this node: it may have been deleted or live on another machine.
-                      </span>
-                      <span class="ls-grow" />
-                      <void-button size="sm" data-action="clear-vm-focus" ref={listen("void-click", () => navigate("#/vms"))}>
-                        Show all VMs
-                      </void-button>
-                    </span>
-                  </void-alert-description>
-                </void-alert>
-              </Show>
-
-              <Show
-                when={!vmsDisabled()}
-                fallback={
-                  <Empty icon={<Icons.idle />} title="VM service is not enabled on this listener.">
-                    Enable <span class="ls-mono">vm-enabled: true</span> in <span class="ls-mono">config.yaml</span> to manage microVMs alongside scheduler workloads on port 8377.
-                  </Empty>
-                }
-              >
-                <Show
-                  when={(vms() ?? []).length > 0}
-                  fallback={<p class="ls-muted ls-pad">No microVMs defined on this node.</p>}
-                >
-                  <VMSplit
-                    vms={vms() ?? []}
-                    shown={shownVM()}
-                    narrow={narrow()}
-                    network={netNameByID}
-                    actions={vmActions}
-                    onShow={(id) => navigate(id === null ? "#/vms" : `#/vms/${encodeURIComponent(id)}`)}
-                  />
-                </Show>
-              </Show>
-            </Panel>
-
-            <Show when={snapVM()}>
-              {(vm) => (
-                <div ref={(el) => (snapPanel = el)}>
-                <Panel
-                  card="vm-snapshots"
-                  title={`Snapshots · ${vm().name}`}
-                  count={snapshots().length}
-                  actions={
-                    <void-button size="sm" ref={listen("void-click", () => setSnapVMID(null))}>
-                      Close
-                    </void-button>
-                  }
-                >
-                  <div class="ls-pad ls-stack">
-                    <form
-                      class="ls-actions-inline ls-write"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        void runAction(`Create snapshot ${newSnapName().trim()}`, async () => {
-                          await api.createVMSnapshot(vm().id, newSnapName().trim());
-                          setNewSnapName("");
-                        });
-                      }}
-                    >
-                      <input
-                        type="text"
-                        required
-                        placeholder="before-upgrade"
-                        value={newSnapName()}
-                        onInput={(e) => setNewSnapName(e.currentTarget.value)}
-                      />
-                      <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
-                        Take snapshot
-                      </void-button>
-                    </form>
-
-                    <Show when={snapshots().length > 0} fallback={<p class="ls-muted">No snapshots for {vm().name}.</p>}>
-                      <void-table class="ls-table ls-scroll">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>Name</th>
-                              <th>Created</th>
-                              <th class="ls-write">Actions</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <For each={snapshots()}>
-                              {(s) => (
-                                <tr>
-                                  <td class="ls-mono">{s.name}</td>
-                                  <td class="ls-mono ls-small">{s.created_at}</td>
-                                  <td class="ls-write">
-                                    <div class="ls-actions-inline">
-                                      <void-button
-                                        size="sm"
-                                        disabled={vm().state === "running" || busyAction() !== null}
-                                        ref={listen("void-click", () =>
-                                          void runAction(`Restore ${s.name}`, () => api.restoreVMSnapshot(vm().id, s.name))
-                                        )}
-                                      >
-                                        Restore
-                                      </void-button>
-                                      <void-button
-                                        size="sm"
-                                        disabled={busyAction() !== null}
-                                        ref={listen("void-click", () =>
-                                          void runAction(`Delete ${s.name}`, () => api.deleteVMSnapshot(vm().id, s.name))
-                                        )}
-                                      >
-                                        Delete
-                                      </void-button>
-                                    </div>
-                                  </td>
-                                </tr>
-                              )}
-                            </For>
-                          </tbody>
-                        </table>
-                      </void-table>
-                    </Show>
-                  </div>
-                </Panel>
-                </div>
-              )}
-            </Show>
-          </div>
-        </void-tabs-content>
-
-        <void-tabs-content value="drives">
+      <Show when={view() === "machines"}>
+        <div class="ls-stack">
+          <UnifiedMemoryPanel clusterState={clusterState()} />
           <Panel
-            card="cluster-drives"
-            title="Persistent Drives"
-            count={(drives() ?? []).length}
-            flush={(drives() ?? []).length > 0 && !showCreateDrive()}
+            card="cluster-node"
+            title="Node & Consensus"
+            meta={<Show when={node()}><span class="ls-name">{node()!.name}</span></Show>}
             actions={
-              <Show when={!vmsDisabled()}>
-                <void-button
-                  class="ls-write"
-                  size="sm"
-                  variant="filled"
-                  disabled={readOnly() || busyAction() !== null}
-                  ref={listen("void-click", () => setShowCreateDrive((v) => !v))}
-                >
-                  {showCreateDrive() ? "Close form" : "New drive"}
-                </void-button>
+              <Show when={node()}>
+                <div class="ls-row">
+                  <Show when={nodeAttributes()}>
+                    <span class="ls-small ls-muted" data-field="node-attributes">
+                      {nodeAttributes()}
+                    </span>
+                  </Show>
+                  <Show when={cordoned()}>
+                    <void-state color="warning" data-field="node-state">
+                      cordoned
+                    </void-state>
+                  </Show>
+                </div>
               </Show>
             }
           >
-            <Show when={showCreateDrive()}>
+            <Show
+              when={node()}
+              fallback={<p class="ls-muted ls-pad">Waiting for node governance status from the daemon.</p>}
+            >
+              {(n) => (
+                <dl class="ls-resource-facts" data-field="node-facts">
+                  <dt>Node role</dt>
+                  <dd>{n().schedule.ephemeral ? "transient / ephemeral" : "permanent cluster member"}</dd>
+                  <dt>Scheduling</dt>
+                  <dd>{n().schedule.cordoned ? (n().schedule.draining ? "cordoned · draining" : "cordoned") : "schedulable"}</dd>
+                  <dt>Desktop memory</dt>
+                  <dd>{lending() ? `lending (${n().lend?.borrowed_preemptible_gib ?? 0} GiB to preemptible jobs)` : "reserved for the desktop"}</dd>
+                  <dt>Consensus</dt>
+                  <dd class="ls-mono ls-small">
+                    <Show when={consensus()?.enabled} fallback={<span class="ls-muted">single-node (Raft off)</span>}>
+                      term {consensus()!.term ?? 0} · commit {consensus()!.commit_index ?? 0} · leader{" "}
+                      {consensus()!.leader_id || (consensus()!.leader ? n().name : "unknown")}
+                      <Show when={consensus()!.holding_vip && consensus()!.vip_cidr}>
+                        {` · VIP ${consensus()!.vip_cidr}`}
+                      </Show>
+                    </Show>
+                  </dd>
+                  <Show when={(n().schedule.taints ?? []).length > 0}>
+                    <dt>Taints</dt>
+                    <dd class="ls-mono ls-small">
+                      {n().schedule.taints!.map((t) => `${t.key}${t.value ? `=${t.value}` : ""}:${t.effect}`).join(", ")}
+                    </dd>
+                  </Show>
+                  <Show when={(n().rdma_ports ?? []).length > 0}>
+                    <dt>RDMA links</dt>
+                    <dd class="ls-mono ls-small">
+                      {n().rdma_ports!.map((p) => `${p.ibdev}:${p.port} (${p.state}${p.link_layer ? `, ${p.link_layer}` : ""})`).join(", ")}
+                    </dd>
+                  </Show>
+                </dl>
+              )}
+            </Show>
+          </Panel>
+
+          <Panel
+            card="cluster-members"
+            title="Cluster Quorum & Members"
+            count={(clusterState()?.nodes ?? []).length}
+            flush={(clusterState()?.nodes ?? []).length > 0}
+          >
+            <Show
+              when={(clusterState()?.nodes ?? []).length > 0}
+              fallback={<p class="ls-muted ls-pad">No replicated cluster members recorded yet.</p>}
+            >
+              <void-table class="ls-table ls-scroll" data-field="members-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Node ID</th>
+                      <th>Raft ID</th>
+                      <th>Role</th>
+                      <th>Address</th>
+                      <th>Status</th>
+                      <th class="ls-write">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <For each={clusterState()?.nodes ?? []}>
+                      {(m) => (
+                        <tr>
+                          <td class="ls-name">{m.id}</td>
+                          <td class="ls-num">{m.raft_id}</td>
+                          <td>
+                            <void-badge
+                              color={m.role === "voter" ? "success" : m.role === "witness" ? "info" : "default"}
+                              variant="outline"
+                            >
+                              {m.role}
+                            </void-badge>
+                          </td>
+                          <td class="ls-mono ls-small">{m.addr}</td>
+                          <td class="ls-small">
+                            {m.cordoned ? (m.draining ? "cordoned · draining" : "cordoned") : m.ephemeral ? "ephemeral" : "ready"}
+                          </td>
+                          <td class="ls-write">
+                            <void-button
+                              size="sm"
+                              disabled={busyAction() !== null}
+                              ref={listen("void-click", () =>
+                                void runAction(`Remove member ${m.id}`, () => api.removeClusterMember(m.id))
+                              )}
+                            >
+                              Remove
+                            </void-button>
+                          </td>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              </void-table>
+            </Show>
+
+            <Show when={consensus()?.enabled && !readOnly()}>
+              <form
+                class="ls-form-grid ls-pad ls-write"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const form = e.currentTarget;
+                  void runAction(`Add member ${memberID().trim()}`, async () => {
+                    await api.addClusterMember({
+                      id: memberID().trim(),
+                      addr: memberAddr().trim(),
+                      role: memberRole(),
+                    });
+                    setMemberID("");
+                    setMemberAddr("");
+                    markSaved(form); // the role stays chosen
+                  });
+                }}
+              >
+                <label class="ls-form-field">
+                  <span class="ls-label">Node ID</span>
+                  <input type="text" required placeholder="node-3" value={memberID()} onInput={(e) => setMemberID(e.currentTarget.value)} />
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Address</span>
+                  <input type="text" required placeholder="https://10.0.0.3:8377" value={memberAddr()} onInput={(e) => setMemberAddr(e.currentTarget.value)} />
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Role</span>
+                  <select value={memberRole()} onChange={(e) => setMemberRole(e.currentTarget.value as "voter" | "witness" | "non_voter")}>
+                    <option value="voter">voter</option>
+                    <option value="witness">witness</option>
+                    <option value="non_voter">non_voter</option>
+                  </select>
+                </label>
+                <div class="ls-actions-inline">
+                  <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
+                    Add member
+                  </void-button>
+                </div>
+              </form>
+            </Show>
+          </Panel>
+        </div>
+        <MachineCards />
+        <MachineStatus />
+      </Show>
+
+      <Show when={view() === "vms"}>
+        <div class="ls-stack">
+          <Panel
+            card="cluster-vms"
+            label="MicroVMs"
+            count={(vms() ?? []).length}
+            flush={(vms() ?? []).length > 0 && !showCreateVM()}
+          >
+            <Show when={showCreateVM()}>
               <form
                 class="ls-form-grid ls-pad ls-subpanel ls-write"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  void runAction(`Create drive ${driveName().trim()}`, async () => {
-                    await api.createDrive({
-                      name: driveName().trim(),
-                      size: driveSize().trim(),
-                      mount_path: driveMountPath().trim(),
+                  const tags = vmTags()
+                    .split(",")
+                    .map((t) => t.trim())
+                    .filter(Boolean);
+                  void runAction(`Create VM ${vmName().trim()}`, async () => {
+                    await api.createVM({
+                      name: vmName().trim(),
+                      image: vmImage().trim() || undefined,
+                      runtime: vmRuntime().trim() || undefined,
+                      network_id: vmNetworkID().trim() || undefined,
+                      root_size: vmRootSize().trim() || undefined,
+                      restart_policy: vmRestartPolicy(),
+                      init: vmInit(),
+                      tags: tags.length ? tags : undefined,
                     });
-                    setDriveName("");
-                    setShowCreateDrive(false);
+                    setVmName("");
+                    setVmTags("");
+                    setShowCreateVM(false);
                   });
                 }}
               >
                 <label class="ls-form-field">
                   <span class="ls-label">Name</span>
-                  <input type="text" required placeholder="workspace-vol" value={driveName()} onInput={(e) => setDriveName(e.currentTarget.value)} />
+                  <input type="text" required placeholder="worker-1" value={vmName()} onInput={(e) => setVmName(e.currentTarget.value)} />
                 </label>
                 <label class="ls-form-field">
-                  <span class="ls-label">Size</span>
-                  <input type="text" required placeholder="10G" value={driveSize()} onInput={(e) => setDriveSize(e.currentTarget.value)} />
+                  <span class="ls-label">OCI Image</span>
+                  <input type="text" value={vmImage()} onInput={(e) => setVmImage(e.currentTarget.value)} />
                 </label>
                 <label class="ls-form-field">
-                  <span class="ls-label">Mount Path</span>
-                  <input type="text" required placeholder="/data" value={driveMountPath()} onInput={(e) => setDriveMountPath(e.currentTarget.value)} />
+                  <span class="ls-label">Runtime (optional)</span>
+                  <input type="text" placeholder="default (runc / kata)" value={vmRuntime()} onInput={(e) => setVmRuntime(e.currentTarget.value)} />
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Virtual Network</span>
+                  <select value={vmNetworkID()} onChange={(e) => setVmNetworkID(e.currentTarget.value)}>
+                    <option value="">Default CNI bridge</option>
+                    <For each={networks()}>
+                      {(net) => (
+                        <option value={net.id}>
+                          {net.name} ({net.cidr})
+                        </option>
+                      )}
+                    </For>
+                  </select>
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Root Size (optional)</span>
+                  <input type="text" placeholder="2G" value={vmRootSize()} onInput={(e) => setVmRootSize(e.currentTarget.value)} />
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Restart Policy</span>
+                  <select value={vmRestartPolicy()} onChange={(e) => setVmRestartPolicy(e.currentTarget.value)}>
+                    <option value="none">none</option>
+                    <option value="on-boot">on-boot</option>
+                    <option value="always">always</option>
+                  </select>
+                </label>
+                <label class="ls-form-field">
+                  <span class="ls-label">Tags</span>
+                  <input type="text" placeholder="agent, prod" value={vmTags()} onInput={(e) => setVmTags(e.currentTarget.value)} />
+                </label>
+                <label class="ls-inline">
+                  <void-switch
+                    checked={vmInit()}
+                    color="info"
+                    ref={listen("void-change", (e: CustomEvent<{ checked: boolean }>) => setVmInit(e.detail.checked))}
+                  >
+                    Provision init script
+                  </void-switch>
                 </label>
                 <div class="ls-actions-inline">
                   <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
-                    Create drive
+                    Create VM
                   </void-button>
                 </div>
               </form>
             </Show>
 
+            <Show when={vmNotFound()}>
+              <void-alert color="info" data-card="vm-not-found">
+                <void-alert-description>
+                  <span class="ls-row">
+                    <span>
+                      No microVM <span class="ls-mono">{focusID()}</span> on this node: it may have been deleted or live on another machine.
+                    </span>
+                    <span class="ls-grow" />
+                    <void-button size="sm" data-action="clear-vm-focus" ref={listen("void-click", () => navigate("#/vms"))}>
+                      Show all VMs
+                    </void-button>
+                  </span>
+                </void-alert-description>
+              </void-alert>
+            </Show>
+
             <Show
-              when={(drives() ?? []).length > 0}
-              fallback={<p class="ls-muted ls-pad">No persistent drives configured on this node.</p>}
+              when={!vmsDisabled()}
+              fallback={
+                <Empty icon={<Icons.idle />} title="VM service is not enabled on this listener.">
+                  Enable <span class="ls-mono">vm-enabled: true</span> in <span class="ls-mono">config.yaml</span> to manage microVMs alongside scheduler workloads on port 8377.
+                </Empty>
+              }
             >
-              <void-table class="ls-table ls-scroll ls-cards" data-field="drives-table">
+              <Show
+                when={(vms() ?? []).length > 0}
+                fallback={<Show when={vms()}><p class="ls-muted ls-pad">No microVMs defined on this node.</p></Show>}
+              >
+                <VMSplit
+                  vms={vms() ?? []}
+                  shown={shownVM()}
+                  narrow={narrow()}
+                  network={netNameByID}
+                  actions={vmActions}
+                  onShow={(id) => navigate(id === null ? "#/vms" : `#/vms/${encodeURIComponent(id)}`)}
+                />
+              </Show>
+            </Show>
+          </Panel>
+
+          <Show when={snapVM()}>
+            {(vm) => (
+              <div ref={(el) => (snapPanel = el)}>
+              <Panel
+                card="vm-snapshots"
+                title={`Snapshots · ${vm().name}`}
+                count={snapshots().length}
+                actions={
+                  <void-button size="sm" ref={listen("void-click", () => setSnapVMID(null))}>
+                    Close
+                  </void-button>
+                }
+              >
+                <div class="ls-pad ls-stack">
+                  <form
+                    class="ls-actions-inline ls-write"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void runAction(`Create snapshot ${newSnapName().trim()}`, async () => {
+                        await api.createVMSnapshot(vm().id, newSnapName().trim());
+                        setNewSnapName("");
+                      });
+                    }}
+                  >
+                    <input
+                      type="text"
+                      required
+                      placeholder="before-upgrade"
+                      value={newSnapName()}
+                      onInput={(e) => setNewSnapName(e.currentTarget.value)}
+                    />
+                    <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
+                      Take snapshot
+                    </void-button>
+                  </form>
+
+                  <Show when={snapshots().length > 0} fallback={<p class="ls-muted">No snapshots for {vm().name}.</p>}>
+                    <void-table class="ls-table ls-scroll">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Name</th>
+                            <th>Created</th>
+                            <th class="ls-write">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <For each={snapshots()}>
+                            {(s) => (
+                              <tr>
+                                <td class="ls-mono">{s.name}</td>
+                                <td class="ls-mono ls-small">{s.created_at}</td>
+                                <td class="ls-write">
+                                  <div class="ls-actions-inline">
+                                    <void-button
+                                      size="sm"
+                                      disabled={vm().state === "running" || busyAction() !== null}
+                                      ref={listen("void-click", () =>
+                                        void runAction(`Restore ${s.name}`, () => api.restoreVMSnapshot(vm().id, s.name))
+                                      )}
+                                    >
+                                      Restore
+                                    </void-button>
+                                    <void-button
+                                      size="sm"
+                                      disabled={busyAction() !== null}
+                                      ref={listen("void-click", () =>
+                                        void runAction(`Delete ${s.name}`, () => api.deleteVMSnapshot(vm().id, s.name))
+                                      )}
+                                    >
+                                      Delete
+                                    </void-button>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </For>
+                        </tbody>
+                      </table>
+                    </void-table>
+                  </Show>
+                </div>
+              </Panel>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+
+      <Show when={view() === "drives"}>
+        <Panel
+          card="cluster-drives"
+          label="Drives"
+          count={(drives() ?? []).length}
+          flush={(drives() ?? []).length > 0 && !showCreateDrive()}
+        >
+          <Show when={showCreateDrive()}>
+            <form
+              class="ls-form-grid ls-pad ls-subpanel ls-write"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(`Create drive ${driveName().trim()}`, async () => {
+                  await api.createDrive({
+                    name: driveName().trim(),
+                    size: driveSize().trim(),
+                    mount_path: driveMountPath().trim(),
+                  });
+                  setDriveName("");
+                  setShowCreateDrive(false);
+                });
+              }}
+            >
+              <label class="ls-form-field">
+                <span class="ls-label">Name</span>
+                <input type="text" required placeholder="workspace-vol" value={driveName()} onInput={(e) => setDriveName(e.currentTarget.value)} />
+              </label>
+              <label class="ls-form-field">
+                <span class="ls-label">Size</span>
+                <input type="text" required placeholder="10G" value={driveSize()} onInput={(e) => setDriveSize(e.currentTarget.value)} />
+              </label>
+              <label class="ls-form-field">
+                <span class="ls-label">Mount Path</span>
+                <input type="text" required placeholder="/data" value={driveMountPath()} onInput={(e) => setDriveMountPath(e.currentTarget.value)} />
+              </label>
+              <div class="ls-actions-inline">
+                <void-button type="submit" size="sm" variant="filled" disabled={busyAction() !== null}>
+                  Create drive
+                </void-button>
+              </div>
+            </form>
+          </Show>
+
+          <Show
+            when={(drives() ?? []).length > 0}
+            fallback={<Show when={drives()}><p class="ls-muted ls-pad">No persistent drives configured on this node.</p></Show>}
+          >
+            <void-table class="ls-table ls-scroll ls-cards" data-field="drives-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Node</th>
+                    <th>Size</th>
+                    <th>Mount Path</th>
+                    <th>Attached VMs</th>
+                    <th>Snapshots</th>
+                    <th class="ls-write">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={drives() ?? []} keyed={(d) => d.id}>
+                    {(d) => (
+                      <tr>
+                        <td class="ls-name ls-card-title">{d().name}</td>
+                        <td class="ls-name ls-small ls-card-half" data-label="Node">{d().node_id || "local"}</td>
+                        <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d().size_bytes)}</td>
+                        <td class="ls-mono ls-small" data-label="Mount path">{d().mount_path}</td>
+                        <td class="ls-mono ls-small" data-label="Attached" data-field="drive-attachments">
+                          <Show when={driveAttachments(d()).length > 0} fallback="unattached">
+                            <div>
+                              <For each={driveAttachments(d())}>
+                                {(a) => (
+                                  <div>
+                                    {attachedVMName(a.vm_id)} <span class="ls-muted">{a.read_only ? "ro" : "rw"}</span>
+                                  </div>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </td>
+                        <td class="ls-small" data-label="Snapshots" data-field="drive-snapshots">
+                          <div class="ls-actions-inline">
+                            <void-button
+                              size="sm"
+                              variant={snapDriveID() === d().id ? "filled" : undefined}
+                              aria-label={`Snapshots of ${d().name}`}
+                              ref={listen("void-click", () => toggleDriveSnapshots(d().id))}
+                            >
+                              {d().snapshot_count ?? 0}
+                            </void-button>
+                            <Show when={d().snapshot_space_full}>
+                              <void-badge size="sm" color="error" variant="outline" title="Snapshot space full: writes to the drive fail">
+                                space full
+                              </void-badge>
+                            </Show>
+                          </div>
+                        </td>
+                        <td class="ls-write ls-rowbar-cell">
+                          <div class="ls-actions-inline ls-rowbar">
+                            <void-button size="sm" data-action="attach-drive" disabled={busyAction() !== null} ref={listen("void-click", () => askAttach(d()))}>
+                              Attach…
+                            </void-button>
+                            <RowMenu action="drive-menu">
+                              <For each={driveAttachments(d())} keyed={(a) => a.vm_id}>
+                                {(a) => (
+                                  <RowMenuItem
+                                    action="detach-drive"
+                                    disabled={busyAction() !== null}
+                                    onSelect={() => void runAction(`Detach ${d().name} from ${attachedVMName(a().vm_id)}`, () => api.detachDrive(d().id, a().vm_id))}
+                                  >
+                                    Detach from {attachedVMName(a().vm_id)}
+                                  </RowMenuItem>
+                                )}
+                              </For>
+                              <RowMenuItem action="clone-drive" disabled={busyAction() !== null} onSelect={() => askClone(d())}>
+                                Clone…
+                              </RowMenuItem>
+                              <RowMenuItem action="resize-drive" disabled={busyAction() !== null} onSelect={() => askResize(d())}>
+                                Resize…
+                              </RowMenuItem>
+                              <RowMenuItem action="drive-snapshots" onSelect={() => toggleDriveSnapshots(d().id)}>
+                                Snapshots
+                              </RowMenuItem>
+                              <void-dropdown-menu-separator />
+                              <RowMenuItem
+                                action="delete-drive"
+                                destructive
+                                disabled={driveAttachments(d()).length > 0 || busyAction() !== null}
+                                onSelect={() => setDeleteDriveAsk(d())}
+                              >
+                                Delete
+                              </RowMenuItem>
+                            </RowMenu>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </void-table>
+          </Show>
+        </Panel>
+
+        <Show when={snapDrive()}>
+          {(d) => (
+            <DriveSnapshotsPanel
+              drive={d()}
+              canWrite={!readOnly()}
+              canAdmin={canSnapshotAdmin()}
+              busy={busyAction() !== null}
+              driveName={(id) => (drives() ?? []).find((x) => x.id === id)?.name ?? id}
+              run={runAction}
+              onClose={() => toggleDriveSnapshots(d().id)}
+            />
+          )}
+        </Show>
+      </Show>
+
+      <Show when={view() === "storage"}>
+        <div class="ls-stack">
+          <Panel
+            card="cluster-nfs"
+            title="NFS mounts"
+            count={(nfs() ?? []).length}
+            flush={(nfs() ?? []).length > 0}
+          >
+            <Show
+              when={(nfs() ?? []).length > 0}
+              fallback={<p class="ls-muted ls-pad">No NFSv4 shared mounts configured on this node.</p>}
+            >
+              <void-table class="ls-table ls-scroll ls-cards ls-nfs-table" data-field="nfs-table">
                 <table>
                   <thead>
                     <tr>
                       <th>Name</th>
-                      <th>Node</th>
-                      <th>Size</th>
-                      <th>Mount Path</th>
-                      <th>Attached VMs</th>
-                      <th>Snapshots</th>
+                      <th>Mount point</th>
+                      <th>Transport</th>
+                      <th>Status</th>
+                      <th>Source</th>
                       <th class="ls-write">Actions</th>
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={drives() ?? []} keyed={(d) => d.id}>
-                      {(d) => (
+                    <For each={nfs() ?? []}>
+                      {(m) => (
                         <tr>
-                          <td class="ls-name ls-card-title">{d().name}</td>
-                          <td class="ls-name ls-small ls-card-half" data-label="Node">{d().node_id || "local"}</td>
-                          <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d().size_bytes)}</td>
-                          <td class="ls-mono ls-small" data-label="Mount path">{d().mount_path}</td>
-                          <td class="ls-mono ls-small" data-label="Attached" data-field="drive-attachments">
-                            <Show when={driveAttachments(d()).length > 0} fallback="unattached">
-                              <div>
-                                <For each={driveAttachments(d())}>
-                                  {(a) => (
-                                    <div>
-                                      {attachedVMName(a.vm_id)} <span class="ls-muted">{a.read_only ? "ro" : "rw"}</span>
-                                    </div>
-                                  )}
-                                </For>
-                              </div>
+                          <td class="ls-name">{m.name}</td>
+                          <td class="ls-mono ls-small" data-label="Mount point">{m.mount_point}</td>
+                          <td data-label="Transport">
+                            <Show when={m.active_transport}>
+                              <Show when={m.active_transport === "rdma"} fallback={<void-tag>{m.active_transport!.toUpperCase()}</void-tag>}>
+                                <void-badge color="info" variant="outline">RDMA</void-badge>
+                              </Show>
                             </Show>
                           </td>
-                          <td class="ls-small" data-label="Snapshots" data-field="drive-snapshots">
-                            <div class="ls-actions-inline">
-                              <void-button
-                                size="sm"
-                                variant={snapDriveID() === d().id ? "filled" : undefined}
-                                aria-label={`Snapshots of ${d().name}`}
-                                ref={listen("void-click", () => toggleDriveSnapshots(d().id))}
-                              >
-                                {d().snapshot_count ?? 0}
-                              </void-button>
-                              <Show when={d().snapshot_space_full}>
-                                <void-badge size="sm" color="error" variant="outline" title="Snapshot space full: writes to the drive fail">
-                                  space full
-                                </void-badge>
-                              </Show>
-                            </div>
+                          <td data-field="nfs-state">
+                            {/* a failed mount differs from an unmounted one by its shape too, not only by its color */}
+                            <Show
+                              when={!m.mounted && m.error}
+                              fallback={<void-state color={m.mounted ? "success" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>}
+                            >
+                              <span class="ls-failed-state" data-field="nfs-failed">
+                                <Icons.warning /> unmounted
+                              </span>
+                            </Show>
+                            <Show when={!m.mounted && m.error}>
+                              <span class="ls-sub ls-small ls-error">{m.error}</span>
+                            </Show>
                           </td>
-                          <td class="ls-write ls-rowbar-cell">
-                            <div class="ls-actions-inline ls-rowbar">
-                              <void-button size="sm" data-action="attach-drive" disabled={busyAction() !== null} ref={listen("void-click", () => askAttach(d()))}>
-                                Attach…
-                              </void-button>
-                              <RowMenu action="drive-menu">
-                                <For each={driveAttachments(d())} keyed={(a) => a.vm_id}>
-                                  {(a) => (
-                                    <RowMenuItem
-                                      action="detach-drive"
-                                      disabled={busyAction() !== null}
-                                      onSelect={() => void runAction(`Detach ${d().name} from ${attachedVMName(a().vm_id)}`, () => api.detachDrive(d().id, a().vm_id))}
-                                    >
-                                      Detach from {attachedVMName(a().vm_id)}
-                                    </RowMenuItem>
-                                  )}
-                                </For>
-                                <RowMenuItem action="clone-drive" disabled={busyAction() !== null} onSelect={() => askClone(d())}>
-                                  Clone…
-                                </RowMenuItem>
-                                <RowMenuItem action="resize-drive" disabled={busyAction() !== null} onSelect={() => askResize(d())}>
-                                  Resize…
-                                </RowMenuItem>
-                                <RowMenuItem action="drive-snapshots" onSelect={() => toggleDriveSnapshots(d().id)}>
-                                  Snapshots
-                                </RowMenuItem>
-                                <void-dropdown-menu-separator />
-                                <RowMenuItem
-                                  action="delete-drive"
-                                  destructive
-                                  disabled={driveAttachments(d()).length > 0 || busyAction() !== null}
-                                  onSelect={() => setDeleteDriveAsk(d())}
+                          <td class="ls-mono ls-small ls-muted" data-label="Source">{m.source}</td>
+                          <td class="ls-write">
+                            <Show
+                              when={m.mounted}
+                              fallback={
+                                <void-button
+                                  disabled={busyAction() !== null}
+                                  ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
                                 >
-                                  Delete
-                                </RowMenuItem>
-                              </RowMenu>
-                            </div>
+                                  Mount
+                                </void-button>
+                              }
+                            >
+                              <void-button
+                                disabled={busyAction() !== null}
+                                ref={listen("void-click", () =>
+                                  void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))
+                                )}
+                              >
+                                Unmount
+                              </void-button>
+                            </Show>
                           </td>
                         </tr>
                       )}
@@ -1029,110 +1108,9 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               </void-table>
             </Show>
           </Panel>
-
-          <Show when={snapDrive()}>
-            {(d) => (
-              <DriveSnapshotsPanel
-                drive={d()}
-                canWrite={!readOnly()}
-                canAdmin={canSnapshotAdmin()}
-                busy={busyAction() !== null}
-                driveName={(id) => (drives() ?? []).find((x) => x.id === id)?.name ?? id}
-                run={runAction}
-                onClose={() => toggleDriveSnapshots(d().id)}
-              />
-            )}
-          </Show>
-        </void-tabs-content>
-
-        <void-tabs-content value="nfs">
-          <div class="ls-stack">
-            <Panel
-              card="cluster-nfs"
-              title="Shared Storage (NFSv4)"
-              count={(nfs() ?? []).length}
-              flush={(nfs() ?? []).length > 0}
-            >
-              <Show
-                when={(nfs() ?? []).length > 0}
-                fallback={<p class="ls-muted ls-pad">No NFSv4 shared mounts configured on this node.</p>}
-              >
-                <void-table class="ls-table ls-scroll" data-field="nfs-table">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Mount point</th>
-                        <th>Transport</th>
-                        <th>Status</th>
-                        <th>Source</th>
-                        <th class="ls-write">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <For each={nfs() ?? []}>
-                        {(m) => (
-                          <tr>
-                            <td class="ls-name">{m.name}</td>
-                            <td class="ls-mono ls-small">{m.mount_point}</td>
-                            <td>
-                              <Show when={m.active_transport}>
-                                <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
-                                  {m.active_transport!.toUpperCase()}
-                                </void-badge>
-                              </Show>
-                            </td>
-                            <td data-field="nfs-state">
-                              {/* a failed mount differs from an unmounted one by its shape too, not only by its color */}
-                              <Show
-                                when={!m.mounted && m.error}
-                                fallback={<void-state color={m.mounted ? "success" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>}
-                              >
-                                <span class="ls-failed-state" data-field="nfs-failed">
-                                  <Icons.warning /> unmounted
-                                </span>
-                              </Show>
-                              <Show when={!m.mounted && m.error}>
-                                <span class="ls-sub ls-small ls-error">{m.error}</span>
-                              </Show>
-                            </td>
-                            <td class="ls-mono ls-small ls-muted">{m.source}</td>
-                            <td class="ls-write">
-                              <Show
-                                when={m.mounted}
-                                fallback={
-                                  <void-button
-                                    size="sm"
-                                    disabled={busyAction() !== null}
-                                    ref={listen("void-click", () => void runAction(`Mount ${m.name}`, () => api.nfsMount(m.name)))}
-                                  >
-                                    Mount
-                                  </void-button>
-                                }
-                              >
-                                <void-button
-                                  size="sm"
-                                  disabled={busyAction() !== null}
-                                  ref={listen("void-click", () =>
-                                    void runAction(`Unmount ${m.name}`, () => api.nfsUnmount(m.name))
-                                  )}
-                                >
-                                  Unmount
-                                </void-button>
-                              </Show>
-                            </td>
-                          </tr>
-                        )}
-                      </For>
-                    </tbody>
-                  </table>
-                </void-table>
-              </Show>
-            </Panel>
-            <HostShares />
-          </div>
-        </void-tabs-content>
-      </void-tabs>
+          <HostShares />
+        </div>
+      </Show>
 
       <Show when={interruptAsk()}>
         {(vm) => (

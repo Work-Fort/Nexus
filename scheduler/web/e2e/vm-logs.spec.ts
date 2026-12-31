@@ -36,8 +36,7 @@ test("a log that is not captured says why", async ({ page }) => {
   await page.route(/\/v1\/vms\/vm-01\/logs/, (route) =>
     route.fulfill({ status: 501, contentType: "application/problem+json", body: JSON.stringify({ title: "Not Implemented", status: 501, detail: "the VM's output is not being captured: runtime" }) }),
   );
-  await page.goto(`${srv.url}/ui/#/cluster`);
-  await page.locator("void-tabs-trigger[value='vms']").click();
+  await page.goto(`${srv.url}/ui/#/vms`);
   await page.locator("[data-vm-id='vm-01']").click();
   const log = page.locator("[data-card='vm-log']");
   await expect(log.locator("[data-field='logs-error']")).toHaveText("the VM's output is not being captured: runtime");
@@ -45,17 +44,17 @@ test("a log that is not captured says why", async ({ page }) => {
   await expect(log.locator("[data-action='logs-reconnect']")).toBeVisible();
 });
 
-test("a stopped VM's log goes on when the VM runs again; no log is followed on another tab", async ({ page }) => {
+test("a stopped VM's log goes on when the VM runs again; no log is followed on another page", async ({ page }) => {
   const requests: string[] = [];
   let state = "stopped";
   await routeLogs(page, requests);
   await page.route("**/v1/vms", (r) => r.fulfill({ json: [{ id: "vm-01", name: "worker", state, image: "debian:13", ip: "", created_at: "2026-12-10T10:00:00Z" }] }));
   await page.route("**/v1/vms/vm-01/start", (r) => ((state = "running"), r.fulfill({ json: {} })));
   await page.goto(`${srv.url}/ui/#/cluster`);
-  await expect(page.locator("[data-vm-id]")).toHaveCount(1);
+  await expect(page.locator("[data-field='nav-count-vms']")).toHaveText("1");
   await page.waitForTimeout(300);
   expect(requests).toEqual([]);
-  await page.locator("void-tabs-trigger[value='vms']").click();
+  await page.locator("a[data-action='vms']").click();
   const log = page.locator("[data-card='vm-log']");
   await expect(log.locator("[data-field='logs-state']")).toHaveText("stopped");
   await expect(log.locator("[data-action='logs-reconnect']")).toHaveCount(0);

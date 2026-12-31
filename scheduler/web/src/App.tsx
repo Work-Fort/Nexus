@@ -7,8 +7,7 @@ import { queuedRows, runningRows } from "./jobs";
 import { useTheme } from "./theme";
 import { follow, loadPeers, navigate, newBuild, notesInFlow, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
-import { Machines } from "./Machines";
-import { ClusterVMs } from "./ClusterVMs";
+import { ClusterVMs, clusterView } from "./ClusterVMs";
 import { Networks } from "./Networks";
 import { Main } from "./Main";
 import { JobView } from "./JobView";
@@ -48,8 +47,9 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
   // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
   const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
-  // #/vms and #/vms/<id> open the MicroVMs tab of Cluster & VMs; <id> marks one VM row.
-  const isVMsRoute = () => route() === "#/vms" || route().startsWith("#/vms/");
+  // The page of ClusterVMs the route opens, if it is one of its own.
+  const view = () => clusterView(route());
+  // #/vms/<id> opens the MicroVMs page with that VM shown.
   const focusVMID = () => {
     if (!route().startsWith("#/vms/")) return "";
     const raw = route().slice("#/vms/".length);
@@ -59,33 +59,35 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
       return raw;
     }
   };
-  // #/drives/<id> opens the Drives tab with that drive's snapshots.
-  const onDrives = () => route() === "#/drives" || route().startsWith("#/drives/");
-  const onCluster = () => route() === "#/cluster" || route() === "#/nfs" || onDrives() || isVMsRoute();
-  const onMain = () => !jobID() && !onCluster() && !["#/submit", "#/states", "#/disk", "#/machines", "#/networks", "#/usage"].includes(route());
-  // How many VMs and drives there are; nothing while the VM service is off (it then has no such routes).
+  const onMain = () => !jobID() && !view() && !["#/submit", "#/states", "#/disk", "#/networks", "#/usage"].includes(route());
+  // How many VMs, drives and shared mounts there are; nothing while the daemon has no such routes
+  // (the VM service is off): those are not asked again.
   const [vmCount, setVMCount] = createSignal<number | undefined>(undefined);
   const [driveCount, setDriveCount] = createSignal<number | undefined>(undefined);
-  onSettled(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let gone = false;
-    const count = async () => {
-      try {
-        const vms = await api.vms();
-        setVMCount(vms?.length ?? 0);
-        const drives = await api.drives();
-        setDriveCount(drives?.length ?? 0);
-      } catch (e) {
-        if ([404, 501, 503].includes((e as { status?: number }).status ?? 0)) return; // no VM service: do not ask again
-      }
-      if (!gone) timer = setTimeout(() => void count(), 15000);
-    };
-    void count();
-    return () => {
-      gone = true;
-      clearTimeout(timer);
-    };
+  const [mountCount, setMountCount] = createSignal<number | undefined>(undefined);
+  const countEvery15s = (count: () => Promise<void>) =>
+    onSettled(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let gone = false;
+      const run = async () => {
+        try {
+          await count();
+        } catch (e) {
+          if ([404, 501, 503].includes((e as { status?: number }).status ?? 0)) return;
+        }
+        if (!gone) timer = setTimeout(() => void run(), 15000);
+      };
+      void run();
+      return () => {
+        gone = true;
+        clearTimeout(timer);
+      };
+    });
+  countEvery15s(async () => {
+    setVMCount((await api.vms())?.length ?? 0);
+    setDriveCount((await api.drives())?.length ?? 0);
   });
+  countEvery15s(async () => void setMountCount((await api.nfsStatus()).mounts?.length ?? 0));
   // Whether the caller is signed in; undefined until the daemon said so. One without the route has no login.
   const [signedIn, setSignedIn] = createSignal<boolean | undefined>(undefined);
   onSettled(() => {
@@ -108,6 +110,33 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
     navigate(href);
   };
 
+  // On a narrow screen the sidebar is a strip that scrolls: the current screen's link is brought into view,
+  // and kept there while the links change width (their counts arrive later), until the reader moves the strip.
+  let strip: HTMLElement | undefined;
+  const hasStates = () => !!queue() && !queue()!.no_model_server;
+  createEffect(
+    () => [route(), hasStates()],
+    () => {
+      const el = strip;
+      if (!el) return;
+      const observer = new ResizeObserver(() => {
+        const at = el.querySelector<HTMLElement>("a[aria-current='page']")?.getBoundingClientRect();
+        if (!at) return;
+        const box = el.getBoundingClientRect();
+        el.scrollLeft += at.left + at.width / 2 - box.left - box.width / 2;
+      });
+      const stop = () => observer.disconnect();
+      const moved = ["pointerdown", "wheel", "focusin"];
+      for (const type of moved) el.addEventListener(type, stop, { passive: true });
+      observer.observe(el);
+      for (const child of el.children) observer.observe(child);
+      return () => {
+        stop();
+        for (const type of moved) el.removeEventListener(type, stop);
+      };
+    },
+  );
+
   const link = (href: string, action: string, words: string, icon: () => JSX.Element, current: () => boolean, count?: () => number | undefined) => (
     <a href={href} data-action={action} aria-current={current() ? "page" : undefined}>
       {icon()}
@@ -129,16 +158,17 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
             <span>Nexus</span>
           </a>
         </Show>
-        <nav class="ls-navlinks" aria-label="Screens">
+        <nav class="ls-navlinks" aria-label="Screens" ref={(el) => (strip = el)}>
           {link("#/", "jobs", "Jobs", Icons.jobs, () => onQueue() || route() === "#/submit", jobCount)}
-          {link("#/vms", "vms", "MicroVMs", Icons.vms, isVMsRoute, vmCount)}
-          {link("#/drives", "drives", "Drives", Icons.drives, onDrives, driveCount)}
+          {link("#/vms", "vms", "MicroVMs", Icons.vms, () => view() === "vms", vmCount)}
+          {link("#/drives", "drives", "Drives", Icons.drives, () => view() === "drives", driveCount)}
           <span class="ls-navgroup">Cluster</span>
-          {link("#/machines", "machines", "Machines", Icons.machines, () => ["#/machines", "#/cluster", "#/nfs"].includes(route()), () => machines().length)}
+          {link("#/machines", "machines", "Machines", Icons.machines, () => view() === "machines", () => machines().length)}
           {link("#/networks", "networks", "Networks", Icons.networks, () => route() === "#/networks")}
           {link("#/disk", "disk", "Disk", Icons.disk, () => route() === "#/disk")}
+          {link("#/nfs", "storage", "Shared storage", Icons.storage, () => view() === "storage", mountCount)}
           {link("#/usage", "usage", "Usage", Icons.usage, () => route() === "#/usage")}
-          <Show when={queue() && !queue()!.no_model_server}>{link("#/states", "states", "States", Icons.states, () => route() === "#/states")}</Show>
+          <Show when={hasStates()}>{link("#/states", "states", "States", Icons.states, () => route() === "#/states")}</Show>
         </nav>
         <div class="ls-host">
           <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
@@ -294,10 +324,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
             <Match when={route() === "#/disk"}>
               <Disk />
             </Match>
-            <Match when={route() === "#/machines"}>
-              <Machines />
-            </Match>
-            <Match when={onCluster()}>
+            <Match when={view()}>
               <ClusterVMs route={route()} focusVMID={focusVMID()} />
             </Match>
             <Match when={route() === "#/networks"}>
@@ -309,7 +336,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
           </Switch>
         </Errored>
 
-        <Show when={route() === "#/machines" && queue()?.version}>
+        <Show when={view() === "machines" && queue()?.version}>
           <p class="ls-foot">
             <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
               nexus {queue()?.version}

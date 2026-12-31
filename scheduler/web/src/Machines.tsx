@@ -3,8 +3,7 @@ import { api, type MemoryClaims, type PeerRow, type QueueState } from "./api";
 import { gibWords, memoryWords } from "./format";
 import { viewing, switchMachine } from "./machine";
 import { loadPeers, peers, queue } from "./store";
-import { MachineStatus } from "./MachineStatus";
-import { PageHead, listen } from "./ui";
+import { listen } from "./ui";
 
 // One machine as the overview shows it: this daemon's own queue, or a peer's as that peer
 // answered this daemon a moment ago.
@@ -55,9 +54,9 @@ const peer = (p: PeerRow): Card => ({
   memory: p.memory,
 });
 
-// Machines: every machine this daemon knows, in one place. A card says what the machine is
+// MachineCards: every machine this daemon knows, in one place. A card says what the machine is
 // doing; "Show this machine" loads the page for it (the selector in the menu does the same).
-export function Machines() {
+export function MachineCards() {
   const [self, setSelf] = createSignal<Card | null>(null);
   const load = async () => {
     await loadPeers();
@@ -83,7 +82,7 @@ export function Machines() {
   const cards = () => shown.cards;
   return (
     <>
-      <PageHead crumb="Machines" title="Machines">
+      <div class="ls-row">
         <span class="ls-muted ls-small" data-field="machines-note">
           Read through this daemon: <span class="ls-name">{peers()?.self || location.host}</span>
         </span>
@@ -94,7 +93,7 @@ export function Machines() {
               .join(" ")}
           </span>
         </Show>
-      </PageHead>
+      </div>
       <Show
         when={(peers()?.peers.length ?? 0) > 0}
       >
@@ -176,7 +175,6 @@ export function Machines() {
           </For>
         </div>
       </Show>
-      <MachineStatus />
     </>
   );
 }

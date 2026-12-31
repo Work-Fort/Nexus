@@ -422,20 +422,20 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
                   <For each={totals().allVMs}>
                     {(vm) => (
                       <li class="ls-umem-item">
-                        <span class="ls-name ls-strong">{vm.name}</span>
+                        <span class="ls-umem-vm">
+                          <span class="ls-name ls-strong">{vm.name}</span>
+                          <span class="ls-name ls-small ls-muted">{vm.node}</span>
+                          <span class="ls-grow" />
+                          <Show when={vm.runtime}>
+                            <void-tag data-field="umem-vm-runtime">{vm.runtime}</void-tag>
+                          </Show>
+                          <Show when={vm.ip}>
+                            <span class="ls-mono ls-small ls-muted">{vm.ip}</span>
+                          </Show>
+                        </span>
                         <void-state color={vmStateColor(vm.state)} data-field="umem-vm-state">
                           {vm.state}
                         </void-state>
-                        <span class="ls-name ls-small ls-muted">{vm.node}</span>
-                        <span class="ls-grow" />
-                        <Show when={vm.runtime}>
-                          <void-badge color="default" variant="outline">
-                            {vm.runtime}
-                          </void-badge>
-                        </Show>
-                        <Show when={vm.ip}>
-                          <span class="ls-mono ls-small ls-muted">{vm.ip}</span>
-                        </Show>
                       </li>
                     )}
                   </For>

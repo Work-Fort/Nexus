@@ -95,6 +95,7 @@ async function openJobs(page: Page, o: Options = {}, address = "#/"): Promise<st
     if (path === "/v1/auth/me" && o.me) return r.fulfill({ json: o.me });
     if (path === "/v1/changes") return; // the long poll stays open
     if (path === "/v1/vms") return r.fulfill({ json: [{ id: "vm-1", name: "ci-runner", state: "running" }, { id: "vm-2", name: "sandbox", state: "stopped" }] });
+    if (path === "/v1/storage/nfs") return r.fulfill({ json: { mounts: [{ name: "datasets", mount_point: "/mnt/datasets", mounted: true, source: "10.88.0.11:/datasets" }, { name: "models", mount_point: "/mnt/models", mounted: false, source: "10.88.0.11:/models" }] } });
     if (path === "/v1/drives") return r.fulfill({ json: [{ id: "drv-1", name: "data" }] });
     if (path === "/v1/queue") return r.fulfill({ json: q });
     if (path === "/v1/queue/order") return r.fulfill({ json: { jobs: o.order ?? orderRows } });
@@ -123,6 +124,8 @@ test("TestJobsMasterDetailTabsAndActions", async ({ page }) => {
   await expect(page.locator(".ls-brand")).toHaveAttribute("aria-label", "Nexus");
   await expect(nav(page, "jobs")).toHaveAttribute("aria-current", "page");
   await expect(page.locator("[data-field='nav-count-jobs']")).toHaveText("7");
+  await expect(page.locator("[data-field='nav-count-storage']")).toHaveText("2");
+  await expect(page.locator(".ls-navlinks a[data-action='disk'] + a")).toHaveText(/^\s*Shared storage\s*2\s*$/);
   await expect(nav(page, "vms")).toBeVisible();
   await expect(nav(page, "states")).toHaveCount(0); // this node runs no model server
   await expect(page.locator("[data-card='cap-server']")).toHaveCount(0);
