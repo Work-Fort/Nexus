@@ -202,11 +202,29 @@ func withNestedContainers() oci.SpecOpts {
 		oci.WithMaskedPaths(nil),
 		oci.WithReadonlyPaths(nil),
 		oci.WithAddedCapabilities([]string{
-			"CAP_SYS_ADMIN", // root's containers: namespaces and mounts
-			"CAP_NET_ADMIN", // root's containers: bridge, veth and nftables
+			"CAP_SYS_ADMIN",    // root's containers: namespaces and mounts
+			"CAP_NET_ADMIN",    // root's containers: bridge, veth and nftables
+			"CAP_SYS_PTRACE",   // exec into another user's container: open its /proc/<pid>/ns
+			"CAP_SYS_RESOURCE", // containers with higher rlimits than the engine's own
 		}),
 		withNestedDevices,
+		withNestedRlimits,
 	)
+}
+
+// withNestedRlimits raises the open files limit, which the default spec sets to
+// 1024, too low for a container engine. Other limits stay as they are.
+func withNestedRlimits(_ context.Context, _ oci.Client, _ *containers.Container, s *oci.Spec) error {
+	if s.Process == nil {
+		s.Process = &specs.Process{}
+	}
+	nofile := specs.POSIXRlimit{Type: "RLIMIT_NOFILE", Soft: 65536, Hard: 1048576}
+	if i := slices.IndexFunc(s.Process.Rlimits, func(rl specs.POSIXRlimit) bool { return rl.Type == nofile.Type }); i >= 0 {
+		s.Process.Rlimits[i] = nofile
+	} else {
+		s.Process.Rlimits = append(s.Process.Rlimits, nofile)
+	}
+	return nil
 }
 
 // withNestedDevices adds /dev/fuse, for fuse-overlayfs, and /dev/net/tun, for
