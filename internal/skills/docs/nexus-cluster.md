@@ -109,7 +109,7 @@ nexus node status                           # cordon, taints, consensus, memory 
 nexus node cordon                           # no new workloads; running ones continue
 nexus node uncordon
 nexus node member list                      # the cluster's voters, witnesses and non-voters
-nexus node member add node-c https://node-c:8377 --role voter
+nexus node member add node-c https://node-c.example.com:8377 --role voter
 nexus node member remove node-c
 nexus node drain                            # cordon, and report what would be evicted or waited for
 nexus node drain --evict --to node-b        # also migrate containers and evict preemptible jobs now
