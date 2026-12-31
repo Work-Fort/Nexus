@@ -141,7 +141,8 @@ func AdvertisedHost(advertised string) string {
 }
 
 // Publishable reports whether e gets a host port: TCP-carried protocols whose
-// roles are not only "metrics" (a metrics endpoint is reached through Nexus).
+// roles are not only "metrics" and "preview". Those are reached through Nexus,
+// which checks the caller's grant; a host port would bypass that.
 func Publishable(e VMEndpoint) bool {
 	if e.Protocol == "udp" {
 		return false
@@ -150,7 +151,7 @@ func Publishable(e VMEndpoint) bool {
 		return true
 	}
 	for _, r := range e.Roles {
-		if r != EndpointRoleMetrics {
+		if r != EndpointRoleMetrics && r != EndpointRolePreview {
 			return true
 		}
 	}

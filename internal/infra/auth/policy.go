@@ -564,6 +564,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 	// method is matched too, so a VM or snapshot named after an action is not
 	// mistaken for it.
 	vmRest, _ := strings.CutPrefix(reqPath, "/v1/vms/")
+	// The path below a preview proxy is the VM's own and may end like any
+	// action, so this comes before every suffix match, for every method.
+	if IsVMPreviewPath(reqPath) {
+		return []string{CapVMPreview, CapNodeAdmin}, false
+	}
 	if method == http.MethodGet || method == http.MethodHead {
 		// Prometheus service discovery and scrapes through Nexus: a
 		// metrics-only right, not node:admin.
@@ -788,6 +793,21 @@ func matchPath(pattern, reqPath string) bool {
 // scraping VMs' metrics endpoints through Nexus
 // (GET /v1/vms/{id}/endpoints/{name}/metrics), and nothing else.
 const CapVMMetrics = domain.CapVMMetrics
+
+// CapVMPreview allows requests of any method, WebSockets included, to VMs'
+// preview endpoints through Nexus
+// (/v1/vms/{id}/endpoints/{name}/proxy/{path...}), and nothing else.
+const CapVMPreview = domain.CapVMPreview
+
+// IsVMPreviewPath reports whether the decoded path reqPath is
+// /v1/vms/{id}/endpoints/{name}/proxy or below it. It matches by position:
+// neither a VM nor an endpoint name can hold a slash, and a looser match would
+// let vm:preview through to other routes whose last name holds an escaped one.
+func IsVMPreviewPath(reqPath string) bool {
+	segs := strings.SplitN(reqPath, "/", 8) // "", v1, vms, id, endpoints, name, proxy[, path]
+	return len(segs) >= 7 && segs[0] == "" && segs[1] == "v1" && segs[2] == "vms" && segs[3] != "" &&
+		segs[4] == "endpoints" && segs[5] != "" && segs[6] == "proxy"
+}
 
 // CapVMRead is the read-only right for listing and reading VMs
 // (GET /v1/vms, GET /v1/vms/{id}), endpoints included. It gives no write,

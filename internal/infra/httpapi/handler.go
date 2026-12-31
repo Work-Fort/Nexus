@@ -36,7 +36,7 @@ type CreateVMInput struct {
 		Tags             []string            `json:"tags,omitempty" doc:"VM tags (e.g. agent, dev)"`
 		Labels           map[string]string   `json:"labels,omitempty" doc:"Free key=value labels, set at create: at most 32; keys are 1 to 63 characters of letters, digits, '.', '_', '/' and '-', values at most 256 characters. Carried on the VM's events and webhook events; no meaning to Nexus and no authorization signal"`
 		ProjectID        string              `json:"project_id,omitempty" doc:"Opaque ID of the Hive project the VM belongs to; stands beside owner and does not replace it"`
-		Endpoints        []domain.VMEndpoint `json:"endpoints,omitempty" doc:"Network endpoints the VM declares: name (unique, DNS label), port (1-65535, inside the VM), protocol (http, https, tcp, tls or udp; udp is reserved), roles (open lowercase strings such as metrics or ui; they grant nothing) and path (for the role metrics, default /metrics). A metrics endpoint of a running VM is listed by GET /v1/sd/prometheus and scraped through GET /v1/vms/{id}/endpoints/{name}/metrics"`
+		Endpoints        []domain.VMEndpoint `json:"endpoints,omitempty" doc:"Network endpoints the VM declares: name (unique, DNS label), port (1-65535, inside the VM), protocol (http, https, tcp, tls or udp; udp is reserved), roles (open lowercase strings such as metrics or ui; they grant nothing) and path (for the role metrics, default /metrics). A metrics endpoint of a running VM is listed by GET /v1/sd/prometheus and scraped through GET /v1/vms/{id}/endpoints/{name}/metrics. An endpoint with the role preview (http or https) of a running VM is reached, WebSockets included, through /v1/vms/{id}/endpoints/{name}/proxy/* by callers with vm:preview"`
 		User             string              `json:"user,omitempty" doc:"Numeric UID:GID the container process runs as, e.g. 1000:1000, instead of the image's USER; both parts required, no names"`
 		AdditionalGIDs   []uint32            `json:"additional_gids,omitempty" doc:"Supplementary numeric group IDs for the container process (e.g. for device access); at most 64, duplicates dropped"`
 		AllowRoot        bool                `json:"allow_root,omitempty" doc:"Allow the container to run as uid 0 (no USER in the image, USER 0, or user 0:<gid>). Without it such a VM is refused with 403. Needs allow_root_reason, and allow_root in the caller's policy limits when a policy applies"`
@@ -1077,6 +1077,13 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 	mux.HandleFunc("GET /v1/sd/prometheus", handlePrometheusSD(svc))
 	mux.HandleFunc("GET /v1/vms/{id}/endpoints/{name}/metrics", handleVMEndpointMetrics(svc))
 
+	// HTTP and WebSocket proxy to VMs' preview endpoints. GET includes HEAD.
+	preview := handleVMPreview(svc)
+	for _, method := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		mux.HandleFunc(method+" /v1/vms/{id}/endpoints/{name}/proxy", preview)
+		mux.HandleFunc(method+" /v1/vms/{id}/endpoints/{name}/proxy/{path...}", preview)
+	}
+
 	// The /vm slash command's completions (the command manifest is the scheduler's).
 	mux.HandleFunc("GET "+VMCompletionsPath, handleVMCompletions(svc))
 
@@ -1147,11 +1154,15 @@ func RegisterVMRoutesWithForwarder(mux *http.ServeMux, svc *app.VMService, healt
 // that may legitimately outlast them, here or on the peer it is forwarded to.
 func withoutDeadlines(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rc := http.NewResponseController(w)
-		_ = rc.SetReadDeadline(time.Time{})
-		_ = rc.SetWriteDeadline(time.Time{})
+		clearDeadlines(w)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// clearDeadlines lifts the server's read and write timeouts from a request.
+func clearDeadlines(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
+	clearWriteDeadline(w)
 }
 
 func handleHealth(health *app.HealthService) http.HandlerFunc {

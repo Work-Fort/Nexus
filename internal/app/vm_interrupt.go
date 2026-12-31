@@ -282,6 +282,7 @@ func (s *VMService) emitStopped(ctx context.Context, vm *domain.VM) {
 	if vm != nil {
 		// A stopped VM no longer holds its hardware.
 		s.releaseHardware(vm.ID)
+		s.endStopWatches(vm.ID)
 	}
 	s.emitLifecycleEvent(ctx, domain.EventVMStopped, vm)
 }
@@ -289,6 +290,7 @@ func (s *VMService) emitStopped(ctx context.Context, vm *domain.VM) {
 // emitStoppedByID is emitStopped for VM id, read from the store.
 func (s *VMService) emitStoppedByID(ctx context.Context, id string) {
 	s.releaseHardware(id)
+	s.endStopWatches(id)
 	if s.webhookEmitter() == nil {
 		return
 	}

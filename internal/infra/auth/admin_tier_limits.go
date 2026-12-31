@@ -126,7 +126,7 @@ func KnownCapabilities() []string {
 	for _, c := range protectedCapabilities {
 		set[c] = true
 	}
-	for _, c := range []string{"build:submit", "drive:create", "vm:read", "vm:metrics", capVMLaunch, capVMExec, "vm:delete", CapVMLogs} {
+	for _, c := range []string{"build:submit", "drive:create", "vm:read", "vm:metrics", CapVMPreview, capVMLaunch, capVMExec, "vm:delete", CapVMLogs} {
 		set[c] = true
 	}
 	out := make([]string, 0, len(set)+1)

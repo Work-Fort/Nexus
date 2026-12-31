@@ -66,10 +66,13 @@ func unreadable(err error) *Refusal {
 
 // Pass is a request that may be forwarded. A nil Pass changes nothing.
 type Pass struct {
-	path    string // replaces the request path, when set
-	secrets auth.VMAccess
-	redact  bool
-	head    bool
+	path string // replaces the request path, when set
+	// rawPrefix, when set, is path's escaped /v1/vms/{id}/; the escapes of the
+	// request path below it are kept.
+	rawPrefix string
+	secrets   auth.VMAccess
+	redact    bool
+	head      bool
 	// tokenCaller is sent as HeaderExecTokenCaller, when set.
 	tokenCaller string
 }
@@ -224,6 +227,9 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	}
 	// The ID, unlike a name, can't come to mean another VM in the meantime.
 	pass.path = "/v1/vms/" + strings.Join(append([]string{vm.ID}, route.rest...), "/")
+	if route.preview {
+		pass.rawPrefix = "/v1/vms/" + url.PathEscape(vm.ID) + "/"
+	}
 	return pass, nil
 }
 
@@ -462,7 +468,12 @@ func (p *Pass) Rewrite(out *http.Request) {
 		out.Header.Set(HeaderExecTokenCaller, p.tokenCaller)
 	}
 	if p.path != "" {
-		out.URL.Path, out.URL.RawPath = p.path, ""
+		raw := ""
+		if segs := strings.SplitN(out.URL.EscapedPath(), "/", 5); p.rawPrefix != "" && len(segs) == 5 {
+			// url.URL ignores a RawPath that does not decode to Path.
+			raw = p.rawPrefix + segs[4]
+		}
+		out.URL.Path, out.URL.RawPath = p.path, raw
 	}
 	if p.redact {
 		// The response is read here. Without this header the transport

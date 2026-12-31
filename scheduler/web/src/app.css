@@ -67,6 +67,7 @@ body {
 }
 
 .ls-brand {
+  font-family: var(--void-font-sans);
   display: inline-flex;
   align-items: center;
   gap: var(--void-space-3);
@@ -663,7 +664,7 @@ body {
   border-bottom: var(--ls-hairline);
 }
 
-.ls-pagehead h1 .ls-mono {
+.ls-pagehead h1 :is(.ls-mono, .ls-name) {
   font-size: inherit;
 }
 
@@ -764,6 +765,14 @@ body {
   font-size: var(--void-text-sm);
 }
 
+/* a name is read as a word, also inside a small label; .ls-mono is for exact values */
+.ls-name {
+  font-family: var(--void-font-sans);
+  font-size: var(--void-text-sm);
+  letter-spacing: normal;
+  text-transform: none;
+}
+
 .ls-num {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
@@ -817,6 +826,19 @@ body {
   gap: var(--void-space-2);
   white-space: nowrap;
   font-weight: var(--void-weight-medium);
+}
+
+/* a failure: a red triangle and a word, where the other states have a dot */
+.ls-failed-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  white-space: nowrap;
+}
+
+.ls-failed-state > svg {
+  flex-shrink: 0;
+  color: var(--void-color-error);
 }
 
 .ls-dot {
@@ -1285,7 +1307,7 @@ void-table.ls-table {
 }
 
 .ls-job {
-  font-family: var(--void-font-mono);
+  font-family: var(--void-font-sans);
   font-weight: var(--void-weight-medium);
 }
 
@@ -2659,7 +2681,7 @@ void-toast-container.ls-notes void-toast {
 /* ---------- machines: the selector in the menu, and the overview ---------- */
 
 .ls-machine-pick select {
-  font-family: var(--void-font-mono);
+  font-family: var(--void-font-sans);
   font-size: var(--void-text-xs);
   font-weight: var(--void-weight-semibold, 600);
   min-height: 1.75rem;
@@ -2930,6 +2952,8 @@ void-table.ls-scroll {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-2);
+  /* 24px under the cards, the gap of the stack included */
+  margin-top: calc(var(--void-space-6) - var(--void-space-3));
   padding-top: var(--void-space-2);
   border-top: var(--ls-hairline);
 }

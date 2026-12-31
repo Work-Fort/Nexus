@@ -24,7 +24,7 @@ func TestOpenPolicyMatchesNilEngine(t *testing.T) {
 		{Subject: "peer", AuthMethod: "peer_token"},
 	}
 	for _, p := range principals {
-		for _, c := range []string{domain.CapVMLogs, domain.CapVMPrivileged, domain.CapDriveSnapshotAdmin, domain.CapHostShareAttach, domain.CapVMMetrics} {
+		for _, c := range []string{domain.CapVMLogs, domain.CapVMPrivileged, domain.CapDriveSnapshotAdmin, domain.CapHostShareAttach, domain.CapVMMetrics, domain.CapVMPreview} {
 			a, _ := open.CheckCapability(p, c)
 			b, _ := nilEngine.CheckCapability(p, c)
 			if a != b {

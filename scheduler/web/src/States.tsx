@@ -226,7 +226,7 @@ export function States() {
                     <>
                       <tr data-state-name={s.name} data-default={String(s.default)} data-installed={String(s.installed)}>
                         <td data-label="State">
-                          <button class="ls-linkbutton ls-mono" data-action="show" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => toggle(s.name)}>
+                          <button class="ls-linkbutton ls-name" data-action="show" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => toggle(s.name)}>
                             {s.name}
                           </button>
                           <span class="ls-marks ls-small">
@@ -383,7 +383,7 @@ export function States() {
               <Show when={ask()!.state}>
                 {(st) => (
                   <div class="ls-state-about" data-field="state-about">
-                    <span class="ls-mono ls-state-about-name">{st().name}</span>
+                    <span class="ls-name ls-state-about-name">{st().name}</span>
                     <p class="ls-state-about-desc" data-field="state-description">
                       {st().description || <span class="ls-muted">No description.</span>}
                     </p>

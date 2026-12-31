@@ -72,6 +72,12 @@ function activeEngineSummary(q: QueueState | undefined): { label: string; health
   return { label: q.installed || "idle", healthy: true };
 }
 
+function vmStateColor(state: string): "success" | "warning" | "error" | "default" {
+  if (state === "running") return "success";
+  if (state === "paused") return "warning";
+  return state === "error" ? "error" : "default";
+}
+
 function buildNodeSnapshot(
   name: string,
   online: boolean,
@@ -266,6 +272,8 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
     let vmsHost = 0;
     let onlineCount = 0;
     const allVMs: VMDisplayItem[] = [];
+    // This node's own list already holds the VMs of the peers it reaches: each VM counts once.
+    const seen = new Set<string>();
     for (const n of list) {
       if (n.online) onlineCount++;
       total += n.totalGiB;
@@ -273,7 +281,11 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
       inference += n.inferenceGiB;
       builds += n.buildsGiB;
       vmsHost += n.vmsHostGiB;
-      allVMs.push(...n.vms);
+      for (const vm of n.vms) {
+        if (seen.has(vm.id)) continue;
+        seen.add(vm.id);
+        allVMs.push(vm);
+      }
     }
     const runningVMs = allVMs.filter((v) => v.state === "running").length;
     return {
@@ -371,7 +383,7 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
                 <For each={nodes()}>
                   {(n) => (
                     <li class="ls-umem-item">
-                      <span class="ls-mono">{n.name}</span>
+                      <span class="ls-name">{n.name}</span>
                       <span class="ls-grow" />
                       <Show
                         when={n.online}
@@ -410,14 +422,11 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
                   <For each={totals().allVMs}>
                     {(vm) => (
                       <li class="ls-umem-item">
-                        <span
-                          class="ls-state"
-                          data-state={vm.state === "running" ? "running" : vm.state === "error" ? "failed" : "paused"}
-                        >
-                          <i class="ls-dot" />
-                          <span class="ls-mono">{vm.name}</span>
-                        </span>
-                        <span class="ls-mono ls-small ls-muted">{vm.node}</span>
+                        <span class="ls-name ls-strong">{vm.name}</span>
+                        <void-state color={vmStateColor(vm.state)} data-field="umem-vm-state">
+                          {vm.state}
+                        </void-state>
+                        <span class="ls-name ls-small ls-muted">{vm.node}</span>
                         <span class="ls-grow" />
                         <Show when={vm.runtime}>
                           <void-badge color="default" variant="outline">
@@ -440,13 +449,13 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
               {(n) => (
                 <div class="ls-umem-node-row" data-node={n.name} data-online={n.online ? "true" : "false"}>
                   <div class="ls-umem-node-head">
-                    <span class="ls-mono ls-strong">{n.name}</span>
+                    <span class="ls-name ls-strong">{n.name}</span>
                     <Show when={n.ephemeral}>
                       <void-badge color="info" variant="outline">ephemeral</void-badge>
                     </Show>
-                    <void-badge color={n.online ? "success" : "warning"} variant="outline">
+                    <void-state color={n.online ? "success" : "warning"} data-field="umem-node-state">
                       {n.online ? "online" : "offline"}
-                    </void-badge>
+                    </void-state>
                     <span class="ls-grow" />
                     <span class="ls-mono ls-small ls-num">
                       <Show when={n.online} fallback={<span>{n.why || "unreachable"}</span>}>

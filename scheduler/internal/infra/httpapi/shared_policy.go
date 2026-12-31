@@ -333,6 +333,7 @@ var capabilityLabels = map[string]string{
 	"vm:logs":              "Read VM logs",
 	"vm:read":              "View VMs",
 	"vm:metrics":           "Read VM metrics",
+	"vm:preview":           "Open VM preview endpoints",
 	"build:submit":         "Submit builds",
 	"build:profile":        "Define build profiles",
 	"drive:create":         "Create drives",

@@ -32,7 +32,7 @@ export function HostShares() {
               <For each={list()} keyed={(s) => s.name}>
                 {(s) => (
                   <li data-share={s().name}>
-                    <span class="ls-mono ls-break">{entries(s()).join(", ")}</span>
+                    <span class="ls-name ls-break">{entries(s()).join(", ")}</span>
                     <span class="ls-mono ls-small ls-muted ls-break">
                       {s().container_path} {s().writable ? "rw" : "ro"}
                     </span>

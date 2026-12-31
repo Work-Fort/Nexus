@@ -132,6 +132,21 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       created_at: "2026-12-10T09:00:00Z",
     },
   ];
+  // the VMs of peer-node: the daemon's own list holds them too
+  const peerVMs = [
+    {
+      id: "vm-03",
+      node_id: "peer-node",
+      name: "agent-sandbox",
+      tags: ["agent"],
+      state: "running",
+      image: "ghcr.io/example/agent:latest",
+      runtime: "kata-clh",
+      ip: "10.77.1.22",
+      gateway: "10.77.1.1",
+      created_at: "2026-12-10T12:00:00Z",
+    },
+  ];
   return new Promise((resolvePromise, reject) => {
     const server: Server = createServer((req, res) => {
       const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
@@ -423,22 +438,7 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       }
 
       if (path === "/v1/peers/peer-node/v1/vms") {
-        res.end(
-          JSON.stringify([
-            {
-              id: "vm-03",
-              node_id: "peer-node",
-              name: "agent-sandbox",
-              tags: ["agent"],
-              state: "running",
-              image: "ghcr.io/example/agent:latest",
-              runtime: "kata-clh",
-              ip: "10.77.1.22",
-              gateway: "10.77.1.1",
-              created_at: "2026-12-10T12:00:00Z",
-            },
-          ]),
-        );
+        res.end(JSON.stringify(peerVMs));
         return;
       }
 
@@ -655,7 +655,7 @@ export function startMockServer(state: MockState): Promise<{ url: string; close:
       }
 
       if (path === "/v1/vms") {
-        res.end(JSON.stringify(vms));
+        res.end(JSON.stringify([...vms.map((v) => ({ node_id: "primary-node", ...v })), ...peerVMs]));
         return;
       }
 

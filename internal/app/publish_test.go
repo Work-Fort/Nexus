@@ -91,6 +91,7 @@ func (e *publishEnv) settings(t *testing.T, minPort, maxPort int) {
 var (
 	webEP     = domain.VMEndpoint{Name: "web", Port: 8080, Protocol: "http", Roles: []string{"ui"}}
 	metricsEP = domain.VMEndpoint{Name: "metrics", Port: 9100, Protocol: "http", Roles: []string{"metrics"}}
+	previewEP = domain.VMEndpoint{Name: "preview", Port: 5173, Protocol: "http", Roles: []string{"preview"}}
 )
 
 func addrOf(t *testing.T, svc *app.VMService, vmID, ep string) string {
@@ -105,7 +106,7 @@ func addrOf(t *testing.T, svc *app.VMService, vmID, ep string) string {
 
 func TestPublish_AllocatesAndShowsAddress(t *testing.T) {
 	e := newPublishEnv(t)
-	e.addVM(t, "vm-a", "10.88.0.5", webEP, metricsEP)
+	e.addVM(t, "vm-a", "10.88.0.5", webEP, metricsEP, previewEP)
 	e.settings(t, 30000, 30009)
 
 	if got := addrOf(t, e.svc, "vm-a", "web"); got != "192.0.2.10:30000" {
@@ -113,6 +114,9 @@ func TestPublish_AllocatesAndShowsAddress(t *testing.T) {
 	}
 	if got := addrOf(t, e.svc, "vm-a", "metrics"); got != "" {
 		t.Fatalf("metrics-only endpoint published at %q", got)
+	}
+	if got := addrOf(t, e.svc, "vm-a", "preview"); got != "" {
+		t.Fatalf("preview-only endpoint published at %q", got)
 	}
 	// One rule per publish address, both families, pointing at the VM.
 	if len(e.fw.rules) != 2 {

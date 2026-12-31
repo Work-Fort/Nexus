@@ -135,6 +135,9 @@ test("TestJobsMasterDetailTabsAndActions", async ({ page }) => {
   await expect(row(page, "render-episode-14")).toContainText("18 min left");
   await expect(row(page, "render-episode-14")).toContainText("main · kaz");
   await expect(pane(page).locator("h2")).toHaveText("render-episode-14");
+  // the names of the jobs and of the product are read, not compared: the normal typeface
+  for (const name of [page.locator(".ls-brand"), row(page, "render-episode-14").locator(".ls-job-row-name"), pane(page).locator("h2")]) await expect(name).toHaveCSS("font-family", /^"?Inter/);
+  await expect(tab(page, "running")).toHaveText(/^\s*Running\s+3\s*$/);
   await expect(pane(page).locator("[data-field='job-lead']")).toHaveText("18 min left · step 3 of 4");
   await expect(pane(page).locator("[data-field='job-steps'] li")).toHaveCount(4);
   await expect(pane(page).locator("[data-field='job-steps'] li").nth(1)).toContainText("2:10");

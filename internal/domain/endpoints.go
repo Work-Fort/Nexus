@@ -10,9 +10,12 @@ import (
 )
 
 // Endpoint roles and protocols Nexus knows. Roles are open strings: Nexus
-// reads only RoleMetrics and keeps any other role as given.
+// reads only the roles below and keeps any other role as given.
 const (
 	EndpointRoleMetrics = "metrics"
+	// EndpointRolePreview marks an HTTP endpoint that callers with
+	// CapVMPreview reach through Nexus, WebSockets included.
+	EndpointRolePreview = "preview"
 	// DefaultMetricsPath is the path scraped for a metrics endpoint that
 	// declares none.
 	DefaultMetricsPath = "/metrics"
@@ -112,8 +115,10 @@ func ValidateEndpoints(eps []VMEndpoint) error {
 				return fmt.Errorf("endpoint %q: a path needs protocol http or https: %w", e.Name, ErrValidation)
 			}
 		}
-		if e.HasRole(EndpointRoleMetrics) && e.Protocol != "http" && e.Protocol != "https" {
-			return fmt.Errorf("endpoint %q: the role %q needs protocol http or https: %w", e.Name, EndpointRoleMetrics, ErrValidation)
+		for _, role := range []string{EndpointRoleMetrics, EndpointRolePreview} {
+			if e.HasRole(role) && e.Protocol != "http" && e.Protocol != "https" {
+				return fmt.Errorf("endpoint %q: the role %q needs protocol http or https: %w", e.Name, role, ErrValidation)
+			}
 		}
 	}
 	return nil

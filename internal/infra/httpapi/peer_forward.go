@@ -119,6 +119,10 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 			writeForwardError(w, refusal.Status, refusal.Title, refusal.Detail)
 			return
 		}
+		preview := auth.IsVMPreviewPath(r.URL.Path)
+		if preview {
+			clearDeadlines(w) // as on the VM's node, see handleVMPreview
+		}
 		proxy := &httputil.ReverseProxy{
 			Transport:     fwd.PeerTransport(),
 			FlushInterval: -1,
@@ -127,15 +131,18 @@ func vmPeerForwardMiddleware(local http.Handler, svc *app.VMService, fwd VMPeerR
 				pr.Out.URL.Path = pr.In.URL.Path
 				pr.Out.URL.RawPath = pr.In.URL.RawPath
 				pr.Out.Header.Set(HeaderForwardedBy, self)
-				if execStream {
+				if execStream || preview {
 					pr.Out.Header.Del("Origin")
+				}
+				if preview {
+					pr.Out.URL.RawQuery = pr.In.URL.RawQuery // the VM's own, passed on as it is
 				}
 				pass.Rewrite(pr.Out)
 			},
 			ModifyResponse: func(resp *http.Response) error {
 				resp.Header.Set(HeaderForwardedTo, baseURL)
-				// The peer's event stream may outlive this node's write timeout too.
-				if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+				// The peer's event stream or WebSocket may outlive this node's write timeout too.
+				if resp.StatusCode == http.StatusSwitchingProtocols || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 					clearWriteDeadline(w)
 				}
 				return pass.ModifyResponse(resp)

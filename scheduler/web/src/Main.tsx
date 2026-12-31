@@ -9,7 +9,7 @@ import { matches, queuedRows, recentRows, runningRows, sub, type JobRow, type Jo
 import { QueueLoading } from "./MachineStatus";
 import { ReservationBanner, ReserveForm, setReserveOpen } from "./Reserve";
 import { act, historyShown, historyTotal, listsReady, navigate, queue, readOnly, setHistoryShown, toast } from "./store";
-import { Bar, RowMenu, RowMenuItem, State, listen } from "./ui";
+import { Bar, RowMenu, RowMenuItem, State, TabCount, listen } from "./ui";
 
 const TABS: JobTab[] = ["running", "queued", "recent"];
 const TAB_WORDS: Record<JobTab, string> = { running: "Running", queued: "Queued", recent: "Recent jobs" };
@@ -114,9 +114,7 @@ export function Main() {
                       {TAB_WORDS[t]}
                       <Show when={t !== "recent" && all()[t].length > 0}>
                         {" "}
-                        <span class="ls-num ls-muted" data-field={`count-${t}`}>
-                          {all()[t].length}
-                        </span>
+                        <TabCount name={t} n={all()[t].length} />
                       </Show>
                     </void-tabs-trigger>
                   )}
