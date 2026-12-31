@@ -166,11 +166,20 @@ export function navigate(target: string, opts?: { replace?: boolean }) {
 
 // notesInFlow keeps the strip of notes in the page's flow. Voidable shows its container as a
 // popover, which takes it out of the flow and lays it over the page's head. Only an open dialog
-// needs that: a note in the flow would be hidden behind it.
+// needs that: a note in the flow would be hidden behind it. Once the dialog is gone the strip goes
+// back into the flow, with the notes it still shows.
 export function notesInFlow(strip: HTMLElement) {
   const raise = strip.showPopover;
+  const dialogOpen = () => document.querySelector("void-dialog[open]") !== null;
+  const watch = new MutationObserver(() => {
+    if (dialogOpen()) return;
+    watch.disconnect();
+    if (strip.matches(":popover-open")) strip.hidePopover();
+  });
   strip.showPopover = () => {
-    if (document.querySelector("void-dialog[open]")) raise.call(strip);
+    if (!dialogOpen()) return;
+    raise.call(strip);
+    watch.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
   };
 }
 
