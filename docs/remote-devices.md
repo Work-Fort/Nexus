@@ -325,7 +325,8 @@ check; it needs `authz:check`). Turn it off with
   anything else matches all) and rechecks them with `POST /v1/authz/check`. A lease granted as an
   owner-lend is rechecked as one; a standing-grant lease never is.
 - A suspended lease carries no traffic: its streams are closed and new
-  connections are refused. That holds for local and peer-relayed leases.
+  connections are refused. That holds for local and peer-relayed leases. The
+  connections of a standing grant are held instead during a recheck (below).
 - A denied lease ends for good: its streams close, its firewall rule and any
   peer bridge are torn down, and a later grant needs a new lease.
 - While the feed is down (refused, lost, or silent for 45 seconds), every
@@ -344,20 +345,39 @@ check; it needs `authz:check`). Turn it off with
 ### Standing grants attach by themselves
 
 With `authz.hive_url` set, nobody has to lend a device that a standing grant
-already covers. A running VM with `runs_as` gets every free connected device
-that identity may use, on this node or another, as an `until_revoked` lease,
-and sees it in `/run/nexus-devices/remote-devices.json`.
+already covers. A running VM with `runs_as` sees every connected device that
+identity may use, on this node or another, in
+`/run/nexus/remote-devices/endpoints.json`, as an `until_revoked` lease with an
+endpoint of its own. Several VMs may see the same device: seeing it does not
+reserve it.
 
 - Only `runs_as` counts. A VM without it gets nothing, whoever owns the VM, and
   the check is never an owner-lend.
 - Nexus looks again when a VM starts, a device connects, a grant changes, a
   lease ends, or the cluster's device view changes. A failed attach is retried
   with a backoff of up to a minute. Nothing polls.
-- A leased device is never taken. The VM that has run longest comes first.
-- The lease ends when the grant is removed, the device is unplugged or the VM
-  stops. `DELETE /v1/remote-devices/{id}/lease` ends it too, but the grant still
-  stands, so a VM that may use the device gets it again at once. Remove the
-  grant to keep the device free.
+- A VM holds the device only while it has a TCP connection open to its
+  endpoint. Only then does the device show a lease. Each session has a lease ID
+  and `lease_generation` of its own, not the lease ID in `endpoints.json`, and no
+  deadline to change (`PATCH` answers `400`).
+- While the device is in use, by another VM's connection or by a lease somebody
+  asked for, a new connection stays open and waits. The device is never taken
+  from its holder. When it is free, the connection that has waited longest gets
+  it, if its VM is still authorized; what it sent meanwhile is delivered. Up to
+  64 connections of a VM may wait for one device; more are closed.
+- A waiting connection is closed when its VM stops or loses the grant, when the
+  device is unplugged, and when the authorizer's invalidation stream is lost.
+- The device's node decides the order, also for VMs on other nodes.
+- A VM that gets a lease of its own on the device sees only that one until it
+  ends. A device in use through a standing grant can't be leased until the
+  connection ends.
+- The endpoint goes when the grant is removed, the device is unplugged or the
+  VM stops. An authorization change that concerns the device holds the traffic
+  of these connections until the authorizer has answered again, then closes
+  those it denies; others go on.
+- `DELETE /v1/remote-devices/{id}/lease` ends the session in progress, but the
+  grant still stands, so the VM may connect again. Remove the grant to keep the
+  device free.
 - Without an authorizer, or while its invalidation stream is down, nothing is
   attached.
 
@@ -413,9 +433,9 @@ most 256 KiB per frame. Nexus closes a stream that receives a larger frame.
 
 Nexus forwards no TCP bytes until `stream_ready` arrives. If it doesn't
 arrive within 5 s, Nexus closes the stream. An `adb` device carries one
-stream at a time: a second TCP connection is closed at once. When a stream
-ends, Nexus sends `stream_close`, so the client resets the interface before
-the next connection.
+stream at a time: a second TCP connection to a lease is closed at once (one to a
+standing grant's endpoint waits, see above). When a stream ends, Nexus sends
+`stream_close`, so the client resets the interface before the next connection.
 
 ## Exclusive ownership in the cluster
 

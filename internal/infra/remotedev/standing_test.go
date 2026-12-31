@@ -5,6 +5,8 @@ package remotedev
 import (
 	"context"
 	"net"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -136,12 +138,30 @@ func (f *vmFleet) settle() {
 	}
 }
 
-func leaseVM(m *Manager, id string) string {
-	d, _ := m.Get(id)
-	if d.Lease == nil {
+// attachedVMs names the VMs device id is advertised or leased to.
+func attachedVMs(m *Manager, id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.devices[id]
+	if d == nil {
 		return ""
 	}
-	return d.Lease.VMID
+	var vms []string
+	for _, l := range d.leasesLocked() {
+		vms = append(vms, l.vmID+l.jobID)
+	}
+	sort.Strings(vms)
+	return strings.Join(vms, ",")
+}
+
+// sharedLease is the ID of the only shared binding of device id.
+func sharedLease(m *Manager, id string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.devices[id]; d != nil && len(d.shared) == 1 {
+		return d.shared[0].id
+	}
+	return ""
 }
 
 func standingEnv(t *testing.T, hive *stubHive) (*testEnv, *vmFleet) {
@@ -158,9 +178,9 @@ func TestStandingGrantAutoAttachEphemeralWorkerLifecycle(t *testing.T) {
 
 	f.start("worker-1", "scope-dev", "flow")
 	f.wantAttached("worker-1")
-	d, _ := e.m.Get(id)
-	if l := d.Lease; l == nil || !l.UntilRevoked || l.ExpiresAt != nil || l.Lessee != "scope-dev" || l.LentBy != "" || l.VMID != "worker-1" {
-		t.Fatalf("lease = %+v", d.Lease)
+	// Advertised, not held: nobody is connected.
+	if d, _ := e.m.Get(id); d.Lease != nil || attachedVMs(e.m, id) != "worker-1" {
+		t.Fatalf("lease = %+v, attached to %q", d.Lease, attachedVMs(e.m, id))
 	}
 	if fwds, _, _ := e.fw.snapshot(); len(fwds) != 1 {
 		t.Fatalf("firewall rules: %v", fwds)
@@ -168,7 +188,7 @@ func TestStandingGrantAutoAttachEphemeralWorkerLifecycle(t *testing.T) {
 
 	f.stop("worker-1")
 	f.settle()
-	if vm := leaseVM(e.m, id); vm != "" {
+	if vm := attachedVMs(e.m, id); vm != "" {
 		t.Fatalf("phone still leased to %q after the worker stopped", vm)
 	}
 	f.start("worker-2", "scope-dev", "flow")
@@ -177,7 +197,7 @@ func TestStandingGrantAutoAttachEphemeralWorkerLifecycle(t *testing.T) {
 	hive.set(e.m, "scope-dev", false)
 	f.wantDetached("worker-2")
 	f.settle()
-	if vm := leaseVM(e.m, id); vm != "" {
+	if vm := attachedVMs(e.m, id); vm != "" {
 		t.Fatalf("revoked phone leased to %q", vm)
 	}
 	eventually(t, func() bool { fwds, _, _ := e.fw.snapshot(); return len(fwds) == 0 }, "firewall rules removed")
@@ -210,7 +230,7 @@ func TestStandingGrantAutoAttachGrantAddedWhileRunning(t *testing.T) {
 	id := e.dial("alice").register(adb("PHONE"))[0].ID
 	f.start("vm1", "scope-dev", "flow")
 	f.settle()
-	if vm := leaseVM(e.m, id); vm != "" {
+	if vm := attachedVMs(e.m, id); vm != "" {
 		t.Fatalf("leased to %q without a grant", vm)
 	}
 	hive.set(e.m, "scope-dev", true)
@@ -218,20 +238,6 @@ func TestStandingGrantAutoAttachGrantAddedWhileRunning(t *testing.T) {
 }
 
 func TestStandingGrantAutoAttachRespectsBusyAndRunsAsOnly(t *testing.T) {
-	t.Run("busy phone is not stolen", func(t *testing.T) {
-		e, f := standingEnv(t, newStubHive("scope-dev", "nexus-dev"))
-		id := e.dial("alice").register(adb("PHONE"))[0].ID
-		f.start("vm-a", "scope-dev", "flow")
-		f.wantAttached("vm-a")
-		before, _ := e.m.ActiveLease(id)
-		f.start("vm-b", "nexus-dev", "flow")
-		f.settle()
-		if now, _ := e.m.ActiveLease(id); now != before {
-			t.Fatal("the lease of vm-a was replaced")
-		}
-		f.stop("vm-a")
-		f.wantAttached("vm-b")
-	})
 	t.Run("a lease granted by hand is not stolen", func(t *testing.T) {
 		e, f := standingEnv(t, newStubHive("scope-dev"))
 		f.start("vm-a", "", "flow")
@@ -243,8 +249,8 @@ func TestStandingGrantAutoAttachRespectsBusyAndRunsAsOnly(t *testing.T) {
 		}
 		f.start("vm-b", "scope-dev", "flow")
 		f.settle()
-		if vm := leaseVM(e.m, id); vm != "vm-a" {
-			t.Fatalf("leased to %q", vm)
+		if d, _ := e.m.Get(id); d.Lease == nil || d.Lease.VMID != "vm-a" {
+			t.Fatalf("lease = %+v", d.Lease)
 		}
 	})
 	t.Run("runs_as only", func(t *testing.T) {
@@ -254,7 +260,7 @@ func TestStandingGrantAutoAttachRespectsBusyAndRunsAsOnly(t *testing.T) {
 		f.start("vm-owner", "", "alice")           // the device's owner owns it
 		f.start("vm-denied", "scope-dev", "alice") // no grant
 		f.settle()
-		if vm := leaseVM(e.m, id); vm != "" {
+		if vm := attachedVMs(e.m, id); vm != "" {
 			t.Fatalf("leased to %q", vm)
 		}
 		for _, r := range hive.requests() {
@@ -272,7 +278,7 @@ func TestStandingGrantAutoAttachRespectsBusyAndRunsAsOnly(t *testing.T) {
 		id := e.dial("alice").register(adb("PHONE"))[0].ID
 		f.start("vm1", "scope-dev", "alice")
 		e.m.reconcileStanding(context.Background()) // no worker runs
-		if vm := leaseVM(e.m, id); vm != "" {
+		if vm := attachedVMs(e.m, id); vm != "" {
 			t.Fatalf("leased to %q", vm)
 		}
 	})
@@ -283,7 +289,7 @@ func TestStandingGrantAutoAttachRespectsBusyAndRunsAsOnly(t *testing.T) {
 		id := e.dial("alice").register(adb("PHONE"))[0].ID
 		f.start("vm1", "scope-dev", "flow")
 		time.Sleep(50 * time.Millisecond)
-		if vm := leaseVM(e.m, id); vm != "" || len(hive.requests()) != 0 {
+		if vm := attachedVMs(e.m, id); vm != "" || len(hive.requests()) != 0 {
 			t.Fatalf("leased to %q with the feed down", vm)
 		}
 		e.m.AuthorityUp()
@@ -299,7 +305,7 @@ func TestStandingGrantNotReattachedToStoppingRun(t *testing.T) {
 	f.wantAttached("vm1")
 	e.m.ReleaseVM(context.Background(), "vm1")
 	f.settle()
-	if vm := leaseVM(e.m, id); vm != "" {
+	if vm := attachedVMs(e.m, id); vm != "" {
 		t.Fatalf("reattached to %q while it stops", vm)
 	}
 	// Its next run is another one.
@@ -315,6 +321,8 @@ type bridgeAttacher struct {
 	ledger *AttachLedger
 	gen    uint64
 	stale  atomic.Bool // the view shows every device as free
+	// noBridge fails the next attach: it is committed, but no bridge is here.
+	noBridge atomic.Bool
 }
 
 func (p *bridgeAttacher) Candidates(context.Context, domain.RemoteDeviceSelector) ([]CrossNodeCandidate, error) {
@@ -331,16 +339,19 @@ func (p *bridgeAttacher) Lease(ctx context.Context, c CrossNodeCandidate, req Cr
 	p.gen++
 	gen := p.gen
 	p.mu.Unlock()
+	if p.noBridge.CompareAndSwap(true, false) {
+		return CrossNodeLease{}, ErrBridgeLeaseNotFound
+	}
 	if _, _, err := p.ledger.BeginDuration(req.RequestID, AttachBinding{DeviceID: c.DeviceID}, time.Time{}, true); err != nil {
 		return CrossNodeLease{}, err
 	}
-	l, err := p.a.Lease(ctx, LeaseRequest{DeviceID: c.DeviceID, JobID: "vm:" + req.VMID, Principal: req.Principal, Lessee: req.Principal, UntilRevoked: req.UntilRevoked})
+	l, err := p.a.Lease(ctx, LeaseRequest{DeviceID: c.DeviceID, JobID: "vm:" + req.VMID, Principal: req.Principal, Lessee: req.Principal, UntilRevoked: req.UntilRevoked, Shared: req.StandingGrant})
 	if err != nil {
 		p.ledger.Cancel(req.RequestID)
 		return CrossNodeLease{}, err
 	}
 	ep, err := p.host.Create(ctx, BridgeSpec{LeaseID: l.LeaseID, Generation: gen, DeviceID: c.DeviceID, DeviceNodeID: p.node,
-		VMID: req.VMID, VMInstanceID: req.VMInstanceID, BridgeToken: "tok", UntilRevoked: true, DeviceKind: c.Kind}, "")
+		VMID: req.VMID, VMInstanceID: req.VMInstanceID, BridgeToken: "tok", UntilRevoked: true, DeviceKind: c.Kind, Shared: req.StandingGrant}, "")
 	if err != nil {
 		p.ledger.Cancel(req.RequestID)
 		return CrossNodeLease{}, err
@@ -363,9 +374,9 @@ func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
 			return BridgeVM{ID: id, InstanceID: f.w.LiveInstance(id), IP: "127.0.0.1", Gateway: "127.0.0.1"}, nil
 		},
 		Confirm: func(context.Context, BridgeSpec) (bool, time.Time, error) { return true, time.Time{}, nil },
-		NotifyEnded: func(ctx context.Context, s BridgeSpec, _ string) {
+		NotifyEnded: func(_ context.Context, s BridgeSpec, _ string) {
 			at.ledger.EndLease(s.LeaseID)
-			_ = a.m.Unlease(ctx, s.DeviceID)
+			endShared(a.m, s.LeaseID)
 			b.m.WakeStandingGrants() // the replicated view changed
 		},
 	})
@@ -403,16 +414,14 @@ func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
 
 	// The device node ends it (revoked, unplugged) and it comes back within
 	// the run: its first request_id is spent, the next is used.
-	lease, _ := a.m.ActiveLease(id)
+	lease := sharedLease(a.m, id)
 	spec, _, _ := host.Get(lease)
 	at.ledger.EndLease(lease)
-	if err := a.m.Unlease(context.Background(), id); err != nil {
-		t.Fatal(err)
-	}
+	endShared(a.m, lease)
 	if err := host.Delete(context.Background(), lease, spec.Generation, "vm-b", inst, "node-a", "revoked"); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, func() bool { now, _ := a.m.ActiveLease(id); return now != "" && now != lease }, "reattached")
+	eventually(t, func() bool { now := sharedLease(a.m, id); return now != "" && now != lease }, "reattached")
 	f.wantAttached("vm-b")
 	at.mu.Lock()
 	last := at.requests[len(at.requests)-1]
@@ -422,20 +431,39 @@ func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
 	}
 
 	f.stop("vm-b")
-	eventually(t, func() bool { return leasedOn(a.m) == 0 }, "A's lease released")
+	eventually(t, func() bool { return attachedVMs(a.m, id) == "" }, "A's lease released")
 	if host.Active() != 0 || len(b.m.crossWhere(func(*crossLease) bool { return true })) != 0 {
 		t.Fatal("bridge or cross lease left after ReleaseVM")
 	}
 
-	// Leased on A to somebody else: A answers ErrRemoteDeviceLeased.
+	// Leased on A to somebody else: advertised here, and not stolen.
 	other, err := a.m.Lease(context.Background(), LeaseRequest{DeviceID: id, JobID: "job", Principal: "scope-dev", Lessee: "scope-dev", UntilRevoked: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.start("vm-c", "scope-dev", "flow")
-	f.settle()
-	if now, _ := a.m.ActiveLease(id); now != other.LeaseID || f.endpoints("vm-c") != 0 {
+	f.wantAttached("vm-c")
+	if now, _ := a.m.ActiveLease(id); now != other.LeaseID {
 		t.Fatal("busy device stolen across nodes")
+	}
+
+	// This node lost its bridge (it restarted) but A kept the lease: the
+	// spent request_id is skipped and the attach made anew.
+	at.noBridge.Store(true)
+	f.start("vm-d", "scope-dev", "flow")
+	f.wantAttached("vm-d")
+	at.mu.Lock()
+	last = at.requests[len(at.requests)-1]
+	at.mu.Unlock()
+	if last.RequestID != standingRequestID(standingKey{"vm-d", last.VMInstanceID, id}, 1) {
+		t.Fatalf("request_id after a lost bridge = %s", last.RequestID)
+	}
+}
+
+// endShared ends lease id on its device's node.
+func endShared(m *Manager, id string) {
+	for _, l := range m.leasesWhere(func(l *lease) bool { return l.id == id }) {
+		m.release(l, "ended")
 	}
 }
 

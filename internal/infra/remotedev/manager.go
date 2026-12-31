@@ -138,8 +138,14 @@ type device struct {
 	connectedAt time.Time
 	busy        bool // advisory: another process on the client host holds it
 	tun         *tunnel
-	lease       *lease
-	reserved    bool // a lease is being set up
+	lease       *lease // its exclusive holder
+	reserved    bool   // a lease is being set up
+	// shared are the standing-grant bindings that advertise the device,
+	// waiters their connections waiting for it, and ending counts holders
+	// whose streams are still being closed (see shared.go).
+	shared  []*lease
+	waiters []*waiter
+	ending  int
 	// cluster ownership incarnation (zero without ownership)
 	key     string
 	session string
@@ -180,6 +186,23 @@ type lease struct {
 	// authority, when set, is how the lease was authorized: it is rechecked
 	// on authorization invalidations (see authority.go).
 	authority *leaseAuthority
+	// shared: a standing-grant binding, which holds the device only while
+	// sessions, its live connections, is not zero (see shared.go).
+	shared   bool
+	sessions int
+	// sessionID is the lease ID of the session in progress (see leaseID).
+	sessionID string
+}
+
+// leaseID is l's ID as the device's holder, for its client, the cluster and
+// callers. A shared binding has another for each session: a client never
+// takes back a lease that ended (see "Lease fence" in Proto's
+// remote_device_tunnel.proto). Its own ID names it to its VM and VM host.
+func (l *lease) leaseID() string {
+	if l.sessionID != "" {
+		return l.sessionID
+	}
+	return l.id
 }
 
 // New returns a Manager.
@@ -269,7 +292,7 @@ func (d *device) view() domain.RemoteDevice {
 }
 
 func (l *lease) view() domain.RemoteDeviceLease {
-	v := domain.RemoteDeviceLease{LeaseID: l.id, DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
+	v := domain.RemoteDeviceLease{LeaseID: l.leaseID(), DeviceID: l.dev.id, Kind: l.dev.kind, Lessee: l.lessee, LentBy: l.lentBy, VMID: l.vmID, JobID: l.jobID,
 		LeasedAt: l.leasedAt, ExpiresAt: l.expiresAt, UntilRevoked: l.untilRevoked, Endpoint: l.endpoint}
 	if l.lastClose != nil {
 		c := *l.lastClose
@@ -320,6 +343,8 @@ type grant struct {
 	remote *RemoteVMTarget
 	// authority is set by acquire when the authorizer allowed the grant.
 	authority *leaseAuthority
+	// shared: advertise the device to the VM without holding it.
+	shared bool
 }
 
 // Attach implements domain.RemoteDeviceManager.
@@ -415,6 +440,9 @@ type LeaseRequest struct {
 	// RemoteVM, when set, targets a VM another node runs (resolved by the
 	// caller over the peer resolve-vm route); VMRef is then ignored.
 	RemoteVM *RemoteVMTarget
+	// Shared advertises the device to the VM, on the strength of a standing
+	// grant, without holding it: only a live connection does.
+	Shared bool
 }
 
 // leaseTTL resolves a duration into a TTL from now. At most one of ttl,
@@ -461,7 +489,7 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 		return domain.RemoteDeviceLease{}, err
 	}
 	g := grant{deviceID: req.DeviceID, principal: req.Principal, callerAuth: req.CallerAuthorization, lessee: req.Lessee, jobID: req.JobID, ttl: ttl,
-		expiresAt: req.ExpiresAt, untilRevoked: req.UntilRevoked}
+		expiresAt: req.ExpiresAt, untilRevoked: req.UntilRevoked, shared: req.Shared}
 	if req.OwnerLend != "" {
 		g.ownerLend, g.lessee = req.OwnerLend, ""
 	}
@@ -522,6 +550,9 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 	m.mu.Lock()
 	view := l.view()
 	m.mu.Unlock()
+	if l.shared {
+		return view, nil // nothing is held, so there is nothing to replicate
+	}
 	// Replicate the caller-safe projection before answering; without a
 	// committed projection the grant is rolled back (fail closed).
 	if err := m.syncProjection(ctx, l.dev, l, &view); err != nil {
@@ -572,13 +603,17 @@ func (m *Manager) ExtendIf(ctx context.Context, req ExtendRequest, may func(owne
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("remote device %s holds no lease: %w", req.DeviceID, domain.ErrNotFound)
 	}
-	if req.LeaseID != "" && req.LeaseID != l.id {
+	if req.LeaseID != "" && req.LeaseID != l.leaseID() {
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s is no longer the lease on %s: %w", req.LeaseID, req.DeviceID, domain.ErrRemoteDeviceLeased)
 	}
 	if req.Generation != 0 && req.Generation != l.generation {
 		m.mu.Unlock()
 		return domain.RemoteDeviceLease{}, fmt.Errorf("lease %s generation %d is stale on %s: %w", req.LeaseID, req.Generation, req.DeviceID, ErrStaleGeneration)
+	}
+	if l.shared {
+		m.mu.Unlock()
+		return domain.RemoteDeviceLease{}, fmt.Errorf("remote device %s is in use by a standing grant, which has no deadline to change: %w", req.DeviceID, domain.ErrValidation)
 	}
 	m.mu.Unlock()
 	// may runs unlocked: it may consult the policy.
@@ -686,10 +721,12 @@ func (m *Manager) UnleaseFenced(_ context.Context, id, leaseID string, generatio
 	d, ok := m.devices[id]
 	var l *lease
 	var owner, lessee string
+	var cur uint64
+	var curID string
 	if ok {
 		l, owner = d.lease, d.owner
 		if l != nil {
-			lessee = l.lessee
+			lessee, cur, curID = l.lessee, l.generation, l.leaseID()
 		}
 	}
 	m.mu.Unlock()
@@ -699,7 +736,7 @@ func (m *Manager) UnleaseFenced(_ context.Context, id, leaseID string, generatio
 	if l == nil {
 		return fmt.Errorf("remote device %s holds no lease: %w", id, domain.ErrNotFound)
 	}
-	if (leaseID != "" && leaseID != l.id) || (generation != 0 && generation != l.generation) {
+	if (leaseID != "" && leaseID != curID) || (generation != 0 && generation != cur) {
 		return fmt.Errorf("lease %s generation %d is no longer the lease on %s: %w", leaseID, generation, id, ErrStaleGeneration)
 	}
 	if may != nil && !may(owner, lessee) {
@@ -720,7 +757,7 @@ func (m *Manager) candidates(g grant) (free []*device, matched bool) {
 		if !ok {
 			return nil, false
 		}
-		if d.lease == nil && !d.reserved {
+		if g.shared || (d.lease == nil && !d.reserved) {
 			free = append(free, d)
 		}
 		return free, true
@@ -815,16 +852,22 @@ var errTaken = errors.New("device taken meanwhile")
 // grantOn reserves d, binds the lease's listener and opens the firewall.
 func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, error) {
 	m.mu.Lock()
-	if cur, ok := m.devices[d.id]; !ok || cur != d || d.lease != nil || d.reserved {
+	if cur, ok := m.devices[d.id]; !ok || cur != d || (!g.shared && (d.lease != nil || d.reserved)) || (g.shared && d.exclusiveForLocked(g.vmID)) {
 		m.mu.Unlock()
 		return nil, errTaken
 	}
-	d.reserved = true
+	if !g.shared {
+		d.reserved = true
+	}
 	m.mu.Unlock()
 	unreserve := func() {
+		if g.shared {
+			return
+		}
 		m.mu.Lock()
 		d.reserved = false
 		m.mu.Unlock()
+		go m.handoff(d)
 	}
 
 	if g.remote != nil {
@@ -866,7 +909,7 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	}
 	now := m.opts.Now().UTC()
 	l := &lease{id: "rdl_" + nxid.New(), generation: gen, dev: d, lessee: g.lessee, lentBy: lentByOf(g), vmID: g.vmID, vmInstance: g.vmInst, jobID: g.jobID, leasedAt: now,
-		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream)}
+		endpoint: net.JoinHostPort(bindIP, strconv.Itoa(port)), clientIP: g.clientIP, ln: ln, streams: make(map[uint32]*stream), shared: g.shared}
 	if g.clientIP != "" && m.opts.Firewall != nil {
 		fwd := domain.RemoteDeviceForward{LeaseID: l.id, SrcIP: g.clientIP, DstIP: bindIP, DstPort: port}
 		if err := m.opts.Firewall.AllowRemoteDeviceForward(ctx, fwd); err != nil {
@@ -886,7 +929,13 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	l.untilRevoked = g.untilRevoked && g.ttl == 0
 
 	m.mu.Lock()
-	d.reserved = false
+	if !g.shared {
+		d.reserved = false
+	} else if d.exclusiveForLocked(g.vmID) {
+		m.mu.Unlock()
+		m.teardown(l, "device leased to the vm meanwhile")
+		return nil, errTaken
+	}
 	if cur, ok := m.devices[d.id]; !ok || cur != d {
 		// the tunnel dropped while the lease was set up
 		m.mu.Unlock()
@@ -898,7 +947,11 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		// lease in its binder or is seen here.
 		l.vmInstance = w.LiveInstance(l.vmID)
 	}
-	d.lease = l
+	if l.shared {
+		d.shared = append(d.shared, l)
+	} else {
+		d.lease = l
+	}
 	m.leases[l.id] = l
 	recheck := m.registerAuthorityLocked(l, g.authority)
 	if g.ttl > 0 {
@@ -908,8 +961,12 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	view := l.view()
 	vmInst := l.vmInstance
 	// Queued under m.mu before any connection can be accepted, so the
-	// lease's stream_open frames always follow it.
-	seq := tun.queueLeaseUpdated(d.id, l.generation, &view)
+	// lease's stream_open frames always follow it. A shared binding is
+	// reported to the client when it takes the device.
+	var seq uint64
+	if !l.shared {
+		seq = tun.queueLeaseUpdated(d.id, l.generation, &view)
+	}
 	m.mu.Unlock()
 	tun.flush(seq)
 	if l.vmID != "" {
@@ -917,12 +974,13 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 		w.MarkIssued(l.vmID, vmInst, l.endpoint)
 	}
 
+	m.releaseSharedOf(d, l.vmID, l)
 	go m.acceptLoop(l)
 	if recheck {
 		m.scheduleRecheck(l)
 	}
 	m.notifyEndpoints(l)
-	m.opts.Log.Info("remote device leased", "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
+	m.opts.Log.Info("remote device leased", "shared", l.shared, "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
 	return l, nil
 }
 
@@ -937,15 +995,27 @@ func (m *Manager) release(l *lease, reason string) {
 	l.authority.wake()
 	delete(m.leases, l.id)
 	d := l.dev
-	if d.lease == l {
+	held := d.lease == l
+	if held {
 		d.lease = nil
+		// The next holder's stream opens after this one's are closed.
+		d.ending++
+	}
+	if l.shared {
+		for i, o := range d.shared {
+			if o == l {
+				d.shared = append(d.shared[:i:i], d.shared[i+1:]...)
+				break
+			}
+		}
+		m.dropWaitersLocked(l)
 	}
 	_, connected := m.devices[d.id]
 	tun := d.tun
 	// Queued under m.mu: the ended frame follows every update committed
 	// before the release. It is written after the local teardown.
 	var seq uint64
-	if connected {
+	if connected && (held || !l.shared) {
 		seq = tun.queueLeaseUpdated(d.id, l.generation, nil)
 	}
 	m.mu.Unlock()
@@ -955,7 +1025,13 @@ func (m *Manager) release(l *lease, reason string) {
 	m.teardown(l, reason)
 	m.notifyEndpoints(l)
 	tun.flush(seq)
-	go m.clearProjection(d)
+	if held {
+		m.mu.Lock()
+		d.ending--
+		m.mu.Unlock()
+		go m.clearProjection(d)
+		go m.handoff(d)
+	}
 	m.WakeStandingGrants()
 	m.opts.Log.Info("remote device lease ended", "device", d.id, "lease", l.id, "reason", reason)
 }
@@ -1040,6 +1116,8 @@ func (m *Manager) envWhere(match func(*lease) bool, xmatch func(*crossLease) boo
 		return nil
 	}
 	env := make(map[string]string, len(ls)+len(xls))
+	// A lease the VM asked for wins over an advertised device of the kind.
+	sort.SliceStable(ls, func(i, j int) bool { return ls[i].shared && !ls[j].shared })
 	for _, l := range ls {
 		env[domain.RemoteDeviceEnvKey(l.dev.kind)] = l.endpoint
 	}
@@ -1105,7 +1183,7 @@ func (m *Manager) ActiveLease(id string) (string, uint64) {
 	if !ok || d.lease == nil || d.lease.closed {
 		return "", 0
 	}
-	return d.lease.id, d.lease.generation
+	return d.lease.leaseID(), d.lease.generation
 }
 
 // SetEndpointWriter makes w publish the endpoints of this node's committed

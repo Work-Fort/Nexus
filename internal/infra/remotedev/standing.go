@@ -16,11 +16,14 @@ import (
 )
 
 // Standing-grant attachment: a running VM whose verified runs_as identity
-// holds a standing grant on a free connected device gets that device without
-// anybody lending it. One worker reconciles the running VMs against the free
-// devices, here and on other nodes. It runs only when woken (a VM started, a
-// device connected, an authorization changed, a lease ended, the replicated
-// device view changed) or, after a failed attempt, once its backoff passed.
+// holds a standing grant on a connected device is told of that device without
+// anybody lending it. Every such VM is, also while the device is in use: the
+// lease it gets is a shared binding, which holds the device only while the VM
+// is connected to it (see shared.go). One worker reconciles the running VMs
+// against the connected devices, here and on other nodes. It runs only when
+// woken (a VM started, a device connected, an authorization changed, a lease
+// ended, the replicated device view changed) or, after a failed attempt, once
+// its backoff passed.
 //
 // The authorizer decides every attachment, for the VM's runs_as identity
 // only: never for the VM's owner, never as an owner-lend. Without an external
@@ -71,6 +74,11 @@ type standingState struct {
 	retry map[standingKey]standingRetry
 	// used counts the request_ids of a cross-node attachment that are spent.
 	used map[standingKey]int
+	// known are the authorizer's answers since the feed's knownTick. They
+	// hold until its next event, so a pass that finds nothing new (one
+	// follows every use of a device in the cluster) asks nothing.
+	known     map[domain.RemoteDeviceAuthzRequest]bool
+	knownTick uint64
 }
 
 // StartStandingGrants starts attaching devices to the VMs vms lists, on the
@@ -254,8 +262,8 @@ func (m *Manager) standingRunEnded(vmID, instance string) bool {
 	return m.standing.ended[vmID] == instance
 }
 
-// standingCheck asks the authorizer once per pass for each identity and
-// device.
+// standingCheck asks the authorizer at most once per pass for each identity
+// and device.
 type standingCheck struct {
 	m     *Manager
 	known map[domain.RemoteDeviceAuthzRequest]standingAnswer
@@ -271,10 +279,23 @@ func (c *standingCheck) allowed(ctx context.Context, principal, kind, serial, ow
 	if a, ok := c.known[req]; ok {
 		return a.allowed, a.err
 	}
+	st := &c.m.standing
+	c.m.mu.Lock()
+	tick, feed := c.m.auth.tick, c.m.auth.enabled
+	c.m.mu.Unlock()
+	if st.known == nil || st.knownTick != tick || !feed {
+		st.known, st.knownTick = map[domain.RemoteDeviceAuthzRequest]bool{}, tick
+	}
+	if ok, hit := st.known[req]; hit {
+		return ok, nil
+	}
 	cctx, cancel := context.WithTimeout(ctx, recheckTimeout)
 	ok, _, err := c.m.opts.Authz.CheckDeviceUse(cctx, req)
 	cancel()
 	c.known[req] = standingAnswer{allowed: ok && err == nil, err: err}
+	if err == nil {
+		st.known[req] = ok
+	}
 	return ok && err == nil, err
 }
 
@@ -353,8 +374,9 @@ func (m *Manager) standingTry(ctx context.Context, k standingKey, r standingRun,
 	return ok
 }
 
-// standingSettled handles the outcome of an attempt: a refusal or a device
-// taken meanwhile is no failure, since a later event wakes the worker.
+// standingSettled handles the outcome of an attempt: a refusal, or a device
+// the VM holds by a lease of its own, is no failure, since a later event wakes
+// the worker.
 func (m *Manager) standingSettled(ctx context.Context, k standingKey, err error) {
 	var denied *domain.RemoteDeviceDeniedError
 	switch {
@@ -368,8 +390,8 @@ func (m *Manager) standingSettled(ctx context.Context, k standingKey, err error)
 func (m *Manager) reconcileStandingLocal(ctx context.Context, runs []standingRun, check *standingCheck) {
 	for _, d := range m.List() {
 		for _, r := range runs {
-			if !m.deviceFree(d.ID) {
-				break
+			if m.standingBound(d.ID, r) {
+				continue
 			}
 			k := standingKey{r.vm.ID, r.instance, d.ID}
 			if !m.standingTry(ctx, k, r, check, d.Kind, d.Serial, d.Owner) {
@@ -380,26 +402,29 @@ func (m *Manager) reconcileStandingLocal(ctx context.Context, runs []standingRun
 	}
 }
 
-func (m *Manager) deviceFree(id string) bool {
+// standingBound reports whether run r needs no binding on device id: it has
+// one, holds the device by a lease of its own, or the device is gone.
+func (m *Manager) standingBound(id string, r standingRun) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	d, ok := m.devices[id]
-	return ok && d.lease == nil && !d.reserved
+	if !ok || d.exclusiveForLocked(r.vm.ID) {
+		return true
+	}
+	for _, l := range d.shared {
+		if l.vmID == r.vm.ID && l.vmInstance == r.instance {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) attachStandingLocal(ctx context.Context, r standingRun, deviceID string) error {
 	cctx, cancel := context.WithTimeout(ctx, standingCallTimeout)
 	defer cancel()
 	l, err := m.acquire(cctx, grant{deviceID: deviceID, principal: r.vm.RunsAs, lessee: r.vm.RunsAs,
-		vmID: r.vm.ID, vmInst: r.instance, bindIP: r.vm.Gateway, clientIP: r.vm.IP, untilRevoked: true})
+		vmID: r.vm.ID, vmInst: r.instance, bindIP: r.vm.Gateway, clientIP: r.vm.IP, untilRevoked: true, shared: true})
 	if err != nil {
-		return err
-	}
-	m.mu.Lock()
-	view := l.view()
-	m.mu.Unlock()
-	if err := m.syncProjection(cctx, l.dev, l, &view); err != nil {
-		m.release(l, "lease projection not committed")
 		return err
 	}
 	if m.standingRunEnded(r.vm.ID, r.instance) {
@@ -433,20 +458,23 @@ func (m *Manager) reconcileStandingCross(ctx context.Context, runs []standingRun
 		return cands[i].NodeID < cands[j].NodeID
 	})
 	for _, c := range cands {
-		if c.Leased || c.NodeID == "" || c.NodeID == self {
+		if c.NodeID == "" || c.NodeID == self {
 			continue
 		}
-		if len(m.crossWhere(func(x *crossLease) bool { return x.deviceID == c.DeviceID })) > 0 {
-			continue // held here already; the view is behind
-		}
+		// c.Leased does not matter: its node serializes the use.
 		for _, r := range runs {
+			if len(m.crossWhere(func(x *crossLease) bool {
+				return x.deviceID == c.DeviceID && x.vmID == r.vm.ID && x.vmInstance == r.instance
+			})) > 0 {
+				continue
+			}
 			k := standingKey{r.vm.ID, r.instance, c.DeviceID}
 			if !m.standingTry(ctx, k, r, check, c.Kind, c.Serial, c.Owner) {
 				continue
 			}
 			err := m.attachStandingCross(ctx, a, r, c, k)
 			m.standingSettled(ctx, k, err)
-			if err == nil || errors.Is(err, domain.ErrRemoteDeviceLeased) || errors.Is(err, domain.ErrRemoteDeviceNotFound) {
+			if errors.Is(err, domain.ErrRemoteDeviceNotFound) {
 				break
 			}
 		}
@@ -476,7 +504,9 @@ func (m *Manager) attachStandingCross(ctx context.Context, a CrossNodeAttacher, 
 		xl, err = a.Lease(cctx, c, CrossNodeLeaseRequest{Principal: r.vm.RunsAs, UntilRevoked: true, StandingGrant: true,
 			VMID: r.vm.ID, VMInstanceID: r.instance, RequestID: standingRequestID(k, m.standing.used[k]),
 			BindIP: r.vm.Gateway, ClientIP: r.vm.IP})
-		if !errors.Is(err, ErrRequestIDConflict) {
+		// Without its bridge here (this node restarted) the lease of the
+		// request_id is of no use; the next one replaces it.
+		if !errors.Is(err, ErrRequestIDConflict) && !errors.Is(err, ErrBridgeLeaseNotFound) {
 			break
 		}
 		m.standing.used[k]++

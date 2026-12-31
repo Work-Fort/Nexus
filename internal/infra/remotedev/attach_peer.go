@@ -21,6 +21,8 @@ type AttachBindRequest struct {
 	ExpiresAt time.Time
 	// UntilRevoked: no deadline (ExpiresAt is zero).
 	UntilRevoked bool
+	// Shared: a standing-grant attach (see LeaseRequest.Shared).
+	Shared bool
 }
 
 // AttachBound is the outcome of a bind: the reserved lease and the endpoint
@@ -115,6 +117,7 @@ func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCa
 			DeviceID:     b.DeviceID,
 			TTL:          ttl,
 			UntilRevoked: req.UntilRevoked,
+			Shared:       req.Shared,
 			Lessee:       b.WorkerPrincipal,
 			Principal:    b.WorkerPrincipal,
 			RemoteVM: &RemoteVMTarget{NodeID: node, VMID: b.Target.VMID, InstanceID: b.Target.VMInstanceID,
@@ -125,14 +128,21 @@ func (m *Manager) LeaseAttachBinder(caller func(context.Context) *nexusv1.PeerCa
 		}
 		m.mu.Lock()
 		var gen uint64
-		if l, ok := m.leases[view.LeaseID]; ok {
-			gen = l.generation
+		l, ok := m.leases[view.LeaseID]
+		if ok {
+			gen = l.remote.bind.Generation
 		}
 		m.mu.Unlock()
 		id, dev := view.LeaseID, b.DeviceID
 		return AttachBound{LeaseID: id, Generation: gen, Endpoint: view.Endpoint,
-			Live:    func() bool { return m.LeaseActive(id) },
-			Release: func(ctx context.Context) { _ = m.UnleaseFenced(ctx, dev, id, gen, nil) }}, nil
+			Live: func() bool { return m.LeaseActive(id) },
+			Release: func(ctx context.Context) {
+				if ok && l.shared {
+					m.release(l, "attach not committed")
+					return
+				}
+				_ = m.UnleaseFenced(ctx, dev, id, gen, nil)
+			}}, nil
 	}
 }
 

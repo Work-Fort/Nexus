@@ -19,7 +19,8 @@ import (
 //
 //   - While the feed is down, every authority-bound lease is suspended: its
 //     streams are closed and new stream opens are refused.
-//   - An invalidation suspends the leases it matches and rechecks them.
+//   - An invalidation suspends the leases it matches and rechecks them. The
+//     streams of a shared binding are held, not closed, until the answer.
 //   - A lease resumes only when the feed is up, its last check began after
 //     the last matching event (or outage), and that check allowed it.
 //   - A denied lease ends for good. A failed check allows nothing.
@@ -43,6 +44,9 @@ type leaseAuthority struct {
 	// kick wakes a recheck loop waiting out its backoff: a new event, the
 	// lease's release or the manager's close.
 	kick chan struct{}
+	// resumed, when set, is closed when the suspension is lifted; streams
+	// of a shared binding wait on it.
+	resumed chan struct{}
 }
 
 // wake interrupts a recheck backoff; safe on nil and without m.mu.
@@ -148,6 +152,7 @@ func (m *Manager) AuthorityDown(reason string) {
 			continue
 		}
 		cut = append(cut, m.suspendLocked(l)...)
+		m.dropWaitersLocked(l)
 	}
 	m.mu.Unlock()
 	m.closeSuspended(cut, reason)
@@ -194,7 +199,9 @@ func (m *Manager) Invalidate(ev *hivev1.AuthzInvalidationEvent) {
 			continue
 		}
 		l.authority.dirtyTick = m.auth.tick
-		cut = append(cut, m.suspendLocked(l)...)
+		if streams := m.suspendLocked(l); !l.shared {
+			cut = append(cut, streams...)
+		} // else they are held until the recheck (see awaitAuthorized)
 		ls = append(ls, l)
 	}
 	m.mu.Unlock()
@@ -320,7 +327,13 @@ func (m *Manager) recheckLoop(l *lease) {
 			// Fails closed: the lease stays suspended and is asked again.
 			d := recheckBackoff(failures)
 			failures++
+			var cut []*stream
+			if l.shared {
+				// Held until now: nobody else gets the device meanwhile.
+				cut = m.suspendLocked(l)
+			}
 			m.mu.Unlock()
+			m.closeSuspended(cut, "recheck failed")
 			m.opts.Log.Warn("remote device lease stays suspended: authorization recheck failed", "lease", l.id, "err", err, "retry_in", d)
 			t := time.NewTimer(d)
 			select {
@@ -339,7 +352,7 @@ func (m *Manager) recheckLoop(l *lease) {
 			m.release(l, "authorization revoked: "+reason)
 			return
 		default:
-			a.suspended = false
+			a.resumeLocked()
 			a.checkedTick = start
 			a.checking = false
 			m.mu.Unlock()

@@ -168,7 +168,7 @@ func (a *PeerCrossNodeAttacher) Lease(ctx context.Context, c remotedev.CrossNode
 	// The 200 is the device node's commit: only now may the bridge publish
 	// the endpoint and, once the target is activated, carry streams.
 	if !a.Bridges.MarkAttachCommitted(leaseID, gen) {
-		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: no bridge is bound here for lease %s", domain.ErrUnavailable, leaseID)
+		return remotedev.CrossNodeLease{}, fmt.Errorf("%w: lease %s: %w", domain.ErrUnavailable, leaseID, remotedev.ErrBridgeLeaseNotFound)
 	}
 	out := remotedev.CrossNodeLease{Endpoint: resp.GetEndpoint(), Release: release, LeaseID: leaseID}
 	if g, ok := a.Bridges.(interface {
