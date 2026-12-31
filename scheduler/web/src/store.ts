@@ -9,6 +9,9 @@ export const [queue, setQueue] = createSignal<QueueState | null>(null);
 const [lists, setLists] = createStore<{ order: QueueEntry[]; finished: JobSummary[] }>({ order: [], finished: [] });
 export const order = () => lists.order;
 export const finished = () => lists.finished;
+// The jobs that run or are paused, as the job list tells them: the queue state names some of them
+// without their owner.
+export const [active, setActive] = createSignal<JobSummary[]>([]);
 // How many finished jobs the History shows: ten, or what this browser's user last chose.
 // A convenience of this one viewer, so it is kept in the browser and not in the daemon.
 const HISTORY_KEY = "nexus.history";
@@ -280,6 +283,7 @@ export async function refresh() {
   const limit = historyShown();
   const ordered = api.order();
   const done = api.finished(limit);
+  api.active().then((r) => setActive(r.jobs ?? []), () => undefined); // an extra: nothing waits for it
   ordered.catch(() => undefined); // an unread failure is reported by the await below
   done.catch(() => undefined);
   const q = await api.queue();

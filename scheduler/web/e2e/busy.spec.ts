@@ -89,6 +89,7 @@ test("an edited form marks it; a fresh page and prefilled fields do not", async 
 
 test("a number that is stepped, not typed, counts; leaving the screen clears it", async ({ page }) => {
   await embed(page, "/");
+  await page.locator("[data-action='queue-menu']").click();
   await page.locator("[data-action='reserve']").click();
   const minutes = page.locator("[data-field='reserve-minutes']");
   await expect(minutes.locator("input")).toHaveValue("60");
@@ -96,7 +97,7 @@ test("a number that is stepped, not typed, counts; leaving the screen clears it"
   await minutes.locator(".void-number-input-btn-inc").click();
   await expect(minutes.locator("input")).toHaveValue("61");
   await expectBusy(page);
-  await page.locator("a[data-action='cluster']").click();
+  await page.locator("a[data-action='machines']").click();
   await expectIdle(page);
 });
 
@@ -175,7 +176,7 @@ test("filters and the host's own fields do not count; unmount clears the mark", 
   });
   await expectStaysIdle(page);
 
-  await page.locator("a[data-action='submit-a-job']").click();
+  await page.locator("[data-action='submit-a-job']").click();
   await page.locator("void-textarea textarea").fill("{");
   await expectBusy(page);
   await page.evaluate(() => (window as any).nexusRemote.unmount(document.getElementById("mount-root")));

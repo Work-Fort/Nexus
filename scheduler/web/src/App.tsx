@@ -1,5 +1,9 @@
-import { Errored, For, Match, Show, Switch, createEffect, onSettled } from "solid-js";
+import { Errored, For, Match, Show, Switch, createEffect, createSignal, onSettled } from "solid-js";
 import type {} from "@voidable/ui/types/solid2";
+import type { JSX } from "@solidjs/web";
+import { api } from "./api";
+import { PeerBanner } from "./Banner";
+import { queuedRows, runningRows } from "./jobs";
 import { useTheme } from "./theme";
 import { follow, loadPeers, navigate, newBuild, notesInFlow, online, ownBuild, peers, queue, queueError, readOnly, reloadNow, retryNow, route } from "./store";
 import { switchMachine, viewing } from "./machine";
@@ -43,7 +47,6 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
   createEffect(readOnly, (ro) => void document.documentElement.toggleAttribute("data-readonly", ro));
   // The machines this daemon shows: itself and its peers. Nothing is offered when it has none.
   const machines = () => (peers()?.peers.length ? [{ key: "", name: peers()!.self || "this machine" }, ...peers()!.peers.map((p) => ({ key: p.name, name: p.name }))] : []);
-  const peerDown = () => viewing !== "" && (peers()?.peers.find((p) => p.name === viewing)?.health ?? "up") !== "up";
   const jobID = () => (route().startsWith("#/job/") ? decodeURIComponent(route().slice(6)) : "");
   // #/vms and #/vms/<id> open the MicroVMs tab of Cluster & VMs; <id> marks one VM row.
   const isVMsRoute = () => route() === "#/vms" || route().startsWith("#/vms/");
@@ -57,8 +60,33 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
     }
   };
   // #/drives/<id> opens the Drives tab with that drive's snapshots.
-  const onCluster = () =>
-    route() === "#/cluster" || route() === "#/drives" || route().startsWith("#/drives/") || route() === "#/nfs" || isVMsRoute();
+  const onDrives = () => route() === "#/drives" || route().startsWith("#/drives/");
+  const onCluster = () => route() === "#/cluster" || route() === "#/nfs" || onDrives() || isVMsRoute();
+  const onMain = () => !jobID() && !onCluster() && !["#/submit", "#/states", "#/disk", "#/machines", "#/networks", "#/usage"].includes(route());
+  // How many VMs and drives there are; nothing while the VM service is off (it then has no such routes).
+  const [vmCount, setVMCount] = createSignal<number | undefined>(undefined);
+  const [driveCount, setDriveCount] = createSignal<number | undefined>(undefined);
+  onSettled(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let gone = false;
+    const count = async () => {
+      try {
+        const vms = await api.vms();
+        setVMCount(vms?.length ?? 0);
+        const drives = await api.drives();
+        setDriveCount(drives?.length ?? 0);
+      } catch (e) {
+        if ([404, 501, 503].includes((e as { status?: number }).status ?? 0)) return; // no VM service: do not ask again
+      }
+      if (!gone) timer = setTimeout(() => void count(), 15000);
+    };
+    void count();
+    return () => {
+      gone = true;
+      clearTimeout(timer);
+    };
+  });
+  const jobCount = () => runningRows().length + queuedRows().length;
   const onQueue = () => route() === "" || route() === "#/" || jobID() !== "";
   const onAppClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -71,83 +99,66 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
     navigate(href);
   };
 
+  const link = (href: string, action: string, words: string, icon: () => JSX.Element, current: () => boolean, count?: () => number | undefined) => (
+    <a href={href} data-action={action} aria-current={current() ? "page" : undefined}>
+      {icon()}
+      <span>{words}</span>
+      <Show when={count?.()}>
+        <span class="ls-navcount ls-num" data-field={`nav-count-${action}`}>
+          {count!()}
+        </span>
+      </Show>
+    </a>
+  );
+
   return (
     <div class="ls-app" data-embedded={props.embedded ? "true" : undefined} onClick={onAppClick}>
-      <void-nav-bar sticky>
-        <div class="ls-nav">
-          <Show when={!props.embedded}>
-            <a class="ls-brand" href="#/" aria-label="Nexus, the queue">
-              <Icons.logo />
-              <span>nexus</span>
-            </a>
-          </Show>
-          <nav class="ls-navlinks" aria-label="Screens" data-many="true">
-            <a href="#/" data-action="queue" aria-current={onQueue() ? "page" : undefined}>
-              Queue
-            </a>
-            <a href="#/cluster" data-action="cluster" aria-current={onCluster() ? "page" : undefined}>
-              Cluster &amp; VMs
-            </a>
-            <a href="#/submit" data-action="submit-a-job" aria-current={route() === "#/submit" ? "page" : undefined}>
-              {props.embedded ? "Submit" : "Submit a job"}
-            </a>
-            <Show when={machines().length > 0}>
-              <a href="#/machines" data-action="machines" aria-current={route() === "#/machines" ? "page" : undefined}>
-                Machines
-              </a>
-            </Show>
-            <a href="#/states" data-action="states" aria-current={route() === "#/states" ? "page" : undefined}>
-              States
-            </a>
-            <a href="#/disk" data-action="disk" aria-current={route() === "#/disk" ? "page" : undefined}>
-              Disk
-            </a>
-            <a href="#/networks" data-action="networks" aria-current={route() === "#/networks" ? "page" : undefined}>
-              Networks
-            </a>
-            <a href="#/usage" data-action="usage" aria-current={route() === "#/usage" ? "page" : undefined}>
-              Usage
-            </a>
-          </nav>
-          <Show when={!props.embedded}>
-            <span class="ls-grow" />
-          </Show>
-          <span class="ls-host">
-            <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
-            <Show when={machines().length > 0}>
-              <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
-                <span class="ls-sr">Machine</span>
-                <select data-busy-ignore data-field="machine-select" aria-label="Machine" onChange={(e) => switchMachine(e.currentTarget.value)}>
-                  <For each={machines()}>
-                    {(m) => (
-                      <option value={m.key} selected={m.key === viewing}>
-                        {m.name}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
-            </Show>
-            <Show when={queue()?.machine && machines().length === 0}>
-              <strong class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
-                {queue()?.machine}
-              </strong>
-              <Show when={Object.keys(queue()?.labels ?? {}).length > 0}>
-                <span class="ls-mlabels-inline ls-mono" data-field="machine-labels" title="machine.labels of this daemon">
-                  {Object.entries(queue()!.labels!).map(([k, v]) => `${k}=${v}`).join(" ")}
-                </span>
-              </Show>
-            </Show>
-            <Show when={!props.embedded}>
-              <span class="ls-hostaddr" title="The daemon this page talks to">
-                {location.host}
+      <aside class="ls-nav">
+        <Show when={!props.embedded}>
+          <a class="ls-brand" href="#/" aria-label="Nexus">
+            <Icons.logo />
+            <span>Nexus</span>
+          </a>
+        </Show>
+        <nav class="ls-navlinks" aria-label="Screens">
+          {link("#/", "jobs", "Jobs", Icons.jobs, () => onQueue() || route() === "#/submit", jobCount)}
+          {link("#/vms", "vms", "MicroVMs", Icons.vms, isVMsRoute, vmCount)}
+          {link("#/drives", "drives", "Drives", Icons.drives, onDrives, driveCount)}
+          <span class="ls-navgroup">Cluster</span>
+          {link("#/machines", "machines", "Machines", Icons.machines, () => ["#/machines", "#/cluster", "#/nfs"].includes(route()), () => machines().length)}
+          {link("#/networks", "networks", "Networks", Icons.networks, () => route() === "#/networks")}
+          {link("#/disk", "disk", "Disk", Icons.disk, () => route() === "#/disk")}
+          {link("#/usage", "usage", "Usage", Icons.usage, () => route() === "#/usage")}
+          <Show when={queue() && !queue()!.no_model_server}>{link("#/states", "states", "States", Icons.states, () => route() === "#/states")}</Show>
+        </nav>
+        <div class="ls-host">
+          <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
+          <Show
+            when={machines().length > 0}
+            fallback={
+              <span class="ls-machine" data-field="machine-name" title="The machine this daemon runs on (machine.name)">
+                {queue()?.machine || (props.embedded ? "" : location.host)}
               </span>
-            </Show>
-          </span>
+            }
+          >
+            <label class="ls-machine-pick" title="The machine this page shows; a peer is read through this daemon">
+              <span class="ls-sr">Machine</span>
+              <select data-busy-ignore data-field="machine-select" aria-label="Machine" onChange={(e) => switchMachine(e.currentTarget.value)}>
+                <For each={machines()}>
+                  {(m) => (
+                    <option value={m.key} selected={m.key === viewing}>
+                      {m.name}
+                    </option>
+                  )}
+                </For>
+              </select>
+            </label>
+          </Show>
           <Show when={!props.embedded}>
             <void-button
               data-action="theme"
               size="sm"
+              variant="ghost"
               aria-label={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
               title={theme() === "light" ? "Switch to the dark theme" : "Switch to the light theme"}
               aria-pressed={theme() === "light" ? "true" : "false"}
@@ -159,19 +170,14 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
             </void-button>
           </Show>
         </div>
-      </void-nav-bar>
+      </aside>
 
-      <main class="ls-main">
+      <main class="ls-main" data-view={onMain() ? "jobs" : undefined}>
         {/* Notes appear in a strip of their own above the page's head, so they cover nothing that is read. */}
         <void-toast-container ref={notesInFlow} placement="inline" class="ls-notes" />
-        <Show when={viewing !== ""}>
-          <void-alert color={peers()?.allow_write ? "info" : "warning"} data-card="viewing-peer">
-            <void-alert-description>
-              Showing <strong class="ls-mono">{viewing}</strong>, read through <span class="ls-mono">{peers()?.self || location.host}</span>.{" "}
-              {peers()?.allow_write ? "Changes made here go to that machine." : "This view is read-only: open the page of that machine to cancel, submit or reserve."}
-              <Show when={peerDown()}> It does not answer now.</Show>
-            </void-alert-description>
-          </void-alert>
+        {/* the Jobs screen has it under its own head */}
+        <Show when={!onMain()}>
+          <PeerBanner />
         </Show>
         <Show when={!online()}>
           <void-alert color="error" data-card="connection-error">
@@ -235,14 +241,14 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
                       reset();
                     })}
                   >
-                    Back to Queue
+                    Back to Jobs
                   </void-button>
                 </span>
               </void-alert-description>
             </void-alert>
           )}
         >
-          <Switch fallback={<Main embedded={props.embedded} />}>
+          <Switch fallback={<Main />}>
             <Match when={jobID()}>
               <JobView id={jobID()} />
             </Match>
@@ -279,30 +285,23 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
           </Switch>
         </Errored>
 
-        <Show when={!props.embedded || queue()?.version}>
+        <Show when={!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403}>
           <p class="ls-foot">
-            <Show when={!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403}>
-              <Show
-                when={queue()?.outputs_enabled}
-                fallback={<>This page has no login. Results shown here are numbers, booleans and short ids only; the tools' own output stays on the test machine.</>}
-              >
-                <span data-field="outputs-note">
-                  This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address. The results tables show numbers, booleans and short ids only.
-                </span>
-              </Show>
+            <Show when={queue()?.outputs_enabled} fallback="This page has no login.">
+              <span data-field="outputs-note">This page has no login, and outputs.serve is on: job logs and result files can be read by anything that can reach this address.</span>
             </Show>
-            <Show when={queue()?.version}>
-              {!props.embedded && queueError()?.status !== 401 && queueError()?.status !== 403 ? " " : ""}
-              <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
-                nexus {queue()?.version}
+          </p>
+        </Show>
+        <Show when={route() === "#/machines" && queue()?.version}>
+          <p class="ls-foot">
+            <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
+              nexus {queue()?.version}
+            </span>
+            <Show when={ownBuild}>
+              {" "}
+              <span class="ls-mono" data-field="ui-build" title="The build of this page">
+                page {ownBuild}
               </span>
-              <Show when={ownBuild}>
-                {" "}
-                <span class="ls-mono" data-field="ui-build" title="The build of this page">
-                  page {ownBuild}
-                </span>
-              </Show>
-              {queue()?.steps_detached ? " · a restart of the daemon leaves a running job alone" : " · a restart of the daemon interrupts a running job"}
             </Show>
           </p>
         </Show>

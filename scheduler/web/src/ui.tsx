@@ -14,15 +14,23 @@ const icon = (path: JSX.Element, size = 16) => (
 );
 
 export const Icons = {
-  // a Nexus: a threaded rod with a nut on it
+  // the Nexus mark: two stacked machines
   logo: () => (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M2 9.5h20M2 14.5h20" />
-      <path d="M4 14.5l2-5M8 14.5l2-5M18 14.5l2-5M14.6 14.5l0.8-2" opacity="0.55" />
-      <rect x="9.5" y="5.5" width="6" height="13" rx="1.5" fill="var(--void-color-bg)" />
-      <path d="M12.5 9.5v5" />
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3.5" y="4" width="17" height="7" rx="2" />
+      <rect x="3.5" y="13" width="17" height="7" rx="2" />
+      <path d="M7.5 7.5h.01M7.5 16.5h.01" stroke-width="2.4" />
     </svg>
   ),
+  // the sidebar
+  jobs: () => icon(<path d="M2.5 4h11M2.5 8h11M2.5 12h6.5" />),
+  vms: () => icon(<path d="M2.5 3h11v7.5h-11zM8 10.5V13M5.5 13h5" />),
+  drives: () => icon(<path d="M3 4.5h10a1.5 1.5 0 0 1 1.5 1.5v4a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 10V6A1.5 1.5 0 0 1 3 4.5zM4.5 8h4M11.5 8v.01" />),
+  machines: () => icon(<path d="M4 4h8v8H4zM6.5 6.5h3v3h-3zM6 4V1.8M10 4V1.8M6 14.2V12M10 14.2V12M4 6H1.8M4 10H1.8M14.2 6H12M14.2 10H12" />),
+  networks: () => icon(<path d="M8 5.2a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM3.6 14a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM12.4 14a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM7.2 5l-2.8 6M8.8 5l2.8 6M5.2 12.4h5.6" />),
+  disk: () => icon(<path d="M8 6c3 0 5-.9 5-2s-2-2-5-2-5 .9-5 2 2 2 5 2zM3 4v8c0 1.1 2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2 2 5 2s5-.9 5-2" />),
+  usage: () => icon(<path d="M3.5 13.5V9M8 13.5v-11M12.5 13.5V6.5" />),
+  states: () => icon(<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />),
   grip: () => icon(<path d="M6 3.5v.01M10 3.5v.01M6 8v.01M10 8v.01M6 12.5v.01M10 12.5v.01" stroke-width="2" />),
   dots: () => icon(<path d="M3.5 8v.01M8 8v.01M12.5 8v.01" stroke-width="2" />),
   restart: () => icon(<path d="M13 8a5 5 0 1 1-1.6-3.7M13 3v3h-3" />, 12),

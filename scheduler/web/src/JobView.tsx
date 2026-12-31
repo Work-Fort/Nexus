@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { api, ApiError, type BuildSpec, type ClusterRun, type EngineConfigFile, type EngineStateRef, type EngineStateView, type JobDetail, type PlacedBy, type PlaceSpec, type RenderResult } from "./api";
 import { PauseControls } from "./Pause";
 import { memberJobHref } from "./machine";
-import { ClusterJobHolds } from "./Main";
+import { ClusterJobHolds } from "./MachineStatus";
 import { JobOutputs } from "./Outputs";
 import { act, navigate, now, pausingWords, queue, seq, toast } from "./store";
 import { duration, engineStopWords, exact, flatten, gpuDomains, gpuStat, gpuWords, journalErrorWords, journalWindow, copiedWords, moveVerb, moveWords, pausePendingWords, progressWords, resourceYieldWords, size, startWaitWords, stagingWords, waitingWords, workerWords, yieldWords } from "./format";
@@ -196,9 +196,9 @@ export function JobView(props: { id: string }) {
   return (
     <>
       <Show when={missing()}>
-        <PageHead crumb="Queue / Job" title={<span class="ls-mono">{props.id}</span>}>
+        <PageHead crumb="Jobs / Job" title={<span class="ls-mono">{props.id}</span>}>
           <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => navigate("#/"))}>
-            Back to the queue
+            Back to Jobs
           </void-button>
         </PageHead>
         <void-alert color="error">
@@ -214,7 +214,7 @@ export function JobView(props: { id: string }) {
         {(j) => (
           <>
             <PageHead
-              crumb="Queue / Job"
+              crumb="Jobs / Job"
               title={
                 <span class="ls-row">
                   <span class="ls-mono">{j().id}</span>
@@ -238,7 +238,7 @@ export function JobView(props: { id: string }) {
               }
             >
               <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => navigate("#/"))}>
-                Back to the queue
+                Back to Jobs
               </void-button>
               <Show when={!j().run.worker && !(j().spec as { lease?: unknown }).lease}>
                 <PauseControls job={j().id} />

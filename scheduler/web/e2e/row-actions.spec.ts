@@ -136,10 +136,10 @@ for (const viewport of sizes) {
 
     test("no screen shows more than 4 controls on one line", async ({ page }) => {
       // the forms that open in place are opened too
-      const forms: Record<string, RegExp[]> = { "#/vms": [/New VM/], "#/drives": [/New drive/], "#/networks": [/New network/, /Policy/], "#/": [/^\s*Reserve/] };
+      const forms: Record<string, RegExp[]> = { "#/vms": [/New VM/], "#/drives": [/New drive/], "#/networks": [/New network/, /Policy/], "#/machines": [/^\s*Reserve/] };
       for (const route of ["#/", "#/submit", "#/states", "#/cluster", "#/vms", "#/drives", "#/nfs", "#/networks", "#/machines", "#/disk", "#/usage"]) {
         await page.goto(`${srv.url}/ui/${route}`);
-        await expect(page.locator(".ls-pagehead h1")).toBeVisible();
+        await expect(page.locator("main h1")).toBeVisible();
         for (const label of forms[route] ?? []) {
           const open = page.locator("main void-button:visible", { hasText: label }).first();
           await open.click();
