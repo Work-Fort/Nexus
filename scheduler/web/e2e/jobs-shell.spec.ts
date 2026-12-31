@@ -295,6 +295,19 @@ test("TestShellNoLoginWarning", async ({ page }) => {
     const right = (selector: string) => page.locator(selector).evaluate((el) => el.getBoundingClientRect().right);
     expect(await right("[data-action='theme']")).toBeLessThanOrEqual(await right(".ls-nav"));
 
+    // a short one is shown whole: the box is as wide as it would be with all the room there is
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await openJobs(page, { peers: peerList });
+    const cut = await page.locator("[data-field='machine-select']").evaluate((el) => {
+      const free = el.cloneNode(true) as HTMLElement;
+      el.parentElement!.append(free);
+      free.style.cssText = "position: absolute; max-width: none; width: max-content";
+      const by = free.getBoundingClientRect().width - el.getBoundingClientRect().width;
+      free.remove();
+      return by;
+    });
+    expect(cut).toBeLessThanOrEqual(0.5);
+
     // someone signed in: the warning would not be true
     await page.unrouteAll({ behavior: "ignoreErrors" });
     const asked = page.waitForResponse(/\/v1\/auth\/me/);

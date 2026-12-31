@@ -125,9 +125,13 @@ body {
 .ls-host {
   display: flex;
   align-items: center;
-  gap: var(--void-space-2);
+  gap: var(--void-space-1);
   margin-top: auto;
   padding-left: var(--void-space-3);
+}
+
+.ls-host > .ls-dot {
+  margin-right: var(--void-space-1);
 }
 
 .ls-host > void-button {
@@ -145,6 +149,7 @@ body {
 
 .ls-host > .ls-machine-pick select {
   max-width: 100%;
+  padding-inline: var(--void-space-1);
   text-overflow: ellipsis;
 }
 
