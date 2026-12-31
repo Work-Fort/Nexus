@@ -468,7 +468,9 @@ nexus vm create box --image registry.example/podman:latest \
 ```
 
 The VM then has no `no_new_privs`, an uncovered and writable `/proc`, a writable
-cgroup2 mount, `/dev/fuse`, `/dev/net/tun`, `CAP_SYS_ADMIN` and `CAP_NET_ADMIN`.
+cgroup2 mount, `/dev/fuse`, `/dev/net/tun`, `CAP_SYS_ADMIN`, `CAP_NET_ADMIN`,
+`CAP_SYS_PTRACE` and `CAP_SYS_RESOURCE`, and an open files limit (`RLIMIT_NOFILE`)
+of 65536 soft and 1048576 hard.
 
 - **It needs Kata.** Any other runtime is refused with 400. With Kata these rights
   end at the VM's own kernel. Nexus goes by the name of the handler, so

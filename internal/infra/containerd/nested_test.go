@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -92,12 +93,14 @@ func TestSpecWithNestedContainers(t *testing.T) {
 		want.Process.NoNewPrivileges = false
 		want.Linux.MaskedPaths, want.Linux.ReadonlyPaths = nil, nil
 		for _, set := range []*[]string{&want.Process.Capabilities.Bounding, &want.Process.Capabilities.Effective, &want.Process.Capabilities.Permitted} {
-			for _, c := range []string{"CAP_SYS_ADMIN", "CAP_NET_ADMIN"} {
+			for _, c := range []string{"CAP_SYS_ADMIN", "CAP_NET_ADMIN", "CAP_SYS_PTRACE", "CAP_SYS_RESOURCE"} {
 				if !slices.Contains(*set, c) {
 					*set = append(*set, c)
 				}
 			}
 		}
+		// The default spec has this one limit, so nothing else may appear.
+		want.Process.Rlimits = []specs.POSIXRlimit{{Type: "RLIMIT_NOFILE", Soft: 65536, Hard: 1048576}}
 		if i := slices.IndexFunc(got.Mounts, isCgroup); i < 0 || got.Mounts[i].Type != "cgroup2" || !slices.Contains(got.Mounts[i].Options, "rw") {
 			t.Errorf("%s: no writable cgroup2 mount: %+v", name, got.Mounts)
 		} else if !slices.ContainsFunc(want.Mounts, isCgroup) {
@@ -123,6 +126,43 @@ func TestSpecWithNestedContainers(t *testing.T) {
 			g, _ := json.Marshal(got)
 			w, _ := json.Marshal(want)
 			t.Errorf("%s: spec differs in something else:\n got %s\nwant %s", name, g, w)
+		}
+	}
+}
+
+// Nested containers and unlimited locked memory each set their own limit.
+func TestSpecWithNestedContainersAndMemlock(t *testing.T) {
+	got := vmSpec(t, domain.WithNestedContainers(), domain.WithMemlockUnlimited()).Process.Rlimits
+	want := []specs.POSIXRlimit{
+		{Type: "RLIMIT_NOFILE", Soft: 65536, Hard: 1048576},
+		{Type: "RLIMIT_MEMLOCK", Soft: math.MaxUint64, Hard: math.MaxUint64},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+// The open files limit is replaced or added, and other limits stay.
+func TestWithNestedRlimits(t *testing.T) {
+	nofile := specs.POSIXRlimit{Type: "RLIMIT_NOFILE", Soft: 65536, Hard: 1048576}
+	memlock := specs.POSIXRlimit{Type: "RLIMIT_MEMLOCK", Soft: 1, Hard: 2}
+	for name, tc := range map[string]struct{ process, want *specs.Process }{
+		"no process": {nil, &specs.Process{Rlimits: []specs.POSIXRlimit{nofile}}},
+		"absent": {
+			&specs.Process{Rlimits: []specs.POSIXRlimit{memlock}},
+			&specs.Process{Rlimits: []specs.POSIXRlimit{memlock, nofile}},
+		},
+		"present": {
+			&specs.Process{Rlimits: []specs.POSIXRlimit{{Type: "RLIMIT_NOFILE", Soft: 1024, Hard: 1024}, memlock}},
+			&specs.Process{Rlimits: []specs.POSIXRlimit{nofile, memlock}},
+		},
+	} {
+		s := &specs.Spec{Process: tc.process}
+		if err := withNestedRlimits(context.Background(), nil, nil, s); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(s.Process, tc.want) {
+			t.Errorf("%s: got %+v, want %+v", name, s.Process, tc.want)
 		}
 	}
 }
