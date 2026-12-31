@@ -955,6 +955,8 @@ the configuration.
   directory. The daemon's user must be able to look it up.
 - If the directory does not exist, the API answers 400 with
   `"code": "share_subpath_not_found"`.
+- If the share's filesystem doesn't respond within 5 seconds, such as a hung NFS
+  mount, the API answers 503. The VM can still be stopped and deleted.
 - It is a bind mount, so a running VM sees changes to the files in the directory
   at once.
 - A VM with a share that the configuration no longer permits, such as a subpath
