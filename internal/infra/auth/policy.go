@@ -45,6 +45,10 @@ type NexusPolicyRule struct {
 	// ImageScope limits the rule's image:import to some image repositories.
 	// nil = all repositories.
 	ImageScope *ImageScope `json:"image_scope,omitempty"`
+
+	// hardwareFields are the hardware limits the document sets on the rule,
+	// also when set to an empty value; see UnmarshalJSON.
+	hardwareFields []string
 }
 
 // PolicyDocument is the JSON/HuJSON authorization policy configuration.
@@ -174,6 +178,8 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 			JobScope:     rule.JobScope,
 			ShareScope:   rule.ShareScope,
 			ImageScope:   rule.ImageScope,
+
+			hardwareFields: rule.hardwareFields,
 		}
 	}
 
@@ -309,6 +315,8 @@ func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, st
 // When multiple rules match p, 0 on a numeric limit wins as unlimited; otherwise the maximum limit
 // applies, and AllowRoot is OR'd across matching rules. Device classes merge as a
 // union per workload type only (job with job, vm with vm, persistent with persistent).
+// Every matching rule grants all hardware while the policy sets no hardware limit at all, and
+// so does a "*" rule that sets none itself (see hardwareLimits).
 func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 	if e == nil || len(e.nexusRules) == 0 {
 		return domain.OpenLimits(), false
@@ -334,12 +342,13 @@ func mergeMatchingLimits(rules []NexusPolicyRule, match func(NexusPolicyRule) bo
 		persist persistentMerge
 		hw      hardwareMerge
 	)
+	restricted := restrictsHardware(rules)
 	for _, rule := range rules {
 		if !match(rule) {
 			continue
 		}
 		persist.add(rule.Limits)
-		hw.add(rule.Limits)
+		hw.add(hardwareLimits(rule, restricted))
 		if !matched {
 			matched = true
 			merged = rule.Limits

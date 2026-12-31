@@ -235,9 +235,18 @@ Semantics (#workfort#3794, #workfort#3796):
   today.
 - **Classes:** `gpu`, `npu`, `rdma` and `device` (a policy-only catch-all).
   Unknown classes are refused when the policy is loaded.
+- **Hardware limits are opt-in.** While no rule in the policy sets any of the
+  fields above, hardware isn't limited: the ordinary capabilities
+  (`device:attach`, `vm:launch`, `build:submit`) decide. Once any rule sets one,
+  even to an empty list or `false`, the limits below apply to every principal.
+- **A `"*"` rule that sets none of these fields grants all hardware**, for jobs,
+  regular VMs and persistent VMs, with no cap. One that sets any of them gets
+  exactly what it sets. Tagging a VM `do-not-reap` still needs
+  `allow_do_not_reap`.
 - **Grants are per workload type and never cross.** A job grant never grants VM
   hardware, a regular VM grant never grants persistent VM hardware, and the
-  reverse of each also holds. An empty or absent list grants nothing.
+  reverse of each also holds. Under an opted-in policy an empty or absent list
+  grants nothing, except on the `"*"` rule above.
 - **Persistent VMs fail closed:** holding hardware needs
   `allow_persistent_hardware` and every held class listed in
   `persistent_device_classes`. An empty list does not mean all classes.
@@ -249,7 +258,8 @@ Semantics (#workfort#3794, #workfort#3796):
   is united only with the same list, and the cap follows `mergeCap`, so an
   unrelated rule's 0 can't lift it.
 - **Admin tiers:** turning `allow_persistent_hardware` on, adding a class to any
-  list or raising the cap counts as a widening in `admin_tier_limits.go`.
+  list or raising the cap counts as a widening in `admin_tier_limits.go`. So does
+  removing the policy's last hardware limit, which opens hardware to everyone.
 - **Validation:** unknown classes and a negative cap are refused at policy load.
 
 **Scheduler jobs:** `Submit` checks the effective request, after build-profile

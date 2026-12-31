@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 
@@ -94,5 +95,101 @@ func TestHardwarePolicyWidening(t *testing.T) {
 	}
 	if got := widenedLimit(base, with(func(l *NexusPolicyLimits) { l.JobDeviceClasses = nil })); got != "" {
 		t.Errorf("narrowing: widenedLimit = %q, want none", got)
+	}
+}
+
+// Hardware limits are opt-in for the whole policy, and setting one to an empty
+// value opts in too.
+func TestHasHardwareRestrictions(t *testing.T) {
+	for limits, want := range map[string]bool{
+		`{}`:                                     false,
+		`{"max_vms": 2, "allow_root": true}`:     false,
+		`{"allow_do_not_reap": true}`:            false,
+		`{"job_device_classes": null}`:           false,
+		`{"job_device_classes": ["gpu"]}`:        true,
+		`{"vm_device_classes": []}`:              true,
+		`{"persistent_device_classes": ["npu"]}`: true,
+		`{"allow_persistent_hardware": false}`:   true,
+		`{"max_persistent_hardware_vms": 0}`:     true,
+	} {
+		pe, err := ParsePolicy([]byte(`{"nexus": [
+			{"principals": ["a"], "capabilities": ["vm:launch"]},
+			{"principals": ["b"], "capabilities": ["vm:launch"], "limits": ` + limits + `}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := pe.HasHardwareRestrictions(); got != want {
+			t.Errorf("%s: HasHardwareRestrictions = %v, want %v", limits, got, want)
+		}
+		lim, _ := pe.EffectiveLimits(Principal{Subject: "a"})
+		if open := reflect.DeepEqual(lim.VMDeviceClasses, domain.PolicyDeviceClasses); open == want {
+			t.Errorf("%s: vm classes of an unlimited rule = %v", limits, lim.VMDeviceClasses)
+		}
+	}
+	var none *PolicyEngine
+	if none.HasHardwareRestrictions() {
+		t.Error("nil engine restricts hardware")
+	}
+}
+
+// Under an opted-in policy a "*" rule grants all hardware, unless it sets any
+// hardware limit itself: then it grants exactly those.
+func TestWildcardRuleHardwareLimits(t *testing.T) {
+	limitsOf := func(adminLimits string) NexusPolicyLimits {
+		t.Helper()
+		pe, err := ParsePolicy([]byte(`{"nexus": [
+			{"principals": ["admin"], "capabilities": ["*"], "limits": ` + adminLimits + `},
+			{"principals": ["admin", "dev"], "capabilities": ["build:submit"],
+				"limits": {"allow_persistent_hardware": true, "max_persistent_hardware_vms": 1}}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		lim, _ := pe.EffectiveLimits(Principal{Subject: "admin"})
+		return lim
+	}
+	all := domain.PolicyDeviceClasses
+	lim := limitsOf(`{"max_vms": 3}`)
+	if !reflect.DeepEqual(lim.JobDeviceClasses, all) || !reflect.DeepEqual(lim.VMDeviceClasses, all) ||
+		!lim.AllowPersistentHardware || !reflect.DeepEqual(lim.PersistentDeviceClasses, all) || lim.MaxPersistentHardwareVMs != 0 {
+		t.Errorf("wildcard without hardware limits = %+v, want all hardware", lim)
+	}
+	if lim.MaxVMs != 0 || lim.AllowRoot {
+		t.Errorf("other limits changed: %+v", lim)
+	}
+	lim = limitsOf(`{"job_device_classes": ["gpu"]}`)
+	if !reflect.DeepEqual(lim.JobDeviceClasses, []domain.DeviceClass{"gpu"}) || lim.VMDeviceClasses != nil || lim.PersistentDeviceClasses != nil {
+		t.Errorf("explicit wildcard limits = %+v, want gpu jobs only", lim)
+	}
+	if lim = limitsOf(`{"allow_persistent_hardware": false}`); lim.JobDeviceClasses != nil || lim.VMDeviceClasses != nil {
+		t.Errorf("explicit false on a wildcard rule = %+v, want no hardware", lim)
+	}
+}
+
+// A delegated admin can't open hardware by removing the policy's last hardware
+// limit, nor touch an explicitly empty one on a super-admin rule.
+func TestDelegatedHardwareOptInCannotBeUndone(t *testing.T) {
+	policy := func(admin, dev, other string) []byte {
+		return []byte(`{"nexus": [
+			{"principals": ["root"], "capabilities": ["*"], "limits": ` + admin + `},
+			{"principals": ["opsbot"], "capabilities": ["policy:delegate"]},
+			{"principals": ["dev"], "capabilities": ["build:submit"], "limits": ` + dev + `},
+			{"principals": ["other"], "capabilities": ["build:submit"], "limits": ` + other + `}]}`)
+	}
+	const jobs, none = `{"job_device_classes": ["gpu"]}`, `{}`
+	for name, tc := range map[string]struct {
+		old, new []byte
+		refused  bool
+	}{
+		"remove the last limit":              {policy(none, jobs, none), policy(none, none, none), true},
+		"empty the last limit":               {policy(none, jobs, none), policy(none, `{"job_device_classes": []}`, none), false},
+		"grant hardware to a limited rule":   {policy(none, jobs, none), policy(none, jobs, jobs), true},
+		"opt in":                             {policy(none, none, none), policy(none, jobs, none), false},
+		"drop an empty limit from a \"*\"":   {policy(`{"vm_device_classes": []}`, jobs, none), policy(none, jobs, none), true},
+		"add an empty limit to a \"*\" rule": {policy(none, jobs, none), policy(`{"vm_device_classes": []}`, jobs, none), true},
+	} {
+		err := CheckDelegatedPolicyChange(tc.old, tc.new, nil, []string{"opsbot"})
+		if errors.Is(err, ErrDelegatedPolicyChange) != tc.refused || (err != nil) != tc.refused {
+			t.Errorf("%s: err = %v, want refused = %v", name, err, tc.refused)
+		}
 	}
 }

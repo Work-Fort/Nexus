@@ -28,14 +28,14 @@ type hardwareCheck struct {
 // needs every class in vm_device_classes; a persistent VM needs
 // allow_persistent_hardware, every class in persistent_device_classes, and room
 // under max_persistent_hardware_vms. Job grants never count. Without a bound
-// policy (or one with acl rules only), for the loopback caller, with no hardware, or for a daemon call (no
+// policy (or one that sets no hardware limit on any rule), for the loopback caller, with no hardware, or for a daemon call (no
 // caller) on a VM without an owner, nothing is refused.
 func (s *VMService) checkHardwarePolicy(ctx context.Context, pe domain.AppPolicy, c hardwareCheck) error {
 	if pe == nil || !pe.Bound() || len(c.classes) == 0 {
 		return nil
 	}
-	if r, ok := pe.(interface{ HasNexusRules() bool }); ok && !r.HasNexusRules() {
-		return nil // acl rules alone limit no hardware, as for jobs
+	if r, ok := pe.(interface{ HasHardwareRestrictions() bool }); ok && !r.HasHardwareRestrictions() {
+		return nil // hardware limits are opt-in, as for jobs
 	}
 	caller, hasCaller := domain.PrincipalFromContext(ctx)
 	if hasCaller && caller.AuthMethod == "loopback" && caller.Subject == "loopback" {

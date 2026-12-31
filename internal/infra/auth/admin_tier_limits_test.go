@@ -12,6 +12,9 @@ func TestDelegatedLimitsWidening(t *testing.T) {
 	limited := guardEdit(t,
 		`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"]},`,
 		`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_memory_gib": 8}},`)
+	// Another rule opts the policy into hardware limits, so crew has no hardware.
+	const runner = `{"principals": ["runner"], "vm_scope": {"tags": ["ci"]}, "capabilities": ["vm:exec"]`
+	limited = replaceOnce(t, limited, runner, runner+`, "limits": {"job_device_classes": ["npu"]}`)
 	edit := func(newRule string) string {
 		return replaceOnce(t, limited,
 			`{"principals": ["group:crew"], "vm_scope": {"tags": ["build"]}, "capabilities": ["vm:exec"], "limits": {"max_vms": 2, "max_memory_gib": 8}},`, newRule)

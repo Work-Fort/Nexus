@@ -117,3 +117,51 @@ func TestSubmitHardwarePolicyEngineDevices(t *testing.T) {
 		}
 	}
 }
+
+// submitGPUJob submits a GPU job as who under policy and returns the error.
+func submitGPUJob(t *testing.T, policy, who string) error {
+	t.Helper()
+	pe, err := auth.ParsePolicy([]byte(policy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newBuildEnv(t, 4).env
+	e.inv = fakeInventory{inv: rootdomain.HostInventory{
+		Devices: map[rootdomain.DeviceClass][]rootdomain.HostDevice{rootdomain.DeviceClassGPU: {{Path: "/dev/kfd"}}},
+	}}
+	e.policy = func() *auth.PolicyEngine { return pe }
+	e.build()
+	d := e.doc("hw", `"baseline"`, 0, "fake")
+	ctx := auth.WithPrincipal(context.Background(), auth.Principal{Subject: who, AuthMethod: "apikey"})
+	_, err = e.svc.Submit(ctx, []byte(d[:len(d)-1]+`,"device_classes":["gpu"]}`))
+	return err
+}
+
+// Neither a "*" admin beside a restricted worker, nor anyone on a Fort whose
+// policy sets no hardware limit, meets a hidden hardware refusal on jobs.
+func TestWildcardAdminAllowedHardwareWithoutHiddenLimits(t *testing.T) {
+	if err := submitGPUJob(t, `{"nexus": [
+		{"principals": ["admin"], "capabilities": ["*"]},
+		{"principals": ["worker"], "capabilities": ["build:submit"], "limits": {"job_device_classes": ["gpu"]}}]}`, "admin"); err != nil {
+		t.Errorf("wildcard admin: %v, want allowed", err)
+	}
+	if err := submitGPUJob(t, `{"nexus": [
+		{"principals": ["dev"], "capabilities": ["vm:launch", "device:attach", "build:submit"]}]}`, "dev"); err != nil {
+		t.Errorf("policy without hardware limits: %v, want allowed", err)
+	}
+}
+
+// A jobs-only rule grants GPU jobs to its principals and to nobody else. Its VM
+// half is in internal/app.
+func TestExplicitJobsOnlyPolicyBlocksVMHardwareAndAllowsGPUJob(t *testing.T) {
+	const policy = `{"nexus": [
+		{"principals": ["dev"], "capabilities": ["vm:launch", "device:attach", "build:submit"], "limits": {"job_device_classes": ["gpu"]}},
+		{"principals": ["other"], "capabilities": ["vm:launch", "device:attach", "build:submit"]}]}`
+	if err := submitGPUJob(t, policy, "dev"); err != nil {
+		t.Errorf("dev: %v, want allowed", err)
+	}
+	var f *domain.ForbiddenError
+	if err := submitGPUJob(t, policy, "other"); !errors.As(err, &f) {
+		t.Errorf("other: %v, want 403", err)
+	}
+}
