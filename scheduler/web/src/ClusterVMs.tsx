@@ -367,7 +367,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
   return (
     <>
-      <PageHead crumb="Cluster & VMs" title="Cluster & VMs">
+      <PageHead title="Cluster & VMs">
         <Show when={node()}>
           <void-button
             class="ls-write"
@@ -541,7 +541,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                         {(m) => (
                           <tr>
                             <td class="ls-name">{m.id}</td>
-                            <td class="ls-num">{m.raft_id ?? "—"}</td>
+                            <td class="ls-num">{m.raft_id}</td>
                             <td>
                               <void-badge
                                 color={m.role === "voter" ? "success" : m.role === "witness" ? "info" : "default"}
@@ -550,7 +550,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                                 {m.role}
                               </void-badge>
                             </td>
-                            <td class="ls-mono ls-small">{m.addr || "—"}</td>
+                            <td class="ls-mono ls-small">{m.addr}</td>
                             <td class="ls-small">
                               {m.cordoned ? (m.draining ? "cordoned · draining" : "cordoned") : m.ephemeral ? "ephemeral" : "ready"}
                             </td>
@@ -1052,19 +1052,27 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                           <td class="ls-name">{m.name}</td>
                           <td class="ls-mono ls-small">{m.mount_point}</td>
                           <td>
-                            <Show when={m.active_transport} fallback={<span class="ls-muted">—</span>}>
+                            <Show when={m.active_transport}>
                               <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
                                 {m.active_transport!.toUpperCase()}
                               </void-badge>
                             </Show>
                           </td>
                           <td data-field="nfs-state">
-                            <void-state color={m.mounted ? "success" : m.error ? "error" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>
+                            {/* a failed mount differs from an unmounted one by its shape too, not only by its color */}
+                            <Show
+                              when={!m.mounted && m.error}
+                              fallback={<void-state color={m.mounted ? "success" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>}
+                            >
+                              <span class="ls-failed-state" data-field="nfs-failed">
+                                <Icons.warning /> unmounted
+                              </span>
+                            </Show>
                             <Show when={!m.mounted && m.error}>
                               <span class="ls-sub ls-small ls-error">{m.error}</span>
                             </Show>
                           </td>
-                          <td class="ls-mono ls-small ls-muted">{m.source || "—"}</td>
+                          <td class="ls-mono ls-small ls-muted">{m.source}</td>
                           <td class="ls-write">
                             <Show
                               when={m.mounted}

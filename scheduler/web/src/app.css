@@ -828,6 +828,19 @@ body {
   font-weight: var(--void-weight-medium);
 }
 
+/* a failure: a red triangle and a word, where the other states have a dot */
+.ls-failed-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--void-space-2);
+  white-space: nowrap;
+}
+
+.ls-failed-state > svg {
+  flex-shrink: 0;
+  color: var(--void-color-error);
+}
+
 .ls-dot {
   display: inline-block;
   width: 0.5rem;
@@ -2939,6 +2952,8 @@ void-table.ls-scroll {
   display: flex;
   flex-direction: column;
   gap: var(--void-space-2);
+  /* 24px under the cards, the gap of the stack included */
+  margin-top: calc(var(--void-space-6) - var(--void-space-3));
   padding-top: var(--void-space-2);
   border-top: var(--ls-hairline);
 }

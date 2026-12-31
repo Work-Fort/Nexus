@@ -80,12 +80,41 @@ test("the node's header has one state and a quiet line, no badges", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test("a mount's state is a dot and a word", async ({ page }) => {
+test("the memory panel says each state in a word, and lists as many VMs as the counts say", async ({ page }) => {
+  await open(page, "#/cluster");
+  await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+  await expect(page.locator(".ls-pagehead .ls-crumb")).toHaveCount(0); // it would repeat the title
+
+  const nodes = page.locator("[data-field='umem-nodes'] [data-field='umem-node-state']");
+  await expect(nodes).toHaveText(["online", "online"]);
+  for (const n of await nodes.all()) await expect(n).toHaveAttribute("color", "success");
+  expect(await nodes.first().evaluate((el) => el.localName)).toBe("void-state");
+
+  const vms = page.locator("[data-card='umem-vms'] li");
+  await expect(vms.locator("void-state")).toHaveText(["running", "stopped", "running"]);
+  for (const [i, color] of ["success", "default", "success"].entries()) await expect(vms.nth(i).locator("void-state")).toHaveAttribute("color", color);
+  // all VMs of the cluster, each once: not only the running ones, not a peer's twice
+  await expect(vms).toHaveCount(3);
+  await expect(page.locator("[data-field='count-vms']")).toHaveText("3");
+  await expect(page.locator("a[href='#/vms']")).toContainText("3");
+
+  const cards = (await page.locator(".ls-umem-compare").boundingBox())!;
+  const line = (await page.locator("[data-field='umem-nodes']").boundingBox())!;
+  expect(Math.round(line.y - cards.y - cards.height)).toBe(24);
+});
+
+test("a mount's state is a dot and a word, a failed one a triangle and a word", async ({ page }) => {
   await open(page, "#/nfs");
   const states = page.locator("[data-field='nfs-state']");
-  await expect(states.locator("void-state")).toHaveText(["mounted", "unmounted", "unmounted"]);
-  for (const [i, color] of ["success", "default", "error"].entries()) await expect(states.nth(i).locator("void-state")).toHaveAttribute("color", color);
+  await expect(states.locator("void-state")).toHaveText(["mounted", "unmounted"]);
+  for (const [i, color] of ["success", "default"].entries()) await expect(states.nth(i).locator("void-state")).toHaveAttribute("color", color);
   await expect(states.nth(2)).toContainText("connection refused");
+  await expect(states.nth(2).locator("void-state")).toHaveCount(0);
+  await expect(states.nth(2).locator("[data-field='nfs-failed']")).toHaveText("unmounted");
+  await expect(states.nth(2).locator("[data-field='nfs-failed'] svg")).toBeVisible();
+  // nothing to show is an empty cell, not a dash
+  await expect(page.locator("[data-field='nfs-table'] tbody tr").nth(1).locator("td").nth(2)).toHaveText("");
+  await expect(page.locator("[data-field='nfs-table']")).not.toContainText("—");
   await expect(states.locator("void-badge")).toHaveCount(0);
   // the dot is drawn by the theme
   expect(await states.first().locator("void-state").evaluate((el) => getComputedStyle(el, "::before").width)).toBe("8px");
