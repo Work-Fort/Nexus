@@ -1,4 +1,4 @@
-// The MicroVMs tab: the list of VMs on the left, the chosen one beside it with what can be done
+// The MicroVMs page: the list of VMs on the left, the chosen one beside it with what can be done
 // with it and its live log. On a narrow screen the chosen VM takes the list's place.
 import { For, Loading, Show, createMemo, createSignal, flush, lazy } from "solid-js";
 import type { JSX } from "@solidjs/web";

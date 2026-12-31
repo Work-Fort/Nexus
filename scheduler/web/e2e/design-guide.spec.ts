@@ -1,5 +1,5 @@
-// Three rules of the WorkFort design guide, on the Jobs and the Cluster & VMs screens: names in the
-// reading typeface (the names of jobs are looked at in jobs-shell.spec.ts, which has a queue), a state as a dot and a word, and a tab's count after its name, not in brackets.
+// Three rules of the WorkFort design guide, on the Jobs and the Machines and Shared storage screens: names in the
+// reading typeface (the names of jobs are looked at in jobs-shell.spec.ts, which has a queue), a state as a dot and a word, and the count of a page's rows in the sidebar.
 // NEXUS_SHOTS=<dir> also keeps pictures at 1440x900, in Voidable's Aurora theme with no skin.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -82,7 +82,7 @@ test("the node's header has one state and a quiet line, no badges", async ({ pag
 
 test("the memory panel says each state in a word, and lists as many VMs as the counts say", async ({ page }) => {
   await open(page, "#/cluster");
-  await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+  await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
   await expect(page.locator(".ls-pagehead .ls-crumb")).toHaveCount(0); // it would repeat the title
 
   const nodes = page.locator("[data-field='umem-nodes'] [data-field='umem-node-state']");
@@ -95,7 +95,7 @@ test("the memory panel says each state in a word, and lists as many VMs as the c
   for (const [i, color] of ["success", "default", "success"].entries()) await expect(vms.nth(i).locator("void-state")).toHaveAttribute("color", color);
   // all VMs of the cluster, each once: not only the running ones, not a peer's twice
   await expect(vms).toHaveCount(3);
-  await expect(page.locator("[data-field='count-vms']")).toHaveText("3");
+  await expect(page.locator("[data-field='nav-count-vms']")).toHaveText("3");
   await expect(page.locator("a[href='#/vms']")).toContainText("3");
 
   const cards = (await page.locator(".ls-umem-compare").boundingBox())!;
@@ -118,15 +118,54 @@ test("a mount's state is a dot and a word, a failed one a triangle and a word", 
   await expect(states.locator("void-badge")).toHaveCount(0);
   // the dot is drawn by the theme
   expect(await states.first().locator("void-state").evaluate((el) => getComputedStyle(el, "::before").width)).toBe("8px");
-  await shot(page, "cluster-nfs");
+  await shot(page, "shared-storage");
 });
 
-test("a tab's count follows its name, without brackets", async ({ page }) => {
+test("the cluster's pages have no tabs, and the sidebar counts what each holds", async ({ page }) => {
+  for (const [route, title, action, count] of [
+    ["#/machines", "Machines", "machines", "2"],
+    ["#/cluster", "Machines", "machines", "2"],
+    ["#/nfs", "Shared storage", "storage", "3"],
+    ["#/vms", "MicroVMs", "vms", "3"],
+    ["#/drives", "Drives", "drives", "3"],
+  ]) {
+    await open(page, route);
+    await expect(page.locator(".ls-pagehead h1")).toHaveText(title);
+    await expect(page.locator(".ls-pagehead .ls-crumb")).toHaveCount(0);
+    await expect(page.locator("main void-tabs")).toHaveCount(0);
+    await expect(page.locator(".ls-navlinks a[aria-current='page']")).toHaveAttribute("data-action", action);
+    await expect(page.locator(`[data-field='nav-count-${action}']`)).toHaveText(count);
+  }
+});
+
+test("Machines: the cluster's sections in order, then every machine and what this one does", async ({ page }) => {
+  await open(page, "#/machines");
+  await expect(page.locator("[data-card='machine']")).toHaveCount(2);
+  const found = await page.locator("main [data-card]").evaluateAll((all) => all.map((el) => el.getAttribute("data-card")));
+  const wanted = ["unified-memory", "cluster-node", "cluster-members", "machine", "queue"];
+  expect(found.filter((c, i) => wanted.includes(c!) && found.indexOf(c) === i)).toEqual(wanted);
+  await expect(page.locator("[data-field='version']")).toBeVisible();
+});
+
+test("on a phone the current screen's link is in view in the strip", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
   await open(page, "#/nfs");
-  await expect(page.locator("[data-field='count-nfs']")).toHaveText("3");
-  const quiet = await page.locator("[data-field='count-nfs']").evaluate((el) => getComputedStyle(el).color !== getComputedStyle(el.parentElement!).color);
-  expect(quiet).toBe(true);
-  await expect(page.locator("void-tabs-trigger[value='nfs']")).toHaveText(/^\s*Storage \(NFS\)\s+3\s*$/);
-  await expect(page.locator("void-tabs-trigger[value='vms']")).toHaveText(/^\s*MicroVMs\s+\d+\s*$/);
-  await expect(page.locator("void-tabs-trigger[value='drives']")).toHaveText(/^\s*Drives\s+\d+\s*$/);
+  await expect(page.locator("a[data-action='storage']")).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => (location.hash = "#/"));
+  await expect(page.locator("a[data-action='jobs']")).toBeInViewport({ ratio: 1 });
+});
+
+test("pictures of Machines and Shared storage on a desktop and a phone", async ({ page }) => {
+  test.skip(!process.env.NEXUS_SHOTS, "NEXUS_SHOTS is not set");
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const [route, name] of [["#/machines", "machines"], ["#/nfs", "shared-storage"]]) {
+      await open(page, "#/"); // the pictures' theme stays on the page until it is loaded anew
+      await open(page, route);
+      await page.reload();
+      await expect(page.locator(".ls-panel").first()).toBeVisible();
+      await expect(page.locator("[data-field='nav-count-storage']")).toHaveText("3");
+      await shot(page, `${name}-${width}x${height}`);
+    }
+  }
 });

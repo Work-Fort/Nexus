@@ -48,9 +48,9 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
         await page.screenshot({ path: join(shotsDir, `phase7-cluster-${vp.name}-${theme}.png`), fullPage: true });
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
 
-        // Verify Cluster tabs (MicroVMs, Drives, Storage (NFS)) do not overflow even at 360px mobile.
-        for (const tabValue of ["vms", "drives", "nfs"]) {
-          await page.locator(`void-tabs-trigger[value="${tabValue}"]`).click();
+        // The other pages of the cluster do not overflow even at 360px mobile.
+        for (const action of ["vms", "drives", "storage"]) {
+          await page.locator(`a[data-action="${action}"]`).click();
           await page.waitForTimeout(150);
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
         }
@@ -121,10 +121,11 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await expect(page.locator('[data-card="connection-error"]')).toContainText("valid authentication credentials required");
     await expect(page.locator('void-spinner[label="Loading the queue"]')).toHaveCount(0);
 
-    // 3. Tapping MicroVMs switches view even under 401 errors, and the Cluster tab beside it says the same.
+    // 3. Tapping MicroVMs switches view even under 401 errors, and Machines says the same.
     await page.locator('a[data-action="vms"]').click();
-    await page.locator('void-tabs-trigger[value="cluster"]').click();
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("MicroVMs");
+    await page.locator('a[data-action="machines"]').click();
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
     await expect(page.locator('[data-card="cluster-load-error"]')).toContainText("HTTP 401");
     await expect(page.locator('[data-field="umem-error"]')).toContainText("HTTP 401");
 
@@ -145,23 +146,13 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
       });
     });
     await page.locator('a[data-action="vms"]').click();
-    await page.locator('void-tabs-trigger[value="cluster"]').click();
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("MicroVMs");
+    await page.locator('a[data-action="machines"]').click();
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
     await expect(page.locator('[data-card="unified-memory"]')).toContainText("384 GiB across 2/2 nodes");
 
-    // 6. Cluster sub-tabs stay on a single horizontally scrollable row at 393px and Machines shows peer self name.
-    const tabsMetrics = await page.evaluate(() => {
-      const list = document.querySelector("void-tabs-list");
-      return {
-        height: list?.getBoundingClientRect().height ?? 999,
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-      };
-    });
-    expect(tabsMetrics.height).toBeLessThanOrEqual(52);
-    expect(tabsMetrics.scrollWidth).toBeLessThanOrEqual(tabsMetrics.innerWidth + 1);
-
-    await page.locator('a[data-action="machines"]').click();
+    // 6. The page fits at 393px and Machines shows peer self name.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     await expect(page.locator('[data-field="machines-note"]')).toContainText("primary-node");
     await expect(page.locator('[data-field="machines-note"]')).not.toContainText("127.0.0.1");
 
@@ -174,7 +165,7 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
         }),
       );
     });
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
 
     await page.evaluate(() => {
       window.dispatchEvent(
@@ -186,7 +177,7 @@ test("embedded Scope mount: mobile header, hash routing, 401 error recovery, and
     await expect(page.locator(".ls-pagehead h1")).toHaveText("Networks & VPN");
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus#/cluster")}`);
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus#/jobs")}`);
     await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
@@ -216,11 +207,10 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
             /* ignore */
           }
         }, theme);
-        await page.goto(`${srv.url}/ui/#/cluster`);
-        await page.locator('void-tabs-trigger[value="drives"]').click();
-        const shared = page.locator("void-tabs-content[value='drives'] tr", { hasText: "shared-tools" });
-        const single = page.locator("void-tabs-content[value='drives'] tr", { hasText: "runner-data" });
-        const spare = page.locator("void-tabs-content[value='drives'] tr", { hasText: "spare" });
+        await page.goto(`${srv.url}/ui/#/drives`);
+        const shared = page.locator("[data-field='drives-table'] tr", { hasText: "shared-tools" });
+        const single = page.locator("[data-field='drives-table'] tr", { hasText: "runner-data" });
+        const spare = page.locator("[data-field='drives-table'] tr", { hasText: "spare" });
         const narrow = vp.width < 761;
         if (narrow) {
           // on a phone each drive is a compact card: its actions sit beside its name
@@ -260,10 +250,10 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
 // the VM shown beside the list
 const shown = '[data-vm-id][aria-current="true"]';
 
-test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and show a VM", async ({ browser }) => {
+test("VM deep links: /nexus/vms and /nexus/vms/<id> open the MicroVMs page and show a VM", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
   const srv = await startMockServer({ lending: false, cordoned: false });
-  const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
+  const current = (page: import("@playwright/test").Page) => page.locator(".ls-navlinks a[aria-current='page']").getAttribute("data-action");
   const vmsLink = 'a[data-action="vms"]';
   try {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
@@ -271,36 +261,36 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
 
     // 1. mount(el, { route }) with Scope's canonical VM routes.
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms")}`);
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("MicroVMs");
     await expect(page.locator(vmsLink)).toHaveAttribute("aria-current", "page");
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("vms");
     await expect(page.locator('[data-vm-id="vm-01"]')).toBeVisible();
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/vm-02")}`);
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
     await expect(page.locator(shown)).toHaveCount(1);
 
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/forts/default/nexus/vms/vm-01")}`);
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
 
     // trailing slash: /nexus/vms/ is the list, /nexus/jobs/ the Jobs screen.
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/vms/")}`);
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01"); // the first, where there is room
     await page.goto(`${srv.url}/host-embedded.html?route=${encodeURIComponent("/nexus/jobs/")}`);
     await expect(page.locator(".ls-main h1").first()).toHaveText("Jobs");
 
-    // 2. workfort:deep-link while Cluster & VMs is already mounted.
+    // 2. workfort:deep-link while one of the cluster's pages is already mounted.
     const deepLink = (detail: unknown) =>
       page.evaluate((d) => window.dispatchEvent(new CustomEvent("workfort:deep-link", { detail: d })), detail);
     await deepLink({ serviceRoute: "#/cluster" });
-    await expect(page.locator(".ls-pagehead h1")).toHaveText("Cluster & VMs");
-    await expect.poll(() => activeTab(page)).toBe("cluster");
+    await expect(page.locator(".ls-pagehead h1")).toHaveText("Machines");
+    await expect.poll(() => current(page)).toBe("machines");
     await deepLink({ serviceRoute: "/vms/vm-01" });
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("vms");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await deepLink("/nexus#/vms/vm-02");
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
@@ -308,20 +298,20 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
     await deepLink({ serviceRoute: "/vms/ci-runner-alpha" });
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await deepLink({ serviceRoute: "/cluster" });
-    await expect.poll(() => activeTab(page)).toBe("cluster");
-    // manual tab clicks still work and stay put until the route changes
-    await page.locator('void-tabs-trigger[value="drives"]').click();
-    await expect.poll(() => activeTab(page)).toBe("drives");
+    await expect.poll(() => current(page)).toBe("machines");
+    // the sidebar still works, and its page stays put until the route changes
+    await page.locator('a[data-action="drives"]').click();
+    await expect.poll(() => current(page)).toBe("drives");
     await page.waitForTimeout(300);
-    await expect.poll(() => activeTab(page)).toBe("drives");
-    await page.locator('void-tabs-trigger[value="vms"]').click();
-    await expect.poll(() => activeTab(page)).toBe("vms");
+    await expect.poll(() => current(page)).toBe("drives");
+    await page.locator('a[data-action="vms"]').click();
+    await expect.poll(() => current(page)).toBe("vms");
     await deepLink({ serviceRoute: "/vms/vm-02" });
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-02");
-    await page.locator('void-tabs-trigger[value="nfs"]').click();
-    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await page.locator('a[data-action="storage"]').click();
+    await expect.poll(() => current(page)).toBe("storage");
     await page.waitForTimeout(300);
-    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await expect.poll(() => current(page)).toBe("storage");
     await ctx.close();
 
     // 3. Standalone hash routes, screenshots of the VM named, and a VM that is not there.
@@ -342,7 +332,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
         }, theme);
         await p.goto(`${srv.url}/ui/#/vms/vm-01`);
         await expect(p.locator(vmsLink)).toHaveAttribute("aria-current", "page");
-        await expect.poll(() => activeTab(p)).toBe("vms");
+        await expect.poll(() => current(p)).toBe("vms");
         await expect(p.locator('[data-card="vm-detail"] h3')).toHaveText("ci-runner-alpha");
         await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
         await p.waitForTimeout(300);
@@ -355,7 +345,7 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
     const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
     const p = await c.newPage();
     await p.goto(`${srv.url}/ui/#/vms`);
-    await expect.poll(() => activeTab(p)).toBe("vms");
+    await expect.poll(() => current(p)).toBe("vms");
     await expect(p.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
     await p.goto(`${srv.url}/ui/#/vms/no-such-vm`);
@@ -365,16 +355,16 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> pick the MicroVMs tab and sh
     await p.locator('[data-action="clear-vm-focus"]').click();
     await expect(p.locator('[data-card="vm-not-found"]')).toHaveCount(0);
     await expect.poll(() => p.evaluate(() => location.hash)).toBe("#/vms");
-    await expect.poll(() => activeTab(p)).toBe("vms");
+    await expect.poll(() => current(p)).toBe("vms");
     await c.close();
   } finally {
     await srv.close();
   }
 });
 
-test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<fort>/nexus paths", async ({ browser }) => {
+test("Scope route sync: shallow views and the cluster's pages live in /forts/<fort>/nexus paths", async ({ browser }) => {
   const srv = await startMockServer({ lending: false, cordoned: false });
-  const activeTab = (page: import("@playwright/test").Page) => page.locator("void-tabs").evaluate((el) => (el as HTMLElement & { value?: string }).value ?? el.getAttribute("value"));
+  const current = (page: import("@playwright/test").Page) => page.locator(".ls-navlinks a[aria-current='page']").getAttribute("data-action");
   const where = (page: import("@playwright/test").Page) => page.evaluate(() => ({ path: location.pathname + location.search, hash: location.hash }));
   const h1 = (page: import("@playwright/test").Page) => page.locator(".ls-main h1");
   const base = "/forts/default/nexus";
@@ -383,20 +373,19 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     const page = await ctx.newPage();
 
     // 1. Restore from props.route (the address the host was loaded at).
-    for (const [sub, tab] of [
-      ["/cluster", "cluster"],
-      ["/vms", "vms"],
-      ["/vms/vm-01", "vms"],
-      ["/drives", "drives"],
-      ["/nfs", "nfs"],
+    for (const [sub, action, title] of [
+      ["/cluster", "machines", "Machines"],
+      ["/vms", "vms", "MicroVMs"],
+      ["/vms/vm-01", "vms", "MicroVMs"],
+      ["/drives", "drives", "Drives"],
+      ["/nfs", "storage", "Shared storage"],
     ] as const) {
       await page.goto(`${srv.url}${base}${sub}`);
       await expect(page.locator(".ls-app[data-embedded='true']")).toBeVisible();
-      await expect(h1(page)).toHaveText("Cluster & VMs");
-      await expect.poll(() => activeTab(page)).toBe(tab);
+      await expect(h1(page)).toHaveText(title);
+      await expect.poll(() => current(page)).toBe(action);
       expect(await where(page)).toEqual({ path: `${base}${sub}`, hash: "" });
     }
-    await expect(page.locator('[data-vm-id="vm-01"]')).toHaveCount(1);
     await page.goto(`${srv.url}${base}/vms/vm-01`);
     await expect(page.locator(shown)).toHaveAttribute("data-vm-id", "vm-01");
     await page.goto(`${srv.url}${base}/disk`);
@@ -406,7 +395,7 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     // A legacy hash route is restored and rewritten in place to its path form; one-shot jump
     // parameters leave the address, other query parameters stay.
     await page.goto(`${srv.url}${base}?seq=4&keep=1#/cluster`);
-    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect(h1(page)).toHaveText("Machines");
     await expect.poll(() => where(page)).toEqual({ path: `${base}/cluster?keep=1`, hash: "" });
 
     // 2. In-app navigation pushes clean path URLs (no hash).
@@ -414,14 +403,14 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     await expect(h1(page)).toHaveText("Jobs");
     const historyStart = await page.evaluate(() => history.length);
     await page.locator('a[data-action="vms"]').click();
-    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect(h1(page)).toHaveText("MicroVMs");
     await expect.poll(() => where(page)).toEqual({ path: `${base}/vms`, hash: "" });
-    await page.locator('void-tabs-trigger[value="drives"]').click();
+    await page.locator('a[data-action="drives"]').click();
     await expect.poll(() => where(page)).toEqual({ path: `${base}/drives`, hash: "" });
-    await page.locator('void-tabs-trigger[value="nfs"]').click();
+    await page.locator('a[data-action="storage"]').click();
     await expect.poll(() => where(page)).toEqual({ path: `${base}/nfs`, hash: "" });
-    await page.locator('void-tabs-trigger[value="cluster"]').click();
-    await expect.poll(() => where(page)).toEqual({ path: `${base}/cluster`, hash: "" });
+    await page.locator('a[data-action="machines"]').click();
+    await expect.poll(() => where(page)).toEqual({ path: `${base}/machines`, hash: "" });
     await page.locator('a[data-action="disk"]').click();
     await expect(h1(page)).toHaveText("Disks and models");
     expect(await where(page)).toEqual({ path: `${base}/disk`, hash: "" });
@@ -435,29 +424,29 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     await page.locator('a[data-action="jobs"]').click();
     expect(await page.evaluate(() => history.length)).toBe(historyStart + 7);
 
-    // 3. Back and Forward restore screens and tabs (popstate).
+    // 3. Back and Forward restore screens (popstate).
     await page.goBack();
     await expect(h1(page)).toHaveText("Networks & VPN");
     await page.goBack();
     await expect(h1(page)).toHaveText("Disks and models");
     await page.goBack();
-    await expect(h1(page)).toHaveText("Cluster & VMs");
-    await expect.poll(() => activeTab(page)).toBe("cluster");
+    await expect(h1(page)).toHaveText("Machines");
+    await expect.poll(() => current(page)).toBe("machines");
     await page.goBack();
-    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await expect.poll(() => current(page)).toBe("storage");
     await page.goBack();
-    await expect.poll(() => activeTab(page)).toBe("drives");
+    await expect.poll(() => current(page)).toBe("drives");
     await page.goForward();
-    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await expect.poll(() => current(page)).toBe("storage");
     expect(await where(page)).toEqual({ path: `${base}/nfs`, hash: "" });
 
-    // 4. A host reload restores the exact screen and tab.
+    // 4. A host reload restores the exact screen.
     await page.goto(`${srv.url}${(await where(page)).path}`);
-    await expect(h1(page)).toHaveText("Cluster & VMs");
-    await expect.poll(() => activeTab(page)).toBe("nfs");
+    await expect(h1(page)).toHaveText("Shared storage");
+    await expect.poll(() => current(page)).toBe("storage");
 
     // 5. The host going to another of its pages is not followed, and history is left alone.
-    await page.locator('void-tabs-trigger[value="drives"]').click();
+    await page.locator('a[data-action="drives"]').click();
     await expect.poll(() => where(page)).toEqual({ path: `${base}/drives`, hash: "" });
     await page.evaluate(() => {
       history.pushState(null, "", "/forts/default/chat");
@@ -465,31 +454,31 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
     });
     await page.waitForTimeout(200);
     expect(await where(page)).toEqual({ path: "/forts/default/chat", hash: "" });
-    await expect(h1(page)).toHaveText("Cluster & VMs");
-    await expect.poll(() => activeTab(page)).toBe("drives");
+    await expect(h1(page)).toHaveText("Drives");
+    await expect.poll(() => current(page)).toBe("drives");
     await page.goBack();
-    await expect(h1(page)).toHaveText("Cluster & VMs");
+    await expect(h1(page)).toHaveText("Drives");
     expect(await where(page)).toEqual({ path: `${base}/drives`, hash: "" });
     await ctx.close();
 
-    // 6. Standalone hash routes keep working, and tab clicks keep hash URLs.
+    // 6. Standalone hash routes keep working, and clicks in the sidebar keep hash URLs.
     const sctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
     const sp = await sctx.newPage();
-    for (const [route, tab] of [
-      ["#/cluster", "cluster"],
-      ["#/vms", "vms"],
-      ["#/vms/vm-01", "vms"],
-      ["#/drives", "drives"],
-      ["#/nfs", "nfs"],
+    for (const [route, action, title] of [
+      ["#/cluster", "machines", "Machines"],
+      ["#/vms", "vms", "MicroVMs"],
+      ["#/vms/vm-01", "vms", "MicroVMs"],
+      ["#/drives", "drives", "Drives"],
+      ["#/nfs", "storage", "Shared storage"],
     ] as const) {
       await sp.goto(`${srv.url}/ui/${route}`);
-      await expect(h1(sp)).toHaveText("Cluster & VMs");
-      await expect.poll(() => activeTab(sp)).toBe(tab);
+      await expect(h1(sp)).toHaveText(title);
+      await expect.poll(() => current(sp)).toBe(action);
     }
-    await sp.locator('void-tabs-trigger[value="drives"]').click();
+    await sp.locator('a[data-action="drives"]').click();
     await expect.poll(() => where(sp)).toEqual({ path: "/ui/", hash: "#/drives" });
     await sp.goBack();
-    await expect.poll(() => activeTab(sp)).toBe("nfs");
+    await expect.poll(() => current(sp)).toBe("storage");
     await sctx.close();
   } finally {
     await srv.close();
@@ -499,7 +488,7 @@ test("Scope route sync: shallow views and Cluster & VMs tabs live in /forts/<for
 // Interrupting an agent VM: the confirm dialog names the VM and who runs in it, the row then reads
 // paused and held with Resume, and Stop and Release hold in its menu. Resume asks to continue the interrupted command;
 // Release asks, then stops the VM and releases it.
-test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
+test("interrupt a VM from the MicroVMs page", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
   const sizes = [
     { name: "1440", width: 1440, height: 900 },
@@ -519,8 +508,7 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
             /* ignore */
           }
         }, theme);
-        await page.goto(`${srv.url}/ui/#/cluster`);
-        await page.locator('void-tabs-trigger[value="vms"]').click();
+        await page.goto(`${srv.url}/ui/#/vms`);
         await page.locator('[data-vm-id="vm-01"]').click();
         const row = page.locator('[data-card="vm-detail"]');
         await expect(row).toContainText("running");
@@ -573,7 +561,7 @@ test("interrupt a VM from the MicroVMs tab", async ({ browser }) => {
   }
 });
 
-test("memory lending: Cluster & VMs in both states (reserved and lending) at 1440 and 390, light and dark", async ({ browser }) => {
+test("memory lending: Machines in both states (reserved and lending) at 1440 and 390, light and dark", async ({ browser }) => {
   mkdirSync(shotsDir, { recursive: true });
   for (const lending of [false, true]) {
     const srv = await startMockServer({ lending, cordoned: false });

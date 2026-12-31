@@ -127,8 +127,7 @@ test("a drive's draft survives the reloads of the list behind it", async ({ page
   await page.route("**/v1/drives", (r) =>
     r.fulfill({ json: [{ id: "d1", name: "vol", size_bytes: 1 << 30, mount_path: "/data", node_id: "primary-node", created_at: "2026-12-10T08:00:00Z" }] }),
   );
-  await embed(page, "/cluster");
-  await page.locator("void-tabs-trigger[value='drives']").click();
+  await embed(page, "/drives");
   await expectStaysIdle(page);
   await page.locator("[data-action='drive-menu']").click();
   await page.locator("[data-action='clone-drive']").click();
@@ -147,8 +146,7 @@ test("a drive's draft survives the reloads of the list behind it", async ({ page
 
 test("a VM console marks it while it is open", async ({ page }) => {
   await page.routeWebSocket(/\/console/, (ws) => ws.send("$ "));
-  await embed(page, "/cluster");
-  await page.locator("void-tabs-trigger[value='vms']").click();
+  await embed(page, "/vms");
   await expectStaysIdle(page);
   await page.locator("[data-action='vm-console']").first().click();
   const dialog = page.locator("[data-card='vm-console']");

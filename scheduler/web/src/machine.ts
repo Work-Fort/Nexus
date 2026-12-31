@@ -56,11 +56,11 @@ export function switchMachine(name: string) {
   if (name && NAME.test(name)) url.searchParams.set("machine", name);
   else url.searchParams.delete("machine");
   const base = fortBase();
+  const own = (route: string) => /^#?\/(job\/.*|machines|cluster)$/.test(route); // #/cluster is the machines list too
   if (base) {
-    const sub = url.pathname.slice(base.length);
-    if (sub.startsWith("/job/") || sub === "/machines" || url.hash.startsWith("#/job/") || url.hash === "#/machines") url.pathname = base;
+    if (own(url.pathname.slice(base.length)) || own(url.hash)) url.pathname = base;
     url.hash = "";
-  } else if (url.hash.startsWith("#/job/") || url.hash === "#/machines") url.hash = "#/";
+  } else if (own(url.hash)) url.hash = "#/";
   location.assign(url.toString());
 }
 

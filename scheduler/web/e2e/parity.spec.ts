@@ -130,7 +130,7 @@ for (const viewport of sizes) {
       expect(await fits(page)).toBe(true);
     });
 
-    test("the Storage tab lists the host shares the caller may attach", async ({ page }) => {
+    test("the Shared storage page lists the host shares the caller may attach", async ({ page }) => {
       await open(page, "#/nfs");
       const shares = card(page, "host-shares");
       await expect(shares.locator("h2")).toHaveText("Host shares");

@@ -30,6 +30,7 @@ export const Icons = {
   machines: () => icon(<path d="M4 4h8v8H4zM6.5 6.5h3v3h-3zM6 4V1.8M10 4V1.8M6 14.2V12M10 14.2V12M4 6H1.8M4 10H1.8M14.2 6H12M14.2 10H12" />),
   networks: () => icon(<path d="M8 5.2a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM3.6 14a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM12.4 14a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2zM7.2 5l-2.8 6M8.8 5l2.8 6M5.2 12.4h5.6" />),
   disk: () => icon(<path d="M8 6c3 0 5-.9 5-2s-2-2-5-2-5 .9-5 2 2 2 5 2zM3 4v8c0 1.1 2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2 2 5 2s5-.9 5-2" />),
+  storage: () => icon(<path d="M2 12V4a1 1 0 0 1 1-1h3.2l1.6 2H13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />),
   usage: () => icon(<path d="M3.5 13.5V9M8 13.5v-11M12.5 13.5V6.5" />),
   states: () => icon(<path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />),
   grip: () => icon(<path d="M6 3.5v.01M10 3.5v.01M6 8v.01M10 8v.01M6 12.5v.01M10 12.5v.01" stroke-width="2" />),
@@ -59,18 +60,21 @@ export function listen<E extends Event = CustomEvent<any>>(type: string, handler
   };
 }
 
-// Panel is a titled section: the heading stands outside, the content sits in a hairline frame.
-export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Element; actions?: JSX.Element; flush?: boolean; count?: number; children: JSX.Element }) {
+// Panel is a titled section: the heading stands outside, the content sits in a hairline frame. One
+// that is all its page shows is named by the page's title: it takes a label and has no heading.
+export function Panel(props: { card: string; title?: JSX.Element; label?: string; meta?: JSX.Element; actions?: JSX.Element; flush?: boolean; count?: number; children: JSX.Element }) {
   return (
-    <section class="ls-panel" data-card={props.card} data-count={props.count} aria-label={typeof props.title === "string" ? props.title : undefined}>
-      <header class="ls-panel-head">
-        <h2>{props.title}</h2>
-        <span class="ls-grow" />
-        <Show when={props.meta}>
-          <span class="ls-meta">{props.meta}</span>
-        </Show>
-        {props.actions}
-      </header>
+    <section class="ls-panel" data-card={props.card} data-count={props.count} aria-label={props.label ?? (typeof props.title === "string" ? props.title : undefined)}>
+      <Show when={!props.label}>
+        <header class="ls-panel-head">
+          <h2>{props.title}</h2>
+          <span class="ls-grow" />
+          <Show when={props.meta}>
+            <span class="ls-meta">{props.meta}</span>
+          </Show>
+          {props.actions}
+        </header>
+      </Show>
       <div class={["ls-panel-body", { "ls-flush": props.flush }]}>
         {props.children}
       </div>
