@@ -3208,6 +3208,10 @@ void-table.ls-scroll {
 void-badge[data-field="storage-stale"] {
   max-width: 100%;
   height: auto;
+  padding-block: var(--void-space-1);
+  border-radius: var(--void-radius-md);
+  line-height: 1.4;
+  text-align: left;
   white-space: normal;
 }
 
