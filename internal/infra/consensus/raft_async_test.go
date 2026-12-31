@@ -234,11 +234,44 @@ func TestRaftAsyncSend_QueueFullReportsUnreachableWithoutBlocking(t *testing.T) 
 	for _, tr := range c.tr {
 		tr.setBlocked("laptop1", true)
 	}
+	c.overflowQueue(t, "node1", "laptop1")
 	mustReturn(t, "300 leader ticks with a hung peer", func() {
 		for range 300 {
 			c.nodes["node1"].Tick(context.Background())
 		}
 	})
+}
+
+// overflowQueue sends to a blocked peer until from's queue for it overflows, and checks that
+// from then marks the peer unreachable. Ticks alone don't get there: a leader ticked faster
+// than the others answer steps down and stops sending.
+func (c *asyncCluster) overflowQueue(t *testing.T, from, to string) {
+	t.Helper()
+	n, rid := c.nodes[from], c.nodes[to].raftID
+	n.mu.Lock()
+	peers := map[uint64]PeerConfig{rid: n.peersByID[rid]}
+	term := n.rn.Status().GetTerm()
+	n.mu.Unlock()
+	fill := func() {
+		for range peerQueueCap + 2 { // one more may be in the sender's hands
+			typ, src, dst, tm := raftpb.MsgHeartbeat, n.raftID, rid, term
+			n.enqueueMessages([]*raftpb.Message{{Type: &typ, From: &src, To: &dst, Term: &tm}}, peers, c.tr[from])
+		}
+	}
+	// A send that began before the peer was blocked can still succeed and mark it reachable,
+	// so fill again until the mark stays.
+	deadline := time.Now().Add(tickGuard)
+	for time.Now().Before(deadline) {
+		mustReturn(t, "sending to a hung peer", fill)
+		time.Sleep(5 * time.Millisecond)
+		n.logMu.Lock()
+		marked := n.unreachable[rid]
+		n.logMu.Unlock()
+		if marked {
+			return
+		}
+	}
+	t.Fatalf("%s is not marked unreachable although its queue is full", to)
 }
 
 func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
@@ -264,6 +297,7 @@ func TestRaftLogging_StateChangesAndEdgeTriggeredReachability(t *testing.T) {
 		c.tickAll(t, ctx)
 		time.Sleep(3 * time.Millisecond)
 	}
+	c.overflowQueue(t, "node1", "laptop1")
 	for _, tr := range c.tr {
 		tr.setBlocked("laptop1", false)
 	}
