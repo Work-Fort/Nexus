@@ -22,6 +22,7 @@ type Store interface {
 	domain.VirtualNetworkStore
 	domain.PublishStore
 	domain.KeyedStore
+	domain.ExecTokenStore
 	domain.DriveCredentialStore
 	io.Closer
 }

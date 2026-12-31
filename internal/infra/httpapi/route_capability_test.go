@@ -38,6 +38,9 @@ var routeCapabilities = map[string][]string{
 	"POST /v1/vms/{id}/exec":                     {"vm:exec"},
 	"POST /v1/vms/{id}/exec/stream":              {"vm:exec"},
 	"GET /v1/vms/{id}/exec/stream":               {"vm:exec"},
+	"POST /v1/vms/{id}/exec-tokens":              {"vm:launch"}, // also needs vm:exec
+	"DELETE /v1/vms/{id}/exec-tokens":            {"vm:launch"},
+	"DELETE /v1/vms/{id}/exec-tokens/{token_id}": {"vm:launch"},
 	"POST /v1/vms/{id}/export":                   {"vm:launch"},
 	"POST /v1/vms/{id}/heartbeat":                {"vm:exec", "vm:launch"},
 	"PUT /v1/vms/{id}/image":                     {"vm:launch"},

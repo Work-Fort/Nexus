@@ -70,6 +70,8 @@ type Pass struct {
 	secrets auth.VMAccess
 	redact  bool
 	head    bool
+	// tokenCaller is sent as HeaderExecTokenCaller, when set.
+	tokenCaller string
 }
 
 // Authorize decides whether r, whose decoded path on the peer is path, may be
@@ -78,6 +80,9 @@ func Authorize(r *http.Request, c Caller, peer Peer, path string) (*Pass, *Refus
 	route := ParseRoute(r.Method, path)
 	if route.kind == routeOther {
 		return nil, nil
+	}
+	if route.kind == routeTokens {
+		return authorizeTokens(r, c, peer, route)
 	}
 	// Whatever the policy grants, the identity that runs in a VM may not stop,
 	// change or delete it, so the VM is read for every such request.
@@ -449,8 +454,12 @@ func setBody(r *http.Request, raw []byte) {
 
 // Rewrite applies the decision to the outgoing request.
 func (p *Pass) Rewrite(out *http.Request) {
+	out.Header.Del(HeaderExecTokenCaller) // never the client's own
 	if p == nil {
 		return
+	}
+	if p.tokenCaller != "" {
+		out.Header.Set(HeaderExecTokenCaller, p.tokenCaller)
 	}
 	if p.path != "" {
 		out.URL.Path, out.URL.RawPath = p.path, ""

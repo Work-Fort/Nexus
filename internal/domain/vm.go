@@ -255,8 +255,12 @@ type VM struct {
 	// RunsAs is the identity that runs inside the VM, empty = not known. That
 	// identity may not stop, change or delete the VM.
 	RunsAs string
-	Name   string
-	Tags   []string
+	// Creator is the authenticated identity that created the VM, empty when
+	// there was none (the local host, a cluster peer). Only it may mint and
+	// revoke the VM's exec tokens; it never changes, also not with the owner.
+	Creator string
+	Name    string
+	Tags    []string
 	// Labels are free key=value pairs set at create (see ValidateLabels).
 	// Nexus gives them no meaning; they are never used for authorization.
 	// AllLabels adds the labels Nexus sets itself.

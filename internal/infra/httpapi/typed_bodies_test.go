@@ -260,12 +260,7 @@ var muxRequests = map[string]bool{
 // pendingRequestFields are Proto request fields that a newer Proto release
 // added before their handler support landed. Keep it short: each entry names
 // the change that reads it, and goes once that change is in.
-var pendingRequestFields = map[string]bool{
-	// Added by the Proto bump for job execution attempts; single-VM exec tokens
-	// are separate work.
-	"workfort.nexus.v1.CreateVmRequest.exec_token":         true,
-	"workfort.nexus.v1.CreateVmRequest.exec_token_ttl_sec": true,
-}
+var pendingRequestFields = map[string]bool{}
 
 // Every field of each typed request is a key its handler reads, so no field a
 // caller sends is lost, and every typed request route is a huma operation

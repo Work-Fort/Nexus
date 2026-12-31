@@ -69,6 +69,8 @@ type CreateVMInput struct {
 		SecretFiles      []secretFileBody    `json:"secret_files,omitempty" maxItems:"16" doc:"Files for the VM's first run, each at /run/nexus/secrets/<name> in a read-only tmpfs owned by root. Held in the daemon's memory only: never stored, and never returned (responses show secrets, without content). An explicit stop or delete wipes them"`
 		SecretFilesOn    string              `json:"secret_files_on_restart,omitempty" enum:"drop,keep" doc:"What a restart by the restart policy or health check does with the secret files: drop (default) starts the VM without them, labelled nexus.secrets=missing; keep reuses the daemon's in-memory copy while the daemon runs"`
 		DeviceClasses    []string            `json:"device_classes,omitempty" doc:"Host hardware classes the VM claims at each start: gpu, npu or rdma (duplicates dropped). Needs a bounded memory limit; not under Kata. The policy-only class device and unknown classes are refused with 400"`
+		ExecToken        bool                `json:"exec_token,omitempty" doc:"Also mint an exec token for the VM, returned once with the first answer. Only on POST /v1/keyed/vms; refused here"`
+		ExecTokenTTLSec  *int32              `json:"exec_token_ttl_sec,omitempty" doc:"Lifetime of the exec token from now, more than 0; needs exec_token"`
 	}
 }
 
@@ -982,6 +984,8 @@ func mapDomainError(err error) error {
 		return huma.NewError(http.StatusConflict, err.Error())
 	case errors.As(err, &denied):
 		return huma.NewError(http.StatusForbidden, err.Error())
+	case errors.Is(err, domain.ErrExecTokenInvalid):
+		return huma.NewError(http.StatusUnauthorized, domain.ErrExecTokenInvalid.Error())
 	case errors.Is(err, domain.ErrNotFound):
 		return huma.NewError(http.StatusNotFound, "not found")
 	case errors.Is(err, domain.ErrAlreadyExists):
@@ -1045,6 +1049,7 @@ func registerRoutes(mux humago.Mux, svc *app.VMService, health *app.HealthServic
 
 	registerVMRoutes(api, svc)
 	registerVMActivityRoutes(api, svc)
+	registerExecTokenRoutes(api, svc)
 	registerDriveRoutes(api, svc)
 	registerDriveSnapshotRoutes(api, svc)
 	registerDriveSnapshotScheduleRoutes(api, svc)
@@ -1182,6 +1187,13 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *CreateVMInput) (*VMOutput, error) {
 		if input.Body.IdempotencyKey != "" {
 			return nil, errKeyOnLegacyCreate("/v1/keyed/vms")
+		}
+		if input.Body.ExecToken || input.Body.ExecTokenTTLSec != nil {
+			if files, ferr := toSecretFiles(input.Body.SecretFiles); ferr == nil {
+				domain.WipeSecretFiles(files)
+			}
+			return nil, newCodedError(http.StatusBadRequest, "exec_token_unsupported",
+				"exec_token is only accepted on POST /v1/keyed/vms")
 		}
 		vm, err := createVMFromInput(ctx, svc, input)
 		if err != nil {
@@ -1394,7 +1406,7 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 	}, func(ctx context.Context, input *ExecVMInput) (*ExecOutput, error) {
 		result, err := svc.ExecVM(ctx, input.ID, input.Body.Cmd)
 		if err != nil {
-			return nil, mapDomainError(err)
+			return nil, mapDomainError(domain.ExecTokenError(ctx, err))
 		}
 		return &ExecOutput{Body: execResponse{
 			ExitCode: result.ExitCode,
@@ -1675,8 +1687,9 @@ func registerVMRoutes(api huma.API, svc *app.VMService) {
 
 		exitCode, err := svc.ExecStreamVM(ctx, input.ID, input.Body.Cmd, stdoutW, stderrW)
 		if err != nil {
+			err = domain.ExecTokenError(ctx, err)
 			exit := exitData{ExitCode: -1}
-			if ctx.Err() == nil { // not just the caller giving up
+			if ctx.Err() == nil || errors.Is(err, domain.ErrExecTokenInvalid) { // not just the caller giving up
 				exit.Error = mapDomainError(err).Error()
 			}
 			mu.Lock()

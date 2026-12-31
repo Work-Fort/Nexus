@@ -589,6 +589,9 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		// Releasing a hold is like a start, not a delete. A snapshot named
 		// "hold" is still deleted with vm:delete.
 		return []string{"vm:launch"}, false
+	case method == http.MethodDelete && vmRest != reqPath && isExecTokensPath(vmRest):
+		// Revoking exec tokens is for who launched the VM, not a delete.
+		return []string{"vm:launch"}, false
 	case method == http.MethodPost && reqPath == "/v1/keyed/vms":
 		return []string{"vm:launch"}, false
 	case method == http.MethodPost && strings.HasPrefix(reqPath, "/v1/keyed/vms/") && strings.HasSuffix(reqPath, "/conditional-delete"):
@@ -904,4 +907,11 @@ func (e *PolicyEngine) ExplicitCapabilitiesWithPrefix(p Principal, prefix string
 		}
 	}
 	return out
+}
+
+// isExecTokensPath reports whether vmRest is "{id}/exec-tokens" or
+// "{id}/exec-tokens/{token_id}", and not a snapshot that has that name.
+func isExecTokensPath(vmRest string) bool {
+	id, rest, ok := strings.Cut(vmRest, "/exec-tokens")
+	return ok && (rest == "" || rest[0] == '/') && !strings.Contains(id+"/", "/snapshots/")
 }

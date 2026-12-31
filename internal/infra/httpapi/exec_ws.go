@@ -114,12 +114,12 @@ func handleExecStreamWS(svc *app.VMService) http.HandlerFunc {
 		id := r.PathValue("id")
 		// A missing VM is reported in the stream, which has a code for it.
 		if err := svc.CheckExec(r.Context(), id); err != nil && !errors.Is(err, domain.ErrNotFound) {
-			writeDomainError(w, err)
+			writeDomainError(w, domain.ExecTokenError(r.Context(), err))
 			return
 		}
 		limits, err := svc.ExecLimits(r.Context())
 		if err != nil {
-			writeDomainError(w, err)
+			writeDomainError(w, domain.ExecTokenError(r.Context(), err))
 			return
 		}
 		ws, err := execUpgrader.Upgrade(w, r, nil) // answers a failure itself
@@ -220,6 +220,8 @@ func (s *execSession) outcome(res domain.ExecStreamResult, err error) *nexusv1.E
 	s.mu.Unlock()
 	exit := &nexusv1.ExecStreamExit{ExitCode: int32(res.ExitCode), TimedOut: res.TimedOut, Truncated: res.Truncated || dropped} //nolint:gosec // exit codes fit
 	switch cause := context.Cause(s.ctx); {
+	case errors.Is(cause, domain.ErrExecTokenInvalid):
+		return execErrorMessage(execFailureOf(domain.ErrExecTokenInvalid))
 	case violation != nil:
 		return execErrorMessage(*violation)
 	case errors.Is(cause, errExecDisconnected):
@@ -244,7 +246,7 @@ func execFailureOf(err error) execFailure {
 		return execFailure{execInvalidArgument, message}
 	case errors.Is(err, domain.ErrNotFound):
 		return execFailure{execNotFound, message}
-	case errors.Is(err, domain.ErrInvalidState):
+	case errors.Is(err, domain.ErrInvalidState), errors.Is(err, domain.ErrExecTokenInvalid):
 		return execFailure{execFailedPrecondition, message}
 	}
 	return execFailure{execInternal, message}
@@ -373,7 +375,14 @@ func (s *execSession) read() (*nexusv1.ExecStreamClientMessage, *execFailure, er
 
 func (s *execSession) readStart() (*nexusv1.ExecStreamStart, *execFailure, error) {
 	s.ws.SetReadDeadline(time.Now().Add(execStartTimeout)) //nolint:errcheck // then reading fails, too
+	// The exec token may end before the start arrives.
+	stop := context.AfterFunc(s.ctx, func() { s.ws.SetReadDeadline(time.Now()) }) //nolint:errcheck // as above
+	defer stop()
 	msg, failure, err := s.read()
+	if errors.Is(context.Cause(s.ctx), domain.ErrExecTokenInvalid) {
+		f := execFailureOf(domain.ErrExecTokenInvalid)
+		return nil, &f, nil
+	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return nil, &execFailure{execProtocolError, "no start message arrived in time"}, nil

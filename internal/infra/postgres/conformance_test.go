@@ -30,3 +30,7 @@ func TestDriveCredentialConformance(t *testing.T) {
 	testDSN(t)
 	storetest.RunDriveCredentials(t, func(t *testing.T) domain.DriveCredentialStore { return openTestStore(t) })
 }
+
+func TestExecTokenConformance(t *testing.T) {
+	storetest.RunExecTokens(t, func(t *testing.T) domain.ExecTokenStore { return openTestStore(t) })
+}

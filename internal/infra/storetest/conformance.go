@@ -207,6 +207,7 @@ func richVM(t *testing.T, s Store) *domain.VM {
 	}))
 	vm := newVM("vm-rich", "rich", "agent", "blue")
 	vm.RunsAs = "agent-a"
+	vm.Creator = "oidc:lead-a"
 	vm.Labels = map[string]string{"team": "core", "tier": "gold"}
 	vm.User, vm.AdditionalGIDs = "1000:1000", []uint32{44, 993}
 	vm.IP, vm.Gateway, vm.NetNSPath = "10.0.0.2", "10.0.0.1", "/run/netns/rich"

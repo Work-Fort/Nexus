@@ -163,6 +163,9 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 				httpapi.RegisterClusterRemoteDeviceRoutesWithBridges(mux, vmRT.remoteDevices, vmRT.svc.CallerPolicy, devicePeerView,
 					host, &remoteDeviceVMs{svc: vmRT.svc, fwd: vmForwarder})
 			},
+			ExecTokenGate: func(next, routes http.Handler) http.Handler {
+				return httpapi.ExecTokenGate(next, routes, vmRT.svc, vmForwarder)
+			},
 			RemoteDevices:   vmRT.remoteDevices,
 			DriveStorage:    vmRT.svc.DriveStorageUsage,
 			AttemptPreparer: attemptPrep,
@@ -670,6 +673,7 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 	svcOpts = append(svcOpts, app.WithDriveSnapshotStore(store))
 	svcOpts = append(svcOpts, app.WithDriveSnapshotScheduleStore(store))
 	svcOpts = append(svcOpts, app.WithKeyedStore(store))
+	svcOpts = append(svcOpts, app.WithExecTokenStore(store))
 	// Host-local drive credentials, signed by Hive with this node's own
 	// enrollment certificate. Without one, csr_issuer reports why.
 	var svcRef *app.VMService
@@ -955,7 +959,7 @@ func runVMService(ctx context.Context, ready chan<- struct{}) error {
 
 	httpServer := &http.Server{
 		Addr:        addr,
-		Handler:     mux,
+		Handler:     httpapi.ExecTokenGate(mux, mux, svc, nil),
 		ReadTimeout: 10 * time.Second,
 		IdleTimeout: 60 * time.Second,
 		// No WriteTimeout — handlers like VM creation pull images

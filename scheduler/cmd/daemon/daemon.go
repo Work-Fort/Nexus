@@ -86,6 +86,10 @@ var ErrRestartRequested = errors.New("daemon restart requested")
 // workload eviction, and multi-link failover callbacks onto the daemon.
 type Options struct {
 	ExtraRoutes func(*http.ServeMux)
+	// ExecTokenGate decides the requests that carry an exec token of a VM: next is the
+	// daemon's handler with its authentication, routes the same without. Nil: no VM service
+	// in this daemon, so every exec token is refused.
+	ExecTokenGate func(next, routes http.Handler) http.Handler
 	// DriveStorage measures the VM service's drives and drive snapshots for GET
 	// /v1/storage/usage (nil: no VM service in this daemon).
 	DriveStorage     func(ctx context.Context) (rootdomain.DriveStorageReading, error)
@@ -1078,9 +1082,16 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if err != nil {
 		return err
 	}
-	handler := httpapi.ClusterReads(mux, svc)
+	routes := httpapi.ClusterReads(mux, svc)
+	handler := routes
 	if authMW != nil {
 		handler = authMW(handler)
+	}
+	// Outside the authentication: an exec token is never combined with other rights.
+	if opts.ExecTokenGate != nil {
+		handler = opts.ExecTokenGate(handler, routes)
+	} else {
+		handler = rdhttp.ExecTokenGate(handler, routes, nil, nil)
 	}
 	// With dedicated mtls_listen addresses, listen stays plain HTTP and the mTLS
 	// listeners serve TLS; without them, auth.mtls turns every listen address TLS.

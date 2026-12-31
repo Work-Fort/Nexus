@@ -283,6 +283,8 @@ var otherOps = []string{
 	"create-vm", "list-vms", "get-vm", "import-vm", "list-snapshots", "list-host-shares",
 	// Operators only (node:admin), never by vm_scope.
 	"set-vm-owner",
+	// Only for the VM's creator (TestLaunchOnlyCannotDelegateExec).
+	"create-exec-token", "revoke-exec-token", "revoke-exec-tokens",
 	// Keyed creates; the VM cleanup checks vm_scope like delete-vm.
 	"keyed-create-drive", "keyed-create-vm", "keyed-conditional-delete-drive", "keyed-conditional-delete-vm",
 	// Host-local drive credentials act on a drive, not a VM.
