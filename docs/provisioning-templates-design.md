@@ -50,7 +50,7 @@ exec /sbin/init
 ```sh
 #!/bin/sh
 if [ ! -d /run/systemd/system ]; then
-    apt-get update -qq && apt-get install -y -qq systemd-sysv dbus >/dev/null 2>&1
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd-sysv dbus >/dev/null 2>&1
 fi
 exec /lib/systemd/systemd
 ```
