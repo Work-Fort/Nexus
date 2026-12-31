@@ -5,6 +5,8 @@ package domain
 const (
 	// CapVMMetrics allows reading VM metrics endpoints.
 	CapVMMetrics = "vm:metrics"
+	// CapVMPreview allows reaching VMs' preview endpoints through Nexus.
+	CapVMPreview = "vm:preview"
 	// CapVMLogs allows reading a VM's main-process output and nothing else.
 	CapVMLogs = "vm:logs"
 	// CapVMPrivileged allows giving a VM more rights than usual: init mode

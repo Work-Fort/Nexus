@@ -123,6 +123,10 @@ type MetricsConfig struct {
 
 // VMService orchestrates VM lifecycle operations.
 type VMService struct {
+	// stopWatches are the UntilStopped contexts by VM ID.
+	stopWatchMu sync.Mutex
+	stopWatches map[string]map[*stopWatch]struct{}
+
 	// inventory resolves VM device classes to host devices (nil = none).
 	inventory domain.InventoryProvider
 	// advertised is the operator-set host:port other machines reach this

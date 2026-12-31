@@ -72,6 +72,10 @@ func TestPublishable(t *testing.T) {
 	}{
 		{VMEndpoint{Protocol: "http", Roles: []string{"metrics"}}, false},
 		{VMEndpoint{Protocol: "http", Roles: []string{"metrics", "ui"}}, true},
+		{VMEndpoint{Protocol: "http", Roles: []string{"preview"}}, false},
+		{VMEndpoint{Protocol: "https", Roles: []string{"metrics", "preview"}}, false},
+		{VMEndpoint{Protocol: "http", Roles: []string{"http", "preview"}}, true},
+		{VMEndpoint{Protocol: "http"}, true},
 		{VMEndpoint{Protocol: "tcp"}, true},
 		{VMEndpoint{Protocol: "udp", Roles: []string{"ui"}}, false},
 	}
