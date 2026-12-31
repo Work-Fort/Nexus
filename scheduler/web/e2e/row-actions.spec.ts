@@ -358,6 +358,56 @@ test("a row's menu stays open while the lists reload, and Escape returns to its 
   await expect(more(row)).toBeFocused();
 });
 
+// The page's clock is the test's: it only moves when told to, so each poll happens exactly when
+// the test wants it, and is answered before the test looks.
+test("a snapshot's dialogs, its row and the schedule form stay while the lists reload", async ({ page }) => {
+  await page.clock.install();
+  await openTab(page, "#/drives/drv-data");
+  let taken = 0;
+  await page.route(/\/v1\/drive-snapshots\?/, async (r) => {
+    const list = await (await r.fetch()).json();
+    // every reload also brings a snapshot more
+    taken++;
+    await r.fulfill({ json: [...Array.from({ length: taken }, (_, i) => ({ ...list[0], id: `new-${i}`, name: `new-${i}` })), ...list] });
+  });
+  const row = snapRow(page);
+  await expect(row).toBeVisible();
+  // reload lets one poll of the page and the panel go by, and waits until the page shows it
+  const reload = async () => {
+    const next = taken;
+    const lists = page.waitForResponse((r) => r.url().endsWith("/v1/drives"));
+    await page.clock.runFor(5000);
+    await lists;
+    await expect(page.locator(`tr[data-snapshot='new-${next}']`)).toBeAttached();
+  };
+  const mark = (el: Locator) => el.evaluate((e) => void ((e as HTMLElement).dataset.same = "yes"));
+  const same = (el: Locator) => expect(el).toHaveAttribute("data-same", "yes");
+  await mark(row);
+
+  for (const [name, id] of [["Roll back", "snapshot-rollback-confirm"], ["Set expiry…", "snapshot-expiry"], ["Delete", "snapshot-delete-confirm"]]) {
+    await pick(row, name);
+    const dialog = card(page, id);
+    await expect(dialog.locator("[data-action='dialog-submit']")).toBeVisible();
+    await mark(dialog);
+    const draft = dialog.getByLabel("Expires");
+    if (id === "snapshot-expiry") await draft.fill("30d");
+    for (let i = 0; i < 2; i++) {
+      await reload();
+      await same(dialog);
+      await same(row);
+    }
+    if (id === "snapshot-expiry") await expect(draft).toHaveValue("30d");
+    await dialog.locator("[data-action='dialog-cancel']").click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  await page.locator("void-button", { hasText: "New schedule" }).click();
+  const name = page.locator("[data-field='schedule-form']").getByLabel("Name");
+  await name.fill("nightly");
+  await reload();
+  await expect(name).toHaveValue("nightly");
+});
+
 test("a phone shows the list or one VM: Show all VMs, Back and the focus lead between them", async ({ page }) => {
   await page.setViewportSize(sizes[1]);
   await openTab(page, "#/vms");
