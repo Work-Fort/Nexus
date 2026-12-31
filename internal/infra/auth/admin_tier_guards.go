@@ -308,7 +308,7 @@ func rulesWhere(doc PolicyDocument, keep func(NexusPolicyRule) bool) []string {
 	var out []string
 	for _, r := range doc.Nexus {
 		if keep(r) {
-			out = append(out, canonicalJSON(r))
+			out = append(out, canonicalRule(r))
 		}
 	}
 	sort.Strings(out)
@@ -318,7 +318,7 @@ func rulesWhere(doc PolicyDocument, keep func(NexusPolicyRule) bool) []string {
 func sortedRules(rules []NexusPolicyRule) []string {
 	out := make([]string, 0, len(rules))
 	for _, r := range rules {
-		out = append(out, canonicalJSON(r))
+		out = append(out, canonicalRule(r))
 	}
 	sort.Strings(out)
 	return out

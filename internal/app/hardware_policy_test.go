@@ -101,7 +101,7 @@ func TestHardwarePolicy_AcquisitionRecheck(t *testing.T) {
 	loose := hwPolicy(t, `{"nexus": [{"principals": ["agent"], "capabilities": ["vm:launch", "device:attach", "vm:delete"],
 		"limits": {"vm_device_classes": ["gpu"]}}]}`)
 	tight := hwPolicy(t, `{"nexus": [{"principals": ["agent"], "capabilities": ["vm:launch", "device:attach", "vm:delete"],
-		"limits": {}}]}`)
+		"limits": {"job_device_classes": ["gpu"]}}]}`)
 	var cur atomic.Pointer[auth.PolicyEngine]
 	cur.Store(loose)
 	svc, store, _, devStore := newSvcWithDevices()
@@ -211,5 +211,65 @@ func TestHardwarePolicy_RevokedOwnerFailsClosed(t *testing.T) {
 	hwForbidden(t, "daemon restart of revoked owner's GPU VM", svc.StartAgain(context.Background(), got))
 	if err := svc.DetachDevice(hwCtx("admin"), "kfd"); err != nil {
 		t.Fatalf("detach after revocation: %v", err)
+	}
+}
+
+// hwVMs checks attaching a GPU to a VM of subject's and creating one with the gpu
+// class, for a regular and (with persistent) a do-not-reap VM.
+func hwVMs(t *testing.T, policy, subject string, persistent, allowed bool) {
+	t.Helper()
+	pe := hwPolicy(t, policy)
+	svc, store, _, devStore := newSvcWithDevices()
+	devStore.vms = store
+	svc.SetInventoryProvider(gpuInventory())
+	svc.SetPolicyProvider(auth.AppPolicyProvider(func() *auth.PolicyEngine { return pe }))
+	ctx := hwCtx(subject)
+	devStore.devices["kfd"] = &domain.Device{ID: "kfd", Name: "kfd", HostPath: "/dev/kfd"}
+	kind, tags := "regular", []string(nil)
+	if persistent {
+		kind, tags = "persistent", []string{domain.TagDoNotReap}
+	}
+	check := func(what string, err error) {
+		t.Helper()
+		if what = subject + ": " + what + " " + kind + " VM"; !allowed {
+			hwForbidden(t, what, err)
+		} else if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	vm, err := svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "plain", Tags: tags})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("attach GPU to", svc.AttachDevice(ctx, "kfd", vm.ID))
+	_, err = svc.CreateVM(ctx, domain.CreateVMParams{MemoryMiB: 512, Name: "hw", Tags: tags, DeviceClasses: []domain.DeviceClass{domain.DeviceClassGPU}})
+	check("create GPU", err)
+}
+
+// Neither a "*" admin beside a restricted worker, nor anyone on a Fort whose
+// policy sets no hardware limit, meets a hidden hardware refusal on VMs.
+func TestWildcardAdminAllowedHardwareWithoutHiddenLimits(t *testing.T) {
+	const admin = `{"nexus": [
+		{"principals": ["admin"], "capabilities": ["*"], "limits": {"allow_do_not_reap": true}},
+		{"principals": ["worker"], "capabilities": ["vm:launch", "device:attach", "build:submit"], "limits": {"job_device_classes": ["gpu"]}}]}`
+	hwVMs(t, admin, "admin", false, true)
+	hwVMs(t, admin, "admin", true, true)
+	hwVMs(t, admin, "worker", false, false)
+
+	const standard = `{"nexus": [
+		{"principals": ["dev"], "capabilities": ["vm:launch", "device:attach", "build:submit"], "limits": {"allow_do_not_reap": true}}]}`
+	hwVMs(t, standard, "dev", false, true)
+	hwVMs(t, standard, "dev", true, true)
+}
+
+// A jobs-only rule keeps hardware off its principals' VMs, and off those of
+// every other principal without a grant.
+func TestExplicitJobsOnlyPolicyBlocksVMHardwareAndAllowsGPUJob(t *testing.T) {
+	const policy = `{"nexus": [
+		{"principals": ["dev"], "capabilities": ["vm:launch", "device:attach", "build:submit"], "limits": {"job_device_classes": ["gpu"], "allow_do_not_reap": true}},
+		{"principals": ["other"], "capabilities": ["vm:launch", "device:attach", "build:submit"], "limits": {"allow_do_not_reap": true}}]}`
+	for _, who := range []string{"dev", "other"} {
+		hwVMs(t, policy, who, false, false)
+		hwVMs(t, policy, who, true, false)
 	}
 }

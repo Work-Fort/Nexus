@@ -29,8 +29,8 @@ func (c callerPolicy) ImageAccess(p rootdomain.Principal) domain.ImageAccess {
 }
 
 func (c callerPolicy) JobDeviceClasses(p rootdomain.Principal) ([]rootdomain.DeviceClass, bool) {
-	// open without a policy or without nexus rules
-	if c.e == nil || !c.e.HasNexusRules() {
+	// open without a policy or when no rule sets a hardware limit
+	if !c.e.HasHardwareRestrictions() {
 		return nil, false
 	}
 	// a principal that no rule matches is granted no class

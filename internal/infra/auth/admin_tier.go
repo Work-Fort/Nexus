@@ -322,7 +322,7 @@ func rulesGrantingPrefix(doc PolicyDocument, prefix string) []string {
 	for _, r := range doc.Nexus {
 		for _, c := range r.Capabilities {
 			if strings.HasPrefix(strings.TrimSpace(c), prefix) {
-				out = append(out, canonicalJSON(r))
+				out = append(out, canonicalRule(r))
 				break
 			}
 		}
@@ -416,7 +416,7 @@ func rulesGranting(doc PolicyDocument, c string) []string {
 	var out []string
 	for _, r := range doc.Nexus {
 		if grantsCapability(r, c) {
-			out = append(out, canonicalJSON(r))
+			out = append(out, canonicalRule(r))
 		}
 	}
 	sort.Strings(out)
@@ -459,7 +459,7 @@ func superRules(doc PolicyDocument) []string {
 	var out []string
 	for _, r := range doc.Nexus {
 		if grantsSuper(r) {
-			out = append(out, canonicalJSON(r))
+			out = append(out, canonicalRule(r))
 		}
 	}
 	sort.Strings(out)
@@ -476,13 +476,23 @@ func rulesNaming(doc PolicyDocument, protected map[string]bool) []string {
 		}
 		for _, pr := range r.Principals {
 			if protected[normIdentity(pr)] {
-				out = append(out, canonicalJSON(r))
+				out = append(out, canonicalRule(r))
 				break
 			}
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// canonicalRule is r's canonical JSON, plus the hardware limits it sets: one set to an
+// empty value is left out of the JSON, but still limits the rule.
+func canonicalRule(r NexusPolicyRule) string {
+	s := canonicalJSON(r)
+	if len(r.hardwareFields) > 0 {
+		s += " setting " + strings.Join(r.hardwareFields, ", ")
+	}
+	return s
 }
 
 func canonicalJSON(v any) string {
