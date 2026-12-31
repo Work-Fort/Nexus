@@ -185,13 +185,18 @@ func newFixtureWith(t *testing.T, h http.HandlerFunc, mod func(*Config, *fakeGra
 }
 
 // raw sends one raw HTTP/1.1 request and returns the status (0 if the stream was closed).
+// The server untracks a closed stream asynchronously, so raw returns only once there is room
+// for another one: back-to-back calls would otherwise hit the connection bound.
 func (f *fixture) raw(t *testing.T, req string) int {
 	t.Helper()
 	c, err := net.DialTimeout("tcp", f.addr, 2*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = c.Close() }()
+	defer func() {
+		_ = c.Close()
+		waitFor(t, "a free connection slot", func() bool { return f.srv.ActiveConns() < f.srv.maxConns() })
+	}()
 	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
 	if _, err := io.WriteString(c, req); err != nil {
 		return 0
