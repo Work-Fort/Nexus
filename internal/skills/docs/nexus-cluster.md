@@ -108,6 +108,9 @@ Node commands act on the daemon you are connected to.
 nexus node status                           # cordon, taints, consensus, memory lending, RDMA
 nexus node cordon                           # no new workloads; running ones continue
 nexus node uncordon
+nexus node member list                      # the cluster's voters, witnesses and non-voters
+nexus node member add node-c https://node-c:8377 --role voter
+nexus node member remove node-c
 nexus node drain                            # cordon, and report what would be evicted or waited for
 nexus node drain --evict --to node-b        # also migrate containers and evict preemptible jobs now
 nexus node evacuate --to node-b             # cordon and migrate now
@@ -151,8 +154,8 @@ and writes it before acting:
   `storage.replication_receive_roots`; parent cursors live in `storage.replication_state_path`.
 - **NFSv4 shared mounts:** `storage.nfs_mounts` entries (`name`, `server`, `export_path`, `mount_point`, `transport`,
   `read_only`, `rdma_ibdev`, `extra_options`). `transport: auto` mounts over RDMA (port 20049) while the RDMA link is
-  healthy and over TCP (port 2049) otherwise; `rdma` and `tcp` force one. `GET /v1/storage/nfs`,
-  `POST /v1/storage/nfs/mount` and `POST /v1/storage/nfs/unmount` manage them; an ephemeral node unmounts on drain.
+  healthy and over TCP (port 2049) otherwise; `rdma` and `tcp` force one. `nexus storage nfs list`,
+  `mount NAME` and `unmount NAME` manage them (`GET /v1/storage/nfs`, `POST .../mount`, `POST .../unmount`); an ephemeral node unmounts on drain.
 - **Hot/cold drive tiering:** with `cold-drives-dir` set (a local or NFSv4.2 directory marked once with
   `nexus drive cold-init DIR`, drives dir on btrfs), drives whose VMs have been stopped, or that were detached, for
   `cold-drives-cooldown` (24h) move to the cold store and their hot volume is removed. Starting a VM, attaching,

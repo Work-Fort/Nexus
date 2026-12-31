@@ -235,8 +235,8 @@ for (const viewport of sizes) {
       const calls = await openTab(page, "#/drives");
       const tools = driveRow(page, "tools");
       const spare = driveRow(page, "spare");
-      await expect(items(tools)).toHaveText(["Detach from vm-running", "Detach from vm-stopped", "Detach from gone", "Clone…", "Snapshots", "Delete"]);
-      await expect(items(spare)).toHaveText(["Clone…", "Snapshots", "Delete"]);
+      await expect(items(tools)).toHaveText(["Detach from vm-running", "Detach from vm-stopped", "Detach from gone", "Clone…", "Resize…", "Snapshots", "Delete"]);
+      await expect(items(spare)).toHaveText(["Clone…", "Resize…", "Snapshots", "Delete"]);
       // an attached drive cannot be deleted
       await expect(item(tools, "Delete")).toHaveAttribute("disabled", /.*/);
 

@@ -1172,6 +1172,7 @@ export interface NFSMountStatus {
 export interface VMItem {
   id: string;
   node_id?: string;
+  owner?: string;
   name: string;
   tags: string[];
   state: string;
@@ -1399,6 +1400,26 @@ export interface AuthMe {
   is_admin: boolean;
   /** The caller holds drive:snapshot-admin for some drives. */
   can_snapshot_admin?: boolean;
+  /** The caller may reassign a stopped VM's owner ("*" or node:admin). */
+  can_set_vm_owner?: boolean;
+}
+
+/** One share of GET /v1/host-shares. */
+export interface HostShareItem {
+  name: string;
+  container_path: string;
+  writable: boolean;
+  /** The caller may attach the share, or only its attachable_subpaths when there are any. */
+  attachable: boolean;
+  attachable_subpaths?: string[];
+}
+
+/** GET /v1/storage/usage (workfort.common.v1.StorageUsage): a count of bytes is a string, absent when unknown. */
+export interface StorageUsage {
+  incomplete?: boolean;
+  incomplete_reason?: string;
+  buckets?: { kind: string; id: string; name?: string; live_bytes?: string }[];
+  next_page_token?: string;
 }
 
 export interface ClusterStateSnapshot {
@@ -1498,6 +1519,23 @@ export const api = {
       `/v1/vms/${encodeURIComponent(id)}/hold?generation=${gen}${resume ? "&resume=true" : ""}`,
     ),
   deleteVM: (id: string) => call<unknown>("DELETE", `/v1/vms/${encodeURIComponent(id)}`),
+  // setVMOwner is refused (409) unless expected is the VM's owner, "" for none.
+  setVMOwner: (id: string, owner: string, expected: string) =>
+    call<VMItem>("PUT", `/v1/vms/${encodeURIComponent(id)}/owner`, JSON.stringify({ owner, expected_owner: expected })),
+  hostShares: () => call<HostShareItem[] | null>("GET", "/v1/host-shares"),
+  // storageUsage reads every page of the buckets the caller may see.
+  storageUsage: async () => {
+    const page = (token: string) =>
+      call<StorageUsage>("GET", `/v1/storage/usage?page_size=500${token ? `&page_token=${encodeURIComponent(token)}` : ""}`);
+    const all = await page("");
+    const buckets = [...(all.buckets ?? [])];
+    for (let token = all.next_page_token; token; ) {
+      const next = await page(token);
+      buckets.push(...(next.buckets ?? []));
+      token = next.next_page_token;
+    }
+    return { ...all, buckets };
+  },
   vmSnapshots: (vmId: string) => call<VMSnapshotItem[]>("GET", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`),
   createVMSnapshot: (vmId: string, name: string) =>
     call<VMSnapshotItem>("POST", `/v1/vms/${encodeURIComponent(vmId)}/snapshots`, JSON.stringify({ name })),
@@ -1515,6 +1553,8 @@ export const api = {
       `/v1/drives/${encodeURIComponent(id)}/attach`,
       JSON.stringify(readOnly ? { vm_id: vmId, read_only: true } : { vm_id: vmId }),
     ),
+  resizeDrive: (id: string, newSize: string) =>
+    call<DriveItem>("POST", `/v1/drives/${encodeURIComponent(id)}/resize`, JSON.stringify({ size: newSize })),
   detachDrive: (id: string, vmId?: string) =>
     call<unknown>(
       "POST",

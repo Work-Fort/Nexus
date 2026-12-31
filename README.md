@@ -1293,7 +1293,8 @@ nexus drive snapshot-space data 20Gi           # snapshot admins
 - The web UI shows a drive's snapshots and the schedules covering it from the
   Drives tab (`#/drives/<id>`); it offers the admin-only changes only to
   callers who hold `drive:snapshot-admin` (`can_snapshot_admin` in
-  `GET /v1/auth/me`).
+  `GET /v1/auth/me`). In the same way it offers to change a stopped VM's
+  owner only to operators (`can_set_vm_owner`).
 - **The protection needs a policy with `nexus` rules.** Without a policy, or
   with one that has no `nexus` rules, every caller is exempt and may delete
   snapshots.

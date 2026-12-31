@@ -50,6 +50,7 @@ func newVMCmd(rt *Runtime) *cobra.Command {
 		newRunsAsCmd(rt),
 		newExecCmd(rt),
 		newVMSetOwnerCmd(rt),
+		newVMSnapshotCmd(rt),
 	)
 	return cmd
 }
