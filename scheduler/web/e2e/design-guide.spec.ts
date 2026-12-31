@@ -197,6 +197,38 @@ test("on a phone the current screen's link is in view in the strip", async ({ pa
   await expect(page.locator("a[data-action='jobs']")).toBeInViewport({ ratio: 1 });
 });
 
+test("on a phone the current screen's link stays in view when the counts arrive late, until the reader moves the strip", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  // enough rows that the counts before the link are wide
+  const many = Array.from({ length: 1000 }, (_, i) => ({ id: `x${i}`, name: `x${i}` }));
+  for (const list of [/\/v1\/vms(\?.*)?$/, /\/v1\/drives(\?.*)?$/])
+    await page.route(list, async (r) => {
+      await held;
+      await r.fulfill({ json: many });
+    });
+  await open(page, "#/nfs");
+  const link = page.locator("a[data-action='storage']");
+  const strip = page.locator(".ls-navlinks");
+  await expect(page.locator("[data-field='nav-count-storage']")).toHaveText("3");
+  await expect(link).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("[data-field='nav-count-vms']")).toHaveCount(0);
+  const before = await strip.evaluate((el) => el.scrollLeft);
+  release();
+  await expect(page.locator("[data-field='nav-count-vms']")).toHaveText("1000");
+  await expect(page.locator("[data-field='nav-count-drives']")).toHaveText("1000");
+  await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(before);
+  await expect(link).toBeInViewport({ ratio: 1 });
+
+  // once the reader has moved the strip, a change of width leaves it where they put it
+  await strip.dispatchEvent("wheel");
+  await strip.evaluate((el) => (el.scrollLeft = 0));
+  await page.locator("[data-field='nav-count-vms']").evaluate((el) => (el.style.paddingInline = "20px"));
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  expect(await strip.evaluate((el) => el.scrollLeft)).toBe(0);
+});
+
 test("pictures of Machines and Shared storage on a desktop and a phone", async ({ page }) => {
   test.skip(!process.env.NEXUS_SHOTS, "NEXUS_SHOTS is not set");
   for (const [width, height] of [[1440, 900], [390, 844]]) {

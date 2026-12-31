@@ -110,14 +110,32 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
     navigate(href);
   };
 
-  // On a narrow screen the sidebar is a strip that scrolls: the current screen's link is brought into view.
+  // On a narrow screen the sidebar is a strip that scrolls: the current screen's link is brought into view,
+  // and kept there while the links change width (their counts arrive later), until the reader moves the strip.
   let strip: HTMLElement | undefined;
-  createEffect(route, () => {
-    const at = strip?.querySelector<HTMLElement>("a[aria-current='page']")?.getBoundingClientRect();
-    if (!strip || !at) return;
-    const box = strip.getBoundingClientRect();
-    strip.scrollLeft += at.left + at.width / 2 - box.left - box.width / 2;
-  });
+  const hasStates = () => !!queue() && !queue()!.no_model_server;
+  createEffect(
+    () => [route(), hasStates()],
+    () => {
+      const el = strip;
+      if (!el) return;
+      const observer = new ResizeObserver(() => {
+        const at = el.querySelector<HTMLElement>("a[aria-current='page']")?.getBoundingClientRect();
+        if (!at) return;
+        const box = el.getBoundingClientRect();
+        el.scrollLeft += at.left + at.width / 2 - box.left - box.width / 2;
+      });
+      const stop = () => observer.disconnect();
+      const moved = ["pointerdown", "wheel", "focusin"];
+      for (const type of moved) el.addEventListener(type, stop, { passive: true });
+      observer.observe(el);
+      for (const child of el.children) observer.observe(child);
+      return () => {
+        stop();
+        for (const type of moved) el.removeEventListener(type, stop);
+      };
+    },
+  );
 
   const link = (href: string, action: string, words: string, icon: () => JSX.Element, current: () => boolean, count?: () => number | undefined) => (
     <a href={href} data-action={action} aria-current={current() ? "page" : undefined}>
@@ -150,7 +168,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
           {link("#/disk", "disk", "Disk", Icons.disk, () => route() === "#/disk")}
           {link("#/nfs", "storage", "Shared storage", Icons.storage, () => view() === "storage", mountCount)}
           {link("#/usage", "usage", "Usage", Icons.usage, () => route() === "#/usage")}
-          <Show when={queue() && !queue()!.no_model_server}>{link("#/states", "states", "States", Icons.states, () => route() === "#/states")}</Show>
+          <Show when={hasStates()}>{link("#/states", "states", "States", Icons.states, () => route() === "#/states")}</Show>
         </nav>
         <div class="ls-host">
           <i class="ls-dot" data-state={online() ? "done" : "failed"} title={online() ? "Connected to the daemon" : "The daemon does not answer"} />
