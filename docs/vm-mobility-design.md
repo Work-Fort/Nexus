@@ -332,7 +332,7 @@ write latency among the voters do not change. What does need work:
 |---|---|---|
 | Message timeout | 2 s for every peer | Per-peer, from the directory. Default 2 s in-zone, 10 s across zones. |
 | Snapshots | Sent as one message under the same 2 s | A separate streamed endpoint, chunked and resumable like a drive (8.2), with no fixed deadline. A returning learner always needs this. |
-| Sender queue | 64 messages, one in flight per peer | Unchanged. Entries batch up to 1 MiB per message; at 60 ms round trip that is ample. |
+| Sender queue | 512 messages, one in flight per peer | Unchanged. Entries batch up to 1 MiB per message; at 60 ms round trip that is ample. |
 | Learner with no leader contact | Forgets the leader after 10 ticks | Unchanged. It keeps running its VMs and retries. |
 | Learner proposals | Posted to the leader, 3 s timeout, failures logged | A durable outbox per node, retried with backoff. A full resync of the node's VM and drive records on every reconnect and every 10 minutes. |
 | `tick_ms` differs between nodes | Not checked | Voters must agree; checked on join. A learner's value does not matter. |

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
@@ -16,12 +18,23 @@ import (
 type raftClusterSyncer struct {
 	rn     *consensus.RaftNode
 	client *http.Client
+
+	mu       sync.Mutex
+	reported map[string]report // by record kind and ID
+}
+
+// report is this process's latest upsert of a record.
+type report struct {
+	seq uint64
+	// payload is what the cluster accepted, or empty while the outcome is open or unknown.
+	payload string
 }
 
 func newRaftClusterSyncer(rn *consensus.RaftNode, rt http.RoundTripper) *raftClusterSyncer {
 	return &raftClusterSyncer{
-		rn:     rn,
-		client: &http.Client{Timeout: 5 * time.Second, Transport: rt},
+		rn:       rn,
+		client:   &http.Client{Timeout: 5 * time.Second, Transport: rt},
+		reported: map[string]report{},
 	}
 }
 
@@ -29,7 +42,7 @@ func (s *raftClusterSyncer) SyncVM(ctx context.Context, vm *domain.VM) error {
 	if s.rn == nil || vm == nil {
 		return nil
 	}
-	payload, err := json.Marshal(consensus.ClusterVMRecord{
+	rec := consensus.ClusterVMRecord{
 		ID:        vm.ID,
 		NodeID:    vm.NodeID,
 		Name:      vm.Name,
@@ -38,22 +51,15 @@ func (s *raftClusterSyncer) SyncVM(ctx context.Context, vm *domain.VM) error {
 		Runtime:   vm.Runtime,
 		IP:        vm.IP,
 		NetworkID: vm.NetworkID,
-	})
-	if err != nil {
-		return err
 	}
-	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
-		Op:      consensus.OpUpsertVM,
-		Key:     vm.ID,
-		NodeID:  vm.NodeID,
-		Payload: payload,
-	})
+	return s.upsert(ctx, consensus.OpUpsertVM, rec.ID, rec.NodeID, rec, s.hasVM(rec))
 }
 
 func (s *raftClusterSyncer) DeleteVM(ctx context.Context, id string) error {
 	if s.rn == nil {
 		return nil
 	}
+	s.forget(consensus.OpUpsertVM, id)
 	// Only the owner may delete the record; a copy left behind by a move can't.
 	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
 		Op:     consensus.OpDeleteVM,
@@ -66,29 +72,22 @@ func (s *raftClusterSyncer) SyncDrive(ctx context.Context, d *domain.Drive) erro
 	if s.rn == nil || d == nil {
 		return nil
 	}
-	payload, err := json.Marshal(consensus.ClusterDriveRecord{
+	rec := consensus.ClusterDriveRecord{
 		ID:        d.ID,
 		NodeID:    d.NodeID,
 		Name:      d.Name,
 		SizeBytes: d.SizeBytes,
 		MountPath: d.MountPath,
 		VMID:      d.PrimaryVMID(),
-	})
-	if err != nil {
-		return err
 	}
-	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
-		Op:      consensus.OpUpsertDrive,
-		Key:     d.ID,
-		NodeID:  d.NodeID,
-		Payload: payload,
-	})
+	return s.upsert(ctx, consensus.OpUpsertDrive, rec.ID, rec.NodeID, rec, s.hasDrive(rec))
 }
 
 func (s *raftClusterSyncer) DeleteDrive(ctx context.Context, id string) error {
 	if s.rn == nil {
 		return nil
 	}
+	s.forget(consensus.OpUpsertDrive, id)
 	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
 		Op:  consensus.OpDeleteDrive,
 		Key: id,
@@ -103,7 +102,7 @@ func (s *raftClusterSyncer) SyncNetwork(ctx context.Context, n *domain.VirtualNe
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(consensus.ClusterNetworkRecord{
+	rec := consensus.ClusterNetworkRecord{
 		ID:            n.ID,
 		NodeID:        n.NodeID,
 		Name:          n.Name,
@@ -113,26 +112,118 @@ func (s *raftClusterSyncer) SyncNetwork(ctx context.Context, n *domain.VirtualNe
 		Isolation:     string(n.Isolation),
 		VPNExpose:     n.VPNExpose,
 		FirewallRules: rulesRaw,
-	})
-	if err != nil {
-		return err
 	}
-	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
-		Op:      consensus.OpUpsertNetwork,
-		Key:     n.ID,
-		NodeID:  n.NodeID,
-		Payload: payload,
-	})
+	return s.upsert(ctx, consensus.OpUpsertNetwork, rec.ID, rec.NodeID, rec, s.hasNetwork(rec))
 }
 
 func (s *raftClusterSyncer) DeleteNetwork(ctx context.Context, id string) error {
 	if s.rn == nil {
 		return nil
 	}
+	s.forget(consensus.OpUpsertNetwork, id)
 	return s.proposeOrForward(ctx, consensus.CoordinationCommand{
 		Op:  consensus.OpDeleteNetwork,
 		Key: id,
 	})
+}
+
+// upsert reports rec to the cluster, unless inCluster says this node's replica already holds it:
+// the periodic resync reports every record, and an unchanged one needs no Raft entry.
+//
+// The replica may trail the leader, so a match alone isn't enough. When this process's latest
+// report of the record said something else, or its outcome isn't known, the match may be from
+// before that report and rec is proposed.
+func (s *raftClusterSyncer) upsert(ctx context.Context, op consensus.CoordinationOp, id, node string, rec any, inCluster bool) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	key, payload := string(op)+"/"+id, string(raw)
+
+	s.mu.Lock()
+	last, ok := s.reported[key]
+	if inCluster && (!ok || last.payload == payload) {
+		s.mu.Unlock()
+		return nil
+	}
+	seq := last.seq + 1
+	s.reported[key] = report{seq: seq}
+	s.mu.Unlock()
+
+	err = s.proposeOrForward(ctx, consensus.CoordinationCommand{Op: op, Key: id, NodeID: node, Payload: raw})
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reported[key].seq == seq { // else a later report is under way
+		s.reported[key] = report{seq: seq, payload: payload}
+	}
+	return nil
+}
+
+// forget drops what was last reported of a record that is being deleted.
+func (s *raftClusterSyncer) forget(op consensus.CoordinationOp, id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reported, string(op)+"/"+id)
+}
+
+// hasVM reports whether an upsert of rec would change nothing in this node's replica. An open
+// move, a record from before ownership and a name that isn't reserved yet all count as changes.
+func (s *raftClusterSyncer) hasVM(rec consensus.ClusterVMRecord) bool {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return false
+	}
+	cur, ok, err := fsm.VM(rec.ID)
+	if err != nil || !ok || cur.OwnerNode != rec.NodeID || cur.MoveID != "" ||
+		cur.NodeID != rec.NodeID || cur.Name != rec.Name || cur.State != rec.State || cur.Image != rec.Image ||
+		cur.Runtime != rec.Runtime || cur.IP != rec.IP || cur.NetworkID != rec.NetworkID {
+		return false
+	}
+	if rec.Name == "" {
+		return true
+	}
+	// The upsert also reserves a free name. One another VM holds stays with that VM.
+	_, reserved, err := fsm.VMName(rec.Name)
+	return err == nil && reserved
+}
+
+// hasDrive reports whether this node's replica already holds rec.
+func (s *raftClusterSyncer) hasDrive(rec consensus.ClusterDriveRecord) bool {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return false
+	}
+	cur, ok, err := fsm.Drive(rec.ID)
+	return err == nil && ok && cur.NodeID == rec.NodeID && cur.Name == rec.Name &&
+		cur.SizeBytes == rec.SizeBytes && cur.MountPath == rec.MountPath && cur.VMID == rec.VMID
+}
+
+// hasNetwork reports whether this node's replica already holds rec.
+func (s *raftClusterSyncer) hasNetwork(rec consensus.ClusterNetworkRecord) bool {
+	fsm := s.rn.ClusterFSM()
+	if fsm == nil {
+		return false
+	}
+	cur, ok, err := fsm.GetNetwork(rec.ID)
+	return err == nil && ok && cur.NodeID == rec.NodeID && cur.Name == rec.Name && cur.CIDR == rec.CIDR &&
+		cur.Gateway == rec.Gateway && cur.BridgeName == rec.BridgeName && cur.Isolation == rec.Isolation &&
+		cur.VPNExpose == rec.VPNExpose && sameFirewallRules(cur.FirewallRules, rec.FirewallRules)
+}
+
+// sameFirewallRules compares two rule lists by content, whatever their JSON formatting; null, []
+// and nothing at all are the same empty list.
+func sameFirewallRules(a, b json.RawMessage) bool {
+	var ra, rb []domain.FirewallRule
+	if len(a) > 0 && json.Unmarshal(a, &ra) != nil {
+		return false
+	}
+	if len(b) > 0 && json.Unmarshal(b, &rb) != nil {
+		return false
+	}
+	return slices.Equal(ra, rb)
 }
 
 // proposeOrForward applies cmd on the leader and returns its own outcome. A refused condition
