@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { navigate, readOnly } from "./store";
-import { Empty, Icons, PageHead, Panel, RowActions, listen } from "./ui";
+import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
 
@@ -77,8 +77,6 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [nfs, setNfs] = createSignal<NFSMountStatus[] | null>(null);
   const [vms, setVms] = createSignal<VMItem[] | null>(null);
   const [drives, setDrives] = createSignal<DriveItem[] | null>(null);
-  // which drives have their actions open on a narrow screen, by drive id: the rows are made anew with each load
-  const [openDriveActions, setOpenDriveActions] = createSignal<Record<string, boolean>>({});
   const [networks, setNetworks] = createSignal<VirtualNetworkItem[]>([]);
   const [vmsDisabled, setVmsDisabled] = createSignal(false);
   const [canConsole, setCanConsole] = createSignal(false);
@@ -118,11 +116,25 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
   const [driveName, setDriveName] = createSignal("");
   const [driveSize, setDriveSize] = createSignal("1G");
   const [driveMountPath, setDriveMountPath] = createSignal("/data");
-  const [attachTargets, setAttachTargets] = createSignal<Record<string, string>>({});
-  const [attachReadOnly, setAttachReadOnly] = createSignal<Record<string, boolean>>({});
+  // The drive or VM whose menu or button opened a dialog, waiting for an answer.
+  const [attachAsk, setAttachAsk] = createSignal<DriveItem | null>(null);
+  const [attachTarget, setAttachTarget] = createSignal("");
+  const [attachReadOnly, setAttachReadOnly] = createSignal(false);
+  const askAttach = (d: DriveItem) => {
+    setAttachTarget("");
+    // a drive that already has a writer is attached read-only unless asked otherwise
+    setAttachReadOnly(driveAttachments(d).some((a) => !a.read_only));
+    setAttachAsk(d);
+  };
+  const [deleteVMAsk, setDeleteVMAsk] = createSignal<VMItem | null>(null);
+  const [deleteDriveAsk, setDeleteDriveAsk] = createSignal<DriveItem | null>(null);
   const attachedVMName = (id: string) => (vms() ?? []).find((vm) => vm.id === id)?.name ?? id;
-  const [cloneSource, setCloneSource] = createSignal<string | null>(null);
+  const [cloneAsk, setCloneAsk] = createSignal<DriveItem | null>(null);
   const [cloneName, setCloneName] = createSignal("");
+  const askClone = (d: DriveItem) => {
+    setCloneName(`${d.name}-clone`);
+    setCloneAsk(d);
+  };
   // The drive whose snapshots are shown (#/drives/<id> opens it).
   const [snapDriveID, setSnapDriveID] = createSignal<string | null>(null);
   const [canSnapshotAdmin, setCanSnapshotAdmin] = createSignal(false);
@@ -253,6 +265,8 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
       setBusyAction(null);
     }
   };
+
+  const stopVM = (vm: VMItem) => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id));
 
   const openSnapshots = async (vmID: string) => {
     if (snapVMID() === vmID) {
@@ -709,117 +723,102 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                         </tr>
                       </thead>
                       <tbody ref={(el) => (vmRows = el)}>
-                        <For each={vms() ?? []}>
+                        <For each={vms() ?? []} keyed={(vm) => vm.id}>
                           {(vm) => (
-                            <tr data-vm-id={vm.id} data-focused={focusedVM()?.id === vm.id ? "true" : undefined}>
-                              <td class="ls-mono">{vm.name}</td>
-                              <td class="ls-mono ls-small">{vm.node_id || "local"}</td>
-                              <td class="ls-mono ls-small">{netNameByID(vm.network_id)}</td>
+                            <tr data-vm-id={vm().id} data-focused={focusedVM()?.id === vm().id ? "true" : undefined}>
+                              <td class="ls-mono">{vm().name}</td>
+                              <td class="ls-mono ls-small">{vm().node_id || "local"}</td>
+                              <td class="ls-mono ls-small">{netNameByID(vm().network_id)}</td>
                               <td>
                                 <span
                                   class="ls-state"
-                                  data-state={vm.state === "running" ? "running" : vm.state === "error" ? "failed" : "paused"}
+                                  data-state={vm().state === "running" ? "running" : vm().state === "error" ? "failed" : "paused"}
                                 >
                                   <i class="ls-dot" />
-                                  {vm.state}
+                                  {vm().state}
                                 </span>
-                                <Show when={vm.held}>
+                                <Show when={vm().held}>
                                   {" "}
                                   <void-badge size="sm" color="error" data-field="vm-held">
                                     held
                                   </void-badge>
                                 </Show>
                               </td>
-                              <td class="ls-mono ls-small">{vm.ip || "—"}</td>
-                              <td class="ls-mono ls-small ls-muted">{vm.image}</td>
+                              <td class="ls-mono ls-small">{vm().ip || "—"}</td>
+                              <td class="ls-mono ls-small ls-muted">{vm().image}</td>
                               <td class="ls-write">
-                                <div class="ls-actions-inline">
-                                  <Show when={vm.state === "running"}>
-                                    <void-button
-                                      size="sm"
-                                      variant="filled"
-                                      color="error"
-                                      data-action="interrupt-vm"
-                                      disabled={busyAction() !== null}
-                                      ref={listen("void-click", () => setInterruptAsk(vm))}
-                                    >
-                                      Interrupt
-                                    </void-button>
-                                  </Show>
-                                  <Show when={vm.state === "paused"}>
-                                    <void-button
-                                      size="sm"
-                                      variant="filled"
-                                      data-action="resume-vm"
-                                      disabled={busyAction() !== null}
-                                      title={vm.held ? "Continue the interrupted command" : undefined}
-                                      ref={listen("void-click", () =>
-                                        // A held VM is resumed by releasing its hold with resume, after confirmation.
-                                        vm.held
-                                          ? setReleaseAsk({ vm, resume: true })
-                                          : void runAction(`Resume ${vm.name}`, () => api.resumeVM(vm.id)),
-                                      )}
-                                    >
-                                      Resume
-                                    </void-button>
-                                  </Show>
-                                  <Show when={vm.held}>
-                                    <void-button
-                                      size="sm"
-                                      variant="outline"
-                                      data-action="release-vm"
-                                      disabled={busyAction() !== null}
-                                      title={vm.state === "paused" ? "Stop the VM and release its hold" : "Release the hold"}
-                                      ref={listen("void-click", () => setReleaseAsk({ vm, resume: false }))}
-                                    >
-                                      Release
-                                    </void-button>
-                                  </Show>
+                                <div class="ls-actions-inline ls-rowbar">
                                   <Show
-                                    when={vm.state === "running" || vm.state === "paused"}
+                                    when={vm().state === "running" || vm().state === "paused"}
                                     fallback={
                                       <void-button
                                         size="sm"
-                                        disabled={busyAction() !== null || vm.held}
-                                        title={vm.held ? "Release the hold to start this VM" : undefined}
-                                        ref={listen("void-click", () => void runAction(`Start ${vm.name}`, () => api.startVM(vm.id)))}
+                                        data-action="start-vm"
+                                        disabled={busyAction() !== null || vm().held}
+                                        title={vm().held ? "Release the hold to start this VM" : undefined}
+                                        ref={listen("void-click", () => void runAction(`Start ${vm().name}`, () => api.startVM(vm().id)))}
                                       >
                                         Start
                                       </void-button>
                                     }
                                   >
-                                    <void-button
-                                      size="sm"
-                                      data-action="stop-vm"
-                                      disabled={busyAction() !== null}
-                                      ref={listen("void-click", () => void runAction(`Stop ${vm.name}`, () => api.stopVM(vm.id)))}
+                                    <Show
+                                      when={vm().state === "paused"}
+                                      fallback={
+                                        <void-button size="sm" data-action="stop-vm" disabled={busyAction() !== null} ref={listen("void-click", () => stopVM(vm()))}>
+                                          Stop
+                                        </void-button>
+                                      }
                                     >
-                                      Stop
-                                    </void-button>
-                                    <Show when={!readOnly() && canConsole() && vm.state === "running"}>
                                       <void-button
                                         size="sm"
-                                        variant="outline"
+                                        variant="filled"
+                                        data-action="resume-vm"
                                         disabled={busyAction() !== null}
-                                        ref={listen("void-click", () => setConsoleVM(vm))}
+                                        title={vm().held ? "Continue the interrupted command" : undefined}
+                                        ref={listen("void-click", () =>
+                                          // A held VM is resumed by releasing its hold with resume, after confirmation.
+                                          vm().held
+                                            ? setReleaseAsk({ vm: vm(), resume: true })
+                                            : void runAction(`Resume ${vm().name}`, () => api.resumeVM(vm().id)),
+                                        )}
                                       >
-                                        Console
+                                        Resume
                                       </void-button>
                                     </Show>
                                   </Show>
-                                  <void-button size="sm" variant="outline" data-action="vm-logs" ref={listen("void-click", () => setLogVM(vm))}>
+                                  <void-button size="sm" variant="outline" data-action="vm-logs" ref={listen("void-click", () => setLogVM(vm()))}>
                                     Logs
                                   </void-button>
-                                  <void-button size="sm" ref={listen("void-click", () => void openSnapshots(vm.id))}>
-                                    Snapshots
-                                  </void-button>
-                                  <void-button
-                                    size="sm"
-                                    disabled={busyAction() !== null}
-                                    ref={listen("void-click", () => void runAction(`Delete ${vm.name}`, () => api.deleteVM(vm.id)))}
-                                  >
-                                    Delete
-                                  </void-button>
+                                  <RowMenu action="vm-menu">
+                                    <Show when={!readOnly() && canConsole() && vm().state === "running"}>
+                                      <RowMenuItem action="vm-console" disabled={busyAction() !== null} onSelect={() => setConsoleVM(vm())}>
+                                        Console
+                                      </RowMenuItem>
+                                    </Show>
+                                    <RowMenuItem action="vm-snapshots" onSelect={() => void openSnapshots(vm().id)}>
+                                      Snapshots
+                                    </RowMenuItem>
+                                    <Show when={vm().state === "running"}>
+                                      <RowMenuItem action="interrupt-vm" disabled={busyAction() !== null} onSelect={() => setInterruptAsk(vm())}>
+                                        Interrupt
+                                      </RowMenuItem>
+                                    </Show>
+                                    <Show when={vm().state === "paused"}>
+                                      <RowMenuItem action="stop-vm" disabled={busyAction() !== null} onSelect={() => stopVM(vm())}>
+                                        Stop
+                                      </RowMenuItem>
+                                    </Show>
+                                    <Show when={vm().held}>
+                                      <RowMenuItem action="release-vm" disabled={busyAction() !== null} onSelect={() => setReleaseAsk({ vm: vm(), resume: false })}>
+                                        Release hold
+                                      </RowMenuItem>
+                                    </Show>
+                                    <void-dropdown-menu-separator />
+                                    <RowMenuItem action="delete-vm" destructive disabled={busyAction() !== null} onSelect={() => setDeleteVMAsk(vm())}>
+                                      Delete
+                                    </RowMenuItem>
+                                  </RowMenu>
                                 </div>
                               </td>
                             </tr>
@@ -993,17 +992,17 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     </tr>
                   </thead>
                   <tbody>
-                    <For each={drives() ?? []}>
+                    <For each={drives() ?? []} keyed={(d) => d.id}>
                       {(d) => (
                         <tr>
-                          <td class="ls-mono ls-card-title">{d.name}</td>
-                          <td class="ls-mono ls-small ls-card-half" data-label="Node">{d.node_id || "local"}</td>
-                          <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d.size_bytes)}</td>
-                          <td class="ls-mono ls-small" data-label="Mount path">{d.mount_path}</td>
+                          <td class="ls-mono ls-card-title">{d().name}</td>
+                          <td class="ls-mono ls-small ls-card-half" data-label="Node">{d().node_id || "local"}</td>
+                          <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d().size_bytes)}</td>
+                          <td class="ls-mono ls-small" data-label="Mount path">{d().mount_path}</td>
                           <td class="ls-mono ls-small" data-label="Attached" data-field="drive-attachments">
-                            <Show when={driveAttachments(d).length > 0} fallback="unattached">
+                            <Show when={driveAttachments(d()).length > 0} fallback="unattached">
                               <div>
-                                <For each={driveAttachments(d)}>
+                                <For each={driveAttachments(d())}>
                                   {(a) => (
                                     <div>
                                       {attachedVMName(a.vm_id)} <span class="ls-muted">{a.read_only ? "ro" : "rw"}</span>
@@ -1017,126 +1016,53 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                             <div class="ls-actions-inline">
                               <void-button
                                 size="sm"
-                                variant={snapDriveID() === d.id ? "filled" : undefined}
-                                aria-label={`Snapshots of ${d.name}`}
-                                ref={listen("void-click", () => toggleDriveSnapshots(d.id))}
+                                variant={snapDriveID() === d().id ? "filled" : undefined}
+                                aria-label={`Snapshots of ${d().name}`}
+                                ref={listen("void-click", () => toggleDriveSnapshots(d().id))}
                               >
-                                {d.snapshot_count ?? 0}
+                                {d().snapshot_count ?? 0}
                               </void-button>
-                              <Show when={d.snapshot_space_full}>
+                              <Show when={d().snapshot_space_full}>
                                 <void-badge size="sm" color="error" variant="outline" title="Snapshot space full: writes to the drive fail">
                                   space full
                                 </void-badge>
                               </Show>
                             </div>
                           </td>
-                          {/* the rows are made anew with each load, so the draft is marked here and not read from its fields */}
-                          <td
-                            class="ls-write ls-rowactions-cell"
-                            data-busy-ignore
-                            data-unsaved={
-                              attachTargets()[d.id] || attachReadOnly()[d.id] !== undefined || (cloneSource() === d.id && cloneName() !== `${d.name}-clone`) ? "true" : undefined
-                            }
-                          >
-                            <RowActions
-                              label={`Actions for ${d.name}`}
-                              open={!!openDriveActions()[d.id]}
-                              onToggle={(open) => setOpenDriveActions({ ...openDriveActions(), [d.id]: open })}
-                            >
-                              <div class="ls-actions-inline">
-                                <select
-                                  aria-label={`Attach ${d.name} to VM`}
-                                  value={attachTargets()[d.id] ?? ""}
-                                  onChange={(e) => setAttachTargets({ ...attachTargets(), [d.id]: e.currentTarget.value })}
-                                >
-                                  <option value="">Attach to VM…</option>
-                                  <For each={(vms() ?? []).filter((vm) => !driveAttachments(d).some((a) => a.vm_id === vm.id))}>
-                                    {(vm) => <option value={vm.id}>{vm.name}</option>}
-                                  </For>
-                                </select>
-                                <label class="ls-small">
-                                  <input
-                                    type="checkbox"
-                                    aria-label={`Attach ${d.name} read-only`}
-                                    checked={attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only)}
-                                    onChange={(e) => setAttachReadOnly({ ...attachReadOnly(), [d.id]: e.currentTarget.checked })}
-                                  />{" "}
-                                  read-only
-                                </label>
-                                <void-button
-                                  size="sm"
-                                  disabled={!attachTargets()[d.id] || busyAction() !== null}
-                                  ref={listen("void-click", () =>
-                                    void runAction(`Attach ${d.name}`, async () => {
-                                      const ro = attachReadOnly()[d.id] ?? driveAttachments(d).some((a) => !a.read_only);
-                                      await api.attachDrive(d.id, attachTargets()[d.id], ro);
-                                      setAttachTargets({ ...attachTargets(), [d.id]: "" });
-                                      const { [d.id]: _, ...rest } = attachReadOnly();
-                                      setAttachReadOnly(rest);
-                                    })
-                                  )}
-                                >
-                                  Attach
-                                </void-button>
-                                <For each={driveAttachments(d)}>
+                          <td class="ls-write ls-rowbar-cell">
+                            <div class="ls-actions-inline ls-rowbar">
+                              <void-button size="sm" data-action="attach-drive" disabled={busyAction() !== null} ref={listen("void-click", () => askAttach(d()))}>
+                                Attach…
+                              </void-button>
+                              <RowMenu action="drive-menu">
+                                <For each={driveAttachments(d())} keyed={(a) => a.vm_id}>
                                   {(a) => (
-                                    <void-button
-                                      size="sm"
+                                    <RowMenuItem
+                                      action="detach-drive"
                                       disabled={busyAction() !== null}
-                                      ref={listen("void-click", () =>
-                                        void runAction(`Detach ${d.name} from ${attachedVMName(a.vm_id)}`, () => api.detachDrive(d.id, a.vm_id))
-                                      )}
+                                      onSelect={() => void runAction(`Detach ${d().name} from ${attachedVMName(a().vm_id)}`, () => api.detachDrive(d().id, a().vm_id))}
                                     >
-                                      {driveAttachments(d).length > 1 ? `Detach ${attachedVMName(a.vm_id)}` : "Detach"}
-                                    </void-button>
+                                      Detach from {attachedVMName(a().vm_id)}
+                                    </RowMenuItem>
                                   )}
                                 </For>
-                                <Show
-                                  when={cloneSource() === d.id}
-                                  fallback={
-                                    <void-button
-                                      size="sm"
-                                      disabled={busyAction() !== null}
-                                      ref={listen("void-click", () => {
-                                        setCloneSource(d.id);
-                                        setCloneName(`${d.name}-clone`);
-                                      })}
-                                    >
-                                      Clone
-                                    </void-button>
-                                  }
-                                >
-                                  <input
-                                    type="text"
-                                    value={cloneName()}
-                                    onInput={(e) => setCloneName(e.currentTarget.value)}
-                                  />
-                                  <void-button
-                                    size="sm"
-                                    variant="filled"
-                                    disabled={!cloneName().trim() || busyAction() !== null}
-                                    ref={listen("void-click", () =>
-                                      void runAction(`Clone ${d.name}`, async () => {
-                                        await api.cloneDrive({
-                                          source_volume_ref: d.id,
-                                          name: cloneName().trim(),
-                                        });
-                                        setCloneSource(null);
-                                      })
-                                    )}
-                                  >
-                                    Save clone
-                                  </void-button>
-                                </Show>
-                                <void-button
-                                  size="sm"
-                                  disabled={driveAttachments(d).length > 0 || busyAction() !== null}
-                                  ref={listen("void-click", () => void runAction(`Delete ${d.name}`, () => api.deleteDrive(d.id)))}
+                                <RowMenuItem action="clone-drive" disabled={busyAction() !== null} onSelect={() => askClone(d())}>
+                                  Clone…
+                                </RowMenuItem>
+                                <RowMenuItem action="drive-snapshots" onSelect={() => toggleDriveSnapshots(d().id)}>
+                                  Snapshots
+                                </RowMenuItem>
+                                <void-dropdown-menu-separator />
+                                <RowMenuItem
+                                  action="delete-drive"
+                                  destructive
+                                  disabled={driveAttachments(d()).length > 0 || busyAction() !== null}
+                                  onSelect={() => setDeleteDriveAsk(d())}
                                 >
                                   Delete
-                                </void-button>
-                              </div>
-                            </RowActions>
+                                </RowMenuItem>
+                              </RowMenu>
+                            </div>
                           </td>
                         </tr>
                       )}
@@ -1336,6 +1262,89 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               </void-button>
             </void-dialog-actions>
           </void-dialog>
+        )}
+      </Show>
+      <Show when={deleteVMAsk()}>
+        {(vm) => (
+          <ActionDialog
+            card="vm-delete-confirm"
+            title="Delete VM"
+            submit="Delete"
+            color="error"
+            onClose={() => setDeleteVMAsk(null)}
+            onSubmit={() => {
+              const target = vm();
+              void runAction(`Delete ${target.name}`, () => api.deleteVM(target.id));
+            }}
+          >
+            <p>Delete {vm().name}? This removes the VM and cannot be undone.</p>
+          </ActionDialog>
+        )}
+      </Show>
+      <Show when={attachAsk()}>
+        {(d) => (
+          <ActionDialog
+            card="drive-attach"
+            title="Attach drive"
+            submit="Attach"
+            disabled={!attachTarget() || busyAction() !== null}
+            onClose={() => setAttachAsk(null)}
+            onSubmit={() => {
+              const [target, vmID, ro] = [d(), attachTarget(), attachReadOnly()];
+              void runAction(`Attach ${target.name}`, () => api.attachDrive(target.id, vmID, ro));
+            }}
+          >
+            <label class="ls-form-field">
+              <span class="ls-label">VM</span>
+              <select autofocus data-field="attach-vm" value={attachTarget()} onChange={(e) => setAttachTarget(e.currentTarget.value)}>
+                <option value="">Choose a VM</option>
+                <For each={(vms() ?? []).filter((vm) => !driveAttachments(d()).some((a) => a.vm_id === vm.id))} keyed={(vm) => vm.id}>
+                  {(vm) => <option value={vm().id}>{vm().name}</option>}
+                </For>
+              </select>
+            </label>
+            <label class="ls-inline">
+              <input type="checkbox" data-field="attach-read-only" checked={attachReadOnly()} onChange={(e) => setAttachReadOnly(e.currentTarget.checked)} />
+              <span>Attach read-only</span>
+            </label>
+          </ActionDialog>
+        )}
+      </Show>
+      <Show when={cloneAsk()}>
+        {(d) => (
+          <ActionDialog
+            card="drive-clone"
+            title="Clone drive"
+            submit="Clone"
+            disabled={!cloneName().trim() || busyAction() !== null}
+            onClose={() => setCloneAsk(null)}
+            onSubmit={() => {
+              const [source, name] = [d(), cloneName().trim()];
+              void runAction(`Clone ${source.name}`, () => api.cloneDrive({ source_volume_ref: source.id, name }));
+            }}
+          >
+            <label class="ls-form-field">
+              <span class="ls-label">New drive name</span>
+              <input type="text" autofocus data-field="clone-name" value={cloneName()} onInput={(e) => setCloneName(e.currentTarget.value)} />
+            </label>
+          </ActionDialog>
+        )}
+      </Show>
+      <Show when={deleteDriveAsk()}>
+        {(d) => (
+          <ActionDialog
+            card="drive-delete-confirm"
+            title="Delete drive"
+            submit="Delete"
+            color="error"
+            onClose={() => setDeleteDriveAsk(null)}
+            onSubmit={() => {
+              const target = d();
+              void runAction(`Delete ${target.name}`, () => api.deleteDrive(target.id));
+            }}
+          >
+            <p>Delete {d().name}? All data on this drive will be lost.</p>
+          </ActionDialog>
         )}
       </Show>
       <Show when={consoleVM()}>

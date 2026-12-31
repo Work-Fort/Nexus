@@ -1955,6 +1955,11 @@ void-toast-container.ls-notes void-toast {
   padding: var(--void-space-3) 0 var(--void-space-4);
 }
 
+/* the presets, the dates and the downloads each keep to a line of their own */
+.ls-usage-controls > .ls-row {
+  flex-basis: 100%;
+}
+
 .ls-usage-date {
   display: flex;
   flex-direction: column;
@@ -2272,7 +2277,8 @@ void-textarea,
 
 .ls-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  /* as many fields to a line as fit, at most four */
+  grid-template-columns: repeat(auto-fill, minmax(max(12rem, calc((100% - 3 * var(--void-space-3)) / 4)), 1fr));
   gap: var(--void-space-3);
   align-items: end;
 }
@@ -2582,43 +2588,28 @@ void-table.ls-scroll {
   font-weight: var(--void-weight-semibold);
 }
 
-/* ---------- drive snapshots: one line of actions per row (the table scrolls on narrow screens) ---------- */
-[data-field="drive-snapshots-table"] .ls-actions-inline,
+/* ---------- row actions: at most three controls on one line, the rest in the row's menu ---------- */
+.ls-actions-inline.ls-rowbar,
 [data-field="drive-schedules-table"] .ls-actions-inline {
   flex-wrap: nowrap;
   white-space: nowrap;
 }
 
-/* ---------- row actions: inline on a wide screen, behind a toggle on a narrow one ---------- */
-
-.ls-rowactions-toggle {
-  display: none;
-}
-
 @media (max-width: 760px) {
-  .ls-rowactions-toggle {
-    display: inline-flex;
-  }
-
-  .ls-rowactions:not([data-open]) > .ls-rowactions-body {
-    display: none;
-  }
-
-  .ls-rowactions[data-open] > .ls-rowactions-body {
-    padding-top: var(--void-space-2);
-  }
-
-  /* in a table of cards the toggle sits at the card's top right, beside its title */
-  .ls-cards .ls-rowactions > .ls-rowactions-toggle {
+  /* in a table of cards the row's actions sit at the card's top right, beside its title */
+  .ls-cards td.ls-rowbar-cell {
     position: absolute;
     top: var(--void-space-2);
     right: 0;
+    width: auto;
+    padding: 0;
   }
 
-  /* a card's title line: no label, the first line, room for the toggle at its right */
+  /* a card's title line: no label, the first line, room for the actions at its right */
   .ls-cards td.ls-card-title {
     grid-row: 1;
-    padding-right: var(--void-space-16, 5rem);
+    min-height: 1.75rem; /* as tall as the buttons, so they touch no line below */
+    padding-right: 8.5rem;
     font-weight: var(--void-weight-medium);
   }
 

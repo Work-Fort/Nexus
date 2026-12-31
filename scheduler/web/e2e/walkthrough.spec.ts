@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlin
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { crowded } from "./crowded";
 import { Daemon, RPC_SERVER, ENGINE_IMAGE, ENGINE_SERVER, ENV_ENGINE_IMAGE, ENV_ENGINE_SERVER, LONG_VARIANT, RAM16, RAM4, jobDoc, stateFixtures } from "./daemon";
 
 let d: Daemon;
@@ -19,11 +20,13 @@ test.afterAll(async () => {
   await Daemon.stopAll(); // a daemon a failed test left behind
 });
 
-// shot takes the picture from the top of the page, after colour transitions have ended.
+// shot takes the picture from the top of the page, after colour transitions have ended. Every
+// screen pictured is also held to the rule of at most four controls on one line.
 async function shot(page: Page, name: string) {
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(500);
   await page.screenshot({ path: `${shots}/${name}.png`, fullPage: true });
+  expect.soft(await crowded(page), `more than 4 controls on one line in ${name}`).toEqual([]);
 }
 
 // A note (toast) lies over nothing that is read: no heading, no card.
@@ -66,6 +69,11 @@ async function choose(page: Page, id: string, name: string) {
   await button(pendingRow(page, id), "menu").click();
   await menuItem(page, id, name).click();
   await expect(pendingRow(page, id).locator("void-dropdown-menu[open]")).toHaveCount(0);
+}
+// A state's other actions are in its row's menu.
+async function chooseState(row: Locator, action: string) {
+  await button(row, "state-menu").click();
+  await button(row, action).click();
 }
 const queueBadge = (page: Page) => card(page, "Queue").locator("[data-field='state']");
 
@@ -864,7 +872,9 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true); // the details do not widen the page
 
   // make it the default: the confirmation says what restarts
-  await button(row("walk-wide"), "make-default").click();
+  // Remove stands last in the menu, after the actions that lose nothing
+  await expect(row("walk-wide").locator("void-dropdown-menu-item")).toHaveText(["Make default", "Edit", "Remove"]);
+  await chooseState(row("walk-wide"), "make-default");
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("The queue is idle: Gufo restarts now with walk-wide");
   await expect(confirmBox.locator("[data-field='consequence']")).toContainText("Gufo is serving the baseline unit now: every client of the model server is cut off");
   await shot(page, "23c-confirm-default");
@@ -926,7 +936,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await expect(now.locator("[data-field='when-idle']")).toHaveCount(0);
 
   // editing the installed state restarts the model server: the page asks twice and says what it costs
-  await button(row("walk-narrow"), "edit").click();
+  await chooseState(row("walk-narrow"), "edit");
   await form.locator("void-textarea[data-field='server'] textarea").fill('{"flags": {"--sessions": "3"}}');
   await expect(button(form, "save-state")).toHaveText("Save");
   await button(form, "save-state").click();
@@ -950,13 +960,13 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await d.waitQueue("the changed state is installed", installed("walk-narrow"));
   await expect(row("walk-narrow").locator("td").nth(3)).toHaveText("3");
   // a state that is not installed is saved at once
-  await button(row("walk-wide"), "edit").click();
+  await chooseState(row("walk-wide"), "edit");
   await button(form, "save-state").click();
   await expect(form).toHaveCount(0);
 
   // the default cannot be removed; the log says what was switched
   expectProblems(/409/);
-  await button(row("walk-wide"), "remove").click();
+  await chooseState(row("walk-wide"), "remove");
   await expect(confirmBox.locator("[data-field='state-description']")).toHaveText("serving with eight slots");
   await button(confirmBox, "confirm").click();
   await expect(page.locator("void-toast-container")).toContainText("the state is the default");
@@ -976,7 +986,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
     for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
       for (const n of v.nodes) all.push(`states, ${theme}: ${v.id} ${n.target.join(" ")}`);
   }
-  await button(row("walk-narrow"), "edit").click();
+  await chooseState(row("walk-narrow"), "edit");
   await page.waitForTimeout(400);
   for (const v of (await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa"]).analyze()).violations)
     for (const n of v.nodes) all.push(`state form: ${v.id} ${n.target.join(" ")}`);
@@ -1004,7 +1014,7 @@ test("23 states: what the machine serves while the queue is empty", async ({ pag
   await button(confirmBox, "confirm").click();
   await d.waitQueue("the baseline unit", (q) => q.installed === "baseline");
   for (const name of ["walk-wide", "walk-narrow"]) {
-    await button(row(name), "remove").click();
+    await chooseState(row(name), "remove");
     await button(confirmBox, "confirm").click();
     await expect(row(name)).toHaveCount(0);
   }

@@ -2,7 +2,7 @@ import { For, Show, createEffect, createSignal, createStore, flush, reconcile } 
 import { api, type StateChange, type StateDetail, type StateList, type StateView } from "./api";
 import { act, queue, seq, toast } from "./store";
 import { EngineStates } from "./EngineStates";
-import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, State, listen } from "./ui";
+import { Config, Diff, configItems, Empty, Icons, PageHead, Panel, Rel, RowMenu, RowMenuItem, State, listen } from "./ui";
 
 const PAGE = 50;
 
@@ -270,15 +270,18 @@ export function States() {
                             <void-button data-action="apply" size="sm" ref={listen("void-click", () => setAsk({ kind: "apply", state: s }))}>
                               Apply
                             </void-button>
-                            <void-button data-action="make-default" size="sm" disabled={s.default} ref={listen("void-click", () => setAsk({ kind: "default", state: s }))}>
-                              Make default
-                            </void-button>
-                            <void-button data-action="edit" size="sm" ref={listen("void-click", () => edit(s))}>
-                              Edit
-                            </void-button>
-                            <void-button data-action="remove" size="sm" color="error" ref={listen("void-click", () => setAsk({ kind: "remove", state: s }))}>
-                              Remove
-                            </void-button>
+                            <RowMenu action="state-menu">
+                              <RowMenuItem action="make-default" disabled={s.default} onSelect={() => setAsk({ kind: "default", state: s })}>
+                                Make default
+                              </RowMenuItem>
+                              <RowMenuItem action="edit" onSelect={() => edit(s)}>
+                                Edit
+                              </RowMenuItem>
+                              <void-dropdown-menu-separator />
+                              <RowMenuItem action="remove" destructive onSelect={() => setAsk({ kind: "remove", state: s })}>
+                                Remove
+                              </RowMenuItem>
+                            </RowMenu>
                           </span>
                         </td>
                       </tr>

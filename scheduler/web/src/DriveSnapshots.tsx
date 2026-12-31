@@ -15,7 +15,7 @@ import {
   type DriveSnapshotItem,
 } from "./api";
 import { exact, when } from "./format";
-import { Panel, listen } from "./ui";
+import { ActionDialog, Panel, RowMenu, RowMenuItem, listen } from "./ui";
 
 /** formatBytes renders a byte count in binary units. */
 export function formatBytes(bytes: number | undefined): string {
@@ -100,57 +100,6 @@ export function ConfirmButton(props: { label: string; confirm: string; disabled?
   );
 }
 
-/** InlineInput is a button that opens a field and a submit button in its place. */
-function InlineInput(props: {
-  label: string;
-  submit: string;
-  initial: string;
-  placeholder?: string;
-  ariaLabel: string;
-  disabled?: boolean;
-  valid?: (v: string) => boolean;
-  onSubmit: (v: string) => void;
-}) {
-  const [open, setOpen] = createSignal(false);
-  const [value, setValue] = createSignal("");
-  const ok = () => value().trim() !== "" && (props.valid?.(value()) ?? true);
-  return (
-    <Show
-      when={open()}
-      fallback={
-        <void-button
-          size="sm"
-          disabled={props.disabled}
-          ref={listen("void-click", () => {
-            setValue(props.initial);
-            setOpen(true);
-          })}
-        >
-          {props.label}
-        </void-button>
-      }
-    >
-      <span class="ls-actions-inline" data-unsaved="true">
-        <input type="text" aria-label={props.ariaLabel} placeholder={props.placeholder} value={value()} onInput={(e) => setValue(e.currentTarget.value)} />
-        <void-button
-          size="sm"
-          variant="filled"
-          disabled={props.disabled || !ok()}
-          ref={listen("void-click", () => {
-            setOpen(false);
-            props.onSubmit(value().trim());
-          })}
-        >
-          {props.submit}
-        </void-button>
-        <void-button size="sm" variant="ghost" ref={listen("void-click", () => setOpen(false))}>
-          Cancel
-        </void-button>
-      </span>
-    </Show>
-  );
-}
-
 type BadgeColor = "default" | "info" | "warning";
 const kindColor: Record<string, BadgeColor> = { scheduled: "info", manual: "default", "pre-delete": "warning", "pre-rollback": "default", "pre-offload": "default" };
 
@@ -165,7 +114,17 @@ export function SnapshotTable(props: {
   onExpire: (s: DriveSnapshotItem, expiresAt: string) => void;
   onDelete: (s: DriveSnapshotItem) => void;
 }) {
+  // the snapshot whose button or menu opened a dialog, and which one
+  const [ask, setAsk] = createSignal<{ kind: "restore" | "rollback" | "expiry" | "delete"; s: DriveSnapshotItem } | null>(null);
+  const [draft, setDraft] = createSignal("");
+  const open = (kind: "restore" | "rollback" | "expiry" | "delete", s: DriveSnapshotItem, value = "") => {
+    setDraft(value);
+    setAsk({ kind, s });
+  };
+  const asked = (kind: string) => (ask()?.kind === kind ? ask()!.s : null);
+  const close = () => setAsk(null);
   return (
+    <>
     <void-table class="ls-table ls-scroll" data-field="drive-snapshots-table">
       <table>
         <thead>
@@ -179,59 +138,55 @@ export function SnapshotTable(props: {
           </tr>
         </thead>
         <tbody>
-          <For each={props.snapshots}>
+          <For each={props.snapshots} keyed={(s) => s.id}>
             {(s) => (
-              <tr data-snapshot={s.name}>
+              <tr data-snapshot={s().name}>
                 <td class="ls-mono">
-                  {s.name}
-                  <div class="ls-muted ls-small">by {s.created_by}</div>
+                  {s().name}
+                  <div class="ls-muted ls-small">by {s().created_by}</div>
                 </td>
                 <td>
-                  <void-badge size="sm" variant="outline" color={kindColor[s.kind] ?? "default"}>
-                    {s.kind}
+                  <void-badge size="sm" variant="outline" color={kindColor[s().kind] ?? "default"}>
+                    {s().kind}
                   </void-badge>
-                  <Show when={s.schedule_id}>
-                    <div class="ls-muted ls-small">{props.scheduleName?.(s.schedule_id!) ?? s.schedule_id}</div>
+                  <Show when={s().schedule_id}>
+                    <div class="ls-muted ls-small">{props.scheduleName?.(s().schedule_id!) ?? s().schedule_id}</div>
                   </Show>
                 </td>
                 <td class="ls-small">
-                  <Time iso={s.created_at} />
+                  <Time iso={s().created_at} />
                 </td>
                 <td class="ls-small">
-                  <Time iso={s.expires_at} fallback="never" />
+                  <Time iso={s().expires_at} fallback="never" />
                 </td>
-                <td class="ls-mono ls-small">{formatBytes(s.exclusive_bytes)}</td>
-                <td class="ls-write" data-busy-ignore>
-                  <div class="ls-actions-inline">
-                    <InlineInput
-                      label="Restore…"
-                      submit="Restore as new drive"
-                      initial={`${s.drive_name}-restored`}
-                      ariaLabel={`Name of the drive restored from ${s.name}`}
+                <td class="ls-mono ls-small">{formatBytes(s().exclusive_bytes)}</td>
+                <td class="ls-write">
+                  <div class="ls-actions-inline ls-rowbar">
+                    <void-button
+                      size="sm"
+                      data-action="restore-snapshot"
                       disabled={props.disabled}
-                      onSubmit={(name) => props.onRestore(s, name)}
-                    />
-                    <Show when={!s.drive_deleted}>
-                      <ConfirmButton
-                        label="Roll back"
-                        confirm="Confirm roll back"
-                        title="Replace the drive's data with this snapshot; a pre-rollback snapshot keeps the current data"
-                        disabled={props.disabled}
-                        onConfirm={() => props.onRollback(s)}
-                      />
-                    </Show>
-                    <Show when={props.canAdmin}>
-                      <InlineInput
-                        label="Expiry…"
-                        submit="Set expiry"
-                        initial={s.expires_at ?? "never"}
-                        placeholder="never, 30d, 12h or 2027-01-31T00:00:00Z"
-                        ariaLabel={`Expiry of ${s.name}`}
-                        disabled={props.disabled}
-                        valid={(v) => parseExpiry(v) !== undefined}
-                        onSubmit={(v) => props.onExpire(s, parseExpiry(v)!)}
-                      />
-                      <ConfirmButton label="Delete" confirm="Confirm delete" disabled={props.disabled} onConfirm={() => props.onDelete(s)} />
+                      ref={listen("void-click", () => open("restore", s(), `${s().drive_name}-restored`))}
+                    >
+                      Restore…
+                    </void-button>
+                    <Show when={!s().drive_deleted || props.canAdmin}>
+                      <RowMenu action="snapshot-menu">
+                        <Show when={!s().drive_deleted}>
+                          <RowMenuItem action="rollback-snapshot" disabled={props.disabled} onSelect={() => open("rollback", s())}>
+                            Roll back
+                          </RowMenuItem>
+                        </Show>
+                        <Show when={props.canAdmin}>
+                          <RowMenuItem action="snapshot-expiry" disabled={props.disabled} onSelect={() => open("expiry", s(), s().expires_at ?? "never")}>
+                            Set expiry…
+                          </RowMenuItem>
+                          <void-dropdown-menu-separator />
+                          <RowMenuItem action="delete-snapshot" destructive disabled={props.disabled} onSelect={() => open("delete", s())}>
+                            Delete
+                          </RowMenuItem>
+                        </Show>
+                      </RowMenu>
                     </Show>
                   </div>
                 </td>
@@ -241,6 +196,53 @@ export function SnapshotTable(props: {
         </tbody>
       </table>
     </void-table>
+    <Show when={asked("restore")}>
+      {(s) => (
+        <ActionDialog card="snapshot-restore" title="Restore snapshot" submit="Restore" disabled={props.disabled || !draft().trim()} onClose={close} onSubmit={() => props.onRestore(s(), draft().trim())}>
+          <label class="ls-form-field">
+            <span class="ls-label">New drive name</span>
+            <input type="text" autofocus data-field="restore-name" value={draft()} onInput={(e) => setDraft(e.currentTarget.value)} />
+          </label>
+        </ActionDialog>
+      )}
+    </Show>
+    <Show when={asked("rollback")}>
+      {(s) => (
+        <ActionDialog card="snapshot-rollback-confirm" title="Roll back drive" submit="Roll back" color="error" disabled={props.disabled} onClose={close} onSubmit={() => props.onRollback(s())}>
+          <p>
+            Replace {s().drive_name} with snapshot {s().name}? A backup snapshot of the current data will be saved first.
+          </p>
+        </ActionDialog>
+      )}
+    </Show>
+    <Show when={asked("expiry")}>
+      {(s) => (
+        <ActionDialog
+          card="snapshot-expiry"
+          title="Set snapshot expiry"
+          submit="Save"
+          disabled={props.disabled || parseExpiry(draft()) === undefined}
+          onClose={close}
+          onSubmit={() => props.onExpire(s(), parseExpiry(draft())!)}
+        >
+          <label class="ls-form-field">
+            <span class="ls-label">Expires</span>
+            <input type="text" autofocus data-field="snapshot-expires" aria-describedby="snapshot-expiry-help" value={draft()} onInput={(e) => setDraft(e.currentTarget.value)} />
+          </label>
+          <p id="snapshot-expiry-help" class="ls-muted ls-small">
+            Enter never, a duration like 30d or 12h, or an ISO timestamp.
+          </p>
+        </ActionDialog>
+      )}
+    </Show>
+    <Show when={asked("delete")}>
+      {(s) => (
+        <ActionDialog card="snapshot-delete-confirm" title="Delete snapshot" submit="Delete" color="error" disabled={props.disabled} onClose={close} onSubmit={() => props.onDelete(s())}>
+          <p>Delete snapshot {s().name}? This cannot be undone.</p>
+        </ActionDialog>
+      )}
+    </Show>
+    </>
   );
 }
 

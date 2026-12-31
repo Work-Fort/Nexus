@@ -521,14 +521,15 @@ export function Usage() {
             </select>
           </label>
         </Show>
-        <span class="ls-grow" />
         <Show when={s()}>
-          <a class="ls-small" data-action="usage-csv" href={api.usageCSV(range().from, range().to, machine())} download="usage.csv">
-            Report as CSV
-          </a>
-          <a class="ls-small" data-action="usage-intervals-csv" href={api.usageIntervalsCSV(range().from, range().to, machine())} download="usage-intervals.csv">
-            Every interval as CSV
-          </a>
+          <div class="ls-row">
+            <a class="ls-small" data-action="usage-csv" href={api.usageCSV(range().from, range().to, machine())} download="usage.csv">
+              Report as CSV
+            </a>
+            <a class="ls-small" data-action="usage-intervals-csv" href={api.usageIntervalsCSV(range().from, range().to, machine())} download="usage-intervals.csv">
+              Every interval as CSV
+            </a>
+          </div>
         </Show>
       </section>
 
