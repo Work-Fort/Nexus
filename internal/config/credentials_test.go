@@ -3,6 +3,8 @@ package config_test
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -162,9 +164,19 @@ func TestSelectHealthyDaemon(t *testing.T) {
 		t.Fatalf("empty = %q, want empty", got)
 	}
 
-	closedSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	closedURL := closedSrv.URL
-	closedSrv.Close()
+	// Port 0 is never a listener's port (binding it picks an ephemeral one), so
+	// unlike a closed server's released port, no concurrent test can take it over.
+	const closedAddr = "127.0.0.1:0"
+	const closedURL = "http://" + closedAddr
+	conn, err := net.DialTimeout("tcp", closedAddr, generous)
+	if err == nil {
+		_ = conn.Close()
+		t.Fatalf("dial %s succeeded, want an immediate dial error", closedAddr)
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatalf("dial %s timed out, want an immediate dial error: %v", closedAddr, err)
+	}
 
 	// Single URL skips probing even if unreachable.
 	if got := config.SelectHealthyDaemon(ctx, []string{closedURL}, generous); got != closedURL {
