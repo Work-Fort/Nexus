@@ -231,7 +231,7 @@ function Now() {
                       {l().up ? "worker up" : "starting the worker"}
                     </void-badge>{" "}
                     <span data-field="lease-words">
-                      Holding this machine's lane for the worker of <span class="ls-mono">{l().holder}</span>. It ends when that job releases it, or when its heartbeat stops.
+                      Holding this machine's lane for the worker of <span class="ls-name">{l().holder}</span>. It ends when that job releases it, or when its heartbeat stops.
                     </span>
                   </p>
                 )}
@@ -493,7 +493,7 @@ function Now() {
                     Removed container <span class="ls-mono ls-break">{s.container}</span>: no job owned it
                     <Show when={s.job}>
                       {" "}
-                      (it was job <span class="ls-mono">{s.job}</span>'s)
+                      (it was job <span class="ls-name">{s.job}</span>'s)
                     </Show>
                     , {s.how === "forced" ? "removed by force" : "stopped"} <time datetime={s.at}>{relative(s.at, now())}</time>.{" "}
                   </span>
@@ -742,9 +742,9 @@ function Cluster() {
       </td>
       <td data-label="Member" data-field="member">
         <Show when={e.member} fallback={<span class="ls-muted">not placed</span>}>
-          <span class="ls-mono">{e.member}</span>
+          <span class="ls-name">{e.member}</span>
           <span class="ls-sub">
-            <a class="ls-mono ls-small" href={memberJobHref(e.member!, e.member_job!)} data-field="member-job">
+            <a class="ls-name ls-small" href={memberJobHref(e.member!, e.member_job!)} data-field="member-job">
               {e.member_job}
             </a>
             {(e.placements ?? 0) > 1 ? <span class="ls-muted ls-small"> · placement {e.placements}</span> : ""}
@@ -800,7 +800,7 @@ function Cluster() {
             {(m) => (
               <>
                 <dt>
-                  <a class="ls-mono" href={`${location.pathname}?machine=${encodeURIComponent(m.name)}#/`} data-member={m.name}>
+                  <a class="ls-name" href={`${location.pathname}?machine=${encodeURIComponent(m.name)}#/`} data-member={m.name}>
                     {m.name}
                   </a>
                 </dt>
@@ -916,8 +916,8 @@ export function ClusterJobHolds(props: { id: string; state: string; hold?: Clust
       <p class="ls-small">
         <strong>
           Cluster job{" "}
-          <Show when={props.link !== false} fallback={<span class="ls-mono">{props.id}</span>}>
-            <a class="ls-mono" href={jobHref(props.id)}>
+          <Show when={props.link !== false} fallback={<span class="ls-name">{props.id}</span>}>
+            <a class="ls-name" href={jobHref(props.id)}>
               {props.id}
             </a>
           </Show>
@@ -933,7 +933,9 @@ export function ClusterJobHolds(props: { id: string; state: string; hold?: Clust
         <For each={props.hold?.members ?? []}>
           {(m) => (
             <>
-              <dt class="ls-mono">{m.member}</dt>
+              <dt>
+                <span class="ls-name">{m.member}</span>
+              </dt>
               <dd data-member-hold={m.member} data-state={m.state} class="ls-small ls-break">
                 <span class="ls-state" data-state={m.state === "granted" ? "running" : m.state === "waiting" ? "pending" : m.state === "failed" ? "failed" : "done"}>
                   <i class="ls-dot" />
@@ -1306,7 +1308,7 @@ function Pending() {
           <void-dialog-body>
             <div class="ls-stack">
               <p>
-                Priority of <span class="ls-mono">{editing()?.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
+                Priority of <span class="ls-name">{editing()?.id}</span>, from -100 to 100. Higher runs first. A new priority forgets any move.
               </p>
               <void-field label="Priority">
                 <void-number-input
@@ -1365,7 +1367,7 @@ function PausedJobs() {
                       <State state="paused" />
                     </td>
                     <td data-label="Job">
-                      <a class="ls-mono" href={jobHref(job.id)}>
+                      <a class="ls-name" href={jobHref(job.id)}>
                         {job.id}
                       </a>
                       <Show when={job.waiting_for}>

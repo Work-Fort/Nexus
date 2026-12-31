@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { markSaved } from "./busy";
 import { navigate, readOnly } from "./store";
-import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, listen } from "./ui";
+import { ActionDialog, Empty, Icons, PageHead, Panel, RowMenu, RowMenuItem, TabCount, listen } from "./ui";
 import { UnifiedMemoryPanel } from "./UnifiedMemory";
 import { DriveSnapshotsPanel } from "./DriveSnapshots";
 import { VMSplit, glyphs, type VMAction } from "./VMSplit";
@@ -322,6 +322,15 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
 
   const lending = () => node()?.lend?.mode === "lending";
   const cordoned = () => Boolean(node()?.schedule?.cordoned);
+  // What else is true of the node, as one quiet line: only cordoned is a state.
+  const nodeAttributes = () =>
+    [
+      node()?.schedule?.ephemeral && "ephemeral",
+      lending() && "lending memory",
+      consensus()?.enabled && (consensus()?.leader ? "raft leader" : "raft follower"),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const netNameByID = (id?: string) => {
     if (!id) return "default";
     return networks().find((n) => n.id === id)?.name || id;
@@ -431,9 +440,15 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
       >
         <void-tabs-list>
           <void-tabs-trigger value="cluster">Cluster & Consensus</void-tabs-trigger>
-          <void-tabs-trigger value="vms">MicroVMs ({(vms() ?? []).length})</void-tabs-trigger>
-          <void-tabs-trigger value="drives">Drives ({(drives() ?? []).length})</void-tabs-trigger>
-          <void-tabs-trigger value="nfs">Storage (NFS) ({(nfs() ?? []).length})</void-tabs-trigger>
+          <void-tabs-trigger value="vms">
+            MicroVMs <TabCount name="vms" n={(vms() ?? []).length} />
+          </void-tabs-trigger>
+          <void-tabs-trigger value="drives">
+            Drives <TabCount name="drives" n={(drives() ?? []).length} />
+          </void-tabs-trigger>
+          <void-tabs-trigger value="nfs">
+            Storage (NFS) <TabCount name="nfs" n={(nfs() ?? []).length} />
+          </void-tabs-trigger>
         </void-tabs-list>
 
         <void-tabs-content value="cluster">
@@ -442,33 +457,19 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
             <Panel
               card="cluster-node"
               title="Node & Consensus"
-              meta={<Show when={node()}><span class="ls-mono">{node()!.name}</span></Show>}
+              meta={<Show when={node()}><span class="ls-name">{node()!.name}</span></Show>}
               actions={
                 <Show when={node()}>
                   <div class="ls-row">
-                    <Show when={node()!.schedule.ephemeral}>
-                      <void-badge color="info" variant="outline" data-field="badge-ephemeral">
-                        ephemeral
-                      </void-badge>
-                    </Show>
-                    <Show when={lending()}>
-                      <void-badge color="warning" variant="outline" data-field="badge-lending">
-                        lending memory
-                      </void-badge>
+                    <Show when={nodeAttributes()}>
+                      <span class="ls-small ls-muted" data-field="node-attributes">
+                        {nodeAttributes()}
+                      </span>
                     </Show>
                     <Show when={cordoned()}>
-                      <void-badge color="warning" variant="filled" data-field="badge-cordoned">
+                      <void-state color="warning" data-field="node-state">
                         cordoned
-                      </void-badge>
-                    </Show>
-                    <Show when={consensus()?.enabled}>
-                      <void-badge
-                        color={consensus()?.leader ? "success" : "default"}
-                        variant="outline"
-                        data-field="badge-raft"
-                      >
-                        {consensus()?.leader ? "raft leader" : "raft follower"}
-                      </void-badge>
+                      </void-state>
                     </Show>
                   </div>
                 </Show>
@@ -539,7 +540,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                       <For each={clusterState()?.nodes ?? []}>
                         {(m) => (
                           <tr>
-                            <td class="ls-mono">{m.id}</td>
+                            <td class="ls-name">{m.id}</td>
                             <td class="ls-num">{m.raft_id ?? "—"}</td>
                             <td>
                               <void-badge
@@ -928,8 +929,8 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     <For each={drives() ?? []} keyed={(d) => d.id}>
                       {(d) => (
                         <tr>
-                          <td class="ls-mono ls-card-title">{d().name}</td>
-                          <td class="ls-mono ls-small ls-card-half" data-label="Node">{d().node_id || "local"}</td>
+                          <td class="ls-name ls-card-title">{d().name}</td>
+                          <td class="ls-name ls-small ls-card-half" data-label="Node">{d().node_id || "local"}</td>
                           <td class="ls-mono ls-small ls-card-half" data-label="Size">{formatGiB(d().size_bytes)}</td>
                           <td class="ls-mono ls-small" data-label="Mount path">{d().mount_path}</td>
                           <td class="ls-mono ls-small" data-label="Attached" data-field="drive-attachments">
@@ -1048,21 +1049,20 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
                     <For each={nfs() ?? []}>
                       {(m) => (
                         <tr>
-                          <td class="ls-mono">{m.name}</td>
+                          <td class="ls-name">{m.name}</td>
                           <td class="ls-mono ls-small">{m.mount_point}</td>
                           <td>
-                            <void-badge
-                              color={m.active_transport === "rdma" ? "info" : "default"}
-                              variant="outline"
-                            >
-                              {(m.active_transport || "unmounted").toUpperCase()}
-                            </void-badge>
+                            <Show when={m.active_transport} fallback={<span class="ls-muted">—</span>}>
+                              <void-badge color={m.active_transport === "rdma" ? "info" : "default"} variant="outline">
+                                {m.active_transport!.toUpperCase()}
+                              </void-badge>
+                            </Show>
                           </td>
-                          <td>
-                            <span class="ls-state" data-state={m.mounted ? "done" : m.error ? "failed" : "paused"}>
-                              <i class="ls-dot" />
-                              {m.mounted ? "mounted" : m.error ? m.error : "not mounted"}
-                            </span>
+                          <td data-field="nfs-state">
+                            <void-state color={m.mounted ? "success" : m.error ? "error" : "default"}>{m.mounted ? "mounted" : "unmounted"}</void-state>
+                            <Show when={!m.mounted && m.error}>
+                              <span class="ls-sub ls-small ls-error">{m.error}</span>
+                            </Show>
                           </td>
                           <td class="ls-mono ls-small ls-muted">{m.source || "—"}</td>
                           <td class="ls-write">
@@ -1108,7 +1108,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               <div class="ls-stack">
                 <dl class="ls-kv">
                   <dt>VM</dt>
-                  <dd class="ls-mono" data-field="interrupt-name">
+                  <dd class="ls-name" data-field="interrupt-name">
                     {vm().name}
                   </dd>
                   <dt>Runs as</dt>
@@ -1153,7 +1153,7 @@ export function ClusterVMs(props: { route?: string; focusVMID?: string } = {}) {
               <div class="ls-stack">
                 <dl class="ls-kv">
                   <dt>VM</dt>
-                  <dd class="ls-mono" data-field="release-name">
+                  <dd class="ls-name" data-field="release-name">
                     {ask().vm.name}
                   </dd>
                   <dt>Runs as</dt>

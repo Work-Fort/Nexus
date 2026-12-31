@@ -371,7 +371,7 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
                 <For each={nodes()}>
                   {(n) => (
                     <li class="ls-umem-item">
-                      <span class="ls-mono">{n.name}</span>
+                      <span class="ls-name">{n.name}</span>
                       <span class="ls-grow" />
                       <Show
                         when={n.online}
@@ -415,9 +415,9 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
                           data-state={vm.state === "running" ? "running" : vm.state === "error" ? "failed" : "paused"}
                         >
                           <i class="ls-dot" />
-                          <span class="ls-mono">{vm.name}</span>
+                          <span class="ls-name">{vm.name}</span>
                         </span>
-                        <span class="ls-mono ls-small ls-muted">{vm.node}</span>
+                        <span class="ls-name ls-small ls-muted">{vm.node}</span>
                         <span class="ls-grow" />
                         <Show when={vm.runtime}>
                           <void-badge color="default" variant="outline">
@@ -440,7 +440,7 @@ export function UnifiedMemoryPanel(props: { clusterState: ClusterStateSnapshot |
               {(n) => (
                 <div class="ls-umem-node-row" data-node={n.name} data-online={n.online ? "true" : "false"}>
                   <div class="ls-umem-node-head">
-                    <span class="ls-mono ls-strong">{n.name}</span>
+                    <span class="ls-name ls-strong">{n.name}</span>
                     <Show when={n.ephemeral}>
                       <void-badge color="info" variant="outline">ephemeral</void-badge>
                     </Show>

@@ -196,7 +196,7 @@ export function JobView(props: { id: string }) {
   return (
     <>
       <Show when={missing()}>
-        <PageHead crumb="Jobs / Job" title={<span class="ls-mono">{props.id}</span>}>
+        <PageHead crumb="Jobs / Job" title={<span class="ls-name">{props.id}</span>}>
           <void-button data-action="back-to-the-queue" size="sm" ref={listen("void-click", () => navigate("#/"))}>
             Back to Jobs
           </void-button>
@@ -332,7 +332,7 @@ export function JobView(props: { id: string }) {
                 <void-alert color="info" data-field="placed-by">
                   <span>
                     Placed by{" "}
-                    <span class="ls-mono" data-field="placed-by-job">
+                    <span class="ls-name" data-field="placed-by-job">
                       {pb().head}/{pb().job}
                     </span>
                     : the cluster head chose this machine and follows the job from there.
@@ -417,7 +417,7 @@ export function JobView(props: { id: string }) {
                     <For each={j().dependencies}>
                       {(d) => (
                         <span class="ls-block ls-small" data-dependency={d.id} data-state={d.state}>
-                          <a class="ls-mono" href={"#/job/" + encodeURIComponent(d.latest ?? d.id)}>
+                          <a class="ls-name" href={"#/job/" + encodeURIComponent(d.latest ?? d.id)}>
                             {d.latest ?? d.id}
                           </a>{" "}
                           <span class={d.state === "failed" || d.state === "cancelled" ? "ls-error" : "ls-muted"}>{d.state}</span>
@@ -531,7 +531,7 @@ export function JobView(props: { id: string }) {
                       <dt>Worker</dt>
                       <dd data-field="worker" data-state={w().state}>
                         <div>
-                          on <span class="ls-mono">{w().peer}</span>{" "}
+                          on <span class="ls-name">{w().peer}</span>{" "}
                           <void-badge color={w().state === "failed" ? "error" : w().state === "granted" ? "success" : "info"} variant="outline" data-field="worker-state">
                             {w().state}
                           </void-badge>
@@ -559,7 +559,7 @@ export function JobView(props: { id: string }) {
                         </Show>
                         <Show when={w().holder}>
                           <div class="ls-small ls-muted" data-field="worker-holder" title="The head's machine and job that hold the lease">
-                            holder <span class="ls-mono">{w().holder}</span>
+                            holder <span class="ls-name">{w().holder}</span>
                           </div>
                         </Show>
                         <div class="ls-small ls-muted">
@@ -1234,8 +1234,8 @@ function ClusterPanel(props: { place: PlaceSpec; run?: ClusterRun; state: string
         >
           <dt>Member</dt>
           <dd data-field="cluster-member">
-            <span class="ls-mono">{r()!.member}</span>{" "}
-            <a class="ls-mono ls-small" href={memberJobHref(r()!.member!, r()!.member_job!)} data-field="member-job">
+            <span class="ls-name">{r()!.member}</span>{" "}
+            <a class="ls-name ls-small" href={memberJobHref(r()!.member!, r()!.member_job!)} data-field="member-job">
               {r()!.member_job}
             </a>
           </dd>
@@ -1267,7 +1267,7 @@ function ClusterPanel(props: { place: PlaceSpec; run?: ClusterRun; state: string
             <For each={r()!.history}>
               {(h) => (
                 <span class="ls-block ls-small">
-                  <span class="ls-mono">{h.member}</span> as <span class="ls-mono">{h.member_job}</span>: {h.state}
+                  <span class="ls-name">{h.member}</span> as <span class="ls-name">{h.member_job}</span>: {h.state}
                   {h.error ? <span class="ls-mono"> ({h.error})</span> : ""}
                 </span>
               )}

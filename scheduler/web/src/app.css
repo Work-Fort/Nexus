@@ -67,6 +67,7 @@ body {
 }
 
 .ls-brand {
+  font-family: var(--void-font-sans);
   display: inline-flex;
   align-items: center;
   gap: var(--void-space-3);
@@ -663,7 +664,7 @@ body {
   border-bottom: var(--ls-hairline);
 }
 
-.ls-pagehead h1 .ls-mono {
+.ls-pagehead h1 :is(.ls-mono, .ls-name) {
   font-size: inherit;
 }
 
@@ -762,6 +763,14 @@ body {
 .ls-mono textarea {
   font-family: var(--void-font-mono);
   font-size: var(--void-text-sm);
+}
+
+/* a name is read as a word, also inside a small label; .ls-mono is for exact values */
+.ls-name {
+  font-family: var(--void-font-sans);
+  font-size: var(--void-text-sm);
+  letter-spacing: normal;
+  text-transform: none;
 }
 
 .ls-num {
@@ -1285,7 +1294,7 @@ void-table.ls-table {
 }
 
 .ls-job {
-  font-family: var(--void-font-mono);
+  font-family: var(--void-font-sans);
   font-weight: var(--void-weight-medium);
 }
 
@@ -2659,7 +2668,7 @@ void-toast-container.ls-notes void-toast {
 /* ---------- machines: the selector in the menu, and the overview ---------- */
 
 .ls-machine-pick select {
-  font-family: var(--void-font-mono);
+  font-family: var(--void-font-sans);
   font-size: var(--void-text-xs);
   font-weight: var(--void-weight-semibold, 600);
   min-height: 1.75rem;

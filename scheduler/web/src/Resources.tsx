@@ -15,7 +15,7 @@ function Resource(props: { r: ResourceStatus }) {
   return (
     <section class="ls-resource" data-card="resource" data-resource={r().name} data-status={r().state} aria-label={`Resource ${r().name}`}>
       <header class="ls-resource-head">
-        <h3 class="ls-mono">{r().name}</h3>
+        <h3 class="ls-name">{r().name}</h3>
         <span class="ls-grow" />
         <span class="ls-state" data-state={r().state} data-field="resource-state">
           <i class="ls-dot" />
@@ -60,7 +60,7 @@ function Resource(props: { r: ResourceStatus }) {
           <For each={r().waiting}>
             {(w) => (
               <li data-job={w.job} data-why={w.why}>
-                <a class="ls-mono" href={jobHref(w.job)}>
+                <a class="ls-name" href={jobHref(w.job)}>
                   {w.job}
                 </a>{" "}
                 <span class="ls-num">waiting {waitedFor(w.since, now())}</span>

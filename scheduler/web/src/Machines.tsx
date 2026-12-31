@@ -85,7 +85,7 @@ export function Machines() {
     <>
       <PageHead crumb="Machines" title="Machines">
         <span class="ls-muted ls-small" data-field="machines-note">
-          Read through this daemon: <span class="ls-mono">{peers()?.self || location.host}</span>
+          Read through this daemon: <span class="ls-name">{peers()?.self || location.host}</span>
         </span>
         <Show when={!peers()?.peers.length && pairs(queue()?.labels).length > 0}>
           <span class="ls-mono ls-small ls-muted" data-field="machine-labels" title="machine.labels of this daemon">
@@ -103,7 +103,7 @@ export function Machines() {
             {(c) => (
               <section class="ls-resource ls-machine-card" data-card="machine" data-machine={c.name} data-status={c.up ? "up" : "down"} data-current={c.key === viewing ? "true" : undefined} aria-label={`Machine ${c.name}`}>
                 <header class="ls-resource-head">
-                  <h3 class="ls-mono">{c.name}</h3>
+                  <h3 class="ls-name">{c.name}</h3>
                   <span class="ls-grow" />
                   <span class="ls-state" data-state={!c.up ? "failed" : c.queue === "halted" ? "failed" : c.queue === "paused" ? "paused" : c.queue === "running" ? "running" : "ready"} data-field="machine-state">
                     <i class="ls-dot" />
@@ -124,7 +124,7 @@ export function Machines() {
                 <Show when={c.up} fallback={<p class="ls-muted ls-small" data-field="machine-down">{c.why}</p>}>
                   <dl class="ls-resource-facts">
                     <dt>Running</dt>
-                    <dd class="ls-mono ls-small" data-field="machine-job">
+                    <dd class="ls-name ls-small" data-field="machine-job">
                       {c.job || <span class="ls-muted">nothing</span>}
                     </dd>
                     <dt>Pending</dt>

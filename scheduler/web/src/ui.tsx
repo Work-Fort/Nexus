@@ -78,6 +78,15 @@ export function Panel(props: { card: string; title: JSX.Element; meta?: JSX.Elem
   );
 }
 
+// TabCount is how many things a tab holds: a small quiet number after its name, never in brackets.
+export function TabCount(props: { name: string; n: number }) {
+  return (
+    <span class="ls-num ls-small ls-muted" data-field={`count-${props.name}`}>
+      {props.n}
+    </span>
+  );
+}
+
 // KindBadge shows the kind a job set for itself: its machine time counts under that kind in the Usage report.
 export function KindBadge(props: { kind: string | undefined }) {
   return (

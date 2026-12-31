@@ -168,7 +168,7 @@ export function EngineStates() {
                   <>
                     <tr data-engine-state={s.name} data-check={markOf(s, checking() === s.name).state}>
                       <td data-label="Name">
-                        <button class="ls-linkbutton ls-mono" data-action="show-engine-state" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => setOpen(open() === s.name ? null : s.name)}>
+                        <button class="ls-linkbutton ls-name" data-action="show-engine-state" aria-expanded={open() === s.name ? "true" : "false"} onClick={() => setOpen(open() === s.name ? null : s.name)}>
                           {s.name}
                         </button>
                       </td>
@@ -252,7 +252,7 @@ export function EngineStates() {
           <void-dialog-body>
             <div class="ls-stack">
               <div class="ls-state-about">
-                <span class="ls-mono ls-state-about-name">{ask()!.name}</span>
+                <span class="ls-name ls-state-about-name">{ask()!.name}</span>
                 <p class="ls-state-about-desc">{ask()!.description || <span class="ls-muted">No description.</span>}</p>
               </div>
               <p data-field="consequence">{consequence(ask()!)}</p>

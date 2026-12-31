@@ -293,7 +293,7 @@ export function Networks() {
                   <For each={networks() ?? []}>
                     {(n) => (
                       <tr>
-                        <td class="ls-mono">{n.name}</td>
+                        <td class="ls-name">{n.name}</td>
                         <td class="ls-mono ls-small">{n.cidr}</td>
                         <td class="ls-mono ls-small">{n.gateway}</td>
                         <td class="ls-mono ls-small">{n.bridge_name}</td>
