@@ -38,7 +38,13 @@ var previewTransport http.RoundTripper = &http.Transport{
 // previewResponseDrops are response headers with effects beyond the preview's
 // own path, on the whole origin that Nexus is served from. The VM never gets
 // a cookie back, so setting one could only affect other pages.
-var previewResponseDrops = []string{"Set-Cookie", "Clear-Site-Data", "Service-Worker-Allowed"}
+var previewResponseDrops = []string{"Set-Cookie", "Clear-Site-Data", "Service-Worker-Allowed", "Content-Security-Policy-Report-Only"}
+
+// previewCSP replaces the VM's own policy on every response. A browser that
+// opens a preview on the Nexus origin runs no script of it and gives it an
+// opaque origin. A gateway that serves previews from an origin of their own
+// sets its own policy instead.
+const previewCSP = "sandbox"
 
 // handleVMPreview serves /v1/vms/{id}/endpoints/{name}/proxy/{path...}: it
 // proxies HTTP requests and WebSockets to a preview endpoint of a running VM.
@@ -101,6 +107,7 @@ func previewProxy(vm *domain.VM, ep domain.VMEndpoint) *httputil.ReverseProxy {
 			for _, h := range previewResponseDrops {
 				resp.Header.Del(h)
 			}
+			resp.Header.Set("Content-Security-Policy", previewCSP)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

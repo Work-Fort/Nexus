@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 package domain
 
+import "fmt"
+
 // Policy capabilities the application layer checks.
 const (
 	// CapVMMetrics allows reading VM metrics endpoints.
@@ -122,3 +124,7 @@ func OpenLimits() NexusPolicyLimits {
 		AllowPersistentHardware: true, PersistentDeviceClasses: all(),
 	}
 }
+
+// ErrPreviewServicesOnly refuses a person who opens a VM's preview endpoint on
+// Nexus itself. It is an ErrForbidden.
+var ErrPreviewServicesOnly = fmt.Errorf("VM previews can't be opened directly on Nexus by a signed-in person, only by a service: %w", ErrForbidden)

@@ -52,11 +52,16 @@ const scopePolicy = `{
 	]
 }`
 
-// keyIsSubject takes the API key as the caller's name.
+// keyIsSubject takes the API key as the caller's name. A name that starts with
+// "oidc:" is a person's, as if an OIDC token had named them.
 type keyIsSubject struct{}
 
 func (keyIsSubject) ValidateAPIKey(_ context.Context, key string) (auth.Principal, error) {
-	return auth.Principal{Subject: strings.TrimPrefix(key, auth.KeyPrefix), AuthMethod: "apikey"}, nil
+	name := strings.TrimPrefix(key, auth.KeyPrefix)
+	if person, ok := strings.CutPrefix(name, domain.OIDCIdentityPrefix); ok {
+		return auth.Principal{Subject: person, AuthMethod: "oidc", SubjectClaim: "sub"}, nil
+	}
+	return auth.Principal{Subject: name, AuthMethod: "apikey"}, nil
 }
 
 // copyStorage accepts the volume operations that the noop storage refuses.

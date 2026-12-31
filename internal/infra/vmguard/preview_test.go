@@ -3,6 +3,7 @@ package vmguard
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Work-Fort/Nexus/internal/infra/auth"
@@ -30,6 +31,35 @@ func TestPreviewRouteNeedsGrant(t *testing.T) {
 			}
 			if !route.opaque || route.changes {
 				t.Errorf("%s %q: opaque %v, changes %v", method, path, route.opaque, route.changes)
+			}
+		}
+	}
+}
+
+// The peer takes a forwarded request as this host's own, so a person is refused
+// here, whatever they are granted and also when no policy is set.
+func TestPreviewRouteRefusesPeople(t *testing.T) {
+	pe, err := auth.ParsePolicy([]byte(`{"nexus": [{"principals": ["oidc:root", "root"], "capabilities": ["*"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/v1/vms/vm-1/endpoints/app/proxy/"
+	for name, policy := range map[string]*auth.PolicyEngine{"policy": pe, "no policy": nil} {
+		for method, refused := range map[string]bool{"oidc": true, "mtls": false, "apikey": false, "peer_token": false} {
+			p := auth.Principal{Subject: "root", AuthMethod: method}
+			for _, dest := range []string{"", "document"} {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				if dest != "" {
+					r.Header.Set("Sec-Fetch-Dest", dest)
+				}
+				_, refusal := Authorize(r, Caller{Principal: p, Policy: policy}, Peer{}, path)
+				if got := refusal != nil && refusal.Status == http.StatusForbidden; got != refused || (refusal != nil) != refused {
+					t.Errorf("%s, %s, Sec-Fetch-Dest %q: refusal %+v, want refused %v", name, method, dest, refusal, refused)
+				}
+			}
+			access, _ := ParseRoute(http.MethodGet, path).Access(policy, p)
+			if access.All() == refused {
+				t.Errorf("%s, %s: access to all VMs = %v", name, method, access.All())
 			}
 		}
 	}

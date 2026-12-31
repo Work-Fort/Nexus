@@ -97,6 +97,9 @@ func (a openAccess) TouchesDriveSelector(string, []string, bool) bool {
 	return a.all
 }
 
+// NoVMAccess covers no VM.
+func NoVMAccess() VMAccess { return openAccess{} }
+
 type openShares struct{}
 
 func (openShares) All() bool          { return true }

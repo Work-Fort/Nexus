@@ -215,6 +215,8 @@ func (r Route) Access(pe *auth.PolicyEngine, p auth.Principal) (access auth.VMAc
 	switch {
 	case r.kind == routeLogs:
 		return pe.VMLogAccess(p), true
+	case r.preview && p.IsOIDC():
+		return auth.VMAccess{}, true // previews are for services only
 	case r.preview:
 		return pe.VMGrantedAccess(p, r.caps...), true
 	case len(r.caps) > 0:

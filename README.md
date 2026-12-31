@@ -711,15 +711,20 @@ cluster:
 Requests of any common method, WebSockets and event streams included, go to
 the endpoint's port inside the VM with the path below `/proxy` and the query as
 they were sent. The caller needs `vm:preview` (or `node:admin`), which honours
-`vm_scope`. Nexus answers 403 for a VM outside that scope, 404 for an endpoint
-without the role, and 503 while the VM is not running. When the VM stops or is
-deleted, open connections end.
+`vm_scope`. Previews are for services, such as a gateway that serves them to
+browsers from a separate origin: a person signed in with OIDC gets 403, whatever
+the policy grants. Nexus also answers 403 for a VM outside that scope, 404 for
+an endpoint without the role, and 503 while the VM is not running. When the VM
+stops or is deleted, open connections end.
 
 The VM never sees the caller's credentials: `Authorization`,
 `Proxy-Authorization`, `Cookie`, `Origin`, `X-Forwarded-*` and `X-Nexus-*` are
 removed. Redirects are returned to the caller, not followed. `Set-Cookie`,
 `Clear-Site-Data` and `Service-Worker-Allowed` are removed from responses, as
-they would affect the whole origin Nexus is served from.
+they would affect the whole origin Nexus is served from. Every response of the VM
+carries `Content-Security-Policy: sandbox` in place of the VM's own policy, so a
+browser that opens a preview directly on Nexus runs none of its scripts. A
+gateway replaces that header with the policy for its own preview origin.
 
 #### Publishing endpoints on host ports
 
