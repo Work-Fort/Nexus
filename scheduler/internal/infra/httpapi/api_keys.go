@@ -26,8 +26,8 @@ func RegisterAdminKeysWithTransport(mux *http.ServeMux, svc *service.Service, ra
 }
 
 // RegisterAdminKeysWithAuthority is RegisterAdminKeysWithTransport enforcing the admin-tier
-// boundary when authority is set: delegated operations admins may manage agents' keys but may
-// not mint, register or revoke keys of protected super-admin identities.
+// boundary when authority is set: delegated operations admins may mint, register, list and revoke
+// keys of any identity except a super-admin (a bootstrap admin or a holder of policy:admin or "*").
 func RegisterAdminKeysWithAuthority(mux *http.ServeMux, svc *service.Service, raftNode *consensus.RaftNode, peerTransport http.RoundTripper, authority *auth.AdminAuthority) {
 	ak := &adminKeysAPI{svc: svc, authority: authority, raft: raftNode}
 	wrap := func(h http.Handler) http.Handler {
@@ -99,24 +99,6 @@ func (a *adminKeysAPI) protectedIdentity(rw http.ResponseWriter, r *http.Request
 	return false
 }
 
-// issueRefused refuses a delegated admin creating or registering a key: delegated admins may
-// not issue keys for another identity at all, nor for a protected identity (their own
-// included, since delegated admins hold protected capabilities).
-func (a *adminKeysAPI) issueRefused(rw http.ResponseWriter, r *http.Request, identity string) bool {
-	if a.authority == nil {
-		return false
-	}
-	c := adminFromContext(r.Context())
-	if c.tier == auth.TierSuper {
-		return false
-	}
-	if strings.TrimSpace(identity) != strings.TrimSpace(c.actor) {
-		problem(rw, http.StatusForbidden, "forbidden", "only super-admins may create or register keys for another identity")
-		return true
-	}
-	return a.protectedIdentity(rw, r, identity)
-}
-
 func (a *adminKeysAPI) create(rw http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Identity string `json:"identity"`
@@ -135,7 +117,7 @@ func (a *adminKeysAPI) create(rw http.ResponseWriter, r *http.Request) {
 		}
 		ttl = parsed
 	}
-	if a.issueRefused(rw, r, body.Identity) {
+	if a.protectedIdentity(rw, r, body.Identity) {
 		return
 	}
 	issued, err := a.svc.CreateAPIKey(r.Context(), body.Identity, ttl)
@@ -174,7 +156,7 @@ func (a *adminKeysAPI) register(rw http.ResponseWriter, r *http.Request) {
 		}
 		ttl = parsed
 	}
-	if a.issueRefused(rw, r, body.Identity) {
+	if a.protectedIdentity(rw, r, body.Identity) {
 		return
 	}
 	rec, err := a.svc.RegisterAPIKey(r.Context(), body.Identity, fp, ttl)

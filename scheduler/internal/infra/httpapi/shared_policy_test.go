@@ -75,12 +75,10 @@ func TestSharedPolicy_DelegatedDiffChecksAndContract(t *testing.T) {
 		return strings.Replace(sharedTestPolicy, old, new, 1)
 	}
 	refused := map[string]string{
-		"grant device:attach": edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "device:attach"]},`),
-		"enable allow_root":   edit(`"limits": {"max_vms": 2}`, `"limits": {"max_vms": 2, "allow_root": true}`),
-		"widen limits":        edit(`"limits": {"max_vms": 2}`, `"limits": {"max_vms": 5}`),
-		"edit own rule":       edit(`"capabilities": ["policy:delegate", "key:admin"]`, `"capabilities": ["policy:delegate", "key:admin", "vm:launch"]`),
-		"caller to group":     edit(`"agents": ["builder"]`, `"agents": ["builder", "opsbot"]`),
-		"touch protected":     edit(`"root": ["kaz"]`, `"root": ["kaz", "builder"]`),
+		"grant policy:admin": edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "policy:admin"]},`),
+		"grant *":            edit(`"capabilities": ["policy:delegate", "key:admin"]`, `"capabilities": ["*"]`),
+		"super to group":     edit(`"agents": ["builder"]`, `"agents": ["builder", "kaz"]`),
+		"touch protected":    edit(`"root": ["kaz"]`, `"root": ["kaz", "builder"]`),
 	}
 	for name, draft := range refused {
 		if code, body := c.do("nxk_ops", http.MethodPut, base, js, sharedPut(draft, 1)); code != http.StatusForbidden {
@@ -103,12 +101,9 @@ func TestSharedPolicy_DelegatedDiffChecksAndContract(t *testing.T) {
 		t.Fatalf("routine revision = %v", rev)
 	}
 
-	// rollback: super-admin only
-	if code, _ := c.do("nxk_ops", http.MethodPost, base+"/rollback", js, `{"revision": "1", "base_revision": "2"}`); code != http.StatusForbidden {
-		t.Fatalf("delegated rollback = %d, want 403", code)
-	}
-	if code, body := c.do("nxk_kaz", http.MethodPost, base+"/rollback", js, `{"revision": "1", "base_revision": "2"}`); code != http.StatusOK || body["saved"] != true {
-		t.Fatalf("super rollback = %d %v", code, body)
+	// rollback: open to a delegated admin when super-admin rights stay as they are
+	if code, body := c.do("nxk_ops", http.MethodPost, base+"/rollback", js, `{"revision": "1", "base_revision": "2"}`); code != http.StatusOK || body["saved"] != true {
+		t.Fatalf("delegated rollback = %d %v", code, body)
 	}
 
 	// revisions, capabilities, eval
@@ -127,8 +122,13 @@ func TestSharedPolicy_DelegatedDiffChecksAndContract(t *testing.T) {
 		cp := raw.(map[string]any)
 		privileged[cp["name"].(string)] = cp["privileged"] == true
 	}
-	if !privileged["device:attach"] || privileged["vm:launch"] {
-		t.Fatalf("privileged flags = %v", privileged)
+	if len(privileged) != len(auth.KnownCapabilities()) {
+		t.Fatalf("capabilities = %v, want all of %v", privileged, auth.KnownCapabilities())
+	}
+	for name, p := range privileged {
+		if want := name == "*" || name == "policy:admin"; p != want {
+			t.Errorf("privileged(%s) = %v, want %v", name, p, want)
+		}
 	}
 	code, body = c.do("nxk_ops", http.MethodPost, base+"/eval", js, `{"principal": "builder", "permission": "vm:launch"}`)
 	if code != http.StatusOK || body["decisions"].([]any)[0].(map[string]any)["allowed"] != true {
@@ -401,13 +401,17 @@ func TestSharedPolicy_HujsonLifecycleKeepsScopesAndLimits(t *testing.T) {
 	if code, _, body := putIfMatch("nxk_kaz", unscoped, `"1"`); code != http.StatusUnprocessableEntity || body["saved"] == true || firstIssueCode(body) != "assertion_failed" {
 		t.Fatalf("PUT unscoped = %d %v, want 422 assertion_failed", code, body)
 	}
-	// a delegated admin may not drop a stored test (two-tier boundary)
+	// a delegated admin may drop a stored test, but not touch super-admin rights
 	noTests := strings.Replace(lifecyclePolicy, `{"principal": "worker", "deny": ["node:admin"]},`, ``, 1)
-	if code, _, body := putIfMatch("nxk_ops", noTests, `"1"`); code != http.StatusForbidden {
-		t.Fatalf("delegated test removal = %d %v, want 403", code, body)
+	if code, body := validate("nxk_ops", noTests); code != http.StatusOK || body["report"].(map[string]any)["valid"] != true {
+		t.Fatalf("delegated validate test removal = %d %v, want valid", code, body)
 	}
-	if code, body := validate("nxk_ops", noTests); code != http.StatusOK || firstIssueCode(body) != "forbidden_change" {
-		t.Fatalf("delegated validate test removal = %d %v, want forbidden_change", code, body)
+	joinRoot := strings.Replace(lifecyclePolicy, `"root": ["kaz"]`, `"root": ["kaz", "opsbot"]`, 1)
+	if code, _, body := putIfMatch("nxk_ops", joinRoot, `"1"`); code != http.StatusForbidden {
+		t.Fatalf("delegated join of root = %d %v, want 403", code, body)
+	}
+	if code, body := validate("nxk_ops", joinRoot); code != http.StatusOK || firstIssueCode(body) != "forbidden_change" {
+		t.Fatalf("delegated validate join of root = %d %v, want forbidden_change", code, body)
 	}
 	if n := e.revisionCount(); n != 1 {
 		t.Fatalf("refused writes saved revisions: %d", n)
@@ -433,10 +437,7 @@ func TestSharedPolicy_HujsonLifecycleKeepsScopesAndLimits(t *testing.T) {
 		t.Fatalf("stale writes saved revisions: %d", n)
 	}
 
-	// rollback: super-admin only, conflict-checked, and the scope survives it
-	if code, _, _ := e.raw("nxk_ops", http.MethodPost, base+"/rollback", `{"revision": "1", "base_revision": "2"}`, nil); code != http.StatusForbidden {
-		t.Fatalf("delegated rollback = %d, want 403", code)
-	}
+	// rollback: conflict-checked, and the scope survives it
 	if code, _, _ := e.raw("nxk_kaz", http.MethodPost, base+"/rollback", `{"revision": "1", "base_revision": "1"}`, nil); code != http.StatusConflict {
 		t.Fatalf("stale rollback = %d, want 409", code)
 	}

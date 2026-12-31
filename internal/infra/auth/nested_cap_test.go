@@ -2,15 +2,15 @@
 package auth
 
 import (
-	"errors"
 	"slices"
 	"testing"
 )
 
-// Only the super-admin tier may grant vm:nested-containers or widen who has it.
-func TestVMNestedContainersIsProtectedCapability(t *testing.T) {
-	if !IsProtectedCapability("vm:nested-containers") || !slices.Contains(KnownCapabilities(), "vm:nested-containers") {
-		t.Fatal("vm:nested-containers is not a known, protected capability")
+// A delegated admin may grant vm:nested-containers and widen who has it; its holders are not
+// super-admins.
+func TestVMNestedContainersIsDelegatedCapability(t *testing.T) {
+	if IsProtectedCapability("vm:nested-containers") || !slices.Contains(KnownCapabilities(), "vm:nested-containers") {
+		t.Fatal("vm:nested-containers is not a known, unprotected capability")
 	}
 	policy := func(builderCaps, scope, nesters string) []byte {
 		return []byte(`{
@@ -33,12 +33,7 @@ func TestVMNestedContainersIsProtectedCapability(t *testing.T) {
 		"widen scope":    policy(`"vm:launch"`, ``, `"n1"`),
 		"join the group": policy(`"vm:launch"`, scoped, `"n1", "builder"`),
 	} {
-		if _, err := ParsePolicy(changed); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if err := CheckDelegatedPolicyChange(base, changed, nil, []string{"opsbot"}); !errors.Is(err, ErrDelegatedPolicyChange) {
-			t.Errorf("%s by a delegated admin: %v", name, err)
-		}
+		mustAllowDelegated(t, name, string(base), string(changed))
 	}
 	a := &AdminAuthority{Policy: func() *PolicyEngine { return pe }}
 	for who, want := range map[string]AdminTier{"kaz": TierSuper, "opsbot": TierDelegated} {
@@ -46,7 +41,7 @@ func TestVMNestedContainersIsProtectedCapability(t *testing.T) {
 			t.Errorf("tier of %s = %v, want %v", who, got, want)
 		}
 	}
-	if !a.IsProtectedIdentity("n1") || a.IsProtectedIdentity("builder") {
-		t.Error("holders of vm:nested-containers are not the protected identities")
+	if a.IsProtectedIdentity("n1") || a.IsProtectedIdentity("builder") || !a.IsProtectedIdentity("kaz") {
+		t.Error("only the super-admin is a protected identity")
 	}
 }

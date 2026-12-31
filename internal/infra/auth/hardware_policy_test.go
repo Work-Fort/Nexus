@@ -70,34 +70,6 @@ func TestHardwarePolicyMergeNoCrossTypeWidening(t *testing.T) {
 	}
 }
 
-func TestHardwarePolicyWidening(t *testing.T) {
-	base := NexusPolicyLimits{
-		JobDeviceClasses: []domain.DeviceClass{"gpu"}, VMDeviceClasses: []domain.DeviceClass{"device"},
-		AllowPersistentHardware: true, PersistentDeviceClasses: []domain.DeviceClass{"rdma"}, MaxPersistentHardwareVMs: 1,
-	}
-	with := func(f func(*NexusPolicyLimits)) NexusPolicyLimits {
-		l := base
-		f(&l)
-		return l
-	}
-	for want, after := range map[string]NexusPolicyLimits{
-		"job_device_classes":          with(func(l *NexusPolicyLimits) { l.JobDeviceClasses = []domain.DeviceClass{"gpu", "npu"} }),
-		"vm_device_classes":           with(func(l *NexusPolicyLimits) { l.VMDeviceClasses = []domain.DeviceClass{"gpu"} }),
-		"persistent_device_classes":   with(func(l *NexusPolicyLimits) { l.PersistentDeviceClasses = []domain.DeviceClass{"rdma", "gpu"} }),
-		"max_persistent_hardware_vms": with(func(l *NexusPolicyLimits) { l.MaxPersistentHardwareVMs = 0 }),
-	} {
-		if got := widenedLimit(base, after); got != want {
-			t.Errorf("widenedLimit = %q, want %q", got, want)
-		}
-	}
-	if got := widenedLimit(with(func(l *NexusPolicyLimits) { l.AllowPersistentHardware = false }), base); got != "allow_persistent_hardware" {
-		t.Errorf("first allow_persistent_hardware: widenedLimit = %q", got)
-	}
-	if got := widenedLimit(base, with(func(l *NexusPolicyLimits) { l.JobDeviceClasses = nil })); got != "" {
-		t.Errorf("narrowing: widenedLimit = %q, want none", got)
-	}
-}
-
 // Hardware limits are opt-in for the whole policy, and setting one to an empty
 // value opts in too.
 func TestHasHardwareRestrictions(t *testing.T) {
@@ -165,9 +137,9 @@ func TestWildcardRuleHardwareLimits(t *testing.T) {
 	}
 }
 
-// A delegated admin can't open hardware by removing the policy's last hardware
-// limit, nor touch an explicitly empty one on a super-admin rule.
-func TestDelegatedHardwareOptInCannotBeUndone(t *testing.T) {
+// A delegated admin may change hardware limits freely, except on a super-admin rule, where
+// even an explicitly empty one counts as a change.
+func TestDelegatedHardwareLimits(t *testing.T) {
 	policy := func(admin, dev, other string) []byte {
 		return []byte(`{"nexus": [
 			{"principals": ["root"], "capabilities": ["*"], "limits": ` + admin + `},
@@ -180,9 +152,9 @@ func TestDelegatedHardwareOptInCannotBeUndone(t *testing.T) {
 		old, new []byte
 		refused  bool
 	}{
-		"remove the last limit":              {policy(none, jobs, none), policy(none, none, none), true},
+		"remove the last limit":              {policy(none, jobs, none), policy(none, none, none), false},
 		"empty the last limit":               {policy(none, jobs, none), policy(none, `{"job_device_classes": []}`, none), false},
-		"grant hardware to a limited rule":   {policy(none, jobs, none), policy(none, jobs, jobs), true},
+		"grant hardware to a limited rule":   {policy(none, jobs, none), policy(none, jobs, jobs), false},
 		"opt in":                             {policy(none, none, none), policy(none, jobs, none), false},
 		"drop an empty limit from a \"*\"":   {policy(`{"vm_device_classes": []}`, jobs, none), policy(none, jobs, none), true},
 		"add an empty limit to a \"*\" rule": {policy(none, jobs, none), policy(`{"vm_device_classes": []}`, jobs, none), true},

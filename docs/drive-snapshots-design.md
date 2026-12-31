@@ -43,8 +43,8 @@ VM's own Nexus identity.
   drives yet.
 - Cold tiering (`docs/cold-drive-tiering.md`) replaces an idle drive's hot
   volume with a send stream in the cold directory.
-- Runtime policy changes that touch `*` or `policy:admin` need the super-admin
-  tier (`internal/infra/auth/admin_tier.go`). Delegated admins (`policy:delegate`,
+- Runtime policy changes that touch `*` or `policy:admin` need a super-admin
+  (`internal/infra/auth/admin_tier.go`). Delegated admins (`policy:delegate`,
   `key:admin`) can't make them.
 
 ## 3. Rules
@@ -93,10 +93,9 @@ VM's own Nexus identity.
    None of the actions an agent may take loses data. A manual snapshot
    can't be deleted by the agent that took it. Restoring makes a new drive.
    A rollback first takes a `pre-rollback` snapshot of the current state.
-5. **`drive:snapshot-admin` is a protected capability.** Only the super-admin
-   tier may put it into a rule, as for `*` and `policy:admin`, so an identity
-   with `key:admin` or `policy:delegate` can't mint a key that holds it.
-   Agent identities never hold it. The route ACL admits it for the snapshot
+5. **`drive:snapshot-admin` is a capability of its own.** Any policy admin may
+   put it into a rule; only `*` and `policy:admin` are reserved for
+   super-admins. Agent identities never hold it. The route ACL admits it for the snapshot
    admin routes (section 5); `node:admin` and `*` imply it as today.
 6. **Schedules are runtime settings in the database**, not config. A
    schedule has:
@@ -314,7 +313,7 @@ the drive page. Changing them is offered only to callers who hold
 1. Store, domain and migrations; storage port and `nexus-quota` group
    commands; manual create, list, get and restore as a new drive; snapshots
    survive drive deletion, with the `pre-delete` snapshot. Includes the `drive:snapshot-admin` capability,
-   its super-admin protection, the route ACL and audit tombstones.
+   the route ACL and audit tombstones.
 2. Rollback, with the `pre-rollback` snapshot and VM locking.
 3. Schedules and retention: schedule CRUD, the daemon's run and expiry loop,
    catch-up after downtime, and `pre-offload` snapshots with cold tiering.
@@ -330,7 +329,8 @@ the drive page. Changing them is offered only to callers who hold
 
 ## 8. Decisions (@workfort, #nexus#1697)
 
-- `drive:snapshot-admin` is grantable by the super-admin tier only.
+- `drive:snapshot-admin` is grantable by any policy admin (first decided as
+  super-admin only; changed when super-admins kept only super-admin rights).
 - When snapshot space is full, writes to the drive fail, with an alert at 80%
   first (rule 9).
 - Snapshots of a deleted drive keep expiring by their schedule, and a

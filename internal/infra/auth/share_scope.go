@@ -113,8 +113,8 @@ func checkShareScope(rule NexusPolicyRule) error {
 }
 
 // grantsShareAttach reports whether rule grants host-share:attach by name.
-// "*" and node:admin are not counted: they are already super-admin or admin
-// grants of their own.
+// "*" and node:admin are not counted: they are
+// wider grants of their own.
 func grantsShareAttach(rule NexusPolicyRule) bool {
 	return slices.ContainsFunc(rule.Capabilities, func(c string) bool {
 		return strings.TrimSpace(c) == CapHostShareAttach

@@ -2,7 +2,6 @@
 package auth
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,25 +23,17 @@ const snapshotAdminPolicy = `{
 	],
 }`
 
-// A delegated admin can neither grant drive:snapshot-admin nor change who
-// holds it (rule 5 of docs/drive-snapshots-design.md).
-func TestDelegatedAdminCannotGrantSnapshotAdmin(t *testing.T) {
+// drive:snapshot-admin is an ordinary grant for a delegated admin.
+func TestDelegatedAdminGrantsSnapshotAdmin(t *testing.T) {
 	t.Parallel()
 	edit := func(old, new string) string { return strings.Replace(snapshotAdminPolicy, old, new, 1) }
-	refused := map[string]string{
+	for name, n := range map[string]string{
 		"grant to agents": edit(`"capabilities": ["drive:create"]`, `"capabilities": ["drive:create", "drive:snapshot-admin"]`),
 		"new rule":        edit(`"nexus": [`, `"nexus": [{"principals": ["opsbot"], "capabilities": ["drive:snapshot-admin"]},`),
 		"join holders":    edit(`"snapadmin": ["backupbot"]`, `"snapadmin": ["backupbot", "builder"]`),
 		"drop the rule":   edit(`{"principals": ["group:snapadmin"], "capabilities": ["drive:snapshot-admin"]},`, ``),
-	}
-	for name, n := range refused {
-		if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
-			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
-		}
-	}
-	ok := edit(`"agents":    ["builder"]`, `"agents":    ["builder", "tester"]`)
-	if err := CheckDelegatedPolicyChange([]byte(snapshotAdminPolicy), []byte(ok), nil, nil); err != nil {
-		t.Errorf("ordinary change refused: %v", err)
+	} {
+		mustAllowDelegated(t, name, snapshotAdminPolicy, n)
 	}
 }
 

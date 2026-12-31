@@ -90,7 +90,7 @@ type PolicyRules interface {
 	// document parses but one of its tests fails.
 	Validate(raw []byte) (assertionFailed bool, err error)
 	// CheckDelegatedChange refuses a delegated admin's change from oldRaw to newRaw that
-	// touches the super-admin tier or applies to the caller.
+	// grants, changes or revokes super-admin rights. An empty oldRaw is an empty policy.
 	CheckDelegatedChange(oldRaw, newRaw []byte, bootstrap, caller []string) error
 	// Digest is the hex SHA-256 of a raw policy document.
 	Digest(raw []byte) string
@@ -100,4 +100,7 @@ type PolicyRules interface {
 type PolicyHolder interface {
 	// SetRevision swaps raw in as the active revision; on error the active policy stays.
 	SetRevision(revision int64, raw []byte) error
+	// LegacyPolicy is the deprecated file or URL policy in force while no revision is
+	// active, or nil.
+	LegacyPolicy() []byte
 }

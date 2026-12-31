@@ -12,7 +12,7 @@ import (
 type ReloadFunc func(ctx context.Context) (any, error)
 
 // RegisterAdminReload mounts POST /v1/admin/reload (the same call as SIGHUP). It is a routine
-// node operation: node:operate or node:admin may call it, and so may the super-admin tier.
+// node operation: node:operate or node:admin may call it, and so may admins of either tier.
 func RegisterAdminReload(mux *http.ServeMux, reload ReloadFunc, authority *auth.AdminAuthority) {
 	mux.Handle("POST /v1/admin/reload", withNodeOperate(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		res, err := reload(r.Context())
@@ -24,14 +24,14 @@ func RegisterAdminReload(mux *http.ServeMux, reload ReloadFunc, authority *auth.
 	}), authority))
 }
 
-// withNodeOperate refuses callers that are neither super-admins (bootstrap admins, loopback,
-// cluster peers, policy:admin or "*", or anyone while no policy is set) nor holders of
-// node:operate or node:admin. Delegated admins (policy:delegate, key:admin) alone may not.
+// withNodeOperate refuses callers that are neither admins (super-admins: bootstrap admins,
+// loopback, cluster peers, policy:admin or "*", or anyone while no policy is set; delegated
+// admins: policy:delegate, key:admin or admin:keys) nor holders of node:operate or node:admin.
 func withNodeOperate(next http.Handler, authority *auth.AdminAuthority) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		c := resolveAdminCaller(r, authority)
-		if c.tier != auth.TierSuper && !hasNodeOperate(r, authority) {
-			problem(rw, http.StatusForbidden, "forbidden", "a reload needs node:operate or node:admin")
+		if c.tier == auth.TierNone && !hasNodeOperate(r, authority) {
+			problem(rw, http.StatusForbidden, "forbidden", "a reload needs node:operate, node:admin or an admin capability")
 			return
 		}
 		next.ServeHTTP(rw, r)

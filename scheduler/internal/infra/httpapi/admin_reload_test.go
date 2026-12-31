@@ -86,13 +86,15 @@ func mustAddr(t *testing.T, s string) netip.Addr {
 	return a
 }
 
-// A reload is a routine node operation: node:operate and node:admin may reload, super-admins
-// still may, and delegated admins (key:admin, policy:delegate) or other callers may not.
+// A reload is a routine node operation: node:operate and node:admin may reload, so may
+// admins of either tier (policy:admin, policy:delegate, key:admin, admin:keys), others may not.
 func TestAdminReloadNodeOperate(t *testing.T) {
 	holder := &auth.StorePolicyHolder{}
 	if err := holder.SetRevision(1, []byte(`{"nexus": [
 		{"principals": ["kaz"], "capabilities": ["policy:admin"]},
-		{"principals": ["opsbot"], "capabilities": ["policy:delegate", "key:admin"]},
+		{"principals": ["opsbot"], "capabilities": ["policy:delegate"]},
+		{"principals": ["keybot"], "capabilities": ["key:admin"]},
+		{"principals": ["oldkeybot"], "capabilities": ["admin:keys"]},
 		{"principals": ["operator"], "capabilities": ["node:operate"]},
 		{"principals": ["admin"], "capabilities": ["node:admin"]},
 		{"principals": ["builder"], "capabilities": ["build:submit"]}
@@ -102,7 +104,7 @@ func TestAdminReloadNodeOperate(t *testing.T) {
 	authority := &auth.AdminAuthority{Policy: holder.Engine}
 	mux := http.NewServeMux()
 	httpapi.RegisterAdminReload(mux, func(context.Context) (any, error) { return map[string]any{"ok": true}, nil }, authority)
-	keys := testKeys{"nxk_kaz": "kaz", "nxk_ops": "opsbot", "nxk_op": "operator", "nxk_admin": "admin", "nxk_builder": "builder"}
+	keys := testKeys{"nxk_kaz": "kaz", "nxk_ops": "opsbot", "nxk_key": "keybot", "nxk_oldkey": "oldkeybot", "nxk_op": "operator", "nxk_admin": "admin", "nxk_builder": "builder"}
 	srv := httptest.NewServer(auth.Middleware(auth.MiddlewareConfig{APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true}, mux))
 	t.Cleanup(srv.Close)
 	c := policyClient{t: t, url: srv.URL}
@@ -111,7 +113,9 @@ func TestAdminReloadNodeOperate(t *testing.T) {
 		"nxk_kaz":     http.StatusOK,
 		"nxk_op":      http.StatusOK,
 		"nxk_admin":   http.StatusOK,
-		"nxk_ops":     http.StatusForbidden,
+		"nxk_ops":     http.StatusOK,
+		"nxk_key":     http.StatusOK,
+		"nxk_oldkey":  http.StatusOK,
 		"nxk_builder": http.StatusForbidden,
 	} {
 		if code, body := c.do(key, http.MethodPost, "/v1/admin/reload", "", ""); code != want {

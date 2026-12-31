@@ -2,7 +2,6 @@
 package auth
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -46,17 +45,11 @@ func TestJobScopedCapabilitiesAreExplicitOnly(t *testing.T) {
 	}
 }
 
-// Only the super-admin tier may grant or widen job:read_all, the delegated read, project
-// assertion and the scoped job capabilities.
-func TestJobCapabilitiesAreSuperAdminTier(t *testing.T) {
+// A delegated admin may grant every job capability, scoped ones included.
+func TestJobCapabilitiesAreDelegated(t *testing.T) {
 	t.Parallel()
 	for _, c := range []string{CapJobReadAll, CapJobDelegatedRead, CapJobAssertProject, "job:read:project:prj_x", "job:read:team:t", "job:submit:project:prj_x"} {
 		n := strings.Replace(tierPolicy, `["vm:launch"]},`, `["vm:launch"]}, {"principals": ["opsbot"], "capabilities": ["`+c+`"]},`, 1)
-		if n == tierPolicy {
-			t.Fatal("policy not changed")
-		}
-		if err := CheckDelegatedPolicyChange([]byte(tierPolicy), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
-			t.Errorf("delegated admin granted %s: %v", c, err)
-		}
+		mustAllowDelegated(t, c, tierPolicy, n)
 	}
 }

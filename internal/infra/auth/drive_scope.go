@@ -97,9 +97,7 @@ func (e *PolicyEngine) CheckNewDrive(p Principal, owner string, tags []string) e
 const capDriveCreate = "drive:create"
 
 // CapDriveSnapshotAdmin allows deleting drive snapshots, changing their
-// expiry, and managing snapshot schedules and snapshot space. It is a
-// protected capability: only the super-admin tier may put it into a rule
-// (CheckDelegatedPolicyChange). "*" and node:admin imply it.
+// expiry, and managing snapshot schedules and snapshot space. "*" and node:admin imply it.
 const CapDriveSnapshotAdmin = domain.CapDriveSnapshotAdmin
 
 // DriveSnapshotAdminAccess returns the drives whose snapshots p may delete or

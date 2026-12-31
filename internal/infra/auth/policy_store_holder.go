@@ -44,6 +44,19 @@ func (h *StorePolicyHolder) Engine() *PolicyEngine {
 	return nil
 }
 
+// LegacyPolicy returns the legacy policy document in force while no database revision is
+// active, or nil. The first revision replaces it, so it is what that write is compared with.
+func (h *StorePolicyHolder) LegacyPolicy() []byte {
+	if h == nil || h.current.Load() != nil || h.Legacy == nil {
+		return nil
+	}
+	pe := h.Legacy()
+	if pe == nil {
+		return nil
+	}
+	return append([]byte(nil), pe.raw...)
+}
+
 // Active reports the database revision currently in force (ok false while none is).
 func (h *StorePolicyHolder) Active() (revision int64, sha string, ok bool) {
 	if h == nil {

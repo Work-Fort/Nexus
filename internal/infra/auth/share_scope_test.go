@@ -2,7 +2,6 @@
 package auth
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -161,7 +160,7 @@ func TestHostShareAccessForOwner(t *testing.T) {
 	}
 }
 
-func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
+func TestDelegatedShareAttachChanges(t *testing.T) {
 	t.Parallel()
 	base := strings.Replace(tierPolicy, `"agents": ["builder"],`, `"agents": ["builder"], "sharers": ["s1", "group:inner"], "inner": ["s2"], "other": ["s1"],`, 1)
 	base = strings.Replace(base, `{"principals": ["group:agents"], "vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`,
@@ -179,26 +178,18 @@ func TestDelegatedShareAttachChangesAreSuperTier(t *testing.T) {
 		"ordinary rule":          edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "vm:exec"]},`),
 		"ordinary group":         edit(`"agents": ["builder"]`, `"agents": ["builder", "tester"]`),
 		"group listing a sharer": edit(`"other": ["s1"]`, `"other": ["s1", "s9"]`),
+		"add attach to a rule":   edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "host-share:attach"]},`),
+		"add a scoped rule":      edit(`"nexus": [`, `"nexus": [{"principals": ["builder"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["x"]}},`),
+		"widen a scope":          edit(`["accounts/a"]`, `["accounts"]`),
+		"drop a scope":           edit(`, "share_scope": {"shares": ["accounts/a"]}`, ``),
+		"remove the rule":        edit(`, {"principals": ["group:sharers"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["accounts/a"]}}`, ``),
+		"change its principals":  edit(`["group:sharers"]`, `["group:sharers", "builder"]`),
+		"join the group":         edit(`"sharers": ["s1", "group:inner"]`, `"sharers": ["s1", "group:inner", "builder"]`),
+		"join a nested group":    edit(`"inner": ["s2"]`, `"inner": ["s2", "builder"]`),
+		"delete the group":       edit(`"sharers": ["s1", "group:inner"], `, ``),
+		"padded group key":       edit(`"other": ["s1"],`, `"other": ["s1"], "sharers ": ["builder"],`),
 	} {
-		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); err != nil {
-			t.Errorf("%s: refused: %v", name, err)
-		}
-	}
-	for name, n := range map[string]string{
-		"add attach to a rule":  edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "host-share:attach"]},`),
-		"add a scoped rule":     edit(`"nexus": [`, `"nexus": [{"principals": ["builder"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["x"]}},`),
-		"widen a scope":         edit(`["accounts/a"]`, `["accounts"]`),
-		"drop a scope":          edit(`, "share_scope": {"shares": ["accounts/a"]}`, ``),
-		"remove the rule":       edit(`, {"principals": ["group:sharers"], "capabilities": ["host-share:attach"], "share_scope": {"shares": ["accounts/a"]}}`, ``),
-		"change its principals": edit(`["group:sharers"]`, `["group:sharers", "builder"]`),
-		"join the group":        edit(`"sharers": ["s1", "group:inner"]`, `"sharers": ["s1", "group:inner", "builder"]`),
-		"join a nested group":   edit(`"inner": ["s2"]`, `"inner": ["s2", "builder"]`),
-		"delete the group":      edit(`"sharers": ["s1", "group:inner"], `, ``),
-		"padded group key":      edit(`"other": ["s1"],`, `"other": ["s1"], "sharers ": ["builder"],`),
-	} {
-		if err := CheckDelegatedPolicyChange([]byte(base), []byte(n), nil, nil); !errors.Is(err, ErrDelegatedPolicyChange) {
-			t.Errorf("%s: err = %v, want ErrDelegatedPolicyChange", name, err)
-		}
+		mustAllowDelegated(t, name, base, n)
 	}
 }
 
