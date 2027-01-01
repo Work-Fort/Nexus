@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/containerd/containerd/v2/core/containers"
@@ -54,13 +55,20 @@ func vmSpec(t *testing.T, opts ...domain.CreateOpt) *specs.Spec {
 }
 
 // A VM without nested_containers gets the spec it had before the option
-// existed. The files were written by the code from before it.
+// existed. The files were written by the code from before it, and change only
+// when containerd's default spec does.
 func TestSpecWithoutNestedContainersUnchanged(t *testing.T) {
 	for name, opts := range map[string][]domain.CreateOpt{
 		"plain": nil,
 		"init":  {domain.WithInitScript("/tmp/init.sh")},
 	} {
-		got, err := json.MarshalIndent(vmSpec(t, opts...), "", "  ")
+		spec := vmSpec(t, opts...)
+		// containerd also masks each CPU's thermal_throttle directory, where the
+		// host has one; the files hold the paths every host has.
+		spec.Linux.MaskedPaths = slices.DeleteFunc(spec.Linux.MaskedPaths, func(p string) bool {
+			return strings.HasSuffix(p, "/thermal_throttle")
+		})
+		got, err := json.MarshalIndent(spec, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -48,7 +48,7 @@ Prefer `internal/` for private packages or flat layout for small services.
 | Migrations | `pressly/goose/v3` | MIT |
 | MCP | `mark3labs/mcp-go` | MIT |
 | UUID | `google/uuid` | BSD-3-Clause |
-| CEL expressions | `google/cel-go` | Apache-2.0 |
+| CEL expressions | `cel.dev/cel-go` | Apache-2.0 |
 | Linter | `golangci-lint` | MIT |
 | Build tooling | `mise` | MIT |
 
@@ -717,7 +717,7 @@ WORKDIR /src
 COPY . .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -trimpath -o build/myservice .
 
-FROM gcr.io/distroless/static-debian12
+FROM gcr.io/distroless/static-debian13
 COPY --from=build /src/build/myservice /usr/local/bin/myservice
 # Run as non-root for least-privilege. Distroless images include the
 # nonroot user at UID 65532.
@@ -728,7 +728,7 @@ CMD ["daemon"]
 
 `modernc.org/sqlite` is CGO-free pure Go, so `distroless/static` works
 without a libc. If a CGO dependency is required, switch to
-`gcr.io/distroless/base-debian12`.
+`gcr.io/distroless/base-debian13`.
 
 ---
 
