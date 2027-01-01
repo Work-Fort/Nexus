@@ -44,7 +44,7 @@ func ClusterRemoteDeviceCandidates(ctx context.Context, peers RemoteDevicePeers,
 		}
 		leased := len(r.Lease) > 0 && string(r.Lease) != "null"
 		out = append(out, remotedev.CrossNodeCandidate{NodeID: r.OwnerNodeID, DeviceID: r.DeviceID, Kind: r.Kind, Serial: r.Serial,
-			Owner: r.DeviceOwner, RegistrationEpoch: r.RegistrationEpoch, Leased: leased})
+			Owner: r.DeviceOwner, RegistrationEpoch: r.RegistrationEpoch, Leased: leased, SessionOnly: r.SessionOnly})
 	}
 	return out, nil
 }

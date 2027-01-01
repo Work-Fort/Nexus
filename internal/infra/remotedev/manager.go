@@ -137,6 +137,10 @@ type device struct {
 	owner       string
 	connectedAt time.Time
 	busy        bool // advisory: another process on the client host holds it
+	// sessionOnly never changes; grants, the list of who may use such a
+	// device, is replaced as a whole (see session_grants.go).
+	sessionOnly bool
+	grants      *sessionList
 	tun         *tunnel
 	lease       *lease // its exclusive holder
 	reserved    bool   // a lease is being set up
@@ -151,9 +155,11 @@ type device struct {
 	session string
 	epoch   uint64
 	// projMu serializes this device's lease projection updates; projRev is
-	// the last committed projection_revision (guarded by projMu).
-	projMu  sync.Mutex
-	projRev uint64
+	// the last committed projection_revision and projLease its lease (both
+	// guarded by projMu).
+	projMu    sync.Mutex
+	projRev   uint64
+	projLease *nexusv1.RemoteDeviceLease
 	// streamWG counts this device's local stream goroutines (handleConn and
 	// pumpToTCP); Add only under m.mu while the device is registered, so a
 	// Wait after unregistering joins every one of them.
@@ -283,7 +289,7 @@ func (m *Manager) Get(id string) (domain.RemoteDevice, bool) {
 }
 
 func (d *device) view() domain.RemoteDevice {
-	v := domain.RemoteDevice{ID: d.id, Kind: d.kind, Serial: d.serial, Label: d.label, Owner: d.owner, ConnectedAt: d.connectedAt, Busy: d.busy}
+	v := domain.RemoteDevice{ID: d.id, Kind: d.kind, Serial: d.serial, Label: d.label, Owner: d.owner, ConnectedAt: d.connectedAt, Busy: d.busy, SessionOnly: d.sessionOnly}
 	if d.lease != nil {
 		l := d.lease.view()
 		v.Lease = &l
@@ -802,7 +808,9 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 		// The owner using its own device has nobody else to check.
 		selfUse := g.ownerLend != "" && g.lessee == g.ownerLend
 		g.authority = nil
-		if m.opts.Authz != nil && !selfUse {
+		// Without an authorizer every lease is allowed, but never one on a
+		// session-only device: nobody could tell who is on its list.
+		if (m.opts.Authz != nil || d.sessionOnly) && !selfUse {
 			// Taken before the check: an invalidation after this point
 			// makes the lease recheck once it is registered.
 			tick := m.authorityTick()
@@ -816,7 +824,15 @@ func (m *Manager) acquire(ctx context.Context, g grant) (*lease, error) {
 			if g.ownerLend != "" {
 				areq = domain.RemoteDeviceAuthzRequest{Principal: g.lessee, Kind: d.kind, Serial: d.serial, Owner: d.owner, OwnerLend: true}
 			}
-			ok, reason, err := m.opts.Authz.CheckDeviceUse(ctx, areq)
+			if d.sessionOnly {
+				// The list decides, for the verified recipient only: lending
+				// the device doesn't add to it.
+				areq.OwnerLend = false
+				if areq.Principal == "" {
+					areq.Principal = g.lessee
+				}
+			}
+			ok, reason, err := m.checkUse(ctx, d, areq)
 			if err != nil {
 				denied = &domain.RemoteDeviceDeniedError{Reason: err.Error()}
 				continue

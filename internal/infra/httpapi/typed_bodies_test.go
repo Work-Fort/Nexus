@@ -236,6 +236,10 @@ var schedulerRequests = map[string]bool{
 var muxRequests = map[string]bool{
 	"POST /v1/remote-devices/{id}/lease":  true,
 	"PATCH /v1/remote-devices/{id}/lease": true,
+	// session grants (remote_device_session_grants.go)
+	"PUT /v1/remote-devices/{id}/session-grants":             true,
+	"POST /v1/peer/remote-devices/{id}/session-grants/query": true,
+	"PUT /v1/peer/remote-devices/{id}/session-grants":        true,
 	// peer-only routes (remote_device_peer.go)
 	"POST /v1/peer/remote-devices/query":        true,
 	"POST /v1/peer/remote-devices/{id}/lease":   true,

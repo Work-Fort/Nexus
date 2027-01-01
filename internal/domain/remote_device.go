@@ -38,8 +38,37 @@ type RemoteDevice struct {
 	// Busy is the client's advisory report that another process on its host
 	// holds the device. Selectors prefer devices that are not busy, but a
 	// busy device can still be leased: the report may be stale.
-	Busy  bool               `json:"busy,omitempty"`
-	Lease *RemoteDeviceLease `json:"lease"`
+	Busy bool `json:"busy,omitempty"`
+	// SessionOnly: who may use the device is in the session grants its owner
+	// gives this one registration, never in standing grants.
+	SessionOnly bool               `json:"session_only,omitempty"`
+	Lease       *RemoteDeviceLease `json:"lease"`
+}
+
+// SessionDeviceGrants is the whole list of who, besides its owner, may use one
+// session-only device. It is never stored. Treat a shared value as read-only.
+type SessionDeviceGrants struct {
+	// AgentIDs and TeamIDs are canonical IDs, never names.
+	AgentIDs []string
+	TeamIDs  []string
+}
+
+// Empty reports whether g allows nobody.
+func (g *SessionDeviceGrants) Empty() bool {
+	return g == nil || len(g.AgentIDs)+len(g.TeamIDs) == 0
+}
+
+// Reasons of an allowed session-grant check.
+const (
+	ReasonSessionAgent = "session_agent"
+	ReasonSessionTeam  = "session_team"
+)
+
+// IsSessionGrantReason reports whether reason allows a session-grant check. An
+// authorizer that doesn't know session grants answers from its stored grants,
+// with another reason: that is a denial.
+func IsSessionGrantReason(reason string) bool {
+	return reason == ReasonSessionAgent || reason == ReasonSessionTeam
 }
 
 // RemoteDeviceLease is an exclusive, ephemeral claim on a remote device.
@@ -187,6 +216,10 @@ type RemoteDeviceAuthzRequest struct {
 	// Set it before the first check from who made the request; a denied
 	// standing check is never retried with it.
 	OwnerLend bool
+	// SessionGrants, when not nil, makes this the check of a session-only
+	// device: only this list counts, never a stored grant, and an empty one
+	// denies everyone. It needs a Principal and excludes OwnerLend.
+	SessionGrants *SessionDeviceGrants
 }
 
 // RemoteDeviceAuthzChecker decides whether a lease may be granted. A nil

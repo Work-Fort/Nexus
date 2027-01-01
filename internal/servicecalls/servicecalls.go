@@ -118,6 +118,9 @@ var Typed = map[string]Route{
 	"POST /v1/remote-devices/{id}/lease":   {Callers: []string{scope}, Request: "workfort.nexus.v1.LeaseRemoteDeviceRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"PATCH /v1/remote-devices/{id}/lease":  {Callers: []string{scope}, Request: "workfort.nexus.v1.ExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/remote-devices/{id}/lease": {Callers: []string{scope}},
+
+	"GET /v1/remote-devices/{id}/session-grants": {Callers: []string{scope}, Response: "workfort.nexus.v1.RemoteDeviceSessionGrants", Writer: WriterWire},
+	"PUT /v1/remote-devices/{id}/session-grants": {Callers: []string{scope}, Request: "workfort.nexus.v1.PutRemoteDeviceSessionGrantsRequest", Response: "workfort.nexus.v1.RemoteDeviceSessionGrants", Writer: WriterWire},
 	// Peer-only remote device routes between cluster nodes (ProtoJSON via
 	// Proto's wire helpers).
 	// Isolated placement v2 (head to member, single-authority static head).
@@ -130,6 +133,8 @@ var Typed = map[string]Route{
 	"POST /v1/peer/remote-devices/{id}/attach":                 {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerAttachRemoteDeviceRequest", Response: "workfort.nexus.v1.PeerAttachRemoteDeviceResponse", Writer: WriterWire},
 	"PATCH /v1/peer/remote-devices/{id}/lease":                 {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerExtendRemoteDeviceLeaseRequest", Response: "workfort.nexus.v1.RemoteDeviceLease", Writer: WriterWire},
 	"DELETE /v1/peer/remote-devices/{id}/lease":                {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerUnleaseRemoteDeviceRequest"},
+	"POST /v1/peer/remote-devices/{id}/session-grants/query":   {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerGetRemoteDeviceSessionGrantsRequest", Response: "workfort.nexus.v1.RemoteDeviceSessionGrants", Writer: WriterWire},
+	"PUT /v1/peer/remote-devices/{id}/session-grants":          {Callers: []string{nexus}, Request: "workfort.nexus.v1.PeerPutRemoteDeviceSessionGrantsRequest", Response: "workfort.nexus.v1.RemoteDeviceSessionGrants", Writer: WriterWire},
 	// Leader-side replicated remote-device ownership (owner node -> Raft leader).
 	"POST /v1/peer/remote-devices/ownership/claim":            {Callers: []string{nexus}, Request: "workfort.nexus.v1.ClaimRemoteDeviceOwnershipRequest", Response: "workfort.nexus.v1.ClaimRemoteDeviceOwnershipResponse", Writer: WriterWire},
 	"POST /v1/peer/remote-devices/ownership/renew":            {Callers: []string{nexus}, Request: "workfort.nexus.v1.RenewRemoteDeviceOwnershipRequest", Response: "workfort.nexus.v1.RenewRemoteDeviceOwnershipResponse", Writer: WriterWire},

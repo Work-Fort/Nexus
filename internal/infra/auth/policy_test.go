@@ -243,6 +243,15 @@ func TestRemoteDeviceRoutesNeedDeviceUse(t *testing.T) {
 			t.Errorf("%s lease allowed a caller without a nexus rule", m)
 		}
 	}
+	// So do the session grants, which the handlers keep to the owner.
+	for _, m := range []string{"GET", "PUT"} {
+		if ok, _ := pe.Evaluate(other, m, "/v1/remote-devices/rdev_1/session-grants"); !ok {
+			t.Errorf("%s session-grants did not reach the handler", m)
+		}
+		if ok, _ := pe.Evaluate(Principal{Subject: "nobody", AuthMethod: "oidc"}, m, "/v1/remote-devices/rdev_1/session-grants"); ok {
+			t.Errorf("%s session-grants allowed a caller without a nexus rule", m)
+		}
+	}
 	if ok, _ := pe.Evaluate(other, "POST", "/v1/remote-devices/rdev_1/other"); ok {
 		t.Error("vm:launch allowed another remote device route")
 	}

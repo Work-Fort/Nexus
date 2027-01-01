@@ -64,9 +64,13 @@ func (a *leaseAuthority) wake() {
 type authorityState struct {
 	enabled bool
 	up      bool
-	// tick counts events and outages; it orders checks against them.
+	// tick counts events, outages and changes of session grants; it orders
+	// checks against them.
 	tick uint64
 }
+
+// lost reports that authority can't be verified: there is a feed and it is down.
+func (a *authorityState) lost() bool { return a.enabled && !a.up }
 
 // Recheck tuning: a check that fails keeps the lease suspended and is retried
 // with capped backoff until it answers, the lease ends or the feed is lost.
@@ -100,7 +104,7 @@ func (m *Manager) EnableAuthorityFeed() {
 func (m *Manager) AuthorityFeedUp() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return !m.auth.enabled || m.auth.up
+	return !m.auth.lost()
 }
 
 func (m *Manager) authorityTick() uint64 {
@@ -120,14 +124,12 @@ func (m *Manager) registerAuthorityLocked(l *lease, a *leaseAuthority) bool {
 	if a.kick == nil {
 		a.kick = make(chan struct{}, 1)
 	}
-	if !m.auth.enabled {
-		return false
-	}
-	if !m.auth.up {
+	if m.auth.lost() {
 		a.suspended = true
 		a.dirtyTick = m.auth.tick
 		return false // AuthorityUp rechecks it
 	}
+	// Without a feed only a change of session grants moves the tick.
 	if m.auth.tick > a.checkedTick {
 		a.suspended = true
 		a.dirtyTick = m.auth.tick
@@ -294,18 +296,17 @@ func (m *Manager) recheckLoop(l *lease) {
 	failures := 0
 	for {
 		m.mu.Lock()
-		if l.closed || !m.auth.up || m.opts.Authz == nil {
+		if l.closed || m.auth.lost() || m.opts.Authz == nil {
 			a.checking = false
 			m.mu.Unlock()
 			return // stays suspended; AuthorityUp reschedules
 		}
 		start := m.auth.tick
 		a.again = false
-		req := domain.RemoteDeviceAuthzRequest{Principal: a.principal, Kind: l.dev.kind, Serial: l.dev.serial, Owner: l.dev.owner, OwnerLend: a.ownerLend}
 		m.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), recheckTimeout)
-		allowed, reason, err := m.opts.Authz.CheckDeviceUse(ctx, req)
+		allowed, reason, err := m.recheckUse(ctx, l)
 		cancel()
 
 		m.mu.Lock()
@@ -319,7 +320,7 @@ func (m *Manager) recheckLoop(l *lease) {
 			m.mu.Unlock()
 			failures = 0
 			continue
-		case !m.auth.up:
+		case m.auth.lost():
 			a.checking = false
 			m.mu.Unlock()
 			return
@@ -372,16 +373,15 @@ func (m *Manager) revalidateRenewal(ctx context.Context, l *lease) error {
 		m.mu.Unlock()
 		return nil
 	}
-	if m.auth.enabled && !m.auth.up {
+	if m.auth.lost() {
 		m.mu.Unlock()
 		return fmt.Errorf("lease %s: authorization can't be verified (feed down): %w", l.id, domain.ErrUnavailable)
 	}
 	start := m.auth.tick
-	req := domain.RemoteDeviceAuthzRequest{Principal: a.principal, Kind: l.dev.kind, Serial: l.dev.serial, Owner: l.dev.owner, OwnerLend: a.ownerLend}
 	m.mu.Unlock()
 
 	cctx, cancel := context.WithTimeout(ctx, recheckTimeout)
-	allowed, reason, err := m.opts.Authz.CheckDeviceUse(cctx, req)
+	allowed, reason, err := m.recheckUse(cctx, l)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("lease %s: authorization recheck failed: %v: %w", l.id, err, domain.ErrUnavailable)
@@ -393,7 +393,7 @@ func (m *Manager) revalidateRenewal(ctx context.Context, l *lease) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.auth.enabled && (!m.auth.up || a.dirtyTick > start) {
+	if m.auth.lost() || a.dirtyTick > start {
 		return fmt.Errorf("lease %s: authorization changed during the renewal check: %w", l.id, domain.ErrUnavailable)
 	}
 	return nil

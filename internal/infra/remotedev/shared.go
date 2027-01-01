@@ -7,7 +7,6 @@ import (
 	"net"
 	"sync"
 
-	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/pkg/nxid"
 )
 
@@ -146,7 +145,7 @@ func (m *Manager) claimShared(l *lease, c net.Conn) (net.Conn, bool) {
 // unverifiableLocked reports whether l depends on an authorization feed that
 // is down. m.mu is held.
 func (m *Manager) unverifiableLocked(l *lease) bool {
-	return l.authority != nil && m.auth.enabled && !m.auth.up
+	return l.authority != nil && m.auth.lost()
 }
 
 // handoff gives d, if nobody holds it, to its oldest waiting connection that
@@ -184,7 +183,7 @@ func (m *Manager) handoffNext(d *device) bool {
 	if check {
 		var err error
 		ctx, cancel := context.WithTimeout(context.Background(), recheckTimeout)
-		ok, reason, err = m.opts.Authz.CheckDeviceUse(ctx, domain.RemoteDeviceAuthzRequest{Principal: a.principal, Kind: d.kind, Serial: d.serial, Owner: d.owner, OwnerLend: a.ownerLend})
+		ok, reason, err = m.recheckUse(ctx, l)
 		cancel()
 		denied = err == nil && !ok
 		if err != nil {
@@ -208,7 +207,7 @@ func (m *Manager) handoffNext(d *device) bool {
 	}
 	if m.unverifiableLocked(l) {
 		ok, denied, reason = false, false, "authorization feed down"
-	} else if a != nil && m.auth.enabled && a.dirtyTick > tick {
+	} else if a != nil && a.dirtyTick > tick {
 		m.mu.Unlock()
 		return true // changed meanwhile: the answer is void, ask again
 	}

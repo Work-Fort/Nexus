@@ -468,3 +468,47 @@ func TestRemoteDeviceObserver(t *testing.T) {
 	}
 	want("release", 3)
 }
+
+// session_only follows each claim, through a snapshot and into a table made by an older version.
+func TestRemoteDevice_SessionOnly(t *testing.T) {
+	t.Parallel()
+	h := newRDHarness(t)
+	c := claim("k1", "a1", "s1", 0)
+	c.SessionOnly = true
+	if err := h.apply(OpClaimRemoteDevice, "a1", c); err != nil {
+		t.Fatal(err)
+	}
+	if !h.device("k1").SessionOnly {
+		t.Fatal("session_only lost by the claim")
+	}
+	data, err := h.fsm.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := newRDHarness(t)
+	if err := other.fsm.Restore(data); err != nil {
+		t.Fatal(err)
+	}
+	if !other.device("k1").SessionOnly {
+		t.Fatal("session_only lost by the snapshot")
+	}
+	if err := h.apply(OpReleaseRemoteDevice, "a1", ref("k1", "a1", "s1", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.apply(OpClaimRemoteDevice, "a1", claim("k1", "a1", "s2", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if h.device("k1").SessionOnly {
+		t.Fatal("session_only kept by a later claim without it")
+	}
+
+	if _, err := h.fsm.db.Exec(`ALTER TABLE cluster_remote_devices DROP COLUMN session_only`); err != nil {
+		t.Fatal(err)
+	}
+	if err := initClusterFSMSchema(h.fsm.db); err != nil {
+		t.Fatal(err)
+	}
+	if d := h.device("k1"); d.SessionOnly || d.SessionID != "s2" {
+		t.Fatalf("row of an older version = %+v", d)
+	}
+}

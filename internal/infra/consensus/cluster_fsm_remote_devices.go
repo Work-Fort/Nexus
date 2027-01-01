@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS cluster_remote_devices (
 	busy                INTEGER NOT NULL DEFAULT 0,
 	connected_at        INTEGER NOT NULL DEFAULT 0,
 	last_renewed_at     INTEGER NOT NULL DEFAULT 0,
-	last_stream_close_json TEXT NOT NULL DEFAULT ''
+	last_stream_close_json TEXT NOT NULL DEFAULT '',
+	session_only        INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS cluster_node_capabilities (
 	node_id    TEXT NOT NULL,
@@ -120,6 +121,9 @@ type ClusterRemoteDevice struct {
 	ConnectedAt     int64           `json:"connected_at,omitempty"`
 	LastRenewedAt   int64           `json:"last_renewed_at,omitempty"`
 	LastStreamClose json.RawMessage `json:"last_stream_close,omitempty"`
+	// SessionOnly: who may use the device is in the owner node's memory only, which
+	// other nodes ask; the list is never replicated. Every claim sets it again.
+	SessionOnly bool `json:"session_only,omitempty"`
 }
 
 // LiveAt reports whether an active row's advisory liveness has not passed at nowMs. Rows never
@@ -171,6 +175,7 @@ type RemoteDeviceClaim struct {
 	Label             string `json:"label,omitempty"`
 	Busy              bool   `json:"busy,omitempty"`
 	ConnectedAt       int64  `json:"connected_at,omitempty"`
+	SessionOnly       bool   `json:"session_only,omitempty"`
 }
 
 // RemoteDeviceRef names one exact live incarnation of a device. Release, renew, and lease
@@ -392,16 +397,18 @@ func (f *ClusterFSM) claimRemoteDeviceLocked(cmd CoordinationCommand, p RemoteDe
 	_, err = f.x().Exec(
 		`INSERT INTO cluster_remote_devices(device_key, device_id, owner_node_id, session_id, registration_epoch,
 		   active, projection_revision, lease_json, liveness_expires_at, updated_at,
-		   device_owner, kind, serial, label, busy, connected_at, last_renewed_at, last_stream_close_json)
-		 VALUES (?, ?, ?, ?, ?, 1, 0, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
+		   device_owner, kind, serial, label, busy, connected_at, last_renewed_at, last_stream_close_json,
+		   session_only)
+		 VALUES (?, ?, ?, ?, ?, 1, 0, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?)
 		 ON CONFLICT(device_key) DO UPDATE SET device_id=excluded.device_id, owner_node_id=excluded.owner_node_id,
 		   session_id=excluded.session_id, registration_epoch=excluded.registration_epoch, active=1,
 		   projection_revision=0, lease_json='', liveness_expires_at=excluded.liveness_expires_at,
 		   updated_at=excluded.updated_at, device_owner=excluded.device_owner, kind=excluded.kind,
 		   serial=excluded.serial, label=excluded.label, busy=excluded.busy, connected_at=excluded.connected_at,
-		   last_renewed_at=excluded.last_renewed_at, last_stream_close_json=''`,
+		   last_renewed_at=excluded.last_renewed_at, last_stream_close_json='',
+		   session_only=excluded.session_only`,
 		p.DeviceKey, deviceID, p.OwnerNodeID, p.SessionID, int64(next), p.LivenessExpiresAt, ts,
-		p.DeviceOwner, p.Kind, p.Serial, p.Label, boolInt(p.Busy), p.ConnectedAt, ts,
+		p.DeviceOwner, p.Kind, p.Serial, p.Label, boolInt(p.Busy), p.ConnectedAt, ts, boolInt(p.SessionOnly),
 	)
 	return err
 }
@@ -576,18 +583,18 @@ func (f *ClusterFSM) hasCapabilityLocked(nodeID, capability string) (bool, error
 
 const remoteDeviceColumns = `device_key, device_id, owner_node_id, session_id, registration_epoch, active,
 	projection_revision, lease_json, liveness_expires_at, updated_at, device_owner, kind, serial, label, busy,
-	connected_at, last_renewed_at, last_stream_close_json`
+	connected_at, last_renewed_at, last_stream_close_json, session_only`
 
 func scanRemoteDevice(sc interface{ Scan(...any) error }) (ClusterRemoteDevice, error) {
 	var d ClusterRemoteDevice
-	var epoch, rev, active, busy int64
+	var epoch, rev, active, busy, sessionOnly int64
 	var lease, closeJSON string
 	if err := sc.Scan(&d.DeviceKey, &d.DeviceID, &d.OwnerNodeID, &d.SessionID, &epoch, &active, &rev, &lease,
 		&d.LivenessExpiresAt, &d.UpdatedAt, &d.DeviceOwner, &d.Kind, &d.Serial, &d.Label, &busy,
-		&d.ConnectedAt, &d.LastRenewedAt, &closeJSON); err != nil {
+		&d.ConnectedAt, &d.LastRenewedAt, &closeJSON, &sessionOnly); err != nil {
 		return d, err
 	}
-	d.Busy = busy != 0
+	d.Busy, d.SessionOnly = busy != 0, sessionOnly != 0
 	if closeJSON != "" {
 		d.LastStreamClose = json.RawMessage(closeJSON)
 	}
@@ -739,11 +746,11 @@ func restoreRemoteDevicesTx(tx *sql.Tx, s remoteDeviceSnapshot) error {
 	}
 	for _, d := range s.RemoteDevices {
 		if _, err := tx.Exec(
-			`INSERT INTO cluster_remote_devices(`+remoteDeviceColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			`INSERT INTO cluster_remote_devices(`+remoteDeviceColumns+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			d.DeviceKey, d.DeviceID, d.OwnerNodeID, d.SessionID, int64(d.RegistrationEpoch), boolInt(d.Active),
 			int64(d.ProjectionRevision), string(d.Lease), d.LivenessExpiresAt, d.UpdatedAt,
 			d.DeviceOwner, d.Kind, d.Serial, d.Label, boolInt(d.Busy), d.ConnectedAt, d.LastRenewedAt,
-			string(d.LastStreamClose),
+			string(d.LastStreamClose), boolInt(d.SessionOnly),
 		); err != nil {
 			return err
 		}
