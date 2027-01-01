@@ -109,7 +109,10 @@ nexus vm health-check db --cmd pg_isready --cmd=-q
 nexus vm health-check web --off
 ```
 
-- `restart-policy` applies when the main process exits. `--max-tries 0` removes the limit.
+- `always` restarts the VM when its main process exits, and at boot. `--max-tries 0` removes the limit.
+- `on-boot` starts VMs that were running when the host restarted, or that the Nexus shutdown stopped. It does not revive
+  VMs that were stopped explicitly (`stop_hold: true`) or that exited on their own, such as an idle agent that went to
+  sleep. Start those with `nexus vm start`.
 - A health check restarts a VM that keeps failing, up to `--max-restarts` times, then gives up and leaves it running.
   `nexus vm get` shows this. Each call replaces the whole check.
 

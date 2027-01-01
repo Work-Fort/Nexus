@@ -20,7 +20,8 @@ import (
 //   - finishes a health restart that was cut short: the VM is started again
 //   - VMs held stopped by an explicit stop, or given up on after too many exits, are not started, whatever their policy
 //   - policy=none + stale state=running (no live task) → mark as stopped
-//   - policy=on-boot or always (no live task) → restart cleanly
+//   - policy=on-boot + state=stopped by an exit of its own → not started
+//   - policy=on-boot or always otherwise (no live task) → restart cleanly
 func (s *VMService) RestoreVMs(ctx context.Context) {
 	if s.netStore != nil {
 		nets, netErr := s.netStore.ListNetworks(ctx)
@@ -206,6 +207,10 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 			}
 			policy = domain.RestartPolicyNone
 		}
+		if policy == domain.RestartPolicyOnBoot && exitedBeforeBoot(vm) {
+			log.Info("vm exited before boot, not starting it", "id", vm.ID, "name", vm.Name, "exit_reason", vm.ExitReason)
+			policy = domain.RestartPolicyNone
+		}
 		// Every start checks the hold under the VM's lock, the boot start too.
 		func() {
 			unlock, err := s.lockVM(ctx, vm.ID)
@@ -308,6 +313,28 @@ func (s *VMService) RestoreVMs(ctx context.Context) {
 
 	if reconnected > 0 || restored > 0 || cleaned > 0 {
 		log.Info("boot recovery complete", "reconnected", reconnected, "restored", restored, "cleaned", cleaned)
+	}
+}
+
+// exitedBeforeBoot reports whether vm is stopped because of a recorded exit,
+// such as an agent that put itself to sleep, rather than because the daemon or
+// the host went down. A VM whose runtime was lost did not choose to exit.
+func exitedBeforeBoot(vm *domain.VM) bool {
+	return vm.State == domain.VMStateStopped &&
+		vm.ExitReason != domain.ExitReasonRuntimeLost &&
+		(vm.ExitReason != "" || vm.LastExitCode != nil)
+}
+
+// clearStaleExit forgets the exit of an earlier run of vm, which an automatic
+// restart leaves in place. Call it before recording that a running VM was
+// stopped by the daemon or the host, so that the next boot does not take the
+// old exit for the reason it is stopped.
+func (s *VMService) clearStaleExit(ctx context.Context, vm *domain.VM) {
+	if vm.LastExitCode == nil && vm.ExitReason == "" && vm.ExitDetail == "" {
+		return
+	}
+	if err := s.store.ClearExit(ctx, vm.ID); err != nil {
+		log.Warn("clear exit metadata", "id", vm.ID, "name", vm.Name, "err", err)
 	}
 }
 
@@ -471,6 +498,7 @@ func (s *VMService) Shutdown(ctx context.Context) {
 		stopped.Add(1)
 		s.releaseRemoteDevices(ctx, vm.ID)
 		s.releaseSecretMount(ctx, vm.ID)
+		s.clearStaleExit(ctx, vm)
 		if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 			log.Warn("shutdown: update stopped state", "id", vm.ID, "name", vm.Name, "err", err)
 		} else {
@@ -515,6 +543,9 @@ func (s *VMService) Shutdown(ctx context.Context) {
 // and sends vm.stopped when the store still had it running (it was running
 // when the daemon went away).
 func (s *VMService) markRestoreStopped(ctx context.Context, vm *domain.VM) {
+	if vm.State == domain.VMStateRunning {
+		s.clearStaleExit(ctx, vm)
+	}
 	if err := s.store.UpdateState(ctx, vm.ID, domain.VMStateStopped, time.Now().UTC()); err != nil {
 		log.Warn("restore: mark stopped", "id", vm.ID, "err", err)
 		return
