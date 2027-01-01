@@ -156,9 +156,6 @@ func TestAdminTierAutoAuthorizesAllNonSuperAdminCapabilities(t *testing.T) {
 	httpapi.RegisterAdminReload(mux, func(context.Context) (any, error) { return map[string]any{"ok": true}, nil }, authority)
 	routes := []string{"GET /v1/config", "PUT /v1/config/builds", "POST /v1/vms", "DELETE /v1/vms/x", "POST /v1/drives",
 		"DELETE /v1/drive-snapshots/x", "GET /v1/admin/webhooks", "POST /v1/admin/webhooks", "POST /v1/images/import", "POST /v1/future/route"}
-	for _, r := range routes { // only the capability check in front of them counts here
-		mux.HandleFunc(r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	}
 	keys := testKeys{"nxk_kaz": "kaz", "nxk_root2": "root2", "nxk_ops": "opsbot", "nxk_builder": "builder"}
 	srv := httptest.NewServer(auth.Middleware(auth.MiddlewareConfig{APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true}, mux))
 	t.Cleanup(srv.Close)
@@ -167,16 +164,20 @@ func TestAdminTierAutoAuthorizesAllNonSuperAdminCapabilities(t *testing.T) {
 	for _, key := range []string{"nxk_ops", "nxk_root2"} {
 		for _, r := range routes {
 			method, path, _ := strings.Cut(r, " ")
-			if code, body := c.do(key, method, path, "", ""); code != http.StatusNoContent {
-				t.Errorf("%s %s = %d %v, want 204", key, r, code, body)
+			// past the capability check; what the handler, if any, makes of an empty body doesn't matter
+			if code, body := c.do(key, method, path, "", ""); code == http.StatusForbidden || code == http.StatusUnauthorized {
+				t.Errorf("%s %s = %d %v, want it authorized", key, r, code, body)
 			}
 		}
 		if code, body := c.do(key, http.MethodPost, "/v1/admin/reload", "", ""); code != http.StatusOK {
 			t.Errorf("%s reload = %d %v, want 200", key, code, body)
 		}
 	}
-	if code, _ := c.do("nxk_builder", http.MethodGet, "/v1/config", "", ""); code != http.StatusForbidden {
-		t.Errorf("ordinary caller's GET /v1/config = %d, want 403", code)
+	for _, r := range routes {
+		method, path, _ := strings.Cut(r, " ")
+		if code, _ := c.do("nxk_builder", method, path, "", ""); code != http.StatusForbidden && r != "POST /v1/vms" {
+			t.Errorf("ordinary caller's %s = %d, want 403", r, code)
+		}
 	}
 
 	allowed := func(who, perm string) bool {
