@@ -1489,7 +1489,8 @@ Every explicit stop, with or without `async` or `force`, holds the VM stopped,
 whatever its restart policy, also across daemon restarts, host reboots and image
 updates, until it is started explicitly. `stop_hold` is true meanwhile. Stopping a
 VM that is already stopped holds it the same way. VMs that were running when the
-daemon or the host went down are not held, so their restart policy applies.
+daemon or the host went down are not held, so their restart policy applies (see
+[Starting VMs at boot](#starting-vms-at-boot)).
 
 `async` only controls waiting. Without it the request waits and returns 204 once
 the VM has stopped. A client that disconnects does not shorten the grace period.
@@ -1633,6 +1634,23 @@ The check survives image updates, clones and export/import. VM responses have:
 example that `/dev/shm` was nearly full when a Kata VM was lost. `exited` events
 carry it as `metadata.exit_detail`. The restart policy treats `oom_killed` and
 `runtime_lost` like `crashed`.
+
+### Starting VMs at boot
+
+`restart_policy` also says which VMs Nexus starts when it comes up, for example
+after a host reboot:
+
+| VM before the restart | `none` | `on-boot` | `always` |
+|---|---|---|---|
+| running when the host or the daemon went down, or stopped by the daemon's own shutdown | stays stopped | started | started |
+| lost its runtime (`runtime_lost`) | stays stopped | started | started |
+| exited on its own, with any exit code | stays stopped | stays stopped | started, unless `restart_gave_up` is set |
+| stopped explicitly (`stop_hold`) or held | stays stopped | stays stopped | stays stopped |
+
+So `on-boot` brings back what was running and does not wake a VM that had
+finished, such as an idle agent that put itself to sleep by exiting. Once such a
+VM is started again, the next reboot restores it. VMs that kept running while
+only the daemon restarted are left running under every policy.
 
 ### Limiting restarts
 

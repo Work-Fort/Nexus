@@ -19,11 +19,13 @@ Two new fields on the VM:
 
 **Behavior matrix:**
 
-| Policy | Daemon boot (was running) | Daemon boot (was stopped) | Task crash |
+| Policy | Daemon boot (was running, or stopped by Nexus shutdown) | Daemon boot (had exited on its own) | Task crash |
 |--------|--------------------------|--------------------------|------------|
 | `none` | Mark as stopped | No action | Mark as stopped |
-| `on-boot` | Restart | Restart | Mark as stopped |
+| `on-boot` | Restart | No action, except after `runtime_lost` | Mark as stopped |
 | `always` | Restart | Restart | Restart |
+
+A VM that was stopped explicitly stays stopped under every policy.
 
 **Strategy details:**
 
@@ -42,7 +44,8 @@ Runs on daemon startup, after `SyncDNS()` and before `http.Serve()`:
    - **`policy=none` + `state=running`** — Mark as `stopped`. The daemon
      crashed; we can't guarantee the containerd task survived. User restarts
      manually.
-   - **`policy=on-boot` or `always`** — Best-effort `runtime.Stop()` (clears
+   - **`policy=on-boot` + exited on its own** — Leave it stopped.
+   - **`policy=on-boot` or `always` otherwise** — Best-effort `runtime.Stop()` (clears
      stale task if alive), then `runtime.Start()`. Update state to `running`.
 3. Log each action. Errors on individual VMs don't block other VMs or daemon
    startup.

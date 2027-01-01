@@ -776,3 +776,123 @@ func TestCrashMonitor_IgnoresExitOfStoppedVM(t *testing.T) {
 	default:
 	}
 }
+
+// on-boot brings back what the host or the daemon took down, not VMs that
+// exited on their own, such as an agent that put itself to sleep.
+func TestRestoreVMs_OnBootSkipsSelfExitedRestoresRunning(t *testing.T) {
+	const sleepCode = 75
+	type env struct {
+		*stopEnv
+		// selfExit ends the VM's main process and lets the crash monitor record it.
+		selfExit func(id string, ev domain.ExitEvent, wantReason string)
+	}
+	hostCrash := func(e env, id string) { e.rt.setRunning(id, false) }
+
+	for _, tc := range []struct {
+		name   string
+		policy domain.RestartPolicy
+		before func(e env, id string)
+		want   domain.VMState
+	}{
+		{"running when the host crashed", domain.RestartPolicyOnBoot, hostCrash, domain.VMStateRunning},
+		{"stopped by nexus shutdown", domain.RestartPolicyOnBoot, func(e env, id string) {
+			e.svc.Shutdown(context.Background())
+			if vm := e.get(id); vm.State != domain.VMStateStopped || vm.ExitReason != "" || vm.LastExitCode != nil || vm.StopHold {
+				e.t.Fatalf("vm after shutdown = %+v", vm)
+			}
+		}, domain.VMStateRunning},
+		{"exited with code 0", domain.RestartPolicyOnBoot, func(e env, id string) {
+			e.selfExit(id, domain.ExitEvent{}, domain.ExitReasonExited)
+		}, domain.VMStateStopped},
+		{"exited with a sleep code", domain.RestartPolicyOnBoot, func(e env, id string) {
+			e.selfExit(id, domain.ExitEvent{ExitCode: sleepCode}, domain.ExitReasonCrashed)
+		}, domain.VMStateStopped},
+		{"stopped through the api", domain.RestartPolicyOnBoot, func(e env, id string) {
+			if err := e.svc.StopVMWithOptions(context.Background(), id, app.StopVMOptions{Force: true}); err != nil {
+				e.t.Fatal(err)
+			}
+			if !e.get(id).StopHold {
+				e.t.Fatal("explicit stop did not hold the vm")
+			}
+		}, domain.VMStateStopped},
+		{"runtime lost", domain.RestartPolicyOnBoot, func(e env, id string) {
+			code := 255
+			hostCrash(e, id)
+			if err := e.store.RecordExit(context.Background(), id, &code, domain.ExitReasonRuntimeLost, "", time.Now()); err != nil {
+				e.t.Fatal(err)
+			}
+		}, domain.VMStateRunning},
+		{"exited, slept through a reboot, started, host crashed", domain.RestartPolicyOnBoot, func(e env, id string) {
+			ctx := context.Background()
+			e.selfExit(id, domain.ExitEvent{ExitCode: sleepCode}, domain.ExitReasonCrashed)
+			e.boot()
+			e.svc.RestoreVMs(ctx)
+			if vm := e.get(id); vm.State != domain.VMStateStopped {
+				e.t.Fatalf("sleeping vm woken by the first reboot: %+v", vm)
+			}
+			if err := e.svc.StartVM(ctx, id); err != nil {
+				e.t.Fatal(err)
+			}
+			if vm := e.get(id); vm.ExitReason != "" || vm.LastExitCode != nil {
+				e.t.Fatalf("start kept the exit: %+v", vm)
+			}
+			hostCrash(e, id)
+		}, domain.VMStateRunning},
+		{"always, exited", domain.RestartPolicyAlways, func(e env, id string) {
+			// The fake clock never fires the pending restart.
+			e.selfExit(id, domain.ExitEvent{ExitCode: sleepCode}, domain.ExitReasonCrashed)
+		}, domain.VMStateRunning},
+		// An automatic restart keeps the exit of the run before it, which must
+		// not count as the reason for a later shutdown.
+		{"old exit, then stopped by nexus shutdown", domain.RestartPolicyOnBoot, func(e env, id string) {
+			ctx, code := context.Background(), 1
+			if err := e.store.RecordExit(ctx, id, &code, domain.ExitReasonCrashed, "", time.Now()); err != nil {
+				e.t.Fatal(err)
+			}
+			if err := e.store.UpdateState(ctx, id, domain.VMStateRunning, time.Now()); err != nil {
+				e.t.Fatal(err)
+			}
+			e.svc.Shutdown(ctx)
+			if vm := e.get(id); vm.State != domain.VMStateStopped {
+				e.t.Fatalf("vm after shutdown = %+v", vm)
+			}
+		}, domain.VMStateRunning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e := env{stopEnv: newStopEnv(t)}
+			e.cfg.DetachOnShutdown = false
+			var next domain.ExitEvent
+			cr := &crashingRuntime{stopRuntime: e.rt, events: make(chan string), seen: make(chan struct{})}
+			cr.next = func(id string) domain.ExitEvent { next.ContainerID = id; return next }
+			e.svc = app.NewVMService(e.store, cr, &mockNetworkForRestart{setupResult: &domain.NetworkInfo{}},
+				app.WithConfig(e.cfg), app.WithStopClock(e.clock.now, e.clock.after))
+			e.svc.StartCrashMonitor(ctx)
+			e.selfExit = func(id string, ev domain.ExitEvent, wantReason string) {
+				t.Helper()
+				next = ev
+				e.rt.exit(id)
+				cr.events <- id
+				<-cr.seen
+				eventually(t, "exit to be handled", e.svc.ExitsHandled)
+				vm := e.get(id)
+				if vm.State != domain.VMStateStopped || vm.ExitReason != wantReason || vm.StopHold ||
+					vm.LastExitCode == nil || *vm.LastExitCode != int(ev.ExitCode) {
+					t.Fatalf("vm after its own exit = %+v", vm)
+				}
+			}
+
+			id := e.run(domain.CreateVMParams{RestartPolicy: tc.policy, RestartStrategy: domain.RestartStrategyBackoff})
+			tc.before(e, id)
+			e.boot()
+			e.svc.RestoreVMs(ctx)
+			if vm := e.get(id); vm.State != tc.want {
+				t.Fatalf("state after boot = %s, want %s: %+v", vm.State, tc.want, vm)
+			}
+			if running, _ := e.rt.TaskRunning(ctx, id); running != (tc.want == domain.VMStateRunning) {
+				t.Fatalf("task running after boot = %v, want state %s", running, tc.want)
+			}
+		})
+	}
+}
