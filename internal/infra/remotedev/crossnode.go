@@ -30,6 +30,16 @@ type CrossNodeCandidate struct {
 	// Leased reports the view shows a lease on the device. It is only a
 	// preference: the owner node decides.
 	Leased bool
+	// SessionOnly: only the device's session grants count, which its node
+	// has (see SessionGrantReader).
+	SessionOnly bool
+}
+
+// SessionGrantReader is optionally implemented by a CrossNodeAttacher that
+// reads, for principal, who may use c, a session-only device, from c's node.
+// Without it nobody is allowed from here.
+type SessionGrantReader interface {
+	SessionGrants(ctx context.Context, c CrossNodeCandidate, principal string) (domain.SessionDeviceGrants, error)
 }
 
 // CrossNodeLeaseRequest asks a device's owner node to lease it to a VM or job

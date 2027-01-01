@@ -255,7 +255,7 @@ func (o *RemoteDeviceOwnershipRoutes) claim(w http.ResponseWriter, r *http.Reque
 		SessionID: req.GetSessionId(), ExpectedPrevEpoch: req.GetExpectedPrevEpoch(),
 		LivenessExpiresAt: o.now().Add(o.liveness()).UnixMilli(),
 		DeviceOwner:       req.GetDeviceOwner(), Kind: req.GetKind(), Serial: req.GetSerial(),
-		Label: req.GetLabel(), Busy: req.GetBusy(), ConnectedAt: connected,
+		Label: req.GetLabel(), Busy: req.GetBusy(), ConnectedAt: connected, SessionOnly: req.GetSessionOnly(),
 	}
 	cmd := consensus.CoordinationCommand{Op: consensus.OpClaimRemoteDevice, Key: claim.DeviceKey,
 		NodeID: claim.OwnerNodeID, Payload: marshalPayload(claim)}

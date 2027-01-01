@@ -80,13 +80,13 @@ func newSessionID() string {
 	return "rds_" + hex.EncodeToString(b[:])
 }
 
-// claimDevice claims (owner, kind, serial) for session in the cluster and returns the device
+// claimDevice claims rd of owner for session in the cluster and returns the device
 // key, the authoritative device ID and the registration epoch. A stale incarnation owned by this
 // node (an old tunnel or an earlier process run) is released first, but only once its cleanup
 // obligations are verified clear.
-func (m *Manager) claimDevice(ctx context.Context, owner, kind, serial, label string, busy bool, session, proposedID string) (string, string, uint64, error) {
+func (m *Manager) claimDevice(ctx context.Context, owner string, rd RegisteredDevice, session, proposedID string) (string, string, uint64, error) {
 	own, self, obls := m.ownership()
-	key := DeviceKey(owner, kind, serial)
+	key := DeviceKey(owner, rd.Kind, rd.Serial)
 	if own == nil {
 		return key, proposedID, 0, nil
 	}
@@ -113,7 +113,7 @@ func (m *Manager) claimDevice(ctx context.Context, owner, kind, serial, label st
 	}
 	resp, err := own.Claim(cctx, &nexusv1.ClaimRemoteDeviceOwnershipRequest{
 		DeviceKey: key, DeviceId: proposedID, OwnerNodeId: self, SessionId: session, ExpectedPrevEpoch: prev,
-		DeviceOwner: owner, Kind: kind, Serial: serial, Label: label, Busy: busy,
+		DeviceOwner: owner, Kind: rd.Kind, Serial: rd.Serial, Label: rd.Label, Busy: rd.Busy, SessionOnly: rd.SessionOnly,
 	})
 	if err != nil {
 		return "", "", 0, err
@@ -250,7 +250,7 @@ func (m *Manager) BackfillOwnership(ctx context.Context) bool {
 	ok := true
 	for _, d := range unsynced {
 		d.projMu.Lock()
-		synced := d.projRev != 0
+		synced := d.projLease != nil
 		d.projMu.Unlock()
 		if synced {
 			continue
@@ -272,7 +272,8 @@ func (m *Manager) BackfillOwnership(ctx context.Context) bool {
 		m.mu.Lock()
 		label, busy := d.label, d.busy
 		m.mu.Unlock()
-		key, id, epoch, err := m.claimDevice(ctx, d.owner, d.kind, d.serial, label, busy, d.tun.session, d.id)
+		key, id, epoch, err := m.claimDevice(ctx, d.owner,
+			RegisteredDevice{Kind: d.kind, Serial: d.serial, Label: label, Busy: busy, SessionOnly: d.sessionOnly}, d.tun.session, d.id)
 		switch {
 		case err == nil && id == d.id:
 			m.mu.Lock()
@@ -456,6 +457,11 @@ func (m *Manager) syncProjectionWhile(ctx context.Context, d *device, view *doma
 		lp = LeaseProto(*view)
 		lp.Endpoint = "" // caller-safe: never the bridge endpoint
 	}
+	return m.commitProjection(ctx, own, self, d, lp)
+}
+
+// commitProjection commits lp as d's lease projection. d.projMu is held.
+func (m *Manager) commitProjection(ctx context.Context, own Ownership, self string, d *device, lp *nexusv1.RemoteDeviceLease) error {
 	cctx, cancel := context.WithTimeout(ctx, ownershipCallBudget)
 	defer cancel()
 	for attempt := 0; attempt < 2; attempt++ {
@@ -464,7 +470,7 @@ func (m *Manager) syncProjectionWhile(ctx context.Context, d *device, view *doma
 			ExpectedRegistrationEpoch: d.epoch, ExpectedProjectionRevision: d.projRev, Lease: lp,
 		})
 		if err == nil {
-			d.projRev = rev
+			d.projRev, d.projLease = rev, lp
 			return nil
 		}
 		if !errors.Is(err, ErrStaleProjection) || attempt > 0 {

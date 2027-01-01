@@ -328,9 +328,15 @@ type bridgeAttacher struct {
 func (p *bridgeAttacher) Candidates(context.Context, domain.RemoteDeviceSelector) ([]CrossNodeCandidate, error) {
 	var out []CrossNodeCandidate
 	for _, d := range p.a.List() {
-		out = append(out, CrossNodeCandidate{NodeID: p.node, DeviceID: d.ID, Kind: d.Kind, Serial: d.Serial, Owner: d.Owner, Leased: d.Lease != nil && !p.stale.Load()})
+		out = append(out, CrossNodeCandidate{NodeID: p.node, DeviceID: d.ID, Kind: d.Kind, Serial: d.Serial, Owner: d.Owner, Leased: d.Lease != nil && !p.stale.Load(), SessionOnly: d.SessionOnly})
 	}
 	return out, nil
+}
+
+// SessionGrants reads A's list, as the query between nodes does.
+func (p *bridgeAttacher) SessionGrants(_ context.Context, c CrossNodeCandidate, _ string) (domain.SessionDeviceGrants, error) {
+	_, g, err := p.a.SessionGrants(c.DeviceID, nil)
+	return g, err
 }
 
 func (p *bridgeAttacher) Lease(ctx context.Context, c CrossNodeCandidate, req CrossNodeLeaseRequest) (CrossNodeLease, error) {
@@ -363,12 +369,13 @@ func (p *bridgeAttacher) Lease(ctx context.Context, c CrossNodeCandidate, req Cr
 	}, Live: func() bool { _, _, ok := p.host.Get(l.LeaseID); return ok }}, nil
 }
 
-func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
-	hive := newStubHive("scope-dev")
-	a := newEnv(t, func(o *Options) { o.Authz = hive })
-	b := newEnv(t, func(o *Options) { o.Authz = hive })
-	f := newFleet(t, b.m)
-	at := &bridgeAttacher{peerAttacher: newPeerAttacher(t, a.m), ledger: NewAttachLedger(nil)}
+// crossFleet is a fleet on node B that sees node A's devices through at.
+func crossFleet(t *testing.T, authz domain.RemoteDeviceAuthzChecker) (a, b *testEnv, f *vmFleet, at *bridgeAttacher) {
+	t.Helper()
+	a = newEnv(t, func(o *Options) { o.Authz = authz })
+	b = newEnv(t, func(o *Options) { o.Authz = authz })
+	f = newFleet(t, b.m)
+	at = &bridgeAttacher{peerAttacher: newPeerAttacher(t, a.m), ledger: NewAttachLedger(nil)}
 	host, err := NewBridgeHost(BridgeHostOptions{
 		LiveVM: func(_ context.Context, id string) (BridgeVM, error) {
 			return BridgeVM{ID: id, InstanceID: f.w.LiveInstance(id), IP: "127.0.0.1", Gateway: "127.0.0.1"}, nil
@@ -389,6 +396,13 @@ func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
 	host.OnBridgeEnded(b.m.CrossLeaseEnded)
 	b.m.SetVMReleaseHook(host.ReleaseVM)
 	b.m.SetCrossNodeAttacher(at)
+	return a, b, f, at
+}
+
+func TestStandingGrantAutoAttachCrossNode(t *testing.T) {
+	hive := newStubHive("scope-dev")
+	a, b, f, at := crossFleet(t, hive)
+	host := at.host
 
 	inst := f.start("vm-b", "scope-dev", "flow")
 	id := a.dial("alice").register(adb("PHONE"))[0].ID

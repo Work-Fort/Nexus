@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -81,32 +80,26 @@ func authzTLS(cfg HiveAuthzConfig) (*tls.Config, error) {
 	return out, nil
 }
 
-type authzResource struct {
-	Type   string `json:"type"`
-	Kind   string `json:"kind"`
-	Serial string `json:"serial"`
-	Owner  string `json:"owner"`
-}
-
 // ReasonOwnerLend is Hive's reason for an allowed owner-lend check.
 const ReasonOwnerLend = "owner_lend"
-
-type authzRequest struct {
-	Capability string        `json:"capability"`
-	Principal  string        `json:"principal,omitempty"`
-	Resource   authzResource `json:"resource"`
-	OwnerLend  bool          `json:"owner_lend,omitempty"`
-}
 
 // CheckDeviceUse implements domain.RemoteDeviceAuthzChecker. A non-2xx answer
 // is a denial.
 func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceAuthzRequest) (bool, string, error) {
-	body, err := json.Marshal(authzRequest{
+	if req.SessionGrants != nil && (req.Principal == "" || req.OwnerLend) {
+		return false, "a session-grant check needs a principal and is no owner-lend", nil
+	}
+	creq := &hivev1.CheckAuthzRequest{
 		Capability: CapabilityDeviceUse,
 		Principal:  req.Principal,
-		Resource:   authzResource{Type: "device", Kind: req.Kind, Serial: req.Serial, Owner: req.Owner},
+		Resource:   &hivev1.AuthzResource{Type: "device", Kind: req.Kind, Serial: req.Serial, Owner: req.Owner},
 		OwnerLend:  req.OwnerLend,
-	})
+	}
+	if g := req.SessionGrants; g != nil {
+		// Present also when it is empty: an absent list is a standing check.
+		creq.SessionGrants = &hivev1.SessionDeviceGrants{AgentIds: g.AgentIDs, TeamIds: g.TeamIDs}
+	}
+	body, err := wire.Marshal(creq)
 	if err != nil {
 		return false, "", err
 	}
@@ -155,6 +148,10 @@ func (h *HiveAuthz) CheckDeviceUse(ctx context.Context, req domain.RemoteDeviceA
 		// An older Hive ignores owner_lend and answers another question
 		// ("owner", "granted_agent"): only "owner_lend" accepts an owner-lend.
 		return false, fmt.Sprintf("authorizer did not answer the owner-lend check (reason %q)", reason), nil
+	}
+	if req.SessionGrants != nil && out.GetAllowed() && !domain.IsSessionGrantReason(reason) {
+		// An older Hive ignores session_grants and answers from its stored ones.
+		return false, fmt.Sprintf("authorizer did not answer the session-grant check (reason %q)", reason), nil
 	}
 	return out.GetAllowed(), reason, nil
 }

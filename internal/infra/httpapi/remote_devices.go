@@ -48,7 +48,7 @@ func RemoteDeviceLeaseProto(l domain.RemoteDeviceLease) *nexusv1.RemoteDeviceLea
 func RemoteDeviceListProto(devices []domain.RemoteDevice) *nexusv1.RemoteDeviceList {
 	out := &nexusv1.RemoteDeviceList{Devices: make([]*nexusv1.RemoteDevice, 0, len(devices))}
 	for _, d := range devices {
-		m := &nexusv1.RemoteDevice{Id: d.ID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Owner: d.Owner, ConnectedAt: rfc3339(d.ConnectedAt), Busy: d.Busy}
+		m := &nexusv1.RemoteDevice{Id: d.ID, Kind: d.Kind, Serial: d.Serial, Label: d.Label, Owner: d.Owner, ConnectedAt: rfc3339(d.ConnectedAt), Busy: d.Busy, SessionOnly: d.SessionOnly}
 		if d.Lease != nil {
 			m.Lease = RemoteDeviceLeaseProto(*d.Lease)
 		}
@@ -76,6 +76,8 @@ func writeProto(w http.ResponseWriter, status int, m proto.Message) {
 //	POST   /v1/remote-devices/{id}/lease   a standalone lease
 //	PATCH  /v1/remote-devices/{id}/lease   extend (or shorten) a lease
 //	DELETE /v1/remote-devices/{id}/lease   end a lease
+//	GET    /v1/remote-devices/{id}/session-grants   who may use a session-only device
+//	PUT    /v1/remote-devices/{id}/session-grants   replace that list
 //
 // policy, when set, returns the caller and the policy binding it (nil when
 // none does). The policy layer lets any caller with a nexus rule reach the
@@ -86,6 +88,7 @@ func writeProto(w http.ResponseWriter, status int, m proto.Message) {
 //   - PATCH: the device's owner, or device:attach or node:admin.
 //   - DELETE: the device's owner (always), the lease's lessee, or
 //     device:attach or node:admin.
+//   - session-grants: the device's owner only.
 func RegisterRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, policy func(context.Context) (domain.Principal, domain.AppPolicy)) {
 	RegisterClusterRemoteDeviceRoutes(mux, mgr, policy, nil)
 }
@@ -138,6 +141,10 @@ func registerRemoteDeviceRoutes(mux *http.ServeMux, mgr *remotedev.Manager, poli
 	mux.HandleFunc("DELETE /v1/remote-devices/{id}/lease", handleRemoteDeviceUnlease(mgr, policy, peers))
 	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/lease", handlePeerRemoteDeviceLease(mgr, policy))
 	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/attach", handlePeerRemoteDeviceAttach(mgr, policy))
+	mux.HandleFunc("GET /v1/remote-devices/{id}/session-grants", handleGetSessionGrants(mgr, peers))
+	mux.HandleFunc("PUT /v1/remote-devices/{id}/session-grants", handlePutSessionGrants(mgr, peers))
+	mux.HandleFunc("POST /v1/peer/remote-devices/{id}/session-grants/query", handlePeerGetSessionGrants(mgr))
+	mux.HandleFunc("PUT /v1/peer/remote-devices/{id}/session-grants", handlePeerPutSessionGrants(mgr))
 	// PATCH and DELETE /v1/peer/remote-devices/{id}/lease share their shape
 	// with the bridge routes (bridges/{lease_id}, leases/{lease_id}), which
 	// ServeMux refuses to register side by side. Device IDs are never
@@ -275,7 +282,7 @@ func handleRemoteDeviceExtend(mgr *remotedev.Manager, policy func(context.Contex
 				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPatch, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
 					&nexusv1.PeerExtendRemoteDeviceLeaseRequest{Caller: publicCallerIdentity(r.Context(), peers), Request: &body,
 						ExpectedLeaseId: rec.GetActiveLeaseId(), ExpectedLeaseGeneration: rec.GetActiveLeaseGeneration(),
-						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, true)
+						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, &nexusv1.RemoteDeviceLease{})
 				return
 			}
 		}
@@ -353,7 +360,7 @@ func handleRemoteDeviceUnlease(mgr *remotedev.Manager, policy func(context.Conte
 				forwardToOwner(w, r, peers, owner.NodeID, http.MethodDelete, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease",
 					&nexusv1.PeerUnleaseRemoteDeviceRequest{Caller: publicCallerIdentity(r.Context(), peers),
 						LeaseId: rec.GetActiveLeaseId(), LeaseGeneration: rec.GetActiveLeaseGeneration(), Reason: "released",
-						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, false)
+						ExpectedRegistrationEpoch: rec.GetRegistrationEpoch()}, nil)
 				return
 			}
 		}
@@ -424,7 +431,7 @@ func handleRemoteDeviceLease(mgr *remotedev.Manager, policy func(context.Context
 					// Only for the device node's authorizer; never logged or stored.
 					fwd.OidcAuthorization = r.Header.Get("Authorization")
 				}
-				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPost, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease", fwd, true)
+				forwardToOwner(w, r, peers, owner.NodeID, http.MethodPost, "/v1/peer/remote-devices/"+url.PathEscape(id)+"/lease", fwd, &nexusv1.RemoteDeviceLease{})
 				return
 			}
 		}
@@ -479,7 +486,7 @@ func RemoteDeviceStatus(err error) int {
 	switch {
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound), errors.Is(err, domain.ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, domain.ErrRemoteDeviceLeased), errors.Is(err, remotedev.ErrStaleGeneration):
+	case errors.Is(err, domain.ErrRemoteDeviceLeased), errors.Is(err, remotedev.ErrStaleGeneration), errors.Is(err, remotedev.ErrStaleEpoch):
 		return http.StatusConflict
 	case errors.As(err, &denied), errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden

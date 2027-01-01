@@ -659,6 +659,11 @@ func capabilitiesForHTTP(method, reqPath string) (caps []string, allowAnyRead bo
 		// extend and take back its own device without device:use, so the
 		// handlers check device:use, device:attach and node:admin themselves.
 		return nil, true
+	case strings.HasPrefix(reqPath, "/v1/remote-devices/") && strings.HasSuffix(reqPath, "/session-grants") &&
+		strings.Count(reqPath, "/") == 4:
+		// Who may use a session-only device is its owner's alone to read and
+		// change, with or without device:use: the handlers check that.
+		return nil, true
 	case reqPath == "/v1/remote-devices" || strings.HasPrefix(reqPath, "/v1/remote-devices/"):
 		return []string{"device:use", "device:attach"}, false
 	case method == http.MethodPost && (reqPath == "/v1/images/import" || reqPath == "/v1/images/pull" || reqPath == "/v1/images/sync"):

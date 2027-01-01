@@ -68,17 +68,19 @@ func (m *Manager) AttachLedger() *AttachLedger { return m.attachLedger }
 // CheckDeviceUseFor asks the authorizer whether principal may use device id
 // as it is registered now. It never takes the owner-lend shortcut: the
 // check runs even when the caller or principal owns the device. Without an
-// authorizer it allows (as Lease does).
+// authorizer it allows (as Lease does), except a session-only device.
 func (m *Manager) CheckDeviceUseFor(ctx context.Context, id, principal string) error {
-	d, ok := m.Get(id)
+	m.mu.Lock()
+	d, ok := m.devices[id]
+	m.mu.Unlock()
 	if !ok {
 		return domain.ErrRemoteDeviceNotFound
 	}
-	if m.opts.Authz == nil {
+	if m.opts.Authz == nil && !d.sessionOnly {
 		return nil
 	}
-	allowed, reason, err := m.opts.Authz.CheckDeviceUse(ctx, domain.RemoteDeviceAuthzRequest{
-		Principal: principal, Kind: d.Kind, Serial: d.Serial, Owner: d.Owner,
+	allowed, reason, err := m.checkUse(ctx, d, domain.RemoteDeviceAuthzRequest{
+		Principal: principal, Kind: d.kind, Serial: d.serial, Owner: d.owner,
 	})
 	if err != nil {
 		return fmt.Errorf("device use check: %w: %w", err, domain.ErrUnavailable)

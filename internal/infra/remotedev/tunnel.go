@@ -60,6 +60,8 @@ type RegisteredDevice struct {
 	// Busy reports that another process on the client host holds the
 	// device. It is advisory and replaced by every snapshot.
 	Busy bool `json:"busy,omitempty"`
+	// SessionOnly: the share has no standing grants (see session_grants.go).
+	SessionOnly bool `json:"session_only,omitempty"`
 }
 
 // The control frames are the workfort.nexus.v1 remote device tunnel messages,
@@ -78,7 +80,7 @@ type frameType struct {
 func registeredDevices(f *nexusv1.RegisterRemoteDevicesFrame) []RegisteredDevice {
 	out := make([]RegisteredDevice, 0, len(f.GetDevices()))
 	for _, d := range f.GetDevices() {
-		out = append(out, RegisteredDevice{Kind: d.GetKind(), Serial: d.GetSerial(), Label: d.GetLabel(), LocalID: d.GetLocalId(), Busy: d.GetBusy()})
+		out = append(out, RegisteredDevice{Kind: d.GetKind(), Serial: d.GetSerial(), Label: d.GetLabel(), LocalID: d.GetLocalId(), Busy: d.GetBusy(), SessionOnly: d.GetSessionOnly()})
 	}
 	return out
 }
@@ -354,7 +356,9 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 	var moved []*device
 	m.mu.Lock()
 	for k, d := range t.devices {
-		if _, keep := want[k]; keep {
+		// A device that becomes session-only, or stops being so, is another
+		// share: nothing allowed on the one holds on the other.
+		if rd, keep := want[k]; keep && rd.SessionOnly == d.sessionOnly {
 			continue
 		}
 		delete(t.devices, k)
@@ -415,7 +419,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		if proposed == "" {
 			proposed = "rdev_" + nxid.New()
 		}
-		key, id, epoch, err := m.claimDevice(context.Background(), t.owner, rd.Kind, rd.Serial, rd.Label, rd.Busy, t.session, proposed)
+		key, id, epoch, err := m.claimDevice(context.Background(), t.owner, rd, t.session, proposed)
 		if err != nil {
 			code := "unavailable"
 			if errors.Is(err, ErrAlreadyOwned) {
@@ -437,7 +441,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 			if !ok {
 				continue
 			}
-			d = &device{id: c.id, kind: rd.Kind, serial: rd.Serial, owner: t.owner, connectedAt: now, tun: t, key: c.key, session: t.session, epoch: c.epoch}
+			d = &device{id: c.id, kind: rd.Kind, serial: rd.Serial, owner: t.owner, connectedAt: now, sessionOnly: rd.SessionOnly, tun: t, key: c.key, session: t.session, epoch: c.epoch}
 			t.devices[k] = d
 			m.devices[d.id] = d
 		}

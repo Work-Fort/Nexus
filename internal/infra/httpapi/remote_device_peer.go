@@ -215,6 +215,12 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 		rec := &nexusv1.LocalRemoteDeviceRecord{Device: d, OwnerNodeId: selfID}
 		rec.ActiveLeaseId, rec.ActiveLeaseGeneration = mgr.ActiveLease(d.GetId())
 		rec.RegistrationEpoch = mgr.RegistrationEpoch(d.GetId())
+		if d.GetSessionOnly() {
+			// Gone meanwhile: absent, which allows nobody.
+			if dev, g, err := mgr.SessionGrants(d.GetId(), nil); err == nil {
+				rec.SessionGrants = sessionGrantsProto(dev, g)
+			}
+		}
 		out = append(out, rec)
 	}
 	return out
@@ -239,6 +245,10 @@ func handlePeerRemoteDeviceQuery(mgr *remotedev.Manager, policy func(context.Con
 		var req nexusv1.QueryLocalRemoteDevicesRequest
 		if err := wire.Unmarshal(body, &req); err != nil {
 			writePeerError(w, nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_VALIDATION, "invalid QueryLocalRemoteDevicesRequest")
+			return
+		}
+		if isStandingGrant(req.GetCaller()) {
+			answerStandingQuery(w, mgr, transport, selfID(), &req)
 			return
 		}
 		caller, code, err := PrincipalFromCaller(req.GetCaller(), transport)
@@ -446,7 +456,7 @@ func replicatedRemoteDeviceList(ctx context.Context, policy func(context.Context
 // is omitted rather than guessed.
 func replicatedRemoteDeviceProto(r consensus.ClusterRemoteDevice) *nexusv1.RemoteDevice {
 	d := &nexusv1.RemoteDevice{Id: r.DeviceID, Kind: r.Kind, Serial: r.Serial, Label: r.Label,
-		Owner: r.DeviceOwner, ConnectedAt: rfc3339ms(r.ConnectedAt), Busy: r.Busy}
+		Owner: r.DeviceOwner, ConnectedAt: rfc3339ms(r.ConnectedAt), Busy: r.Busy, SessionOnly: r.SessionOnly}
 	if len(r.Lease) > 0 && string(r.Lease) != "null" {
 		var l nexusv1.RemoteDeviceLease
 		if err := protojson.Unmarshal(r.Lease, &l); err == nil {
@@ -504,6 +514,8 @@ func remoteDevicePeerCode(err error) nexusv1.RemoteDevicePeerErrorCode {
 	switch {
 	case errors.Is(err, remotedev.ErrStaleGeneration):
 		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_STALE_GENERATION
+	case errors.Is(err, remotedev.ErrStaleEpoch):
+		return rdpStaleEpoch
 	case errors.Is(err, domain.ErrRemoteDeviceLeased):
 		return nexusv1.RemoteDevicePeerErrorCode_REMOTE_DEVICE_PEER_ERROR_CODE_ALREADY_LEASED
 	case errors.Is(err, domain.ErrRemoteDeviceNotFound):
@@ -545,9 +557,9 @@ func resolveForPublic(w http.ResponseWriter, r *http.Request, mgr *remotedev.Man
 }
 
 // forwardToOwner sends m to the owner node and relays its answer on the
-// public wire: the lease (wantLease) or 204, else the peer's error as the
-// public problem with the mapped status.
-func forwardToOwner(w http.ResponseWriter, r *http.Request, peers RemoteDevicePeers, node, method, path string, m proto.Message, wantLease bool) {
+// public wire: out, which it decodes the answer into, or 204 when out is nil,
+// else the peer's error as the public problem with the mapped status.
+func forwardToOwner(w http.ResponseWriter, r *http.Request, peers RemoteDevicePeers, node, method, path string, m, out proto.Message) {
 	body, err := wire.Marshal(m)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal server error")
@@ -559,16 +571,15 @@ func forwardToOwner(w http.ResponseWriter, r *http.Request, peers RemoteDevicePe
 		return
 	}
 	if status >= 200 && status < 300 {
-		if !wantLease {
+		if out == nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		var l nexusv1.RemoteDeviceLease
-		if err := wire.Unmarshal(resp, &l); err != nil {
+		if err := wire.Unmarshal(resp, out); err != nil {
 			writeJSONError(w, http.StatusBadGateway, "invalid answer from the device's node")
 			return
 		}
-		writeProto(w, http.StatusOK, &l)
+		writeProto(w, http.StatusOK, out)
 		return
 	}
 	var pe nexusv1.RemoteDevicePeerError

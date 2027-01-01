@@ -25,6 +25,9 @@ import (
 // ended, the replicated device view changed) or, after a failed attempt, once
 // its backoff passed.
 //
+// A session-only device has no standing grants: it goes by the list its owner
+// keeps for it instead (see session_grants.go), in every other way the same.
+//
 // The authorizer decides every attachment, for the VM's runs_as identity
 // only: never for the VM's owner, never as an owner-lend. Without an external
 // authorizer, or while its feed is down, nothing is attached.
@@ -50,7 +53,8 @@ var standingBackoff = func(n int) time.Duration {
 }
 
 // standingKey is one device for one VM run. A zero key stands for a failure
-// that concerns the whole pass.
+// that concerns the whole pass, one with only a device for one that concerns the
+// device.
 type standingKey struct{ vmID, instance, deviceID string }
 
 type standingRetry struct {
@@ -77,9 +81,13 @@ type standingState struct {
 	// known are the authorizer's answers since the feed's knownTick. They
 	// hold until its next event, so a pass that finds nothing new (one
 	// follows every use of a device in the cluster) asks nothing.
-	known     map[domain.RemoteDeviceAuthzRequest]bool
+	known     map[standingQuestion]bool
 	knownTick uint64
 }
+
+// standingQuestion is one question to the authorizer. list is the digest of a
+// session-only device's list, empty for any other device.
+type standingQuestion struct{ principal, kind, serial, owner, list string }
 
 // StartStandingGrants starts attaching devices to the VMs vms lists, on the
 // strength of their standing grants. It stops when the manager closes.
@@ -266,7 +274,7 @@ func (m *Manager) standingRunEnded(vmID, instance string) bool {
 // and device.
 type standingCheck struct {
 	m     *Manager
-	known map[domain.RemoteDeviceAuthzRequest]standingAnswer
+	known map[standingQuestion]standingAnswer
 }
 
 type standingAnswer struct {
@@ -274,8 +282,11 @@ type standingAnswer struct {
 	err     error
 }
 
-func (c *standingCheck) allowed(ctx context.Context, principal, kind, serial, owner string) (bool, error) {
-	req := domain.RemoteDeviceAuthzRequest{Principal: principal, Kind: kind, Serial: serial, Owner: owner}
+func (c *standingCheck) allowed(ctx context.Context, principal string, d standingDevice) (bool, error) {
+	req := standingQuestion{principal: principal, kind: d.kind, serial: d.serial, owner: d.owner}
+	if d.session != nil {
+		req.list = d.session.digest
+	}
 	if a, ok := c.known[req]; ok {
 		return a.allowed, a.err
 	}
@@ -284,13 +295,20 @@ func (c *standingCheck) allowed(ctx context.Context, principal, kind, serial, ow
 	tick, feed := c.m.auth.tick, c.m.auth.enabled
 	c.m.mu.Unlock()
 	if st.known == nil || st.knownTick != tick || !feed {
-		st.known, st.knownTick = map[domain.RemoteDeviceAuthzRequest]bool{}, tick
+		st.known, st.knownTick = map[standingQuestion]bool{}, tick
 	}
 	if ok, hit := st.known[req]; hit {
+		c.known[req] = standingAnswer{allowed: ok}
 		return ok, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, recheckTimeout)
-	ok, _, err := c.m.opts.Authz.CheckDeviceUse(cctx, req)
+	var ok bool
+	var err error
+	if d.session != nil {
+		ok, _, err = c.m.checkSessionUse(cctx, d.session, principal, d.kind, d.serial, d.owner)
+	} else {
+		ok, _, err = c.m.opts.Authz.CheckDeviceUse(cctx, domain.RemoteDeviceAuthzRequest{Principal: principal, Kind: d.kind, Serial: d.serial, Owner: d.owner})
+	}
 	cancel()
 	c.known[req] = standingAnswer{allowed: ok && err == nil, err: err}
 	if err == nil {
@@ -302,6 +320,7 @@ func (c *standingCheck) allowed(ctx context.Context, principal, kind, serial, ow
 // reconcileStanding runs one pass.
 func (m *Manager) reconcileStanding(ctx context.Context) {
 	st := &m.standing
+	defer m.expireStandingRetries(time.Now())
 	m.mu.Lock()
 	if st.resetRetry {
 		st.resetRetry = false
@@ -328,7 +347,8 @@ func (m *Manager) reconcileStanding(ctx context.Context) {
 		delete(st.retry, pass)
 		return
 	}
-	check := &standingCheck{m: m, known: map[domain.RemoteDeviceAuthzRequest]standingAnswer{}}
+	check := &standingCheck{m: m, known: map[standingQuestion]standingAnswer{}}
+	defer check.forgetLists()
 	m.reconcileStandingLocal(ctx, runs, check)
 	if err := m.reconcileStandingCross(ctx, runs, check); err != nil {
 		if ctx.Err() == nil {
@@ -337,6 +357,27 @@ func (m *Manager) reconcileStanding(ctx context.Context) {
 		return
 	}
 	delete(st.retry, pass)
+}
+
+// expireStandingRetries forgets the retries that were due before the pass that
+// began at start and that it did not renew, such as those of a device that is
+// gone: they would wake the worker again and again.
+func (m *Manager) expireStandingRetries(start time.Time) {
+	for k, r := range m.standing.retry {
+		if r.at.Before(start) {
+			delete(m.standing.retry, k)
+		}
+	}
+}
+
+// forgetLists drops the remembered answers about lists of session-only devices
+// that this pass did not use: a changed list never comes back.
+func (c *standingCheck) forgetLists() {
+	for q := range c.m.standing.known {
+		if _, used := c.known[q]; !used && q.list != "" {
+			delete(c.m.standing.known, q)
+		}
+	}
 }
 
 // pruneStanding forgets what concerns runs that are gone.
@@ -360,11 +401,11 @@ func (m *Manager) pruneStanding(runs []standingRun) {
 
 // standingTry settles whether run r may get the device now: not while an
 // earlier failure backs off, and only with the authorizer's answer.
-func (m *Manager) standingTry(ctx context.Context, k standingKey, r standingRun, check *standingCheck, kind, serial, owner string) bool {
+func (m *Manager) standingTry(ctx context.Context, k standingKey, r standingRun, check *standingCheck, d standingDevice) bool {
 	if ctx.Err() != nil || m.standingWaiting(k) || m.standingRunEnded(r.vm.ID, r.instance) || !m.AuthorityFeedUp() {
 		return false
 	}
-	ok, err := check.allowed(ctx, r.vm.RunsAs, kind, serial, owner)
+	ok, err := check.allowed(ctx, r.vm.RunsAs, d)
 	if err != nil && ctx.Err() == nil {
 		m.standingFailed(k, err)
 	}
@@ -389,12 +430,16 @@ func (m *Manager) standingSettled(ctx context.Context, k standingKey, err error)
 
 func (m *Manager) reconcileStandingLocal(ctx context.Context, runs []standingRun, check *standingCheck) {
 	for _, d := range m.List() {
+		sd, ok := m.standingLocal(d.ID)
+		if !ok {
+			continue
+		}
 		for _, r := range runs {
 			if m.standingBound(d.ID, r) {
 				continue
 			}
 			k := standingKey{r.vm.ID, r.instance, d.ID}
-			if !m.standingTry(ctx, k, r, check, d.Kind, d.Serial, d.Owner) {
+			if !m.standingTry(ctx, k, r, check, sd) {
 				continue
 			}
 			m.standingSettled(ctx, k, m.attachStandingLocal(ctx, r, d.ID))
@@ -462,6 +507,8 @@ func (m *Manager) reconcileStandingCross(ctx context.Context, runs []standingRun
 			continue
 		}
 		// c.Leased does not matter: its node serializes the use.
+		var sd standingDevice
+		loaded := false
 		for _, r := range runs {
 			if len(m.crossWhere(func(x *crossLease) bool {
 				return x.deviceID == c.DeviceID && x.vmID == r.vm.ID && x.vmInstance == r.instance
@@ -469,7 +516,21 @@ func (m *Manager) reconcileStandingCross(ctx context.Context, runs []standingRun
 				continue
 			}
 			k := standingKey{r.vm.ID, r.instance, c.DeviceID}
-			if !m.standingTry(ctx, k, r, check, c.Kind, c.Serial, c.Owner) {
+			if !loaded {
+				dk := standingKey{deviceID: c.DeviceID}
+				if m.standingWaiting(dk) {
+					break
+				}
+				if sd, err = m.standingCross(ctx, a, c, r.vm.RunsAs); err != nil {
+					if ctx.Err() == nil {
+						m.standingFailed(dk, err)
+					}
+					break
+				}
+				delete(m.standing.retry, dk)
+				loaded = true
+			}
+			if !m.standingTry(ctx, k, r, check, sd) {
 				continue
 			}
 			err := m.attachStandingCross(ctx, a, r, c, k)

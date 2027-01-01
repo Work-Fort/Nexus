@@ -191,14 +191,17 @@ scheduler:
 
 | Method and path | Result |
 |---|---|
-| `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, busy?, lease}]}` |
+| `GET /v1/remote-devices` | `{"devices": [{id, kind, serial, label, owner, connected_at, busy?, session_only?, lease}]}` |
 | `POST /v1/remote-devices/{id}/lease` | body `{"vm_id"?, "job_id"?, "ttl_sec"? \| "expires_at"? \| "until_revoked"?}`; answers `200 {lease_id, device_id, endpoint, expires_at? \| until_revoked?, lent_by?, lessee?, vm_id?, job_id?}` |
 | `PATCH /v1/remote-devices/{id}/lease` | change the duration: body `{"ttl_sec" \| "expires_at" \| "until_revoked", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
+| `GET /v1/remote-devices/{id}/session-grants` | who may use a [session-only device](#session-only-devices): `200 {device_id, kind, serial, grants?: [{"kind": "agent" \| "team", "id"}]}` |
+| `PUT /v1/remote-devices/{id}/session-grants` | replace that list: body `{"grants": [{"kind", "id"}]}`; answers `200` with the list |
 
 The bodies and answers are Proto's `workfort.nexus.v1` types:
 `LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`,
-`RemoteDeviceLease` and `RemoteDeviceList`, written as ProtoJSON with
+`RemoteDeviceLease`, `RemoteDeviceList`, `RemoteDeviceSessionGrants` and
+`PutRemoteDeviceSessionGrantsRequest`, written as ProtoJSON with
 snake_case names. Fields with their default value are left out (a free device
 has no `lease` key), and the request bodies accept lowerCamelCase names too.
 
@@ -389,6 +392,57 @@ accepts the resulting bridge only while it is asking for exactly that device,
 VM run and identity. A node on an older version refuses the method, so devices
 are attached across nodes once both run this version.
 
+### Session-only devices
+
+A client registers a device with `session_only: true` when nothing identifies it
+beyond this share: a browser tab, or a serial port without a hardware ID. Such a
+device has no standing grants. Its owner lists the Hive agents and teams that may
+use it for as long as it is shared, with
+`PUT /v1/remote-devices/{id}/session-grants`:
+
+```json
+{"grants": [{"kind": "agent", "id": "agt_..."}, {"kind": "team", "id": "team_..."}]}
+```
+
+- Only the device's owner may read or change the list; anyone else gets `403`.
+  The call may go to any node. On a device that is not session-only both routes
+  answer `400`.
+- `PUT` replaces the whole list: `{}` clears it. Duplicates are dropped. The number
+  of grants has no limit of its own (a body that is too large is `413`). A grant
+  of another kind or without an ID refuses the whole call with `400`.
+- A new share starts with an empty list, which allows nobody. The list is kept
+  only in the memory of the device's node, never stored or replicated. It is gone
+  when the device is unregistered, the client disconnects or the node restarts.
+  Registering the same device with another `session_only` value is a new share.
+- A VM whose `runs_as` identity is listed, or is a member of a listed team, sees
+  the device and takes turns on it as with a standing grant (above), also on
+  another node. Closing a connection ends that use only; the VM may connect again.
+- Every change takes effect at once. All leases on the device are rechecked, and
+  pass no data until the authorizer has answered for the new list; those it
+  denies end. Changes of teams and agents come over the invalidation stream.
+- A lease asked for by hand, or lent by the owner, needs the recipient to be
+  listed too. The owner's own use does not.
+
+The check is the one of every device (`POST /v1/authz/check`), with the list in
+`session_grants`, always with an explicit `principal` and never with `owner_lend`:
+
+```json
+{"capability": "device:use", "principal": "agt_...",
+ "resource": {"type": "device", "kind": "serial", "serial": "<registered serial>", "owner": "<owner>"},
+ "session_grants": {"agent_ids": ["agt_..."], "team_ids": ["team_..."]}}
+```
+
+Only the reasons `session_agent` and `session_team` allow it: any other answer,
+such as that of an authorizer that ignores `session_grants`, denies. So does an
+empty list, a failed check, and an invalidation stream that is down. Without
+`authz.hive_url` nobody but the owner can use a session-only device.
+
+Between nodes, only `session_only` is replicated. Another node asks the device's
+node for the list when it looks for devices for its VMs
+(`POST /v1/peer/remote-devices/query` as `standing_grant`, for one device), and
+the device's node checks again on attach. A node on an older version does not
+attach session-only devices of other nodes.
+
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)
 
 The owner of the registered devices is the authenticated subject. Without
@@ -413,7 +467,7 @@ ignores unknown fields. Clients must treat a missing field as its default
 
 | Sender | Frame | Meaning |
 |---|---|---|
-| Client | `{"type":"register","devices":[{"kind","serial","label","local_id","busy"}]}` | The full set of attached devices, sent on connect and on every hotplug. A device left out is unregistered and its lease revoked. A device kept (same `kind` and `serial`) keeps its id and lease. The optional `busy` says another process on the client host holds the device; every snapshot replaces it. |
+| Client | `{"type":"register","devices":[{"kind","serial","label","local_id","busy","session_only"}]}` | The full set of attached devices, sent on connect and on every hotplug. A device left out is unregistered and its lease revoked. A device kept (same `kind` and `serial`) keeps its id and lease. The optional `busy` says another process on the client host holds the device; every snapshot replaces it. The optional `session_only` makes it a [session-only device](#session-only-devices). |
 | Client | `{"type":"stream_ready","stream_id":N}` | The client is ready for the stream (for ADB: it claimed and reset the USB interface). |
 | Either | `{"type":"stream_close","stream_id":N,"reason":"..."}` | Closes a stream. A client that can't open the device because another process holds it sends `"reason":"busy"`. |
 | Nexus | `{"type":"registered","devices":[{"id","kind","serial","local_id"}]}` | Answers `register`. |
