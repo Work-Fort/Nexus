@@ -2,7 +2,8 @@
 # nexus-build: the image a cloud job runs Nexus's checks in (`mise run ci:job`).
 # It holds the toolchain mise.toml pins (Go, golangci-lint, Node, pnpm), gcc for
 # `go test -race`, python3 (the scheduler tests' mock server and fake tools),
-# a PostgreSQL server for `mise run postgres:with`, and the
+# a PostgreSQL server (apt.postgresql.org's, the major version GitHub CI tests
+# against) for `mise run postgres:with`, and the
 # Chromium build the scheduler web page's Playwright version expects, with its
 # system libraries. No source, no module cache, no secrets: the job brings the
 # checkout. Build context: the repository root. Tag: images/nexus-build/tag.
@@ -15,10 +16,15 @@ ARG BASE_IMAGE=docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff38
 
 FROM ${BASE_IMAGE}
 ARG TARGETARCH
-ARG MISE_VERSION=2026.12.6
+ARG MISE_VERSION=2026.12.23
 # sha256 from the release's SHASUMS256.txt (mise-v${MISE_VERSION}-linux-{x64,arm64}).
-ARG MISE_SHA256_AMD64=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef
-ARG MISE_SHA256_ARM64=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395
+ARG MISE_SHA256_AMD64=de056bf64d652e1c35b1454f1ac17f4eea1ca03338aa05ec25aaba031509291b
+ARG MISE_SHA256_ARM64=48eadba755372e3598eda52a8069df946ac03ff7a443d2129690948baff5d197
+# The server's major version, as in .github/workflows/ci.yaml. Debian trixie ships 17, so
+# it comes from apt.postgresql.org; the sha256 is that repository's signing key
+# (fingerprint B97B 0AFC AA1A 47F0 44F2 44A0 7FCC 7D46 ACCC 4CF8).
+ARG POSTGRES_MAJOR=19
+ARG PGDG_KEY_SHA256=0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76
 # images/nexus-build/tag --playwright (the exact @playwright/test in scheduler/web/package.json)
 ARG PLAYWRIGHT_VERSION
 
@@ -26,17 +32,23 @@ ENV HOME=/home/builder \
     LANG=C.UTF-8 \
     PATH=/home/builder/.local/share/mise/shims:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# The postgresql package would create and start a cluster of its own; the
+# The PostgreSQL server package would create and start a cluster of its own; the
 # checks start a throwaway one instead (mise run postgres:with). The checkout
 # may belong to another user than the one running the checks; safe.directory
 # keeps git (and Go's VCS stamping) reading it.
 RUN set -eu; \
     test -n "${PLAYWRIGHT_VERSION}" || { echo "pass --build-arg PLAYWRIGHT_VERSION=\$(images/nexus-build/tag --playwright)" >&2; exit 1; }; \
     apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl; \
+    curl -fsSL --retry 3 -o /usr/share/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
+    echo "${PGDG_KEY_SHA256}  /usr/share/keyrings/pgdg.asc" | sha256sum -c -; \
+    chmod 0644 /usr/share/keyrings/pgdg.asc; \
+    echo "deb [signed-by=/usr/share/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" >/etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
     apt-get install -y --no-install-recommends postgresql-common; \
     sed -i 's/^#\?\s*create_main_cluster\s*=.*/create_main_cluster = false/' /etc/postgresql-common/createcluster.conf; \
     apt-get install -y --no-install-recommends \
-      ca-certificates curl git gcc libc6-dev make xz-utils zstd unzip jq procps python3 postgresql; \
+      git gcc libc6-dev make xz-utils zstd unzip jq procps python3 "postgresql-${POSTGRES_MAJOR}"; \
     rm -rf /var/lib/apt/lists/*; \
     useradd -m -u 1000 -s /bin/bash builder; \
     git config --system --add safe.directory '*'

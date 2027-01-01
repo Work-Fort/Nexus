@@ -6,12 +6,12 @@ Nexus itself: the job brings the checkout. It is public and holds no secrets.
 ## Contents
 
 - The toolchain `mise.toml` pins (Go, `golangci-lint`, Node, pnpm), installed by mise
-  `2026.12.6` (checked by sha256) under `HOME=/home/builder`, with mise's shims first on
+  `2026.12.23` (checked by sha256) under `HOME=/home/builder`, with mise's shims first on
   `PATH`. A global mise config trusts any checkout path and carries the same tools, so the
   shims work inside and outside the checkout.
 - `gcc` and the C library headers, for `go test -race`.
 - `python3`: the scheduler tests run their mock inference server and fake step tools with it.
-- A PostgreSQL server (Debian's, 17), with no cluster of its own: `mise run postgres:with`
+- A PostgreSQL server (19, from apt.postgresql.org), with no cluster of its own: `mise run postgres:with`
   starts a throwaway one.
 - The Chromium build the scheduler web page's `@playwright/test` expects, in
   `~/.cache/ms-playwright`, and Chromium's system libraries.
