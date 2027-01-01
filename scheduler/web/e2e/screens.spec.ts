@@ -28,7 +28,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1200);
       await fn?.(page);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -177,7 +177,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/#/machines");
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       // foreign_unit concerns only the main lane: the halt card says so and background jobs go on
       await expect(page.locator("[data-field='held-lanes']")).toContainText("held: main");
       await page.screenshot({ path: `${shots}/n-halt-main-lane-${z.n}-${t}.png`, fullPage: true });
@@ -252,7 +252,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(f.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await expect(page.locator("[data-field='gpu-fixed']:visible").first()).toBeVisible();
       if (hash) await page.locator("[data-card='gpu-clocks']").scrollIntoViewIfNeeded();
       await page.waitForTimeout(1200);
@@ -273,7 +273,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(r.url + "/ui/#/machines");
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn?.(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -322,7 +322,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(k.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn?.(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -373,7 +373,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(cf.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn?.(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -408,7 +408,7 @@ test("screens", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(g.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn?.(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -582,7 +582,7 @@ test("screens resources", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1200);
       await fn?.(page);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -654,7 +654,7 @@ test("screens resources without a wake command", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/#/machines");
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await expect(page.locator("[data-card='resource'] [data-field='resource-wake']")).toContainText("no wake command");
       await expect(page.locator("[data-card='resource'] [data-field='resource-waiting'] li")).toContainText("bench-a");
       await page.waitForTimeout(1200);
@@ -691,7 +691,7 @@ test("screens usage", async ({ browser }) => {
           await route.fulfill({ contentType: "application/json", body: JSON.stringify(path.endsWith("/intervals") ? scene.idle : scene.sum) });
         });
         await page.goto(s.url + "/ui/#/usage");
-        await expect(page.locator(".ls-nav")).toContainText("Nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Compute");
         await expect(page.locator("[data-field='usage-range']")).toBeVisible();
         if (name === "empty") await expect(page.locator(".ls-empty")).toContainText("Nothing is recorded");
         else {
@@ -729,7 +729,7 @@ test("screens outputs", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(d.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1200);
       await fn?.(page);
       await page.waitForTimeout(500);
@@ -825,7 +825,7 @@ test("screens machines", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(base + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
@@ -873,7 +873,7 @@ test("screens worker", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(base + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
@@ -923,7 +923,7 @@ test("screens worker own lane", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(base + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await page.waitForTimeout(1800);
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.screenshot({ path: `${shots}/${name}-${z.n}-${t}.png`, fullPage: true });
@@ -978,7 +978,7 @@ test("screens stale", async ({ browser }) => {
           await route.fulfill({ response: resp, json: q });
         });
         await page.goto(s.url + "/ui/#/machines");
-        await expect(page.locator(".ls-nav")).toContainText("Nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Compute");
         const note = page.locator("[data-card='stale-reads']");
         await expect(note).toBeVisible();
         await expect(note).toContainText("the GPU clocks");
@@ -994,7 +994,7 @@ test("screens stale", async ({ browser }) => {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await ctx.newPage();
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     await expect(page.locator("[data-card='stale-reads']")).toHaveCount(0);
     await ctx.close();
   } finally {
@@ -1040,7 +1040,7 @@ test("screens gates", async ({ browser }) => {
         const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
         const page = await ctx.newPage();
         await page.goto(s.url + "/ui/" + (hash || "#/machines"));
-        await expect(page.locator(".ls-nav")).toContainText("Nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Compute");
         await fn(page);
         await page.waitForTimeout(800);
         await page.evaluate(() => window.scrollTo(0, 0));
@@ -1087,7 +1087,7 @@ test("screens start_after", async ({ browser }) => {
         const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
         const page = await ctx.newPage();
         await page.goto(s.url + "/ui/" + (hash || "#/machines"));
-        await expect(page.locator(".ls-nav")).toContainText("Nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Compute");
         await fn(page);
         await page.waitForTimeout(800);
         await page.evaluate(() => window.scrollTo(0, 0));
@@ -1116,7 +1116,7 @@ test("screens tiering cold-on-peer", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(d.url + "/ui/#/disk");
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -1193,7 +1193,7 @@ test("screens tiering preview", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(tr.url + "/ui/#/disk");
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       const card = page.locator("[data-card='disk-tiering']");
       await expect(card).toContainText("Tiering is off");
       await expect(card.locator("[data-field='tiering-warning']").filter({ hasText: "keep entry" })).toBeVisible();
@@ -1224,7 +1224,7 @@ test("screens tiering", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(tr.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn?.(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -1285,7 +1285,7 @@ test("screens builds", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(s.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -1352,7 +1352,7 @@ test("screens cluster", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(d.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -1429,7 +1429,7 @@ test("screens cluster job", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(d.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));
@@ -1521,7 +1521,7 @@ test("screens cluster links", async ({ browser }) => {
       const ctx = await browser.newContext({ viewport: { width: z.w, height: z.h }, colorScheme: t });
       const page = await ctx.newPage();
       await page.goto(d.url + "/ui/" + (hash || "#/machines"));
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       await fn(page);
       await page.waitForTimeout(1200);
       await page.evaluate(() => window.scrollTo(0, 0));

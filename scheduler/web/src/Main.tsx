@@ -237,7 +237,7 @@ function Capacity() {
     const s = q()!;
     if (s.engine) return s.engine.name;
     if (s.server_stopped) return "Stopped";
-    return s.installed === "state" ? (s.installed_state ?? "") : s.installed === "foreign" ? "Changed outside Nexus" : s.installed === "variant" ? "Variant" : s.installed === "baseline" ? "Baseline" : "Unknown";
+    return s.installed === "state" ? (s.installed_state ?? "") : s.installed === "foreign" ? "Changed outside Compute" : s.installed === "variant" ? "Variant" : s.installed === "baseline" ? "Baseline" : "Unknown";
   };
   const meter = (card: string, label: string, used: string, of: string, value: number) => (
     <void-card class="ls-meter" data-card={card}>

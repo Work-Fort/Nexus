@@ -50,7 +50,7 @@ export function States() {
       : q()?.installed === "variant"
         ? `a job's variant (${q()?.installed_job ?? "?"})`
         : q()?.installed === "foreign"
-          ? "a unit changed outside nexus"
+          ? "a unit changed outside Compute"
           : "the baseline unit";
 
   // A restart of the model server is not free: say what is being served and what it costs.

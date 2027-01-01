@@ -99,7 +99,7 @@ func registerCommandRoutes(mux *http.ServeMux, svc *service.Service) {
 	// The cluster command's answer is a workfort.common.v1.SlashCommandAnswer.
 	mux.HandleFunc("GET "+CommandsPath+"/cluster", func(w http.ResponseWriter, r *http.Request) {
 		writeCommandJSON(w, "no-store", &commonv1.SlashCommandAnswer{
-			Title:     "Nexus Cluster Status",
+			Title:     "Compute Cluster Status",
 			Body:      proto.String(clusterStatusMarkdown(r.Context(), svc)),
 			Shareable: proto.Bool(true),
 		})

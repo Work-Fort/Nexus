@@ -52,7 +52,7 @@ async function noteCoversNothing(page: Page) {
 // and the history. The Jobs screen has its own tests (jobs-shell.spec.ts).
 async function open(page: Page, hash = "#/machines") {
   await page.goto(d.url + "/ui/" + hash);
-  await expect(page.locator(".ls-nav")).toContainText("Nexus");
+  await expect(page.locator(".ls-nav")).toContainText("Compute");
 }
 
 // Selectors use attributes that are meant to stay: data-card, data-action, data-job and
@@ -616,7 +616,7 @@ test("19 progress of the job and of the queue", async ({ page }) => {
   await expect(run).toHaveCount(0);
 });
 
-test("20 a unit changed outside nexus", async ({ page }) => {
+test("20 a unit changed outside Compute", async ({ page }) => {
   await d.waitQueue("idle on the baseline", (q) => q.installed === "baseline" && !q.current_job && q.counts.pending === 0);
   await d.api("POST", "/v1/queue/pause");
   await d.submit(jobDoc("held", RAM16, 0));
@@ -625,7 +625,7 @@ test("20 a unit changed outside nexus", async ({ page }) => {
   await open(page);
   const server = card(page, "Model server");
   await expect(server.locator("[data-state='foreign']")).toBeVisible({ timeout: 15_000 });
-  await expect(server).toContainText("Changed outside nexus");
+  await expect(server).toContainText("Changed outside Compute");
   await expect(server).toContainText("first seen");
   await expect(queueBadge(page)).toHaveText("paused"); // only looked at: no halt, the job still waits
   await expect(card(page, "Running now")).toContainText("Paused · 1 waiting");
@@ -1355,7 +1355,7 @@ test("29 the background lane, and a step whose progress stops", async ({ page })
     const hold = join(s.dir, "hold"); // while this file exists the fake tools report nothing and wait
     writeFileSync(hold, "");
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     await expect(page.locator("[data-field='machine-name']")).toHaveText("walk-box");
 
     await s.submit(jobDoc("stuck", "baseline", 5, "--spans", "3", "--sleep", "0.2", "--progress", "yes", "--hold", hold));
@@ -1405,7 +1405,7 @@ test("30 GPU clocks: the row, a pinned step, and the job's settings and summary"
   const s = await Daemon.create({ gpu: true });
   try {
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const row = page.locator("[data-card='gpu-clocks']");
     await expect(row).toBeVisible();
     await expect(row.locator("[data-field='gpu-level']")).toHaveText("auto");
@@ -1576,7 +1576,7 @@ test("33 the background row says when there is no usable progress, and shows siz
   const s = await Daemon.create();
   try {
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const hold = join(s.dir, "hold");
     writeFileSync(hold, "");
     // a tool whose report is not usable (more done than total): the row says so, and still shows the time
@@ -1756,7 +1756,7 @@ test("37 a tool that asks to be run again: the yielded job, and what a pause say
   try {
     const go = async (hash = "#/machines") => {
       await page.goto(s.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
     };
     // a background job paused: its slot is freed, the main lane carries on; nothing is held
     await s.submit({ id: "bgx", owner: "walk", lane: "background", steps: [{ tool: "fake", args: ["exp1", "--spans", "40", "--sleep", "0.3", "--progress", "yes", "--ignore-server"] }] });
@@ -1840,7 +1840,7 @@ test("38 a job stopped by its time limit says why, and the time it ran", async (
     expect(sent.id).toBe("too-long");
     await s.waitJobLong("too-long", 120_000, "failed");
     await page.goto(s.url + "/ui/#/job/too-long");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const facts = page.locator("[data-card='job']");
     await expect(facts.locator(".ls-error")).toHaveText("timeout");
     await expect(facts.locator("[data-field='error-detail']")).toContainText("job time limit 1 min reached");
@@ -1908,7 +1908,7 @@ test("40 a reservation of the main lane: the form, the banner, the waiting note,
     const hold = join(s.dir, "hold");
     writeFileSync(hold, "");
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     await expect(page.locator("[data-card='reservation']")).toHaveCount(0);
     // the form sits beside Pause; nothing is sent until Reserve is pressed
     await button(page, "reserve").click();
@@ -1991,7 +1991,7 @@ test("41 the Disk tab: the volumes with a low one, the models, the partials, Res
   const s = await Daemon.create({ disk: true });
   try {
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     // the compact line on the queue page: each volume's free space, the low one flagged in words too
     const line = page.locator("[data-card='disk-line']");
     await expect(line).toBeVisible();
@@ -2125,7 +2125,7 @@ test("41 the Disk tab: the volumes with a low one, the models, the partials, Res
 
 test("42 without disk settings the tab says so and the queue page has no disk line", async ({ page }) => {
   await page.goto(d.url + "/ui/#/machines");
-  await expect(page.locator(".ls-nav")).toContainText("Nexus");
+  await expect(page.locator(".ls-nav")).toContainText("Compute");
   await expect(page.locator("[data-card='disk-line']")).toHaveCount(0);
   await page.locator(".ls-nav [data-action='disk']").click();
   await expect(page.locator("main")).toContainText("No disk is watched.");
@@ -2243,7 +2243,7 @@ test("44 a job on the llama-server engine: the submit help, the queue card with 
     const found: string[] = [];
     for (const hash of ["#/machines", "#/job/eng1"]) {
       await page.goto(s.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       for (const [w, h] of [[1360, 900], [420, 900]]) {
         await page.setViewportSize({ width: w, height: h });
         for (const theme of ["light", "dark"]) {
@@ -2360,7 +2360,7 @@ test("45 a job on the env engine: its help and dry run, the queue card, the sett
     const found: string[] = [];
     for (const hash of ["#/submit", "#/machines", "#/job/env1"]) {
       await page.goto(s.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       for (const [w, h] of [[1360, 900], [420, 900]]) {
         await page.setViewportSize({ width: w, height: h });
         for (const theme of ["light", "dark"]) {
@@ -2441,7 +2441,7 @@ test("46 an engine's container that outlives its unit: the job says how it stopp
     const found: string[] = [];
     for (const hash of ["#/machines", "#/job/leak2"]) {
       await page.goto(s.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       for (const [w, h] of [[1360, 900], [420, 900]]) {
         await page.setViewportSize({ width: w, height: h });
         for (const theme of ["light", "dark"]) {
@@ -2481,7 +2481,7 @@ test("47 a tool that requires a resource: the job waits while it is woken, the p
 
     // the panel is there as soon as a resource is configured, before any job needs it
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     await expect(harness().locator("[data-field='resource-state']")).toHaveText("unknown");
     await expect(harness().locator("[data-field='resource-keepalive']")).toContainText("idle: no job needs it");
     await expect(harness().locator("[data-field='resource-tools']")).toHaveText("needy");
@@ -2529,7 +2529,7 @@ test("47 a tool that requires a resource: the job waits while it is woken, the p
     await page.goto(s.url + "/ui/#/machines");
     const row = page.locator("[data-card='paused-jobs'] tr[data-job='y1']");
     await expect(row.locator("[data-field='waiting-for']")).toContainText("waiting for harness");
-    await expect(row.locator("[data-field='yielded']")).toContainText("nexus wakes harness and puts the job back in line by itself");
+    await expect(row.locator("[data-field='yielded']")).toContainText("Compute wakes harness and puts the job back in line by itself");
     await expect(row.locator("[data-action='resume-job']")).toHaveCount(1);
     await expect(harness().locator("[data-field='resource-waiting'] li[data-why='yielded']")).toContainText("y1");
     await shot(page, "47e-yielded-waiting");
@@ -2570,7 +2570,7 @@ test("47 a tool that requires a resource: the job waits while it is woken, the p
     const found: string[] = [];
     for (const hash of ["#/machines", "#/job/y1", "#/job/f1", "#/submit"]) {
       await page.goto(s.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
       for (const [w, h] of [[1360, 900], [420, 900]]) {
         await page.setViewportSize({ width: w, height: h });
         for (const theme of ["light", "dark"]) {
@@ -2678,7 +2678,7 @@ test("49 job output: step log, follow, files, engine log", async ({ page }) => {
   try {
     const go = async (hash: string) => {
       await page.goto(o.url + "/ui/" + hash);
-      await expect(page.locator(".ls-nav")).toContainText("Nexus");
+      await expect(page.locator(".ls-nav")).toContainText("Compute");
     };
     const outputs = page.locator("[data-card='outputs']");
     const tab = (name: string) => outputs.locator(`void-tabs-trigger[value='${name}']`);
@@ -2795,7 +2795,7 @@ test("50 engine states: made, verified, picked on the submit page with overrides
   const s = await Daemon.create({ engine: true });
   const goto = async (hash: string) => {
     await page.goto(s.url + "/ui/" + hash);
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
   };
   try {
     // the States page says what an engine state is, and that none runs while the queue is idle
@@ -2956,7 +2956,7 @@ test("51 two machines: the selector and the Machines screen, a peer's queue read
   const writer = await Daemon.create({ name: "writer-box", peers: [{ name: "periph", url: periph.url }], peerWrite: true });
   const goto = async (url: string) => {
     await page.goto(url);
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
   };
   try {
     // a daemon with no peers shows no selector
@@ -3076,7 +3076,7 @@ test("52 a job on two machines: it waits for the peripheral's lane, the worker i
   const head = await Daemon.create({ name: "head-box", rpcHead: periph });
   const goto = async (url: string) => {
     await page.goto(url);
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
   };
   const found: string[] = [];
   const axe = async (label: string, url: string) => {
@@ -3283,7 +3283,7 @@ test("55 engine state rows are the same elements after the queue changes, so a c
   try {
     await s.api("PUT", "/v1/engine-states/llama-ok", { description: "flags engine", server: ENGINE_SERVER });
     await page.goto(s.url + "/ui/#/states");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const row = page.locator("[data-card='engine-states'] tr[data-engine-state='llama-ok']");
     await expect(row).toBeVisible();
     await row.evaluate((el) => ((window as unknown as { __row: Element }).__row = el)); // this very element
@@ -3308,7 +3308,7 @@ test("56 baseline state rows are the same elements after the queue changes", asy
   try {
     await s.api("PUT", "/v1/states/walk-rows?by=walk", { description: "rows stay put", server: { flags: { "--sessions": "2" } } });
     await page.goto(s.url + "/ui/#/states");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const row = page.locator("[data-card='states'] tr[data-state-name='walk-rows']");
     await expect(row).toBeVisible();
     await markElement(row, "__row");
@@ -3326,7 +3326,7 @@ test("57 disk rows are the same elements after the queue changes", async ({ page
   const s = await Daemon.create({ disk: true });
   try {
     await page.goto(s.url + "/ui/#/disk");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const vol = page.locator("[data-card='disk-volume']").first();
     await expect(vol).toBeVisible();
     await markElement(vol, "__vol");
@@ -3345,7 +3345,7 @@ test("58 builds: the build lane, the memory claims, a quiet job's holds and a bu
   const s = await Daemon.create({ builds: true });
   try {
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const builds = page.locator("[data-card='builds']");
     await expect(builds.locator("[data-field='builds-running']")).toContainText("0 of 2");
     const memory = page.locator("[data-card='memory-claims']");
@@ -3422,7 +3422,7 @@ test("59 a machine without a model server: no server card, no Gufo restarts, a b
   const s = await Daemon.create({ builds: true, noModel: true });
   try {
     await page.goto(s.url + "/ui/#/machines");
-    await expect(page.locator(".ls-nav")).toContainText("Nexus");
+    await expect(page.locator(".ls-nav")).toContainText("Compute");
     const none = page.locator("[data-card='server'][data-none='true']");
     await expect(none.locator("[data-field='installed']")).toHaveText("None");
     await expect(none.locator("[data-field='no-model-server']")).toContainText("runs no model server");

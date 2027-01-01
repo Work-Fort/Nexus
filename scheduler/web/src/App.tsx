@@ -153,9 +153,9 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
     <div class="ls-app" data-embedded={props.embedded ? "true" : undefined} onClick={onAppClick}>
       <aside class="ls-nav">
         <Show when={!props.embedded}>
-          <a class="ls-brand" href="#/" aria-label="Nexus">
+          <a class="ls-brand" href="#/" aria-label="Compute">
             <Icons.logo />
-            <span>Nexus</span>
+            <span>Compute</span>
           </a>
         </Show>
         <nav class="ls-navlinks" aria-label="Screens" ref={(el) => (strip = el)}>
@@ -339,7 +339,7 @@ export function App(props: { embedded?: boolean; initialRoute?: string; embedded
         <Show when={view() === "machines" && queue()?.version}>
           <p class="ls-foot">
             <span class="ls-mono" data-field="version" title="The build of the daemon that serves this page">
-              nexus {queue()?.version}
+              Compute {queue()?.version}
             </span>
             <Show when={ownBuild}>
               {" "}

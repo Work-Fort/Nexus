@@ -58,7 +58,7 @@ export function unmount(el: HTMLElement) {
 
 export const manifest = {
   name: "nexus",
-  label: "Nexus",
+  label: "Compute",
   route: "/nexus",
   display: "menu" as const,
 };
