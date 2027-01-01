@@ -79,3 +79,28 @@ func TestNodeCLICommands(t *testing.T) {
 	}
 	_ = json.NewDecoder
 }
+
+func TestNodeStatusShowsStorageWarnings(t *testing.T) {
+	for name, tc := range map[string]struct{ extra, want string }{
+		"none": {"", "node node-a: cordoned=false ephemeral=false taints=0\n"},
+		"one": {`,"storage_warnings":["drives share a filesystem"]`,
+			"node node-a: cordoned=false ephemeral=false taints=0\nstorage warning: drives share a filesystem\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{"name":"node-a"`+tc.extra+`}`)
+			}))
+			t.Cleanup(srv.Close)
+			cmd := nodeCmd(func() *api.Client { return api.New(srv.URL) })
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetArgs([]string{"status"})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if out.String() != tc.want {
+				t.Fatalf("output %q, want %q", out.String(), tc.want)
+			}
+		})
+	}
+}

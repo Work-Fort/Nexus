@@ -105,7 +105,7 @@ Alert when no node reports `nexus_raft_is_leader 1`, or when `nexus_raft_peer_re
 Node commands act on the daemon you are connected to.
 
 ```sh
-nexus node status                           # cordon, taints, consensus, memory lending, RDMA
+nexus node status                           # cordon, taints, consensus, memory lending, RDMA, storage warnings
 nexus node cordon                           # no new workloads; running ones continue
 nexus node uncordon
 nexus node member list                      # the cluster's voters, witnesses and non-voters

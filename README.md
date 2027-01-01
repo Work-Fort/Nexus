@@ -296,6 +296,14 @@ sudo chmod 0640 /etc/nexus/helper-roots
 be group- or world-writable. The modes match
 [docs/dedicated-account.md](docs/dedicated-account.md).
 
+**Use a dedicated Btrfs filesystem for `drives-dir`.** With `quota-helper`
+set, drives use Btrfs quotas. On a filesystem that also holds `/` or system
+snapshots (a `.snapshots` directory), deleting snapshots can then stall every
+write to it for a long time. Nexus checks this when it starts: it logs a
+warning, lists it in `storage_warnings` of `GET /v1/node/status` (also shown by
+`nexus node status`) and sets the `/metrics` gauge
+`nexus_storage_btrfs_shared_root` to `1`.
+
 **Upgrading** from a release that installed the helpers `0755`: the package
 upgrade (or a re-run of `install:local`) switches them to `root:nexus 0750`.
 Until the daemon's user is in the `nexus` group, the daemon cannot execute

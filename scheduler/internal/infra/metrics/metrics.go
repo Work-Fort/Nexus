@@ -47,6 +47,7 @@ type Metrics struct {
 	diskRefusals                                                                   prometheus.Counter
 	laneSeconds, energyJoules                                                      *prometheus.CounterVec
 	restartSeconds                                                                 prometheus.Histogram
+	btrfsSharedRoot                                                                prometheus.Gauge
 
 	mu      sync.Mutex
 	sampled map[string]bool // job ids that a scrape saw running (the last few)
@@ -84,6 +85,9 @@ func New(version string) *Metrics {
 	m.restartSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{Name: "nexus_server_restart_seconds",
 		Help: "Time from a restart of the model server until it answered.", Buckets: []float64{5, 10, 20, 30, 45, 60, 90, 120, 180, 240, 300, 420, 600, 900}})
 	m.reg.MustRegister(m.restartSeconds)
+	m.btrfsSharedRoot = prometheus.NewGauge(prometheus.GaugeOpts{Name: "nexus_storage_btrfs_shared_root",
+		Help: "1 when drive quotas are on for a Btrfs filesystem shared with / or system snapshots (.snapshots), as checked at start; 0 otherwise."})
+	m.reg.MustRegister(m.btrfsSharedRoot)
 	m.reg.MustRegister(collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
 	revision := version
@@ -103,6 +107,9 @@ func New(version string) *Metrics {
 
 // Register adds a collector of the embedding program to /metrics.
 func (m *Metrics) Register(c prometheus.Collector) error { return m.reg.Register(c) }
+
+// SetBtrfsSharedRoot sets nexus_storage_btrfs_shared_root.
+func (m *Metrics) SetBtrfsSharedRoot(shared bool) { m.btrfsSharedRoot.Set(flag(shared)) }
 
 // id returns s when it is id-like (the rule the span reader uses), else the fallback.
 func id(s, fallback string) string {

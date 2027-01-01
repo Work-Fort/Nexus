@@ -56,6 +56,9 @@ type NodeStatusSnapshot struct {
 	// SupportsVMDeviceClasses: the node's VM service takes device_classes on
 	// POST /v1/vms and POST /v1/keyed/vms; callers check it before relying on them.
 	SupportsVMDeviceClasses bool `json:"supports_vm_device_classes"`
+	// StorageWarnings: storage misconfigurations found when the daemon started, as text for
+	// operators (for example drive quotas on a Btrfs filesystem shared with /).
+	StorageWarnings []string `json:"storage_warnings,omitempty"`
 }
 
 // DrainPlan describes the result of cordoning and planning drainage for a node.
@@ -136,6 +139,8 @@ type NodeControl struct {
 	// hw: the node's hardware claim ledger (nil: none); its VM claims are published on
 	// gossip and GET /v1/node/status.
 	hw *rootdomain.HardwareClaimLedger
+	// storageWarnings is set once at start.
+	storageWarnings []string
 }
 
 func newNodeControl(cfg Config, d Deps) *NodeControl {
@@ -197,6 +202,7 @@ func newNodeControl(cfg Config, d Deps) *NodeControl {
 		activeGangs:        make(map[string]*ActiveRDMAGang),
 		buildGroups:        make(map[string]*JobGroupTracker),
 		hw:                 d.HardwareClaims,
+		storageWarnings:    slices.Clone(d.StorageWarnings),
 	}
 	var store domain.ConfigStore
 	if d.Store != nil {
@@ -357,6 +363,7 @@ func (s *Service) NodeStatus(ctx context.Context) NodeStatusSnapshot {
 		HardwareClaims:   nodeHardwareClaims(nc.hw),
 		// The hardware ledger is wired only when this node runs the VM service.
 		SupportsVMDeviceClasses: nc.hw != nil,
+		StorageWarnings:         slices.Clone(nc.storageWarnings),
 	}
 }
 

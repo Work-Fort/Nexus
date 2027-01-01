@@ -111,6 +111,8 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 				vmhttp.RegisterRemoteDeviceRoutes(mux, rdev, vmSvc.CallerPolicy)
 			},
 			RemoteDevices:     rdev,
+			StorageWarnings:   []string{"drives share a filesystem"},
+			BtrfsSharedRoot:   true,
 			OnExecLimitsReady: execLimitsHook(vmSvc),
 			ExtraMCPTools: []func(*mcpserver.MCPServer){
 				func(s *mcpserver.MCPServer) {
@@ -146,6 +148,25 @@ func TestUnifiedDaemonListenerAndSingleMCP(t *testing.T) {
 			t.Fatalf("GET %s failed: resp=%v err=%v", path, resp, err)
 		}
 		_ = resp.Body.Close()
+	}
+
+	// The storage warnings found at start reach the node status and the metrics.
+	for path, want := range map[string]string{
+		"/v1/node/status": `"storage_warnings":["drives share a filesystem"]`,
+		"/metrics":        "\nnexus_storage_btrfs_shared_root 1\n",
+		"/v1/health":      `{"status":"healthy"}`,
+	} {
+		resp, err := hc.Get(base + path)
+		if err != nil {
+			cancel()
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if !strings.Contains(string(body), want) {
+			cancel()
+			t.Fatalf("GET %s = %s, want it to contain %q", path, body, want)
+		}
 	}
 
 	// The VM service reads the exec limits live from the daemon's config store.

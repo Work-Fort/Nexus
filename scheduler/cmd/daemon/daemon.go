@@ -92,7 +92,13 @@ type Options struct {
 	ExecTokenGate func(next, routes http.Handler) http.Handler
 	// DriveStorage measures the VM service's drives and drive snapshots for GET
 	// /v1/storage/usage (nil: no VM service in this daemon).
-	DriveStorage     func(ctx context.Context) (rootdomain.DriveStorageReading, error)
+	DriveStorage func(ctx context.Context) (rootdomain.DriveStorageReading, error)
+	// StorageWarnings are the storage misconfigurations the VM service found at start,
+	// reported as storage_warnings in GET /v1/node/status.
+	StorageWarnings []string
+	// BtrfsSharedRoot sets the nexus_storage_btrfs_shared_root gauge: drive quotas are on
+	// for a Btrfs filesystem shared with / or system snapshots.
+	BtrfsSharedRoot  bool
 	ExtraMCPTools    []func(*mcpserver.MCPServer)
 	ExtraMetrics     []prometheus.Collector // served on /metrics with the daemon's own
 	OnConsensusReady func(nodeID string, rn *consensus.RaftNode)
@@ -804,7 +810,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
 		Gossip: gossip, Router: router, HardwareClaims: opts.HardwareClaims,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts,
-		NFSSpecs:      nfsSpecs,
+		NFSSpecs: nfsSpecs, StorageWarnings: opts.StorageWarnings,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, AttemptPreparer: opts.AttemptPreparer, PeerStatusReader: sharedPeerClient,
 		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
@@ -1060,6 +1066,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	httpapi.RegisterTier(mux, svc, accept, intake)
 	mux.Handle("/mcp", mcpHandler)
 	if cfg.MetricsEnabled() {
+		meter.SetBtrfsSharedRoot(opts.BtrfsSharedRoot)
 		for _, c := range opts.ExtraMetrics {
 			if err := meter.Register(c); err != nil {
 				return fmt.Errorf("register metrics: %w", err)
