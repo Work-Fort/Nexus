@@ -63,9 +63,11 @@ func (e *PolicyEngine) HasHardwareRestrictions() bool {
 
 // hardwareLimits returns the limits to read rule's hardware grants from. All
 // hardware is granted when the policy limits none (restricted is false), and by
-// a "*" rule that sets no hardware limit itself.
+// a rule granting "*", policy:admin or policy:delegate that sets no hardware limit itself.
 func hardwareLimits(rule NexusPolicyRule, restricted bool) NexusPolicyLimits {
-	if !restricted || (len(rule.hardwareFields) == 0 && slices.Contains(rule.Capabilities, "*")) {
+	if !restricted || (len(rule.hardwareFields) == 0 && slices.ContainsFunc(rule.Capabilities, func(c string) bool {
+		return c == "*" || c == CapPolicyAdmin || c == CapPolicyDelegate
+	})) {
 		return domain.OpenLimits()
 	}
 	return rule.Limits

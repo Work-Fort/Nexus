@@ -51,7 +51,7 @@ func checkJobScope(rule NexusPolicyRule) error {
 	case rule.JobScope == nil:
 		return nil
 	case grantsAll(rule):
-		return fmt.Errorf("job_scope cannot limit \"*\" or %q; grant them in a rule of their own", capNodeAdmin)
+		return errors.New("job_scope cannot limit " + unscopedCapabilities + "; grant them in a rule of their own")
 	case !slices.Contains(rule.Capabilities, capBuildSubmit):
 		return fmt.Errorf("job_scope limits only %q, which the rule does not grant", capBuildSubmit)
 	}
@@ -111,7 +111,7 @@ func (a JobAccess) Profiles() string {
 // JobAccess returns the jobs p may submit and control, once the request itself
 // was admitted. A caller that a rule with a job_scope matches is limited to the
 // profiles of all such rules, unless another rule grants it build:submit
-// without one. An acl rule does not lift the limit.
+// without one, or grants "*", node:admin, policy:admin or policy:delegate. An acl rule does not lift the limit.
 func (e *PolicyEngine) JobAccess(p Principal) JobAccess {
 	hasScope := func(rule NexusPolicyRule) bool { return rule.JobScope != nil }
 	if e.scopeExempt(p, hasScope) {

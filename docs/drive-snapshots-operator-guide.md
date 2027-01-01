@@ -60,7 +60,8 @@ A minimal shape that protects agents' drives (adapt the names):
 ```
 
 - **Any policy admin may grant `drive:snapshot-admin`**, delegated admins
-  (`policy:delegate`, `key:admin`) included. They can also mint keys for its
+  (`policy:delegate`, `key:admin`) included; `policy:delegate` holds it already.
+  They can also mint keys for its
   holders, so give those capabilities only to identities you trust with
   backups. Store the policy:
 
@@ -69,7 +70,8 @@ A minimal shape that protects agents' drives (adapt the names):
   nexus admin policy set permissions.hujson --comment "drive snapshot admins" --expected-revision <n>
   ```
 
-- Never give agent identities `drive:snapshot-admin`, `*` or `node:admin`.
+- Never give agent identities `drive:snapshot-admin`, `*`, `node:admin`,
+  `policy:admin` or `policy:delegate`.
 - The local host, cluster peers and the daemon itself are always exempt, as
   for every other drive action. Keep the daemon's port reachable only from
   where it has to be (see the README on network exposure).

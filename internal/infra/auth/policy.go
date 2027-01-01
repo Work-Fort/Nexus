@@ -157,7 +157,7 @@ func ParsePolicy(raw []byte) (*PolicyEngine, error) {
 		}
 		if rule.VMScope != nil {
 			if grantsAll(rule) {
-				return nil, fmt.Errorf("nexus[%d]: vm_scope cannot limit \"*\" or %q; grant them in a rule of their own", i, capNodeAdmin)
+				return nil, fmt.Errorf("nexus[%d]: vm_scope cannot limit %s; grant them in a rule of their own", i, unscopedCapabilities)
 			}
 			for _, tag := range rule.VMScope.Tags {
 				protectedTags[tag] = true
@@ -291,7 +291,9 @@ func (e *PolicyEngine) HasNexusRules() bool {
 }
 
 // CheckCapability reports whether p is granted capability by the shared "nexus" policy section
-// (or by an admin acl rule when only acls are configured).
+// (or by an admin acl rule when only acls are configured). The admin tiers need no list of
+// capabilities, so new ones are covered too: "*" and policy:admin grant every capability, and
+// policy:delegate every one except "*" and policy:admin (see ruleCapabilityGrants).
 func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, string) {
 	if p.AuthMethod == AuthMethodDevicePeer {
 		return false, "device-peer principals are granted nothing by policy"
@@ -306,7 +308,7 @@ func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, st
 			continue
 		}
 		for _, c := range rule.Capabilities {
-			if c == "*" || c == want {
+			if ruleCapabilityGrants(c, want) {
 				return true, fmt.Sprintf("matched nexus[%d] capability %q", i, want)
 			}
 		}
@@ -314,12 +316,24 @@ func (e *PolicyEngine) CheckCapability(p Principal, capability string) (bool, st
 	return false, fmt.Sprintf("default deny: capability %q not granted", want)
 }
 
+// ruleCapabilityGrants reports whether a rule listing capability have grants want. policy:delegate
+// must never grant "*" or policy:admin: that would make a delegated admin a super-admin.
+func ruleCapabilityGrants(have, want string) bool {
+	switch have {
+	case "*", CapPolicyAdmin:
+		return true
+	case CapPolicyDelegate:
+		return want != "" && !IsProtectedCapability(want)
+	}
+	return have == want
+}
+
 // EffectiveLimits returns the merged NexusPolicyLimits across all matching "nexus" rules for p.
 // When multiple rules match p, 0 on a numeric limit wins as unlimited; otherwise the maximum limit
 // applies, and AllowRoot is OR'd across matching rules. Device classes merge as a
 // union per workload type only (job with job, vm with vm, persistent with persistent).
 // Every matching rule grants all hardware while the policy sets no hardware limit at all, and
-// so does a "*" rule that sets none itself (see hardwareLimits).
+// so does a "*", policy:admin or policy:delegate rule that sets none itself (see hardwareLimits).
 func (e *PolicyEngine) EffectiveLimits(p Principal) (NexusPolicyLimits, bool) {
 	if e == nil || len(e.nexusRules) == 0 {
 		return domain.OpenLimits(), false
@@ -864,7 +878,8 @@ func (e *PolicyEngine) GrantsAnyCapability(p Principal, caps ...string) bool {
 const CapJobReadAll = "job:read_all"
 
 // Job read scopes and project binding (README, "Who reads a job"). Every one of these is
-// explicit-only: a rule grants it only by its exact name, never through "*" or node:admin.
+// explicit-only: a rule grants it only by its exact name, never through "*", node:admin,
+// policy:admin or policy:delegate.
 const (
 	// CapJobDelegatedRead lets a trusted service (for example service-flow) read a job for a
 	// viewer through POST /v1/delegated/jobs/{id}/{read,log,artifact}.
@@ -889,7 +904,7 @@ func explicitOnlyCapability(c string) bool {
 }
 
 // GrantsExplicitCapability reports whether a nexus rule grants p capability c by its exact
-// name ("*" does not count). True without a policy or without a "nexus" section (capabilities
+// name ("*", policy:admin and policy:delegate do not count). True without a policy or without a "nexus" section (capabilities
 // don't apply) and for the loopback principal; false for device and token peers.
 func (e *PolicyEngine) GrantsExplicitCapability(p Principal, c string) bool {
 	if p.AuthMethod == AuthMethodDevicePeer || p.AuthMethod == "peer_token" {

@@ -75,7 +75,7 @@ func TestSharedPolicy_DelegatedDiffChecksAndContract(t *testing.T) {
 		return strings.Replace(sharedTestPolicy, old, new, 1)
 	}
 	refused := map[string]string{
-		"grant policy:admin": edit(`"capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "policy:admin"]},`),
+		"grant policy:admin": edit(`"vm_scope": {"owner": "self"}, "capabilities": ["vm:launch"]},`, `"capabilities": ["vm:launch", "policy:admin"]},`),
 		"grant *":            edit(`"capabilities": ["policy:delegate", "key:admin"]`, `"capabilities": ["*"]`),
 		"super to group":     edit(`"agents": ["builder"]`, `"agents": ["builder", "kaz"]`),
 		"touch protected":    edit(`"root": ["kaz"]`, `"root": ["kaz", "builder"]`),

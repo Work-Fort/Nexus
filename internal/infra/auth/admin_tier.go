@@ -16,10 +16,12 @@ import (
 
 // Admin capabilities.
 const (
-	// CapPolicyAdmin marks a protected super-admin: may change any part of the policy.
+	// CapPolicyAdmin marks a protected super-admin: grants every capability, like "*", and may
+	// change any part of the policy.
 	CapPolicyAdmin = "policy:admin"
-	// CapPolicyDelegate marks a delegated operations admin: may do everything a super-admin may
-	// (policy, API keys, reload) except grant, change or revoke super-admin rights.
+	// CapPolicyDelegate marks a delegated operations admin: grants every capability except "*"
+	// and policy:admin, later ones included, on every resource. It may do everything a
+	// super-admin may except grant, change or revoke super-admin rights.
 	CapPolicyDelegate = "policy:delegate"
 	// CapKeyAdmin marks a delegated operations admin that manages API keys.
 	CapKeyAdmin = "key:admin"

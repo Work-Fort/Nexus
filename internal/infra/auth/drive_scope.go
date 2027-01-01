@@ -43,7 +43,7 @@ func (a DriveAccess) Allows(owner string, tags []string) bool {
 
 // isOperator reports whether no scope limits p for drives: the local host,
 // cluster peers, every caller when the policy has no nexus rules, and anyone a
-// rule grants "*" or node:admin.
+// rule grants "*", node:admin, policy:admin or policy:delegate.
 func (e *PolicyEngine) isOperator(p Principal) bool {
 	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.VMScope != nil }) {
 		return true
@@ -97,7 +97,8 @@ func (e *PolicyEngine) CheckNewDrive(p Principal, owner string, tags []string) e
 const capDriveCreate = "drive:create"
 
 // CapDriveSnapshotAdmin allows deleting drive snapshots, changing their
-// expiry, and managing snapshot schedules and snapshot space. "*" and node:admin imply it.
+// expiry, and managing snapshot schedules and snapshot space. "*", node:admin,
+// policy:admin and policy:delegate imply it.
 const CapDriveSnapshotAdmin = domain.CapDriveSnapshotAdmin
 
 // DriveSnapshotAdminAccess returns the drives whose snapshots p may delete or

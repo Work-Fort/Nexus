@@ -1034,8 +1034,8 @@ In the API it is `PATCH /v1/vms/{id}/shares` with `add` and `remove`, or
 #### Restricted shares
 
 A share configured with `restricted: true` can be attached only by callers that
-the [policy](#limiting-vm-permissions) grants `host-share:attach` for it, by holders of `*` or
-`node:admin`, and by the local host and cluster peers:
+the [policy](#limiting-vm-permissions) grants `host-share:attach` for it, by holders of `*`,
+`node:admin`, `policy:admin` or `policy:delegate`, and by the local host and cluster peers:
 
 ```yaml
 host_shares:
@@ -1074,8 +1074,8 @@ host_shares:
 - `host-share:attach` without a `share_scope` covers every restricted share.
   Several matching rules add up.
 - A `share_scope` without `host-share:attach` in the same rule, an empty or
-  `null` scope, unknown keys, a scope on a rule that grants `*` or
-  `node:admin`, and a scope on a rule that matches every cluster peer make the
+  `null` scope, unknown keys, a scope on a rule that grants `*`,
+  `node:admin`, `policy:admin` or `policy:delegate`, and a scope on a rule that matches every cluster peer make the
   policy fail to load. Share names aren't checked against the
   configuration, because the policy is cluster-wide and shares are per node: a
   misspelled name grants nothing.
@@ -1318,8 +1318,8 @@ nexus drive snapshot-space data 20Gi           # snapshot admins
   each VM it is attached to). None of these loses data: a rollback first takes
   a `pre-rollback` snapshot, and newer snapshots stay.
 - Deleting a snapshot, changing its expiry, managing schedules and setting
-  snapshot space need **`drive:snapshot-admin`** covering the drive; `*` and
-  `node:admin` imply it.
+  snapshot space need **`drive:snapshot-admin`** covering the drive; `*`,
+  `node:admin`, `policy:admin` and `policy:delegate` imply it.
 - Schedules run at fixed UTC times: multiples of `--interval` (at least `15m`)
   since the Unix epoch, plus `--offset`. Each keeps, per drive, its newest
   `--keep` snapshots, and with `--max-age` also expires older ones (the newest
@@ -1726,7 +1726,7 @@ to identities. With `vm_scope`, a rule's capabilities cover only some VMs:
 
 With both, either is enough. A policy with an empty, `null`, misspelled or
 misplaced `vm_scope` does not load. Neither does a `vm_scope` on a rule that
-grants `*` or `node:admin`, which always cover every VM, or on a rule for `*` or
+grants `*`, `node:admin`, `policy:admin` or `policy:delegate`, which always cover every VM, or on a rule for `*` or
 `cluster:peers`, which [match every cluster peer](#in-a-cluster).
 
 Several rules can match one identity. A rule's scope applies only to the
@@ -1805,8 +1805,8 @@ an owner.
   needs a scope that names it, as for new VMs. A clone doesn't copy the source's
   tags, so a scope by tag needs `--tag`.
 - **Drives without an owner** (made before drives had owners, or by the local host
-  without an owner) belong to the operator: the local host, cluster peers, `*`
-  and `node:admin`. Everyone else gets 403 naming the fix. An operator assigns an
+  without an owner) belong to the operator: the local host, cluster peers, `*`,
+  `node:admin`, `policy:admin` and `policy:delegate`. Everyone else gets 403 naming the fix. An operator assigns an
   owner and tags:
 
   ```sh
@@ -1853,7 +1853,7 @@ needs only `vm:launch`.
 - `limits` of all matching rules are combined and the most generous one wins, with
   0 or absent meaning unlimited. Repeat the limits in a rule that adds this
   capability.
-- `*` and `node:admin` include both. Policies that have only `acls` rules don't
+- `*`, `node:admin`, `policy:admin` and `policy:delegate` include both. Policies that have only `acls` rules don't
   limit them.
 
 > **Upgrading:** identities with only `vm:launch` can no longer create VMs with
@@ -1875,7 +1875,7 @@ as before.
 Every identity that may read VMs sees their names and state. `env` is left out,
 and `GET /v1/vms/{id}/logs` returns 403, unless a `nexus` rule grants the caller
 `vm:launch` or `vm:exec` for that VM. The local host, cluster peers without a
-`vm_scope`, `*` and `node:admin` see everything. Policies that have only `acls` rules hide nothing.
+`vm_scope`, `*`, `node:admin`, `policy:admin` and `policy:delegate` see everything. Policies that have only `acls` rules hide nothing.
 
 > **Upgrading:** this also applies without any `vm_scope`. Read-only rules without
 > `vm:launch` or `vm:exec` no longer see `env` or logs.
@@ -2012,8 +2012,27 @@ admins.
 
 | Tier | Who | May |
 |------|-----|-----|
-| super-admin | `auth.bootstrap_admins`, `policy:admin` or `*`, loopback | everything |
+| super-admin | `auth.bootstrap_admins`, `policy:admin` or `*`, loopback | everything; `policy:admin` grants every capability, as `*` does |
 | delegated operations admin | `policy:delegate`, `key:admin` or `admin:keys` | everything a super-admin may do with the policy, API keys and `POST /v1/admin/reload`, except grant, change or revoke super-admin rights |
+
+`policy:delegate` is the admin tier. It grants every capability except `*` and
+`policy:admin` by itself, those added in later versions included, so its rule
+needs no list of capabilities. Like `*`, `node:admin` and `policy:admin`, it
+reaches every VM, drive, host share, image and job; no scope can limit it, and a
+policy with a scope on such a rule does not load. Like `*` and `policy:admin`, it
+may use all hardware unless its own rule sets hardware limits. Other limits of
+its rules apply as written. `key:admin` and `admin:keys` grant only the
+administration in the table, and the
+[explicit-only grants](#reading-jobs) still have to be given by name.
+
+> **Upgrading:** `policy:delegate` and `policy:admin` used to grant only policy and
+> key administration. Before upgrading, move any `vm_scope`, `job_scope`,
+> `share_scope` or `image_scope` off rules that grant either (put the scoped
+> capabilities in a rule of their own): such a policy no longer loads, and a daemon
+> that has it stored does not start. Remove
+> `tests` that deny a `policy:delegate` holder another capability: they fail the
+> next time the policy is saved. Identities that should only manage keys
+> and policy need `key:admin` instead.
 
 The only thing reserved for super-admins is super-admin rights themselves. A
 delegated admin gets 403 when a request would:
@@ -2111,12 +2130,13 @@ Anything else is refused with 403 and the reason, over HTTP and MCP alike.
 
 - **Several rules:** the profiles of all matching rules with a `job_scope` add up.
   A matching rule that grants `build:submit` without one lifts the limit, and so
-  do `*` and `node:admin`. An `acls` rule does not.
+  do `*`, `node:admin`, `policy:admin` and `policy:delegate`. An `acls` rule does not.
 - **Other capabilities** of the rule are not limited. A rule may have a `vm_scope`
   as well.
 - **Invalid policies:** a policy does not load if a `job_scope` is empty, `null`,
   misspelled or misplaced, or is on a rule that doesn't grant `build:submit`, that
-  grants `*` or `node:admin`, or that is for `*` or `cluster:peers`.
+  grants `*`, `node:admin`, `policy:admin` or `policy:delegate`, or that is for `*` or
+  `cluster:peers`.
 - **Identities:** a job's owner has only letters, digits, `.`, `_` and `-`, and at
   most 48 characters. An identity with another name can't submit jobs with a
   `job_scope`.
@@ -2196,7 +2216,7 @@ and the MCP job tools.
   Without `artifact_links` the route answers a typed 503 and gives no link.
 - **Explicit-only grants:** `job:delegated_read`, `job:assert_project`,
   `job:submit:project:*`, `job:read:project:*` and `job:read:team:*` are granted
-  only by name, never by `*` or `node:admin`.
+  only by name, never by `*`, `node:admin`, `policy:admin` or `policy:delegate`.
 - **Jobs without a submitter:** jobs submitted without authentication (local host,
   no policy) and jobs stored before `submitted_by` was recorded. When a policy is
   in force only callers that read every job read them.
@@ -2252,11 +2272,12 @@ podman save --format oci-archive ghcr.io/example/adjutant:1.2.3 | nexus image im
 - **Pull and sync:** the reference's repository must be listed.
 - **Several rules:** the repositories of all matching rules with an
   `image_scope` add up. A matching rule that grants `image:import` without one
-  lifts the limit, and so do `*` and `node:admin`. An `acls` rule does not.
+  lifts the limit, and so do `*`, `node:admin`, `policy:admin` and `policy:delegate`. An `acls` rule does not.
 - **Invalid policies:** a policy does not load if an `image_scope` is empty,
   `null`, misspelled or misplaced, names a tag or digest or a repository without
   its registry host, or is on a rule that
-  doesn't grant `image:import`, that grants `*` or `node:admin`, or that is for
+  doesn't grant `image:import`, that grants `*`, `node:admin`, `policy:admin` or
+  `policy:delegate`, or that is for
   `*` or `cluster:peers`.
 - **Peers:** the local host and cluster peers are not limited, as for
   `job_scope`.
