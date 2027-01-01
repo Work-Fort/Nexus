@@ -16,10 +16,10 @@ jobs:
     env:
       REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the isolated downgrade test builds the pre-isolation commit
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - run: mise run ci
 
   test-postgres:
@@ -28,7 +28,7 @@ jobs:
       REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     services:
       postgres:
-        image: postgres:17
+        image: postgres:19
         env:
           POSTGRES_DB: nexus_test
           POSTGRES_USER: nexus
@@ -41,10 +41,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # the isolated downgrade test builds the pre-isolation commit
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - run: mise run ci
         env:
           NEXUS_DB: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
@@ -56,7 +56,7 @@ jobs:
     name: Breaking-change authorization
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Reject unauthorized breaking-change commits

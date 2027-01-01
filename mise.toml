@@ -1,5 +1,5 @@
 [tools]
-"aqua:golangci/golangci-lint" = "2.15.0"
-go = "1.27.4"
-node = "24.22.3"
-pnpm = "12.22.0"
+"aqua:golangci/golangci-lint" = "2.16.0"
+go = "1.27.5"
+node = "26.15.1"
+pnpm = "12.31.0"

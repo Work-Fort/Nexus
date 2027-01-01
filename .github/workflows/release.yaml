@@ -25,10 +25,10 @@ jobs:
     env:
       REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - run: mise run ci
 
   test-postgres:
@@ -37,7 +37,7 @@ jobs:
       REQUIRE_PIDFD_GETFD: "1" # a blocked pidfd_getfd(2) fails the tests instead of skipping
     services:
       postgres:
-        image: postgres:17
+        image: postgres:19
         env:
           POSTGRES_DB: nexus_test
           POSTGRES_USER: nexus
@@ -50,10 +50,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
       - run: mise run ci
         env:
           NEXUS_DB: postgres://nexus:nexus@localhost:5432/nexus_test?sslmode=disable
@@ -70,7 +70,7 @@ jobs:
       changelog: ${{ steps.tag_version.outputs.changelog }}
       should_release: ${{ steps.check_tag.outputs.should_release }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -120,11 +120,11 @@ jobs:
             goarch: arm64
       fail-fast: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
       # installs Go, Node and pnpm as mise.toml pins them
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
 
       - name: Build the scheduler's web page
         run: mise run scheduler:build:web
@@ -184,11 +184,11 @@ jobs:
       image: ${{ steps.name.outputs.image }}
       digest: ${{ steps.push.outputs.digest }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
       # installs Go as mise.toml pins it
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@v5
 
       - name: Build the stager binaries
         env:
@@ -199,9 +199,9 @@ jobs:
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nexus-stager" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -212,7 +212,7 @@ jobs:
       # two platform images.
       - name: Build and push (linux/amd64, linux/arm64)
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: build
           file: cmd/nexus-stager/Containerfile
@@ -280,7 +280,7 @@ jobs:
       image: ${{ steps.name.outputs.image }}
       digest: ${{ steps.digest.outputs.digest }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
 
@@ -291,9 +291,9 @@ jobs:
           echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nexus-redot-export" >> "$GITHUB_OUTPUT"
           echo "hash=$(scripts/redot-export-hash.sh)" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
 
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -320,7 +320,7 @@ jobs:
       - name: Build and push (linux/amd64)
         id: push
         if: steps.existing.outputs.exists != 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: images/redot-export/Containerfile
@@ -405,7 +405,7 @@ jobs:
     needs: [tag, build, stager-image]
     if: needs.tag.outputs.should_release == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.tag.outputs.new_tag }}
 
@@ -506,7 +506,7 @@ jobs:
           EOF
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.tag.outputs.new_tag }}
           name: Release ${{ needs.tag.outputs.new_tag }}
@@ -523,7 +523,7 @@ jobs:
     needs: [tag, release]
     if: needs.tag.outputs.should_release == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Update PKGBUILD
         env:
