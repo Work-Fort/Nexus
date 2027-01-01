@@ -218,6 +218,8 @@ type Deps struct {
 	Evictor rootdomain.WorkloadEvictor
 	// CSRIssuer reports csr_issuer in the node status (nil: unset).
 	CSRIssuer func() rootdomain.CSRIssuerCapability
+	// StorageWarnings are reported as storage_warnings in the node status.
+	StorageWarnings []string
 	// RemoteDevices leases bridged client devices to jobs that ask for remote_devices (nil:
 	// such jobs are refused).
 	RemoteDevices rootdomain.RemoteDeviceManager

@@ -113,6 +113,15 @@ func TestIdle(t *testing.T) {
 	}
 }
 
+func TestBtrfsSharedRootGauge(t *testing.T) {
+	m := New("test")
+	has(t, scrapeText(t, m, &fakeSource{q: idle()}), `nexus_storage_btrfs_shared_root 0`)
+	m.SetBtrfsSharedRoot(true)
+	has(t, scrapeText(t, m, &fakeSource{q: idle()}), `nexus_storage_btrfs_shared_root 1`)
+	m.SetBtrfsSharedRoot(false)
+	has(t, scrapeText(t, m, &fakeSource{q: idle()}), `nexus_storage_btrfs_shared_root 0`)
+}
+
 func TestRunningWithAndWithoutProgress(t *testing.T) {
 	m := New("v1")
 	started := time.Unix(1795000000, 0)

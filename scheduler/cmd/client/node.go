@@ -112,7 +112,8 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 						Mode                   string `json:"mode"`
 						BorrowedPreemptibleGiB int    `json:"borrowed_preemptible_gib"`
 					} `json:"lend"`
-					HardwareClaims []hardwareClaimRow `json:"hardware_claims"`
+					HardwareClaims  []hardwareClaimRow `json:"hardware_claims"`
+					StorageWarnings []string           `json:"storage_warnings"`
 				}
 				if err := json.Unmarshal(b, &snap); err != nil {
 					return strings.TrimSpace(string(b))
@@ -126,6 +127,9 @@ func nodeCmd(c func() *api.Client) *cobra.Command {
 				}
 				if snap.Lend != nil {
 					line += fmt.Sprintf(" memory=%s borrowed=%dGiB", snap.Lend.Mode, snap.Lend.BorrowedPreemptibleGiB)
+				}
+				for _, w := range snap.StorageWarnings {
+					line += "\nstorage warning: " + w
 				}
 				return line + formatHardwareClaims(snap.HardwareClaims)
 			})

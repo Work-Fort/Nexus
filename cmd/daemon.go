@@ -168,6 +168,8 @@ func runDaemon(schedulerListen string, mtlsListen []string, mtlsSANSuffix string
 			},
 			RemoteDevices:   vmRT.remoteDevices,
 			DriveStorage:    vmRT.svc.DriveStorageUsage,
+			StorageWarnings: vmRT.storageWarnings,
+			BtrfsSharedRoot: vmRT.btrfsSharedRoot,
 			AttemptPreparer: attemptPrep,
 			ImagePull:       vmRT.svc.ImagePullAuthorizer(),
 			ExtraMetrics: []prometheus.Collector{
@@ -303,6 +305,10 @@ type vmRuntimeHandle struct {
 	monitorCancel context.CancelFunc
 	cleanups      []func()
 	hostShares    []domain.HostShare // as configured
+	// storageWarnings are the storage misconfigurations found at start;
+	// btrfsSharedRoot: one of them is storage.CheckBtrfsSharedRoot's.
+	storageWarnings []string
+	btrfsSharedRoot bool
 	// remoteDeviceFW guards cross-node remote device bridges this node hosts.
 	remoteDeviceFW domain.RemoteDeviceFirewall
 
@@ -618,6 +624,12 @@ func setupVMRuntime(cloudBroker bool) (*vmRuntimeHandle, error) {
 			return nil, fmt.Errorf("init btrfs storage: %w", err)
 		}
 		storageBackend = bs
+		if w := storage.CheckBtrfsSharedRoot(drivesDir, quotaHelper != ""); w != nil {
+			log.Warn("btrfs drive quotas on a shared filesystem", "drives_dir", w.DrivesDir, "fsid", w.FSID,
+				"shared_root", w.SharedRoot, "has_snapshots", w.HasSnapshots, "warning", w.Message())
+			h.btrfsSharedRoot = true
+			h.storageWarnings = append(h.storageWarnings, w.Message())
+		}
 	} else {
 		ns, err := storage.NewNoop(drivesDir)
 		if err != nil {
