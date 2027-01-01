@@ -204,7 +204,8 @@ func principalFromCaller(c *nexusv1.PeerCallerIdentity, transport auth.Principal
 }
 
 // localRemoteDeviceRecords are this node's devices, filtered to deviceID when
-// set, as peer query records (lease fencing fields included).
+// set, as peer query records (lease fencing fields included). They never carry
+// the session grants, which only the owner and answerStandingQuery may read.
 func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) []*nexusv1.LocalRemoteDeviceRecord {
 	list := RemoteDeviceListProto(mgr.List())
 	out := make([]*nexusv1.LocalRemoteDeviceRecord, 0, len(list.Devices))
@@ -215,12 +216,6 @@ func localRemoteDeviceRecords(mgr *remotedev.Manager, selfID, deviceID string) [
 		rec := &nexusv1.LocalRemoteDeviceRecord{Device: d, OwnerNodeId: selfID}
 		rec.ActiveLeaseId, rec.ActiveLeaseGeneration = mgr.ActiveLease(d.GetId())
 		rec.RegistrationEpoch = mgr.RegistrationEpoch(d.GetId())
-		if d.GetSessionOnly() {
-			// Gone meanwhile: absent, which allows nobody.
-			if dev, g, err := mgr.SessionGrants(d.GetId(), nil); err == nil {
-				rec.SessionGrants = sessionGrantsProto(dev, g)
-			}
-		}
 		out = append(out, rec)
 	}
 	return out

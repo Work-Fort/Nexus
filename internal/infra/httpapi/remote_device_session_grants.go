@@ -227,6 +227,10 @@ func answerStandingQuery(w http.ResponseWriter, mgr *remotedev.Manager, transpor
 			continue
 		}
 		rec.ActiveLeaseId, rec.ActiveLeaseGeneration, rec.Device.Lease = "", 0, nil
+		// Gone meanwhile: absent, which allows nobody.
+		if d, g, err := mgr.SessionGrants(rec.GetDevice().GetId(), nil); err == nil {
+			rec.SessionGrants = sessionGrantsProto(d, g)
+		}
 		out.Devices = append(out.Devices, rec)
 	}
 	writeProto(w, http.StatusOK, out)

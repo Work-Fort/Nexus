@@ -409,20 +409,35 @@ func TestSessionGrantsPeerRoutes(t *testing.T) {
 		t.Errorf("a user on a peer route: %d", code)
 	}
 
-	query := func(id string) []*nexusv1.LocalRemoteDeviceRecord {
+	query := func(caller *nexusv1.PeerCallerIdentity, id string) []*nexusv1.LocalRemoteDeviceRecord {
 		t.Helper()
-		code, raw := peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/query", &nexusv1.QueryLocalRemoteDevicesRequest{Caller: standingCaller("agt_1", "b"), DeviceId: id})
+		code, raw := peerCall(t, "b", a.srv.URL, http.MethodPost, "/v1/peer/remote-devices/query", &nexusv1.QueryLocalRemoteDevicesRequest{Caller: caller, DeviceId: id})
 		var resp nexusv1.QueryLocalRemoteDevicesResponse
 		if code != http.StatusOK || wire.Unmarshal(raw, &resp) != nil {
 			t.Fatalf("query: %d %s", code, raw)
 		}
 		return resp.GetDevices()
 	}
-	if recs := query(tab); len(recs) != 1 || !recs[0].GetDevice().GetSessionOnly() || recs[0].GetActiveLeaseId() != "" || len(recs[0].GetSessionGrants().GetGrants()) != 1 {
+	if recs := query(standingCaller("agt_1", "b"), tab); len(recs) != 1 || !recs[0].GetDevice().GetSessionOnly() || recs[0].GetActiveLeaseId() != "" || len(recs[0].GetSessionGrants().GetGrants()) != 1 {
 		t.Fatalf("standing query = %v", recs)
 	}
-	if recs := query(phone); len(recs) != 0 {
+	if recs := query(standingCaller("agt_1", "b"), phone); len(recs) != 0 {
 		t.Fatalf("standing query of a standing device = %v", recs)
+	}
+	// The query for a user, by device or for all of them, never has the list.
+	for _, subject := range []string{carol, "oidc:mallory"} {
+		for _, id := range []string{tab, ""} {
+			found := false
+			for _, rec := range query(user(subject, "b"), id) {
+				found = found || rec.GetDevice().GetId() == tab
+				if rec.GetSessionGrants() != nil {
+					t.Errorf("query of %q by %s has session grants: %v", id, subject, rec)
+				}
+			}
+			if !found {
+				t.Errorf("query of %q by %s is without the device", id, subject)
+			}
+		}
 	}
 }
 
