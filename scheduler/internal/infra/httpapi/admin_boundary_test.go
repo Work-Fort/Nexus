@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -132,5 +133,98 @@ func TestAdminPolicy_DelegatedSeedOverLegacyPolicy(t *testing.T) {
 	}
 	if holder.LegacyPolicy() != nil {
 		t.Error("the legacy policy still counts after the first revision")
+	}
+}
+
+// Over HTTP, a rule granting only policy:delegate opens every route that needs another
+// capability, without naming it, and one granting only policy:admin is a super-admin's.
+func TestAdminTierAutoAuthorizesAllNonSuperAdminCapabilities(t *testing.T) {
+	const js, future = "application/json", "future:new_capability"
+	const policy = `{"nexus": [
+		{"principals": ["kaz"], "capabilities": ["*"]},
+		{"principals": ["root2"], "capabilities": ["policy:admin"]},
+		{"principals": ["opsbot"], "capabilities": ["policy:delegate"]},
+		{"principals": ["builder"], "capabilities": ["vm:launch"], "vm_scope": {"owner": "self"}}]}`
+	holder := &auth.StorePolicyHolder{}
+	svc := newPolicyService(t, nil, holder, nil)
+	if _, err := svc.SetPolicy(context.Background(), service.PolicyWrite{RawPolicy: policy, Tier: auth.TierSuper, Actor: "kaz"}); err != nil {
+		t.Fatal(err)
+	}
+	authority := &auth.AdminAuthority{Policy: holder.Engine}
+	mux := http.NewServeMux()
+	httpapi.RegisterClusterControlWithAuthority(mux, svc, nil, nil, nil, nil, authority)
+	httpapi.RegisterAdminReload(mux, func(context.Context) (any, error) { return map[string]any{"ok": true}, nil }, authority)
+	routes := []string{"GET /v1/config", "PUT /v1/config/builds", "POST /v1/vms", "DELETE /v1/vms/x", "POST /v1/drives",
+		"DELETE /v1/drive-snapshots/x", "GET /v1/admin/webhooks", "POST /v1/admin/webhooks", "POST /v1/images/import", "POST /v1/future/route"}
+	keys := testKeys{"nxk_kaz": "kaz", "nxk_root2": "root2", "nxk_ops": "opsbot", "nxk_builder": "builder"}
+	srv := httptest.NewServer(auth.Middleware(auth.MiddlewareConfig{APIKeys: keys, PolicyProvider: holder.Engine, RequireAuth: true}, mux))
+	t.Cleanup(srv.Close)
+	c := policyClient{t: t, url: srv.URL}
+
+	for _, key := range []string{"nxk_ops", "nxk_root2"} {
+		for _, r := range routes {
+			method, path, _ := strings.Cut(r, " ")
+			// past the capability check; what the handler, if any, makes of an empty body doesn't matter
+			if code, body := c.do(key, method, path, "", ""); code == http.StatusForbidden || code == http.StatusUnauthorized {
+				t.Errorf("%s %s = %d %v, want it authorized", key, r, code, body)
+			}
+		}
+		if code, body := c.do(key, http.MethodPost, "/v1/admin/reload", "", ""); code != http.StatusOK {
+			t.Errorf("%s reload = %d %v, want 200", key, code, body)
+		}
+	}
+	for _, r := range routes {
+		method, path, _ := strings.Cut(r, " ")
+		if code, _ := c.do("nxk_builder", method, path, "", ""); code != http.StatusForbidden && r != "POST /v1/vms" {
+			t.Errorf("ordinary caller's %s = %d, want 403", r, code)
+		}
+	}
+
+	allowed := func(who, perm string) bool {
+		t.Helper()
+		code, body := c.do("nxk_ops", http.MethodPost, httpapi.SharedPolicyPath+"/eval", js, fmt.Sprintf(`{"principal": %q, "permission": %q}`, who, perm))
+		decisions, _ := body["decisions"].([]any)
+		if code != http.StatusOK || len(decisions) != 1 {
+			t.Fatalf("eval %s %s = %d %v", who, perm, code, body)
+		}
+		ok, _ := decisions[0].(map[string]any)["allowed"].(bool)
+		return ok
+	}
+	for _, perm := range append(auth.KnownCapabilities(), future) {
+		if got, want := allowed("opsbot", perm), !auth.IsProtectedCapability(perm); got != want {
+			t.Errorf("eval policy:delegate for %s = %v, want %v", perm, got, want)
+		}
+		if !allowed("root2", perm) {
+			t.Errorf("eval policy:admin for %s is denied", perm)
+		}
+	}
+
+	// super-admin rights stay out of a delegated admin's reach
+	for name, edit := range map[string][2]string{
+		"rule":      {`["policy:admin"]`, `["policy:admin", "vm:read"]`},
+		"principal": {`["root2"]`, `["root2", "opsbot"]`},
+		"own rule":  {`["policy:delegate"]`, `["policy:admin"]`},
+		"group":     {`{"nexus"`, `{"groups": {"root2": ["opsbot"]}, "nexus"`},
+	} {
+		changed := strings.Replace(policy, edit[0], edit[1], 1)
+		if changed == policy {
+			t.Fatalf("%s: the edit changed nothing", name)
+		}
+		if code, body := c.do("nxk_ops", http.MethodPut, "/v1/admin/policy", js, putEnvelope(changed, nil)); code != http.StatusForbidden {
+			t.Errorf("delegated change of a super-admin %s = %d %v, want 403", name, code, body)
+		}
+	}
+	for _, id := range []string{"kaz", "root2"} {
+		payload := fmt.Sprintf(`{"identity":%q}`, id)
+		if code, body := c.do("nxk_ops", http.MethodPost, "/v1/admin/keys", js, payload); code != http.StatusForbidden {
+			t.Errorf("delegated key for super-admin %s = %d %v, want 403", id, code, body)
+		}
+		code, body := c.do("nxk_root2", http.MethodPost, "/v1/admin/keys", js, payload)
+		if code != http.StatusCreated {
+			t.Fatalf("super-admin key for %s = %d %v, want 201", id, code, body)
+		}
+		if code, body := c.do("nxk_ops", http.MethodDelete, "/v1/admin/keys/"+body["id"].(string), "", ""); code != http.StatusForbidden {
+			t.Errorf("delegated revoke for super-admin %s = %d %v, want 403", id, code, body)
+		}
 	}
 }

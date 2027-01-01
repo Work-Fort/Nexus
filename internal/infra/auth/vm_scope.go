@@ -161,8 +161,15 @@ func (a VMAccess) Allows(owner string, tags []string) bool {
 // NamesTag reports whether a covers VMs because they carry tag.
 func (a VMAccess) NamesTag(tag string) bool { return a.tags[tag] }
 
+// unscopedCapabilities names, for errors, the capabilities grantsAll looks for.
+const unscopedCapabilities = `"*", "` + capNodeAdmin + `", "` + CapPolicyAdmin + `" or "` + CapPolicyDelegate + `"`
+
+// grantsAll reports whether rule reaches every VM, drive, host share, image and job, which no
+// scope can limit: it grants "*", node:admin, or an admin tier (policy:admin, policy:delegate).
 func grantsAll(rule NexusPolicyRule) bool {
-	return slices.Contains(rule.Capabilities, "*") || slices.Contains(rule.Capabilities, capNodeAdmin)
+	return slices.ContainsFunc(rule.Capabilities, func(c string) bool {
+		return c == "*" || c == capNodeAdmin || c == CapPolicyAdmin || c == CapPolicyDelegate
+	})
 }
 
 // checkScopesSparePeers rejects a scope on a rule that matches every cluster

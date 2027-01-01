@@ -3,9 +3,13 @@ package auth
 
 import (
 	"errors"
+	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Work-Fort/Nexus/internal/domain"
 )
 
 // mustAllowDelegated fails unless newRaw is a valid policy that differs from oldRaw and that a
@@ -81,7 +85,7 @@ func TestAdminVsSuperAdminBoundary(t *testing.T) {
 			mustAllowDelegated(t, "grant to everyone "+c, boundaryPolicy, rule(`"*"`, ``))
 			mustAllowDelegated(t, "widen holders of "+c, plain, rule(`"holder", "group:agents"`, ``))
 			mustAllowDelegated(t, "revoke "+c, plain, boundaryPolicy)
-			if c != CapNodeAdmin { // a vm_scope can't limit node:admin
+			if c != CapNodeAdmin && c != CapPolicyDelegate { // a vm_scope can't limit these
 				scoped := rule(`"holder"`, `, "vm_scope": {"owner": "self"}`)
 				mustAllowDelegated(t, "grant scoped "+c, boundaryPolicy, scoped)
 				mustAllowDelegated(t, "drop the scope of "+c, scoped, plain)
@@ -206,5 +210,149 @@ func TestAdminCallerNames(t *testing.T) {
 	person := AdminCallerNames(Principal{Subject: "abc", AuthMethod: "oidc", Email: "a@example.com"})
 	if !slices.Contains(person, "oidc:abc") || !slices.Contains(person, "a@example.com") {
 		t.Errorf("person caller names = %v", person)
+	}
+}
+
+// futureCapability stands for one a later version adds: no list names it.
+const futureCapability = "future:new_capability"
+
+// autoTierPolicy limits hardware and protects a tag, so that open access has something to lift.
+const autoTierPolicy = `{"nexus": [
+	{"principals": ["root"], "capabilities": ["*"]},
+	{"principals": ["root2"], "capabilities": ["policy:admin"]},
+	{"principals": ["opsbot"], "capabilities": ["policy:delegate"]},
+	{"principals": ["keybot"], "capabilities": ["key:admin"]},
+	{"principals": ["limitedops"], "capabilities": ["policy:delegate"], "limits": {"job_device_classes": ["gpu"]}},
+	{"principals": ["agent"], "capabilities": ["vm:launch"], "vm_scope": {"tags": ["ci"]}, "limits": {"job_device_classes": []}},
+	{"principals": ["svc"], "capabilities": ["job:delegated_read", "job:assert_project", "job:read:team:x"]}
+]}`
+
+// The admin tiers need no list of capabilities: policy:delegate alone grants every one but
+// super-admin rights, on every resource, and policy:admin alone grants those too.
+func TestAdminTierAutoAuthorizesAllNonSuperAdminCapabilities(t *testing.T) {
+	t.Parallel()
+	pe, err := ParsePolicy([]byte(autoTierPolicy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := &AdminAuthority{Policy: func() *PolicyEngine { return pe }}
+	who := func(s string) Principal { return Principal{Subject: s, AuthMethod: "apikey"} }
+	if slices.Contains(KnownCapabilities(), futureCapability) {
+		t.Fatalf("%s is a known capability; it tests nothing", futureCapability)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		super bool
+	}{{"root", true}, {"root2", true}, {"opsbot", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := who(tc.name)
+			for _, c := range append(KnownCapabilities(), futureCapability) {
+				want := tc.super || !IsProtectedCapability(c)
+				if got, why := pe.CheckCapability(p, c); got != want {
+					t.Errorf("CheckCapability(%s) = %v (%s), want %v", c, got, why, want)
+				}
+				if got := pe.GrantsAnyCapability(p, c); got != want {
+					t.Errorf("GrantsAnyCapability(%s) = %v, want %v", c, got, want)
+				}
+				if !pe.VMGrantedAccess(p, c).All() {
+					t.Errorf("VMGrantedAccess(%s) is limited", c)
+				}
+				if !pe.DriveAccess(p, c).Operator() {
+					t.Errorf("DriveAccess(%s) is limited", c)
+				}
+			}
+			if ok, _ := pe.CheckCapability(p, " "); ok != tc.super {
+				t.Errorf("CheckCapability of a blank name = %v, want %v", ok, tc.super)
+			}
+			for _, r := range [][2]string{
+				{http.MethodGet, "/v1/config"}, {http.MethodPut, "/v1/config/builds"}, {http.MethodPut, "/v1/config/builds/profiles/x"},
+				{http.MethodGet, "/v1/vms"}, {http.MethodPost, "/v1/vms"}, {http.MethodDelete, "/v1/vms/x"},
+				{http.MethodPost, "/v1/vms/x/exec"}, {http.MethodPut, "/v1/vms/x/owner"}, {http.MethodGet, "/v1/vms/x/endpoints/e/proxy/"},
+				{http.MethodPost, "/v1/drives"}, {http.MethodDelete, "/v1/drive-snapshots/x"}, {http.MethodPost, "/v1/devices"},
+				{http.MethodGet, "/v1/admin/webhooks"}, {http.MethodPost, "/v1/admin/webhooks"}, {http.MethodPost, "/v1/admin/reload"},
+				{http.MethodPost, "/v1/admin/keys"}, {http.MethodPut, "/v1/admin/policy"}, {http.MethodPut, "/v1/policy/shared"},
+				{http.MethodPost, "/v1/images/import"}, {http.MethodPost, "/v1/jobs"}, {http.MethodPost, "/v1/future/route"},
+			} {
+				if ok, why := pe.Evaluate(p, r[0], r[1]); !ok {
+					t.Errorf("Evaluate(%s %s): %s", r[0], r[1], why)
+				}
+			}
+			if !pe.DriveSnapshotAdminAccess(p).Operator() || !pe.IsDriveOperator(p) {
+				t.Error("drive snapshots or drives are limited")
+			}
+			if !pe.HostShareAccess(p).All() || !pe.HostShareAccessForOwner(tc.name).All() || !pe.HostShareAccessForOwnerEnforced(tc.name).All() {
+				t.Error("host shares are limited")
+			}
+			if !pe.ImageAccess(p).All() || !pe.PrivateImageAccess(p).All() {
+				t.Error("images are limited")
+			}
+			if !pe.JobAccess(p).All() {
+				t.Error("jobs are limited")
+			}
+			if !pe.MayChangeAnyTag(p) || pe.CheckNewVM(p, "other", []string{"ci"}) != nil {
+				t.Error("a protected tag limits it")
+			}
+			if !MayActFor(pe, p, "other") {
+				t.Error("it may not act for another identity")
+			}
+			lim, ok := pe.EffectiveLimits(p)
+			open := domain.OpenLimits()
+			if !ok || !reflect.DeepEqual(lim.JobDeviceClasses, open.JobDeviceClasses) || !reflect.DeepEqual(lim.VMDeviceClasses, open.VMDeviceClasses) ||
+				!lim.AllowPersistentHardware || !reflect.DeepEqual(lim.PersistentDeviceClasses, open.PersistentDeviceClasses) || lim.MaxPersistentHardwareVMs != 0 {
+				t.Errorf("limits = %+v, want all hardware", lim)
+			}
+
+			wantTier := TierDelegated
+			if tc.super {
+				wantTier = TierSuper
+			}
+			if got := authority.Tier(p, true); got != wantTier {
+				t.Errorf("tier = %v, want %v", got, wantTier)
+			}
+			if got := authority.IsProtectedIdentity(tc.name); got != tc.super {
+				t.Errorf("IsProtectedIdentity = %v, want %v", got, tc.super)
+			}
+
+			for _, c := range []string{CapJobDelegatedRead, CapJobAssertProject, CapJobReadTeamPrefix + "x"} {
+				if pe.GrantsExplicitCapability(p, c) {
+					t.Errorf("explicit-only %s granted without naming it", c)
+				}
+				if !pe.GrantsExplicitCapability(who("svc"), c) {
+					t.Errorf("%s not granted by name", c)
+				}
+			}
+			if got := pe.ExplicitCapabilitiesWithPrefix(p, "job:"); got != nil {
+				t.Errorf("explicit capabilities = %v, want none", got)
+			}
+		})
+	}
+
+	// An explicit hardware limit on the rule still applies, and key:admin stays narrow.
+	if lim, _ := pe.EffectiveLimits(who("limitedops")); !reflect.DeepEqual(lim.JobDeviceClasses, []domain.DeviceClass{"gpu"}) || lim.VMDeviceClasses != nil {
+		t.Errorf("limits of a limited admin rule = %+v, want gpu jobs only", lim)
+	}
+	for _, c := range []string{CapNodeAdmin, CapPolicyDelegate, capVMLaunch, futureCapability} {
+		if ok, _ := pe.CheckCapability(who("keybot"), c); ok {
+			t.Errorf("key:admin grants %s", c)
+		}
+	}
+}
+
+// No scope can limit a rule that grants everything.
+func TestScopesCannotLimitAdminTiers(t *testing.T) {
+	t.Parallel()
+	for _, c := range []string{"*", CapNodeAdmin, CapPolicyAdmin, CapPolicyDelegate} {
+		for scope, cap := range map[string]string{
+			`"vm_scope": {"owner": "self"}`:                            capVMLaunch,
+			`"job_scope": {"build_profiles": ["rust"]}`:                capBuildSubmit,
+			`"share_scope": {"shares": ["accounts"]}`:                  CapHostShareAttach,
+			`"image_scope": {"repositories": ["ghcr.io/example/app"]}`: CapImageImport,
+		} {
+			_, err := ParsePolicy([]byte(`{"nexus": [{"principals": ["x"], "capabilities": ["` + c + `", "` + cap + `"], ` + scope + `}]}`))
+			if err == nil || !strings.Contains(err.Error(), `cannot limit "*", "node:admin", "policy:admin" or "policy:delegate"`) {
+				t.Errorf("%s on a rule granting %s: err = %v", scope, c, err)
+			}
+		}
 	}
 }

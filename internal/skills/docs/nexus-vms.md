@@ -243,7 +243,7 @@ Access:
 ### Restricted shares
 
 `restricted: true` on a share (not with `auto_attach`) lets only callers that the policy grants `host-share:attach` for
-it attach it, plus `*`, `node:admin`, the local host and cluster peers. `share_scope` limits a grant to some entries:
+it attach it, plus `*`, `node:admin`, `policy:admin`, `policy:delegate`, the local host and cluster peers. `share_scope` limits a grant to some entries:
 
 ```jsonc
 { "principals": ["group:team-a"], "capabilities": ["vm:launch", "host-share:attach"],

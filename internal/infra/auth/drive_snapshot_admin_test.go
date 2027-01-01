@@ -18,6 +18,7 @@ const snapshotAdminPolicy = `{
 	"nexus": [
 		{"principals": ["group:root"], "capabilities": ["*"]},
 		{"principals": ["group:ops"], "capabilities": ["policy:delegate", "key:admin"]},
+		{"principals": ["keybot"], "capabilities": ["key:admin"]},
 		{"principals": ["group:snapadmin"], "capabilities": ["drive:snapshot-admin"]},
 		{"principals": ["group:agents"], "capabilities": ["drive:create"], "vm_scope": {"owner": "self"}},
 	],
@@ -55,9 +56,12 @@ func TestDriveSnapshotAdminAccess(t *testing.T) {
 	if a := pe.DriveSnapshotAdminAccess(p("builder")); a.Allows("builder", nil) {
 		t.Error("an agent may administer its own drive's snapshots")
 	}
+	if a := pe.DriveSnapshotAdminAccess(p("opsbot")); !a.Operator() {
+		t.Error("policy:delegate doesn't imply drive:snapshot-admin")
+	}
 	// A caller that no rule scopes and none grants the capability gets nothing.
-	if a := pe.DriveSnapshotAdminAccess(p("opsbot")); a.Allows("builder", nil) {
-		t.Error("a delegated admin may administer snapshots")
+	if a := pe.DriveSnapshotAdminAccess(p("keybot")); a.Any() {
+		t.Error("a key admin may administer snapshots")
 	}
 
 	caps := func(method, path string) []string { c, _ := capabilitiesForHTTP(method, path); return c }

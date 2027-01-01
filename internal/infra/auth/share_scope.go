@@ -105,7 +105,7 @@ func checkShareScope(rule NexusPolicyRule) error {
 	case rule.ShareScope == nil:
 		return nil
 	case grantsAll(rule):
-		return fmt.Errorf("share_scope cannot limit \"*\" or %q; grant them in a rule of their own", capNodeAdmin)
+		return errors.New("share_scope cannot limit " + unscopedCapabilities + "; grant them in a rule of their own")
 	case !slices.Contains(rule.Capabilities, CapHostShareAttach):
 		return fmt.Errorf("share_scope limits only %q, which the rule does not grant", CapHostShareAttach)
 	}
@@ -113,7 +113,7 @@ func checkShareScope(rule NexusPolicyRule) error {
 }
 
 // grantsShareAttach reports whether rule grants host-share:attach by name.
-// "*" and node:admin are not counted: they are
+// The grants of grantsAll are not counted: they are
 // wider grants of their own.
 func grantsShareAttach(rule NexusPolicyRule) bool {
 	return slices.ContainsFunc(rule.Capabilities, func(c string) bool {
@@ -171,7 +171,7 @@ func (a HostShareAccess) Shares() string {
 // HostShareAccess returns the restricted host share entries p may attach. A
 // caller may attach everything when it is scope-exempt (no policy, no nexus
 // rules, the local host or a cluster peer), or a rule matching it grants "*",
-// node:admin or host-share:attach without a share_scope. Otherwise it may
+// node:admin, policy:admin, policy:delegate, or host-share:attach without a share_scope. Otherwise it may
 // attach what the share_scopes of the rules granting it host-share:attach
 // cover, combined. An acl rule grants nothing here.
 func (e *PolicyEngine) HostShareAccess(p Principal) HostShareAccess {

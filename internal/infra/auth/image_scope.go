@@ -102,7 +102,7 @@ func checkImageScope(rule NexusPolicyRule) error {
 	case rule.ImageScope == nil:
 		return nil
 	case grantsAll(rule):
-		return fmt.Errorf("image_scope cannot limit \"*\" or %q; grant them in a rule of their own", capNodeAdmin)
+		return errors.New("image_scope cannot limit " + unscopedCapabilities + "; grant them in a rule of their own")
 	case !slices.Contains(rule.Capabilities, CapImageImport):
 		return fmt.Errorf("image_scope limits only %q, which the rule does not grant", CapImageImport)
 	}
@@ -165,8 +165,8 @@ func (a ImageAccess) Repositories() string {
 // ImageAccess returns the image repositories p may import into, once the
 // request itself was admitted. A caller that a rule with an image_scope
 // matches is limited to the repositories of all such rules, unless another
-// rule grants it image:import without one, or grants "*" or node:admin. An
-// acl rule does not lift the limit.
+// rule grants it image:import without one, or grants "*", node:admin,
+// policy:admin or policy:delegate. An acl rule does not lift the limit.
 func (e *PolicyEngine) ImageAccess(p Principal) ImageAccess {
 	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.ImageScope != nil }) {
 		return AllImages()
@@ -197,7 +197,7 @@ func (e *PolicyEngine) ImageAccess(p Principal) ImageAccess {
 // denies by default: a caller is limited to the repositories of the
 // image_scope rules that match it, and a caller no such rule matches gets
 // none. Only an exempt principal, or a rule without an image_scope that
-// grants "*" or node:admin, lifts the limit.
+// grants "*", node:admin, policy:admin or policy:delegate, lifts the limit.
 func (e *PolicyEngine) PrivateImageAccess(p Principal) ImageAccess {
 	if e.scopeExempt(p, func(rule NexusPolicyRule) bool { return rule.ImageScope != nil }) {
 		return AllImages()
