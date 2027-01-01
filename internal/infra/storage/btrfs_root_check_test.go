@@ -64,7 +64,7 @@ func TestCheckBtrfsSharedRoot(t *testing.T) {
 			fsids:   map[string]string{"/": "root", "/srv/nexus": "root"},
 			missing: dir, mountRoot: "/",
 			want:      &BtrfsSharedRootWarning{DrivesDir: dir, FSID: "root", SharedRoot: true},
-			inMessage: dir,
+			inMessage: "the root filesystem (/):",
 		},
 		{
 			name: "quota disabled", quotaOff: true,
@@ -106,8 +106,8 @@ func TestCheckBtrfsSharedRoot(t *testing.T) {
 			if (got == nil) != (tt.want == nil) || (got != nil && *got != *tt.want) {
 				t.Fatalf("got %+v, want %+v", got, tt.want)
 			}
-			if got != nil && (!strings.Contains(got.Message(), tt.inMessage) || !strings.Contains(got.Message(), "dedicated Btrfs filesystem")) {
-				t.Fatalf("message %q, want it to contain %q", got.Message(), tt.inMessage)
+			if got != nil && (!strings.Contains(got.Message(), tt.inMessage) || !strings.Contains(got.Message(), "dedicated Btrfs filesystem") || strings.Contains(got.Message(), dir)) {
+				t.Fatalf("message %q, want it to contain %q and no host path", got.Message(), tt.inMessage)
 			}
 		})
 	}

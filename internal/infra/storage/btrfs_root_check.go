@@ -29,7 +29,8 @@ type BtrfsSharedRootWarning struct {
 	HasSnapshots bool
 }
 
-// Message explains the problem and the fix.
+// Message explains the problem and the fix. It is shown in the node status, so
+// it names no host path.
 func (w *BtrfsSharedRootWarning) Message() string {
 	var with string
 	switch {
@@ -40,9 +41,9 @@ func (w *BtrfsSharedRootWarning) Message() string {
 	default:
 		with = "system snapshots (" + systemSnapshotsDir + ")"
 	}
-	return fmt.Sprintf("drives-dir %s has Btrfs quotas enabled and shares its filesystem with %s: "+
+	return fmt.Sprintf("drives-dir has Btrfs quotas enabled and shares its filesystem with %s: "+
 		"deleting snapshots there can stall all writes to the filesystem for a long time. "+
-		"Put drives-dir on a dedicated Btrfs filesystem.", w.DrivesDir, with)
+		"Put drives-dir on a dedicated Btrfs filesystem.", with)
 }
 
 // btrfsRootProbe is what the check reads from the host.
