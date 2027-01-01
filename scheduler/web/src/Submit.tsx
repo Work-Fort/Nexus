@@ -315,7 +315,7 @@ export function Submit() {
           </Show>
           <Show when={needs().length > 0}>
             <p class="ls-muted" data-field="resource-help">
-              Some tools need an external host: nexus checks that it is ready before the job's first step that uses it, wakes it if it is not, and the wait is not counted as running time.{" "}
+              Some tools need an external host: Compute checks that it is ready before the job's first step that uses it, wakes it if it is not, and the wait is not counted as running time.{" "}
               <For each={needs()}>
                 {(n, i) => (
                   <span data-tool={n.tool}>

@@ -196,7 +196,7 @@ func TestUIHealthVersionAndHash(t *testing.T) {
 	if err := wire.Unmarshal([]byte(body), &manifest); err != nil {
 		t.Fatalf("decode /ui/health: %v", err)
 	}
-	if manifest.GetName() != "nexus" || manifest.GetLabel() != "Nexus" || manifest.GetRoute() != "/nexus" || manifest.GetDisplay() != "menu" ||
+	if manifest.GetName() != "nexus" || manifest.GetLabel() != "Compute" || manifest.GetRoute() != "/nexus" || manifest.GetDisplay() != "menu" ||
 		len(manifest.GetWsPaths()) != 1 || manifest.GetWsPaths()[0] != "/v1/vms/{id}/console" ||
 		manifest.GetVersion() != "v0.30.6" || manifest.GetUiHash() != wantHash || manifest.GetStatus() != "ok" ||
 		manifest.GetCommandsPath() != "/v1/commands" || !strings.Contains(body, `"commands_path":"/v1/commands"`) ||

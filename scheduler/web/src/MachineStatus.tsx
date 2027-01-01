@@ -86,7 +86,7 @@ function Now() {
     if (held()) return "";
     if (serving()) return serving()!;
     // a unit someone else changed is headline news only when a job is about to run on it
-    if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside nexus" : "";
+    if (q()?.installed === "foreign") return (counts().pending ?? 0) > 0 ? "the Gufo unit was changed outside Compute" : "";
     return q()?.installed === "variant" ? "a variant is installed" : q()?.installed === "baseline" ? "baseline installed" : "";
   };
   // the running job in words: the same information its bar shows
@@ -411,7 +411,7 @@ function Now() {
             Gufo <i class="ls-dot" />
           </span>
           <Show when={q()?.installed === "foreign"}>
-            <span class="ls-value ls-value-words">Changed outside nexus</span>
+            <span class="ls-value ls-value-words">Changed outside Compute</span>
             <span class="ls-muted ls-small">
               Not the baseline, and not a variant this queue installed. Unit sha256{" "}
               <span class="ls-mono">{q()?.installed_sha}…</span>, first seen{" "}
@@ -603,7 +603,7 @@ function GpuClocks() {
             </Show>
             <Show when={g().pinned}>
               <span class="ls-gpu-pin">
-                <void-badge color="info" variant="outline" data-field="gpu-pinned" title="nexus has a GPU clock setting applied; it is put back when the step ends.">
+                <void-badge color="info" variant="outline" data-field="gpu-pinned" title="Compute has a GPU clock setting applied; it is put back when the step ends.">
                   pinned
                 </void-badge>
                 <Show when={g().requested}>

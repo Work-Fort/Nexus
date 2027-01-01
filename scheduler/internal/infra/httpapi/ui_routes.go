@@ -22,7 +22,7 @@ const ServiceIcon = "server"
 func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
 	m := &commonv1.ServiceManifest{
 		Name:    "nexus",
-		Label:   "Nexus",
+		Label:   "Compute",
 		Route:   "/nexus",
 		Display: "menu",
 		// Symbolic key of Scope's closed icon registry, never markup or a URL.
@@ -46,8 +46,8 @@ func uiManifest(version, uiHash, status string) *commonv1.ServiceManifest {
 	return m
 }
 
-const noUI = `<!doctype html><meta charset="utf-8"><title>nexus</title>
-<p>This nexus binary was built without the web page. Build it with <code>mise run build</code>.</p>
+const noUI = `<!doctype html><meta charset="utf-8"><title>Compute</title>
+<p>This Compute binary was built without the web page. Build it with <code>mise run build</code>.</p>
 <p>The API is at <a href="/docs">/docs</a>.</p>
 `
 

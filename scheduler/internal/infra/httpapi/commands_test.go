@@ -193,7 +193,7 @@ func clusterMarkdown(t *testing.T, h http.Handler) string {
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Title != "Nexus Cluster Status" || !out.Shareable || strings.TrimSpace(out.Body) == "" {
+	if out.Title != "Compute Cluster Status" || !out.Shareable || strings.TrimSpace(out.Body) == "" {
 		t.Fatalf("answer: %+v", out)
 	}
 	return out.Body

@@ -266,7 +266,7 @@ export function resourceStateWords(state: string): string {
 // resourceYieldWords says what happens to a job that yielded because a resource went away.
 export function resourceYieldWords(resource: string, step: string | undefined, exit: number | undefined): string {
   const no = (step ?? "").split("-")[0] || "the step";
-  return `yielded: the tool exited ${exit ?? "with a yield status"} because ${resource} went away; nexus wakes ${resource} and puts the job back in line by itself, and step ${no} then runs again with its results kept`;
+  return `yielded: the tool exited ${exit ?? "with a yield status"} because ${resource} went away; Compute wakes ${resource} and puts the job back in line by itself, and step ${no} then runs again with its results kept`;
 }
 
 // machineTime shows an RFC 3339 time as the machine's own wall clock, "2030-05-04 10:00:00", without

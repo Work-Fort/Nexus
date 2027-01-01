@@ -121,7 +121,7 @@ const peerList = { self: "walk-box", allow_write: false, peers: [{ name: "mill-b
 test("TestJobsMasterDetailTabsAndActions", async ({ page }) => {
   await page.setViewportSize(desktop);
   const calls = await openJobs(page);
-  await expect(page.locator(".ls-brand")).toHaveAttribute("aria-label", "Nexus");
+  await expect(page.locator(".ls-brand")).toHaveAttribute("aria-label", "Compute");
   await expect(nav(page, "jobs")).toHaveAttribute("aria-current", "page");
   await expect(page.locator("[data-field='nav-count-jobs']")).toHaveText("7");
   await expect(page.locator("[data-field='nav-count-storage']")).toHaveText("2");

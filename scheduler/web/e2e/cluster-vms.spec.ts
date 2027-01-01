@@ -33,7 +33,7 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
         }, theme);
 
         await page.goto(`${srv.url}/ui/#/`);
-        await expect(page.locator(".ls-nav")).toContainText("Nexus");
+        await expect(page.locator(".ls-nav")).toContainText("Compute");
         await expect(page.locator('[data-field="machine-select"]')).toContainText("primary-node");
         await page.waitForTimeout(300);
         await page.screenshot({ path: join(shotsDir, `phase7-queue-${vp.name}-${theme}.png`), fullPage: true });
