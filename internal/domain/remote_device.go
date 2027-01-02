@@ -228,6 +228,44 @@ type RemoteDeviceAuthzChecker interface {
 	CheckDeviceUse(ctx context.Context, req RemoteDeviceAuthzRequest) (allowed bool, reason string, err error)
 }
 
+// Actions of a RemoteDeviceShareEvent.
+const (
+	RemoteDeviceShared       = "shared"
+	RemoteDeviceShareRevoked = "revoked"
+)
+
+// Scopes of a RemoteDeviceShareEvent.
+const (
+	// RemoteDeviceShareLease: the owner lent the device (a lease with LentBy).
+	RemoteDeviceShareLease = "lease"
+	// RemoteDeviceShareSession: the owner added the agent to the list of a
+	// session-only device.
+	RemoteDeviceShareSession = "session"
+)
+
+// RemoteDeviceShareEvent says that a device was shared with one agent, or taken
+// back. It is a notice only and gives no access. It has no field for the
+// device's label, serial or endpoint, which must not leave Nexus with it.
+type RemoteDeviceShareEvent struct {
+	Action    string
+	Kind      string
+	DeviceID  string
+	Recipient string // the agent
+	Sharer    string // the device's owner
+	Scope     string
+	// Version names this share of the device with Recipient. It is the same in
+	// both events of a share and never comes back.
+	Version string
+	// ExpiresAt is when the access ends, nil = until it is revoked.
+	ExpiresAt *time.Time
+}
+
+// RemoteDeviceShareNotifier passes share events on. An error that wraps
+// ErrUnavailable may be tried again. A nil notifier means that nobody is told.
+type RemoteDeviceShareNotifier interface {
+	NotifyRemoteDeviceShare(ctx context.Context, ev RemoteDeviceShareEvent) error
+}
+
 // RemoteDeviceForward is the firewall opening for one lease: only SrcIP may
 // reach DstIP:DstPort over TCP.
 type RemoteDeviceForward struct {

@@ -251,6 +251,7 @@ func (m *Manager) grantRemote(ctx context.Context, d *device, g grant, unreserve
 	}
 	m.mu.Unlock()
 	m.opts.Log.Info("remote device leased to a vm on another node", "device", d.id, "lease", l.id, "generation", gen, "vm", g.vmID, "vm_node", rb.VMNodeID, "endpoint", endpoint)
+	m.shareBridged(l)
 	return l, nil
 }
 

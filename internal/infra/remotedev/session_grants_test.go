@@ -84,7 +84,7 @@ func grantees(agents []string, teams ...string) domain.SessionDeviceGrants {
 
 func (e *testEnv) put(t *testing.T, id string, g domain.SessionDeviceGrants) {
 	t.Helper()
-	if _, _, err := e.m.PutSessionGrants(id, 0, g, nil); err != nil {
+	if _, _, err := e.m.PutSessionGrants(id, 0, g, false, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -234,7 +234,7 @@ func TestSessionGrantsNotOnStandingDevices(t *testing.T) {
 	if _, _, err := e.m.SessionGrants(id, nil); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("get: %v", err)
 	}
-	if _, _, err := e.m.PutSessionGrants(id, 0, grantees([]string{"agt_1"}), nil); !errors.Is(err, domain.ErrValidation) {
+	if _, _, err := e.m.PutSessionGrants(id, 0, grantees([]string{"agt_1"}), false, nil); !errors.Is(err, domain.ErrValidation) {
 		t.Fatalf("put: %v", err)
 	}
 	f.start("vm1", "agt_1", "flow")
@@ -426,11 +426,11 @@ func TestSessionGrantChangeReachesOtherNodes(t *testing.T) {
 	key := DeviceKey("alice", "adb", "TAB")
 	epoch := own.row(key).Epoch
 	_, before := own.projection(key)
-	if _, _, err := e.m.PutSessionGrants(id, epoch, grantees([]string{"agt_1"}), nil); err != nil {
+	if _, _, err := e.m.PutSessionGrants(id, epoch, grantees([]string{"agt_1"}), false, nil); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { _, rev := own.projection(key); return rev > before }, "the projection to be committed again")
-	if _, _, err := e.m.PutSessionGrants(id, epoch+1, domain.SessionDeviceGrants{}, nil); !errors.Is(err, ErrStaleEpoch) {
+	if _, _, err := e.m.PutSessionGrants(id, epoch+1, domain.SessionDeviceGrants{}, false, nil); !errors.Is(err, ErrStaleEpoch) {
 		t.Fatalf("stale epoch: %v", err)
 	}
 	e.wantGrants(t, id, 1, 0)

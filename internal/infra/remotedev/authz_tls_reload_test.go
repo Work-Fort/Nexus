@@ -12,6 +12,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -58,9 +59,38 @@ func writeSelfSigned(t *testing.T, cn, cert, key string, mod time.Time) {
 	}
 }
 
-// The authz client presents a renewed client certificate on new connections without
-// being rebuilt.
+// The clients of Hive and Flow present a renewed client certificate on new
+// connections without being rebuilt.
 func TestHiveAuthzReloadsRenewedClientCertificate(t *testing.T) {
+	testReloadsClientCertificate(t, func(url, ca, cert, key string) (*http.Client, func() error, error) {
+		h, err := NewHiveAuthz(HiveAuthzConfig{URL: url, CertFile: cert, KeyFile: key, CAFile: ca})
+		if err != nil {
+			return nil, nil, err
+		}
+		return h.client, func() error {
+			ok, _, err := h.CheckDeviceUse(context.Background(), domain.RemoteDeviceAuthzRequest{Principal: "agent-1", Kind: "adb", Serial: "S1"})
+			if err == nil && !ok {
+				err = errors.New("denied")
+			}
+			return err
+		}, nil
+	})
+}
+
+func TestFlowSharesReloadsRenewedClientCertificate(t *testing.T) {
+	testReloadsClientCertificate(t, func(url, ca, cert, key string) (*http.Client, func() error, error) {
+		f, err := NewFlowShares(FlowSharesConfig{URL: url, CertFile: cert, KeyFile: key, CAFile: ca})
+		if err != nil {
+			return nil, nil, err
+		}
+		return f.client, func() error {
+			return f.NotifyRemoteDeviceShare(context.Background(), domain.RemoteDeviceShareEvent{Action: domain.RemoteDeviceShared})
+		}, nil
+	})
+}
+
+func testReloadsClientCertificate(t *testing.T, dial func(url, ca, cert, key string) (*http.Client, func() error, error)) {
+	t.Helper()
 	var mu sync.Mutex
 	var seen []string
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,16 +116,15 @@ func TestHiveAuthzReloadsRenewedClientCertificate(t *testing.T) {
 	t0 := time.Now().Add(-time.Hour)
 	writeSelfSigned(t, "nexus-old", cert, key, t0)
 
-	h, err := NewHiveAuthz(HiveAuthzConfig{URL: srv.URL, CertFile: cert, KeyFile: key, CAFile: ca})
+	client, call, err := dial(srv.URL, ca, cert, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check := func() string {
 		t.Helper()
-		h.client.CloseIdleConnections() // a renewal applies to new connections
-		ok, _, err := h.CheckDeviceUse(context.Background(), domain.RemoteDeviceAuthzRequest{Principal: "agent-1", Kind: "adb", Serial: "S1"})
-		if err != nil || !ok {
-			t.Fatalf("check: %v %v", ok, err)
+		client.CloseIdleConnections() // a renewal applies to new connections
+		if err := call(); err != nil {
+			t.Fatal(err)
 		}
 		mu.Lock()
 		defer mu.Unlock()
