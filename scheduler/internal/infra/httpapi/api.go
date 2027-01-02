@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -729,7 +730,7 @@ func WithMiddleware(next http.Handler, log *slog.Logger) http.Handler {
 					// connection, so the client sees an incomplete response.
 					panic(rec)
 				}
-				log.Error("handler panic", "path", loggedPath(r.URL.Path))
+				log.Error("handler panic", "path", loggedPath(r.URL.Path), "panic", fmt.Sprint(rec), "stack", string(debug.Stack()))
 				http.Error(w, `{"title":"internal error"}`, http.StatusInternalServerError)
 				return
 			}

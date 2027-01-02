@@ -170,8 +170,17 @@ func (s *VMService) takeDriveSnapshot(ctx context.Context, d *domain.Drive, name
 		return nil, fmt.Errorf("record drive snapshot: %w", err)
 	}
 	log.Info("drive snapshot created", "id", snap.ID, "drive", d.Name, "drive_id", d.ID, "name", snap.Name,
-		"kind", snap.Kind, "schedule_id", snap.ScheduleID, "expires_at", snap.ExpiresAt, "principal", snap.CreatedBy)
+		"kind", snap.Kind, "schedule_id", snap.ScheduleID, "expires_at", expiryForLog(snap.ExpiresAt), "principal", snap.CreatedBy)
 	return snap, nil
+}
+
+// expiryForLog is a snapshot expiry as it is logged. The logger calls String on
+// a *time.Time even when it is nil, which panics, so never log the pointer.
+func expiryForLog(t *time.Time) string {
+	if t == nil {
+		return "never"
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 // checkLocalNode refuses an action on something that lives on another node.
@@ -466,7 +475,7 @@ func (s *VMService) SetDriveSnapshotExpiry(ctx context.Context, id string, expir
 		return nil, err
 	}
 	log.Info("drive snapshot expiry changed", "id", snap.ID, "drive", snap.DriveName, "drive_id", snap.DriveID,
-		"from", snap.ExpiresAt, "to", expiresAt, "principal", principalName(ctx))
+		"from", expiryForLog(snap.ExpiresAt), "to", expiryForLog(expiresAt), "principal", principalName(ctx))
 	snap.ExpiresAt = expiresAt
 	return snap, nil
 }
