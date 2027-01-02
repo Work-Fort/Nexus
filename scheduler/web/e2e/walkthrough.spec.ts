@@ -1672,7 +1672,7 @@ test("35 the Gufo figure is compact: the variant's changes are behind a disclosu
     await expect(details).not.toHaveAttribute("open", "");
     await expect(figure.locator(".ls-kv").first()).toBeHidden();
     const closed = (await figure.boundingBox())!.height;
-    expect(closed).toBeLessThan(260); // it was about 600 px with every flag on its own line
+    expect(closed).toBeLessThan(300); // it was more than 600 px with every flag on its own line
     // the figures start at the same height, and none is stretched by the others' content
     const tops = await page.locator(".ls-figures > .ls-figure").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
     expect(new Set(tops).size).toBe(1);

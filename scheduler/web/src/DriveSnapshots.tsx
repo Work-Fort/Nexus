@@ -93,7 +93,7 @@ export function ConfirmButton(props: { label: string; confirm: string; disabled?
       >
         {props.confirm}
       </void-button>
-      <void-button size="sm" variant="ghost" ref={listen("void-click", () => setAsking(false))}>
+      <void-button size="sm" ref={listen("void-click", () => setAsking(false))}>
         Cancel
       </void-button>
     </Show>
@@ -562,7 +562,7 @@ export function DriveSnapshotsPanel(props: {
                 >
                   Set space
                 </void-button>
-                <void-button size="sm" variant="ghost" ref={listen("void-click", () => setSpaceDraft(null))}>
+                <void-button size="sm" ref={listen("void-click", () => setSpaceDraft(null))}>
                   Cancel
                 </void-button>
               </span>

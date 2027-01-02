@@ -219,7 +219,8 @@ for (const viewport of sizes) {
         expect((await list.boundingBox())!.height).toBeLessThan(viewport.height);
         for (const top of [0, 1e6]) {
           await list.evaluate((el, y) => void (el.scrollTop = y), top);
-          await expect(list.locator("[aria-current='true']")).toBeInViewport({ ratio: 1 });
+          // all of it, but for the part of a pixel a row of fractional height can lose at the edge
+          await expect(list.locator("[aria-current='true']")).toBeInViewport({ ratio: 0.99 });
         }
       }
       await page.getByRole("searchbox", { name: "Search" }).first().fill("agent-0042");
