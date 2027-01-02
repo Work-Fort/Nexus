@@ -2820,9 +2820,28 @@ test("50 engine states: made, verified, picked on the submit page with overrides
     await form.locator("void-textarea[data-field='server'] textarea").fill(JSON.stringify({ ...ENV_ENGINE_SERVER, env: { ...ENV_ENGINE_SERVER.env, EXAMPLE_CTX: "1" } }));
     await button(form, "save-engine-state").click();
     await expect(page.locator("void-toast-container")).toContainText("EXAMPLE_CTX");
+    // the note lies over the open dialog and can be pressed there
+    const note = page.locator("void-toast").first();
+    const onTop = () =>
+      note.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest("void-toast") === el;
+      });
+    await expect.poll(onTop).toBe(true);
+    await note.locator("void-toast-close button").click({ timeout: 5_000 });
+    await expect(page.locator("void-toast")).toHaveCount(0);
+    await expect(form).toBeVisible();
+    // a note that outlives the dialog goes back into the page's flow
+    await form.locator("void-textarea[data-field='server'] textarea").fill("{");
+    await button(form, "save-engine-state").click();
+    await expect(note).toContainText("not JSON");
+    await expect.poll(onTop).toBe(true);
     await form.locator("void-textarea[data-field='server'] textarea").fill(JSON.stringify(ENV_ENGINE_SERVER));
     await button(form, "save-engine-state").click();
     await expect(form).toHaveCount(0);
+    await expect(note).toContainText("not JSON");
+    expect(await page.locator("void-toast-container").evaluate((el) => !el.matches(":popover-open") && el.closest(".ls-main") !== null)).toBe(true);
+    await noteCoversNothing(page);
     const row = (name: string) => panel.locator(`tr[data-engine-state="${name}"]`);
     await expect(row("env-fast")).toBeVisible();
     await expect(row("env-fast").locator("[data-field='check-mark']")).toHaveText("verified"); // the check ran in the background

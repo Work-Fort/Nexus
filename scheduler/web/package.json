@@ -12,8 +12,8 @@
     "@fontsource-variable/inter": "6.0.2",
     "@fontsource-variable/jetbrains-mono": "6.0.2",
     "@solidjs/web": "^2.0.6",
-    "@voidable/theme": "0.95.0",
-    "@voidable/ui": "0.95.0",
+    "@voidable/theme": "0.97.1",
+    "@voidable/ui": "0.97.1",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "solid-js": "^2.0.6"
