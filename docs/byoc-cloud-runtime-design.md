@@ -652,7 +652,9 @@ window of 15 seconds. The status says `interrupted`, never has exit code 0, and
 is never read as out of memory; the node maps it to `cloud_interrupted`. A step
 past its timeout is stopped the same way, with a grace of 10 seconds. These are
 upper bounds: the provider decides how long the task has after SIGTERM and may
-kill it sooner, and then the provider's own exit report is all there is.
+kill it sooner, and then the provider's own exit report is all there is. On AWS
+Batch the main container's stop timeout is set to 120 seconds, the most Fargate
+allows, because the default of 30 seconds is shorter than these windows.
 
 ### 7.5 Lifetimes and limits of pre-signed staging
 
@@ -877,7 +879,8 @@ definitions**, because the image is part of a job definition and cannot be
 overridden per submission.
 
 - **Job definition.** One per distinct combination of image digest, stager
-  image digest, platform, architecture, roles and secret references, named
+  image digest, platform, architecture, roles, secret references and the main
+  container's stop timeout, named
   `nexus-<pool>-<hash>`. Found by name, registered if absent. Definitions
   unused for 30 days are deregistered by the reaper. It declares the init
   and main containers, the shared volume, the log configuration, and for

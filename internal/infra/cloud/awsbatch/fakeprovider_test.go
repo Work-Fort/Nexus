@@ -8,6 +8,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/batch"
 
 	"github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/awsfake"
@@ -48,6 +49,16 @@ func TestAgainstFakeProvider(t *testing.T) {
 
 	if _, err := r.Run(ctx, spec("nx-c1-a")); err != nil {
 		t.Fatal(err)
+	}
+	defs, err := r.o.Batch.DescribeJobDefinitions(ctx, &batch.DescribeJobDefinitionsInput{
+		JobDefinitionName: aws.String(r.DefinitionName(spec("nx-c1-a"))), Status: aws.String("ACTIVE"),
+	})
+	if err != nil || len(defs.JobDefinitions) != 1 {
+		t.Fatalf("definitions %+v %v", defs, err)
+	}
+	cs := defs.JobDefinitions[0].EcsProperties.TaskProperties[0].Containers
+	if len(cs) != 2 || aws.ToString(cs[1].Name) != mainContainer || aws.ToInt32(cs[1].StopTimeout) != 120 {
+		t.Fatalf("registered containers %+v, want main with a stop timeout of 120", cs)
 	}
 	r2, _ := NewFromConfig(cfg, r.o) // restarted: adopts by name
 	if _, err := r2.Run(ctx, spec("nx-c1-a")); err != nil {

@@ -4,6 +4,7 @@ package awsbatch
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -417,6 +418,58 @@ func TestDefinitionHashInputs(t *testing.T) {
 	r2, _ := New(Options{Pool: "burst", ClusterID: "c1", JobQueue: "q", ExecutionRoleARN: "arn:other", LogGroup: "lg", Batch: &fakeBatch{}, Logs: &fakeLogs{}})
 	if r2.DefinitionName(base) == name {
 		t.Error("role did not change the definition")
+	}
+}
+
+// A definition registered before StopTimeout was set has the name hashed
+// without it. It must not be reused, or its tasks keep the 30-second default.
+func TestDefinitionWithoutStopTimeoutIsReplaced(t *testing.T) {
+	r, fb, _ := newRT(t, PlatformFargate)
+	s := spec("nx-c1-a")
+	b, err := json.Marshal(r.defKey(s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var key map[string]any
+	if err := json.Unmarshal(b, &key); err != nil {
+		t.Fatal(err)
+	}
+	if key["stop_timeout_s"] != float64(120) {
+		t.Fatalf("stop timeout in the definition key = %v, want 120", key["stop_timeout_s"])
+	}
+	// The name the previous release gave this spec's definition.
+	const old = "nexus-burst-a2e03fd5768b0411"
+	fb.defs = append(fb.defs, types.JobDefinition{
+		JobDefinitionName: aws.String(old), JobDefinitionArn: aws.String("arn:def/" + old + ":1"),
+		Revision: aws.Int32(1), Status: aws.String("ACTIVE"),
+	})
+	if _, err := r.Run(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if fb.registers != 1 {
+		t.Fatalf("registered %d definitions, want a new one", fb.registers)
+	}
+	if got := aws.ToString(fb.submits[0].JobDefinition); got != "arn:def/"+r.DefinitionName(s)+":1" || strings.Contains(got, old) {
+		t.Fatalf("submitted with definition %s", got)
+	}
+}
+
+func TestMainContainerStopTimeout(t *testing.T) {
+	for _, platform := range []string{PlatformFargate, PlatformEC2} {
+		for _, withInit := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/init=%v", platform, withInit), func(t *testing.T) {
+				r, _, _ := newRT(t, platform)
+				s := spec("nx-c1-a")
+				if !withInit {
+					s.Init = nil
+				}
+				cs := r.DefinitionInput(s).EcsProperties.TaskProperties[0].Containers
+				main := cs[len(cs)-1]
+				if aws.ToString(main.Name) != mainContainer || aws.ToInt32(main.StopTimeout) != 120 {
+					t.Fatalf("container %s stop timeout = %d, want main with 120", aws.ToString(main.Name), aws.ToInt32(main.StopTimeout))
+				}
+			})
+		}
 	}
 }
 
