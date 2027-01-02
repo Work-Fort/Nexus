@@ -26,7 +26,6 @@ test("screenshots of the MicroVMs page", async ({ browser }) => {
     for (const vp of [{ n: "1440", width: 1440, height: 900 }, { n: "390", width: 390, height: 844 }]) {
       const page = await browser.newPage({ viewport: vp, colorScheme: theme });
       let vms = few;
-      await page.addInitScript((chosen) => localStorage.setItem("nexus-theme", chosen), theme);
       await page.route("**/v1/vms", (r) => r.fulfill({ json: vms }));
       // the log stays open, as that of a running VM does: a response of the page's own that never ends
       await page.addInitScript((text) => {

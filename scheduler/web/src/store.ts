@@ -12,29 +12,14 @@ export const finished = () => lists.finished;
 // The jobs that run or are paused, as the job list tells them: the queue state names some of them
 // without their owner.
 export const [active, setActive] = createSignal<JobSummary[]>([]);
-// How many finished jobs the History shows: ten, or what this browser's user last chose.
-// A convenience of this one viewer, so it is kept in the browser and not in the daemon.
-const HISTORY_KEY = "nexus.history";
+// How many finished jobs the History shows: ten, or more on request until the page is loaded again.
 export const HISTORY_SHORT = 10;
-const stored = () => {
-  try {
-    const n = Number(localStorage.getItem(HISTORY_KEY));
-    return Number.isInteger(n) && n >= HISTORY_SHORT && n <= 500 ? n : HISTORY_SHORT;
-  } catch {
-    return HISTORY_SHORT;
-  }
-};
-export const [historyShown, setHistoryShownRaw] = createSignal(stored());
+export const [historyShown, setHistoryShownRaw] = createSignal(HISTORY_SHORT);
 export const [historyTotal, setHistoryTotal] = createSignal(0);
 export function setHistoryShown(n: number) {
   const v = Math.max(HISTORY_SHORT, Math.min(500, n));
   setHistoryShownRaw(v);
   flush(); // refresh below reads the new length: a write is only read back after a flush
-  try {
-    localStorage.setItem(HISTORY_KEY, String(v));
-  } catch {
-    /* a browser without storage shows ten every time */
-  }
   void refresh().catch(() => undefined);
 }
 export const [online, setOnline] = createSignal(true);
@@ -221,7 +206,9 @@ export const ownBuild = document.querySelector('meta[name="nexus-ui-build"]')?.g
 // "": nothing new. Otherwise why the page has not reloaded by itself: "busy" (a dialog
 // or typed text is open; it reloads when that is gone) or "stuck" (it reloaded already).
 export const [newBuild, setNewBuild] = createSignal<"" | "busy" | "stuck">("");
-const RELOADED_FOR = "nexus.reloaded-for";
+// The build a page reloaded itself for, kept in the address because it must outlive the reload.
+// It leaves the address once the page is that build.
+const RELOADED_FOR = "_reloaded";
 
 // Set only by the page that Nexus has to itself (index.tsx). Mounted in a host, Nexus never
 // reloads: the page is the host's, which watches for new builds and reads data-wf-busy.
@@ -235,24 +222,22 @@ function checkBuild(serving: string | undefined) {
   if (!isBusy) return;
   const busy = isBusy;
   if (!serving || !ownBuild || serving === ownBuild) {
-    if (newBuild() !== "" && serving === ownBuild) setNewBuild("");
+    if (serving && serving === ownBuild) {
+      if (newBuild() !== "") setNewBuild("");
+      const url = new URL(location.href);
+      if (url.searchParams.has(RELOADED_FOR)) {
+        url.searchParams.delete(RELOADED_FOR);
+        history.replaceState(history.state, "", url);
+      }
+    }
     return;
   }
-  let reloadedFor = "";
-  try {
-    reloadedFor = sessionStorage.getItem(RELOADED_FOR) ?? "";
-  } catch {
-    reloadedFor = serving; // without storage a loop cannot be ruled out: do not reload by itself
-  }
-  if (reloadedFor === serving) return void setNewBuild("stuck");
+  if (new URLSearchParams(location.search).get(RELOADED_FOR) === serving) return void setNewBuild("stuck");
   const go = () => {
     if (busy()) return false;
-    try {
-      sessionStorage.setItem(RELOADED_FOR, serving);
-    } catch {
-      return false;
-    }
-    location.reload(); // the address, with its #/route, stays
+    const url = new URL(location.href); // the rest of the address, with its #/route, stays
+    url.searchParams.set(RELOADED_FOR, serving);
+    location.replace(url);
     return true;
   };
   if (go()) return;

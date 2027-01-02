@@ -17,13 +17,9 @@ import { Disk } from "./Disk";
 import { Usage } from "./Usage";
 import { Icons, listen } from "./ui";
 
+// The choice lasts until the page is loaded again: nothing is kept in the browser.
 function setTheme(theme: "dark" | "light") {
   document.documentElement.setAttribute("data-theme", theme);
-  try {
-    localStorage.setItem("nexus-theme", theme);
-  } catch {
-    /* the choice lasts for this visit only */
-  }
 }
 
 const staleWhat: Record<string, string> = { unit: "the unit file check", engine: "the engine's health", gpu: "the GPU clocks" };

@@ -445,10 +445,14 @@ test("14 light and dark", async ({ page }) => {
   expect(await background()).not.toBe(dark);
   await shot(page, "14b-light");
   await page.goto(d.url + "/ui/#/job/c16");
-  await expect(html).toHaveAttribute("data-theme", "light"); // the choice is remembered
+  await expect(html).toHaveAttribute("data-theme", "light"); // the choice holds on every screen
   await expect(page.locator("h1")).toContainText("c16");
   await shot(page, "14c-light-job");
   await sw.click();
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await sw.click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await page.reload(); // nothing is kept in the browser: the system setting again
   await expect(html).toHaveAttribute("data-theme", "dark");
 });
 
@@ -1066,14 +1070,14 @@ test("24 the history shows ten, and more on request", async ({ page }) => {
   await shot(page, "24a-history-ten");
   await button(history, "show-more").click();
   await expect(history.locator("tbody tr")).toHaveCount(30);
-  await page.reload(); // the choice is this browser's, and it is remembered
-  await expect(history.locator("tbody tr")).toHaveCount(30);
   await button(history, "show-more").click();
   await expect(history.locator("tbody tr")).toHaveCount(Math.min(50, total));
   await shot(page, "24b-history-more");
   await button(history, "show-fewer").click();
   await expect(history.locator("tbody tr")).toHaveCount(10);
-  await page.reload();
+  await button(history, "show-more").click();
+  await expect(history.locator("tbody tr")).toHaveCount(30);
+  await page.reload(); // nothing is kept in the browser: ten again
   await expect(history.locator("tbody tr")).toHaveCount(10);
 });
 
@@ -1301,7 +1305,7 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
   await deploy("walk-build-2");
   await expect(build).toHaveAttribute("content", "walk-build-2", { timeout: 40_000 });
   expect(await marked()).toBe(false); // a real reload: the old page's memory is gone
-  expect(new URL(page.url()).hash).toBe("#/states");
+  await expect(page).toHaveURL(d.url + "/ui/#/states"); // the mark of the reload leaves the address
   await expect(page.locator("[data-card='states-now']")).toBeVisible();
   await expect(notice).toHaveCount(0);
   await shot(page, "28a-reloaded-by-itself");
@@ -1321,11 +1325,11 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
   await button(form, "keep-it").click();
   await expect(build).toHaveAttribute("content", "walk-build-3", { timeout: 20_000 });
   expect(await marked()).toBe(false);
-  expect(new URL(page.url()).hash).toBe("#/states");
+  await expect(page).toHaveURL(d.url + "/ui/#/states");
 
   // never a loop: a page that already reloaded for a build and still is not that build says so and stops
   await page.evaluate(() => {
-    sessionStorage.setItem("nexus.reloaded-for", "walk-build-4");
+    history.replaceState(null, "", "?_reloaded=walk-build-4" + location.hash);
     (window as any).__walk = true;
   });
   await deploy("walk-build-4");
@@ -1336,6 +1340,7 @@ test("28 an open page picks up a new build of itself after a deploy", async ({ p
   await button(notice, "reload").click();
   await expect(build).toHaveAttribute("content", "walk-build-4", { timeout: 20_000 });
   await expect(notice).toHaveCount(0);
+  await expect(page).toHaveURL(d.url + "/ui/#/states");
 
   // the page file is always asked for again; the hashed files are kept
   const index = await page.request.get(d.url + "/ui/");

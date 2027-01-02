@@ -23,14 +23,6 @@ test("unified queue and cluster/vms screenshots and controls", async ({ browser 
           colorScheme: theme,
         });
         const page = await ctx.newPage();
-        await page.addInitScript((chosenTheme) => {
-          document.documentElement.setAttribute("data-theme", chosenTheme);
-          try {
-            localStorage.setItem("nexus-theme", chosenTheme);
-          } catch {
-            /* ignore */
-          }
-        }, theme);
 
         await page.goto(`${srv.url}/ui/#/`);
         await expect(page.locator(".ls-nav")).toContainText("Compute");
@@ -199,14 +191,6 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
       ]) {
         const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const page = await ctx.newPage();
-        await page.addInitScript((chosenTheme) => {
-          document.documentElement.setAttribute("data-theme", chosenTheme);
-          try {
-            localStorage.setItem("nexus-theme", chosenTheme);
-          } catch {
-            /* ignore */
-          }
-        }, theme);
         await page.goto(`${srv.url}/ui/#/drives`);
         const shared = page.locator("[data-field='drives-table'] tr", { hasText: "shared-tools" });
         const single = page.locator("[data-field='drives-table'] tr", { hasText: "runner-data" });
@@ -322,14 +306,6 @@ test("VM deep links: /nexus/vms and /nexus/vms/<id> open the MicroVMs page and s
       ]) {
         const c = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const p = await c.newPage();
-        await p.addInitScript((chosenTheme) => {
-          document.documentElement.setAttribute("data-theme", chosenTheme);
-          try {
-            localStorage.setItem("nexus-theme", chosenTheme);
-          } catch {
-            /* ignore */
-          }
-        }, theme);
         await p.goto(`${srv.url}/ui/#/vms/vm-01`);
         await expect(p.locator(vmsLink)).toHaveAttribute("aria-current", "page");
         await expect.poll(() => current(p)).toBe("vms");
@@ -500,14 +476,6 @@ test("interrupt a VM from the MicroVMs page", async ({ browser }) => {
       try {
         const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
         const page = await ctx.newPage();
-        await page.addInitScript((chosen) => {
-          document.documentElement.setAttribute("data-theme", chosen);
-          try {
-            localStorage.setItem("nexus-theme", chosen);
-          } catch {
-            /* ignore */
-          }
-        }, theme);
         await page.goto(`${srv.url}/ui/#/vms`);
         await page.locator('[data-vm-id="vm-01"]').click();
         const row = page.locator('[data-card="vm-detail"]');
@@ -574,14 +542,6 @@ test("memory lending: Machines in both states (reserved and lending) at 1440 and
         ]) {
           const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
           const page = await ctx.newPage();
-          await page.addInitScript((chosenTheme) => {
-            try {
-              localStorage.setItem("nexus-theme", chosenTheme);
-            } catch {
-              /* ignore */
-            }
-            document.documentElement?.setAttribute("data-theme", chosenTheme);
-          }, theme);
           await page.goto(`${srv.url}/ui/#/cluster`);
           const toggle = page.locator('[data-action="toggle-lend"]');
           await expect(toggle).toContainText(lending ? "Reclaim memory" : "Lend memory");
@@ -615,14 +575,6 @@ test("drive snapshots panel: snapshots, schedules and admin-only changes", async
         for (const vp of viewports) {
           const ctx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: theme });
           const page = await ctx.newPage();
-          await page.addInitScript((chosenTheme) => {
-            document.documentElement.setAttribute("data-theme", chosenTheme);
-            try {
-              localStorage.setItem("nexus-theme", chosenTheme);
-            } catch {
-              /* ignore */
-            }
-          }, theme);
           await page.goto(`${srv.url}/ui/#/drives/drv-data`);
           const panel = page.locator('[data-card="drive-snapshots"]');
           await expect(panel).toContainText("Snapshots · runner-data");
