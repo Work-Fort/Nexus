@@ -4,6 +4,7 @@ package domain
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -212,6 +213,8 @@ type OutputUpload struct {
 	// whether the target may receive the outputs.
 	Owner string
 	Root  string // the job's artifacts directory
+	// Open opens an artifact by its name; nil: the files are under Root on disk.
+	Open  func(ctx context.Context, name string) (io.ReadCloser, error)
 	Files []SinkFile
 }
 

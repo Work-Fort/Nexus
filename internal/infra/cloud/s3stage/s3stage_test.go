@@ -530,3 +530,46 @@ func testSigningKey(date string) []byte {
 	k = hmacSHA(k, "s3")
 	return hmacSHA(k, "aws4_request")
 }
+
+// rangeS3 honours Range, as S3 does; fakeS3 ignores it and sends the whole object.
+type rangeS3 struct{ *fakeS3 }
+
+func (r rangeS3) GetObject(ctx context.Context, in *s3.GetObjectInput, o ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	out, err := r.fakeS3.GetObject(ctx, in, o...)
+	if err != nil || in.Range == nil {
+		return out, err
+	}
+	var from, to int
+	if _, err := fmt.Sscanf(*in.Range, "bytes=%d-%d", &from, &to); err != nil {
+		return nil, err
+	}
+	b, _ := io.ReadAll(out.Body)
+	to = min(to, len(b)-1)
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(b[from : to+1])), ContentRange: aws.String(fmt.Sprintf("bytes %d-%d/%d", from, to, len(b)))}, nil
+}
+
+func TestDownloadRange(t *testing.T) {
+	f := newFakeS3()
+	s := newStore(t, f, &fakePresigner{}, staticCreds("", nil), "")
+	if err := s.Upload(t.Context(), "k", strings.NewReader("0123456789"), 10); err != nil {
+		t.Fatal(err)
+	}
+	for name, client := range map[string]S3API{"range": rangeS3{f}, "whole": f} {
+		s.o.Client = client
+		for _, c := range []struct {
+			off, n int64
+			want   string
+		}{{0, 4, "0123"}, {3, 4, "3456"}, {8, 10, "89"}} {
+			var b bytes.Buffer
+			if n, err := s.DownloadRange(t.Context(), "k", &b, c.off, c.n); err != nil || b.String() != c.want || n != int64(len(c.want)) {
+				t.Errorf("%s: %d+%d = %q (%d), %v; want %q", name, c.off, c.n, b.String(), n, err, c.want)
+			}
+		}
+		if _, err := s.DownloadRange(t.Context(), "nope", io.Discard, 0, 1); !errors.Is(err, domain.ErrStagingNotFound) {
+			t.Errorf("%s: a missing object: %v", name, err)
+		}
+		if _, err := s.DownloadRange(t.Context(), "k", io.Discard, 0, 0); err == nil {
+			t.Errorf("%s: an empty range was accepted", name)
+		}
+	}
+}

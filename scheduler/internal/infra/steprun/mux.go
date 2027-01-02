@@ -21,6 +21,8 @@ type Mux struct {
 	// Remote holds the remote runner of every brokered pool, by pool name. Set it before
 	// the Mux is used; afterwards change it only through UpdatePools.
 	Remote map[string]*RemoteRunner
+	// Stored is given to every runner UpdatePools builds; nil: they keep files.
+	Stored *Stored
 
 	mu sync.RWMutex
 	// pools is the definition each runner in Remote was built from (UpdatePools only).
@@ -61,6 +63,7 @@ func (m *Mux) UpdatePools(pools domain.CloudPools, factory CloudBackendFactory, 
 			continue
 		}
 		next[name], nextDefs[name] = NewRemoteRunner(name, p, b, clusterID), *p
+		next[name].Stored = m.Stored
 		names = append(names, name)
 	}
 	for name, r := range m.Remote {
@@ -241,7 +244,7 @@ func (m *Mux) StopCloudTask(ctx context.Context, runtime, task string) error {
 	if err != nil || r == nil {
 		return err
 	}
-	return r.Runtime.Stop(ctx, task, 0)
+	return r.stopProvider(ctx, task, 0)
 }
 
 // CloudMaxConcurrent is how many jobs the pool of a cloud runtime may run at once

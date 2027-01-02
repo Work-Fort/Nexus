@@ -60,7 +60,7 @@ const (
 type CloudDispatch struct {
 	TaskKey    string // CloudTaskKey of the next three
 	JobID      string
-	Step       string
+	Step       string // for a task that runs a whole job: the task's name
 	Attempt    int
 	Provider   string
 	SpecDigest string // what was asked for: the same key never stands for two specs
@@ -94,6 +94,13 @@ type StepLog struct {
 	SegmentEnd int64
 }
 
+// StepLogInfo is a log in the list of a job's logs.
+type StepLogInfo struct {
+	Step      string
+	Bytes     int64
+	UpdatedAt time.Time
+}
+
 // StepLogChunk is a piece of a step's log in the database.
 type StepLogChunk struct {
 	Seq   int64
@@ -116,6 +123,19 @@ type StepLogRead struct {
 	Chunks   []StepLogChunk
 }
 
+// StepLogRef names a step's log and says how much of it is not in object storage.
+type StepLogRef struct {
+	JobID, Step string
+	Backlog     int64
+}
+
+// CloudStepRun is how a started cloud step stands.
+type CloudStepRun struct {
+	Unit      string // the unit it was started as (CloudStepUnit)
+	StartedAt time.Time
+	Status    []byte // its result; empty while it runs
+}
+
 // Kinds of step objects.
 const (
 	StepObjectOutput = "output"
@@ -131,6 +151,7 @@ type StepObject struct {
 	Offset    int64 // where it starts in the object
 	Size      int64
 	SHA256    string
+	CreatedAt time.Time // set by StepObjects
 }
 
 // CloudDispatchStore keeps the dispatches of cloud steps. A leader records the intent, asks
@@ -168,6 +189,26 @@ type StepLogStore interface {
 	// of the chunks; else ErrStepLogConflict, and nothing is deleted. Committing the same
 	// segment again is no error.
 	CommitStepLogSegment(ctx context.Context, jobID, step string, seg StepLogSegment) error
+	// StepLogs lists a job's logs by step.
+	StepLogs(ctx context.Context, jobID string) ([]StepLogInfo, error)
+	// StepLogBacklog is how many bytes of all logs are in chunks, not in segments.
+	StepLogBacklog(ctx context.Context) (int64, error)
+	// PendingStepLogs lists at most limit logs with bytes in chunks that were not written to
+	// for idle, the one written longest ago first.
+	PendingStepLogs(ctx context.Context, idle time.Duration, limit int) ([]StepLogRef, error)
+}
+
+// CloudStepRunStore keeps the started cloud steps and their results.
+type CloudStepRunStore interface {
+	// StartStepRun records that the step runs as unit and forgets its result. For another
+	// unit than the recorded one the reading of its log starts over (what is stored of the
+	// log stays); the same unit goes on where it was.
+	StartStepRun(ctx context.Context, jobID, step, unit string) error
+	// EndStepRun records the result of the step that runs as unit. The first one stays;
+	// ErrNotFound when the step does not run as unit.
+	EndStepRun(ctx context.Context, jobID, step, unit string, status []byte) error
+	// StepRun returns how the step stands; ErrNotFound when it was never started.
+	StepRun(ctx context.Context, jobID, step string) (CloudStepRun, error)
 }
 
 // StepObjectStore is the index of the outputs and span files of cloud steps.
@@ -177,11 +218,18 @@ type StepObjectStore interface {
 	AddStepObjects(ctx context.Context, jobID string, objects []StepObject) error
 	// StepObjects lists a job's objects by step, kind and name.
 	StepObjects(ctx context.Context, jobID string) ([]StepObject, error)
+	// RemoveStepObjects forgets a job's objects of one kind (the objects themselves stay).
+	RemoveStepObjects(ctx context.Context, jobID, kind string) error
 }
 
 // CloudStepStore is what a broker keeps about the steps it runs at a cloud provider.
 type CloudStepStore interface {
 	CloudDispatchStore
 	StepLogStore
+	CloudStepRunStore
 	StepObjectStore
+	// CheckLeader fails with ErrLeadershipLost when another daemon leads now. It is asked
+	// before the provider is told to start, stop or delete something, which no transaction
+	// can fence.
+	CheckLeader(ctx context.Context) error
 }

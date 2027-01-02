@@ -49,6 +49,13 @@ type StagingStore interface {
 	SignUpload(ctx context.Context, key string, ttl time.Duration, maxBytes int64) (SignedUpload, error)
 }
 
+// RangeReader is a StagingStore that can read a part of an object.
+type RangeReader interface {
+	// DownloadRange copies length bytes of the object at key from offset on to w, fewer when
+	// the object ends before, and returns the bytes written.
+	DownloadRange(ctx context.Context, key string, w io.Writer, offset, length int64) (int64, error)
+}
+
 // SignedUpload is a pre-signed upload: a URL, the method, and form fields
 // to send with it. SizeEnforced says whether the store itself refuses a
 // body above maxBytes.

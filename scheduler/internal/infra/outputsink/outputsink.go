@@ -45,10 +45,18 @@ const (
 
 // File is one file of the bundle.
 type File struct {
-	Path   string // bundle-relative path
-	Abs    string // file on disk
+	Path   string                                           // bundle-relative path
+	Abs    string                                           // file on disk
+	Open   func(ctx context.Context) (io.ReadCloser, error) // opens it instead of Abs when set
 	Size   int64
 	SHA256 string
+}
+
+func (f File) open(ctx context.Context) (io.ReadCloser, error) {
+	if f.Open != nil {
+		return f.Open(ctx)
+	}
+	return os.Open(f.Abs)
 }
 
 // Request is one job's bundle upload.
@@ -218,7 +226,7 @@ func (c *Client) postProto(ctx context.Context, route string, in, out proto.Mess
 // putFile streams one file from disk. A hash_mismatch is returned as
 // retryable, so the next attempt's Begin asks for the file again.
 func (c *Client) putFile(ctx context.Context, route string, f File) error {
-	fh, err := os.Open(f.Abs)
+	fh, err := f.open(ctx)
 	if err != nil {
 		return &Error{Code: codeInternal, Message: fmt.Sprintf("open %q: %v", f.Path, err), Terminal: true}
 	}

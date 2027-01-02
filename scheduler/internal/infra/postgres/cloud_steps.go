@@ -372,7 +372,7 @@ func (s *Store) AddStepObjects(ctx context.Context, jobID string, objects []doma
 
 // StepObjects implements domain.StepObjectStore.
 func (s *Store) StepObjects(ctx context.Context, jobID string) ([]domain.StepObject, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT step, kind, name, object_key, start_offset, size, sha256 FROM cloud_step_objects
+	rows, err := s.db.QueryContext(ctx, `SELECT step, kind, name, object_key, start_offset, size, sha256, created_ms FROM cloud_step_objects
 		WHERE job_id = $1 ORDER BY step, kind, name`, jobID)
 	if err != nil {
 		return nil, fmt.Errorf("objects of %s: %w", jobID, err)
@@ -381,9 +381,11 @@ func (s *Store) StepObjects(ctx context.Context, jobID string) ([]domain.StepObj
 	var out []domain.StepObject
 	for rows.Next() {
 		var o domain.StepObject
-		if err := rows.Scan(&o.Step, &o.Kind, &o.Name, &o.ObjectKey, &o.Offset, &o.Size, &o.SHA256); err != nil {
+		var created int64
+		if err := rows.Scan(&o.Step, &o.Kind, &o.Name, &o.ObjectKey, &o.Offset, &o.Size, &o.SHA256, &created); err != nil {
 			return nil, fmt.Errorf("objects of %s: %w", jobID, err)
 		}
+		o.CreatedAt = time.UnixMilli(created).UTC()
 		out = append(out, o)
 	}
 	return out, rows.Err()

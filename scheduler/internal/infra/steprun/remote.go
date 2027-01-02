@@ -158,6 +158,9 @@ type RemoteRunner struct {
 	// (for example <results>/<job>/stage); empty means os.TempDir() for the
 	// source and the output directory's parent for outputs.
 	SpoolDir string
+	// Stored keeps what the runner must not lose in a database and the store; nil: in files
+	// beside the step's log.
+	Stored *Stored
 	// Logger gets the runner's warnings, for example a step log that cannot be
 	// read (default slog.Default()).
 	Logger *slog.Logger
@@ -317,17 +320,33 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 		return nil, fmt.Errorf("remote runner: step %d outside the plan", c.StepIndex)
 	}
 	task := c.Remote.TaskName
-	if c.StatusPath != "" {
-		_ = os.Remove(c.StatusPath)
-	}
-	if c.LogPath != "" {
-		_ = os.Remove(logStatePath(c.LogPath))
+	h := domain.StepHandle{Unit: CloudUnit(r.Pool, task, c.StepIndex), Status: c.StatusPath}
+	submit := c.StepIndex == 0 || c.Remote.Resubmit
+	if r.Stored != nil {
+		job, step := stepOf(c.StatusPath, statusSuffix)
+		if err := r.Stored.Steps.StartStepRun(ctx, job, step, h.Unit); err != nil {
+			return nil, reasonErr(ReasonCloudStaging, err)
+		}
+		if !submit { // a resubmission that an earlier daemon did not finish
+			d, ok, err := r.dispatchOf(ctx, task)
+			if err != nil {
+				return nil, reasonErr(ReasonCloudStaging, err)
+			}
+			submit = ok && d.State == domain.DispatchIntended
+		}
+	} else {
+		if c.StatusPath != "" {
+			_ = os.Remove(c.StatusPath)
+		}
+		if c.LogPath != "" {
+			_ = os.Remove(logStatePath(c.LogPath))
+		}
 	}
 	// Staging and submission also end when the runner is closed.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(r.baseCtx(), cancel)()
-	if c.StepIndex == 0 || c.Remote.Resubmit {
+	if submit {
 		if err := r.findOrSubmit(ctx, c); err != nil {
 			return nil, err
 		}
@@ -336,7 +355,6 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 	} else if !found {
 		return nil, reasonErr(ReasonCloudLost, fmt.Errorf("remote runner: task %q not found for step %d", task, c.StepIndex))
 	}
-	h := domain.StepHandle{Unit: CloudUnit(r.Pool, task, c.StepIndex), Status: c.StatusPath}
 	return r.watch(h, task, c.StepIndex, c.LogPath, r.now(), false), nil
 }
 
@@ -344,6 +362,9 @@ func (r *RemoteRunner) Start(ctx context.Context, c domain.StepCommand) (domain.
 // the job and submits it. Only Start reaches here; Attach never submits.
 func (r *RemoteRunner) findOrSubmit(ctx context.Context, c domain.StepCommand) error {
 	plan := c.Remote
+	if r.Stored != nil {
+		return r.dispatch(ctx, c)
+	}
 	if _, found, err := r.lookup(ctx, plan.TaskName); err != nil {
 		return providerErr(fmt.Errorf("look up task %q: %w", plan.TaskName, err))
 	} else if found {
@@ -426,16 +447,24 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 		return reasonErr(ReasonCloudStaging, err)
 	}
 
-	src, discard, err := spool(r.sourceSpoolDir(plan))
-	if err != nil {
-		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
+	var src *os.File // nil: the source is in the store already
+	srcKey, sum := prefix+stageSource, ""
+	if plan.Source != nil {
+		srcKey, sum = plan.Source.Key, plan.Source.SHA256
+	} else if r.Stored != nil {
+		return rootdomain.WorkloadSpec{}, stagingErr(domain.ErrNoSource)
+	} else {
+		f, discard, err := spool(r.sourceSpoolDir(plan))
+		if err != nil {
+			return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
+		}
+		defer discard()
+		if sum, err = PackDir(plan.SourceDir, f, 4096<<20); err != nil {
+			return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("pack source: %w", err))
+		}
+		src = f
 	}
-	defer discard()
-	sum, err := PackDir(plan.SourceDir, src, 4096<<20)
-	if err != nil {
-		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("pack source: %w", err))
-	}
-	srcURL, err := r.Store.SignGet(ctx, prefix+stageSource, urlTTL)
+	srcURL, err := r.Store.SignGet(ctx, srcKey, urlTTL)
 	if err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
 	}
@@ -478,15 +507,17 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("manifest: %w", err))
 	}
 	// Persist the source before the manifest, so a manifest never names a missing source.
-	size, err := src.Seek(0, io.SeekCurrent)
-	if err == nil {
-		_, err = src.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
-	}
-	if err := r.Store.Upload(ctx, prefix+stageSource, src, size); err != nil {
-		return rootdomain.WorkloadSpec{}, stagingErr(err)
+	if src != nil {
+		size, err := src.Seek(0, io.SeekCurrent)
+		if err == nil {
+			_, err = src.Seek(0, io.SeekStart)
+		}
+		if err != nil {
+			return rootdomain.WorkloadSpec{}, stagingErr(fmt.Errorf("spool source: %w", err))
+		}
+		if err := r.Store.Upload(ctx, srcKey, src, size); err != nil {
+			return rootdomain.WorkloadSpec{}, stagingErr(err)
+		}
 	}
 	if err := r.Store.Upload(ctx, prefix+stageManifest, bytes.NewReader(mb), int64(len(mb))); err != nil {
 		return rootdomain.WorkloadSpec{}, stagingErr(err)
@@ -540,10 +571,13 @@ func (r *RemoteRunner) stage(ctx context.Context, c domain.StepCommand) (rootdom
 
 // Attach implements domain.StepRunner. It never submits: a task not found is
 // looked for again every Poll for up to AdoptWait before the step is lost.
-func (r *RemoteRunner) Attach(_ context.Context, h domain.StepHandle) (domain.StepProcess, domain.AttachState) {
+func (r *RemoteRunner) Attach(ctx context.Context, h domain.StepHandle) (domain.StepProcess, domain.AttachState) {
 	_, task, step, err := ParseCloudUnit(h.Unit)
 	if err != nil {
 		return nil, domain.StepGone
+	}
+	if r.Stored != nil {
+		return r.attachStored(ctx, h, task, step)
 	}
 	if st, ok := readStatus(h.Status); ok && h.Status != "" {
 		w := &remoteProc{h: h, done: make(chan struct{}), exit: st.Exit, oom: st.OOMKill, reason: st.Reason, detail: st.Error}
@@ -594,6 +628,13 @@ type remoteProc struct {
 	// logWarned holds the log read failures already logged for this step, so
 	// each distinct one is logged once, not at every poll.
 	logWarned map[string]bool
+
+	// With RemoteRunner.Stored: the job and the step's name there, and (watch goroutine
+	// only) how its log stands, whether that was read, and whether the database is full.
+	job, name string
+	stored    domain.StepLog
+	loaded    bool
+	blocked   bool
 }
 
 var (
@@ -610,7 +651,9 @@ func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath
 	if p.since.IsZero() {
 		p.since = r.now()
 	}
-	if logPath != "" && resume {
+	if r.Stored != nil {
+		p.job, p.name = stepOf(h.Status, statusSuffix)
+	} else if logPath != "" && resume {
 		p.restoreLogState(logPath)
 	}
 	go func() {
@@ -623,6 +666,11 @@ func (r *RemoteRunner) watch(h domain.StepHandle, task string, step int, logPath
 func (p *remoteProc) finish(st Status) {
 	st.Finished = p.r.now().UTC()
 	p.setResult(st)
+	if p.r.Stored != nil {
+		p.storeResult(st)
+		close(p.done)
+		return
+	}
 	if p.h.Status != "" {
 		_ = writeStatusFile(p.h.Status, st)
 	}
@@ -743,6 +791,9 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			if logPath != "" {
 				p.pumpLogs(ctx, logPath)
 				p.copyInitLog(ctx, logPath)
+				if r.Stored != nil {
+					p.flushLog(ctx)
+				}
 			}
 			p.finish(st)
 			return
@@ -750,7 +801,7 @@ func (p *remoteProc) run(ctx context.Context, logPath string, lookingSince time.
 			// Still queued past max_queue_minutes: the pool has no capacity. The task is
 			// terminated so it cannot start later on its own (7.10 guard 4).
 			stopCtx, cancel := context.WithTimeout(ctx, time.Minute)
-			_ = r.Runtime.Stop(stopCtx, p.task, 0)
+			_ = r.stopProvider(stopCtx, p.task, 0)
 			cancel()
 			p.finish(Status{Exit: 1, Reason: ReasonCloudCapacity})
 			return
@@ -781,6 +832,10 @@ func (p *remoteProc) pumpLogs(ctx context.Context, logPath string) {
 	if err != nil {
 		// The store is unreachable: try again at the next poll.
 		p.warnLogRead("cloud step log: marker nonce lookup failed", err)
+		return
+	}
+	if p.r.Stored != nil {
+		p.pumpStored(ctx, ls, nonce)
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -907,6 +962,14 @@ func (p *remoteProc) copyInitLog(ctx context.Context, logPath string) {
 	if data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
+	if p.r.Stored != nil {
+		if p.loaded || p.loadLog(ctx) == nil {
+			if err := p.appendLog(ctx, append([]byte(initLogHeader), data...), p.LogCursor()); err != nil {
+				p.warnLogRead("cloud step log: storing the init container log failed", err)
+			}
+		}
+		return
+	}
 	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return
@@ -930,9 +993,15 @@ func (p *remoteProc) drainLogs(ctx context.Context, logPath string) {
 		return
 	}
 	r := p.r
+	if r.Stored != nil {
+		defer p.flushLog(ctx)
+	}
 	until := r.now().Add(r.logGrace())
 	for {
 		p.pumpLogs(ctx, logPath)
+		if p.blocked { // the lines are there, but cannot be stored yet: they are not given up
+			until = r.now().Add(r.logGrace())
+		}
 		if p.logs.ended || (p.logs.known && p.logs.nonce == "") {
 			return
 		}
@@ -1129,7 +1198,7 @@ func (p *remoteProc) Stop(ctx context.Context) {
 func (p *remoteProc) stopTask(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, p.r.grace())
 	defer cancel()
-	return p.r.Runtime.Stop(ctx, p.task, 0)
+	return p.r.stopProvider(ctx, p.task, 0)
 }
 
 // CollectOutputs downloads a job's output archive, at most MaxOutputBytes, and
@@ -1166,8 +1235,14 @@ func (r *RemoteRunner) CollectOutputs(ctx context.Context, task, dir string) err
 
 // Cleanup removes a job's staged objects.
 func (r *RemoteRunner) Cleanup(ctx context.Context, task string) error {
+	if err := r.leading(ctx); err != nil {
+		return err
+	}
 	r.nonces.Delete(task)
-	return r.Store.DeletePrefix(ctx, r.JobPrefix(task))
+	if err := r.Store.DeletePrefix(ctx, r.JobPrefix(task)); err != nil {
+		return err
+	}
+	return r.endDispatch(ctx, task, "finished")
 }
 
 // CancelQueued terminates the job's task if it is still queued (7.10 guard 4).
@@ -1177,7 +1252,7 @@ func (r *RemoteRunner) CancelQueued(ctx context.Context, task string) (bool, err
 	if err != nil || !found || st.State != rootdomain.WorkloadCreated {
 		return false, err
 	}
-	return true, r.Runtime.Stop(ctx, task, 0)
+	return true, r.stopProvider(ctx, task, 0)
 }
 
 // waitEnded polls until the task has ended, cannot be found, or URLMargin has passed.
@@ -1206,5 +1281,5 @@ func (r *RemoteRunner) Terminate(ctx context.Context, task string) error {
 	if err != nil || !found || st.State == rootdomain.WorkloadExited {
 		return err
 	}
-	return r.Runtime.Stop(ctx, task, r.grace())
+	return r.stopProvider(ctx, task, r.grace())
 }

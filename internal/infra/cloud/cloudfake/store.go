@@ -52,7 +52,10 @@ type Store struct {
 	fail         map[string][]error
 }
 
-var _ domain.StagingStore = (*Store)(nil)
+var (
+	_ domain.StagingStore = (*Store)(nil)
+	_ domain.RangeReader  = (*Store)(nil)
+)
 
 // StoreOption configures a fake Store.
 type StoreOption func(*Store)
@@ -151,6 +154,27 @@ func (s *Store) Download(_ context.Context, key string, w io.Writer, maxBytes in
 	}
 	n, err := io.Copy(w, bytes.NewReader(data))
 	return n, err
+}
+
+// DownloadRange implements domain.RangeReader. It fails with the errors of OpDownload.
+func (s *Store) DownloadRange(_ context.Context, key string, w io.Writer, offset, length int64) (int64, error) {
+	if offset < 0 || length <= 0 {
+		return 0, fmt.Errorf("bad range %d+%d: %w", offset, length, domain.ErrValidation)
+	}
+	s.mu.Lock()
+	err := s.injected(OpDownload)
+	data, ok := s.objects[key]
+	s.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
+	if !ok {
+		return 0, fmt.Errorf("%q: %w", key, domain.ErrStagingNotFound)
+	}
+	size := int64(len(data))
+	from := min(offset, size)
+	n, err := w.Write(data[from:min(from+length, size)])
+	return int64(n), err
 }
 
 // Stat implements domain.StagingStore.

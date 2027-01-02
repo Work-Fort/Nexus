@@ -663,8 +663,14 @@ func (r *Runtime) StreamLogs(ctx context.Context, id string, cursor string, w io
 		if err != nil {
 			return cursor, fmt.Errorf("aws batch: log events: %w", err)
 		}
+		// A page is written at once, so that what w took always ends where the cursor is.
+		var page strings.Builder
 		for _, e := range out.Events {
-			if _, err := io.WriteString(w, aws.ToString(e.Message)+"\n"); err != nil {
+			page.WriteString(aws.ToString(e.Message))
+			page.WriteByte('\n')
+		}
+		if page.Len() > 0 {
+			if _, err := io.WriteString(w, page.String()); err != nil {
 				return cursor, err
 			}
 		}

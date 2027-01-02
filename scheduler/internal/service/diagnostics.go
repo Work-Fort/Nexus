@@ -230,7 +230,7 @@ func (s *Service) HostTelemetry(_ context.Context) HostTelemetry {
 		s.nodeCtrl.mu.RUnlock()
 	}
 
-	if s.cfg.ResultsRoot != "" {
+	if s.cfg.ResultsRoot != "" && s.runner.builds.results == nil {
 		extraPaths = append(extraPaths, struct{ name, path string }{"results_root", s.cfg.ResultsRoot})
 	}
 	if s.policy() != nil {
