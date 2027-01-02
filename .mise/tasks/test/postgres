@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-#MISE description="Run the PostgreSQL store tests (needs NEXUS_DB=postgres://...)"
+#MISE description="Run the PostgreSQL store and stateless broker tests (needs NEXUS_DB=postgres://...)"
 set -euo pipefail
 
 # REQUIRE_POSTGRES turns a missing database into a failure instead of a skip.
 REQUIRE_POSTGRES=1 go test -count=1 ./internal/infra/postgres/... ./scheduler/internal/infra/postgres/...
-REQUIRE_POSTGRES=1 go test -count=1 -run '^TestDaemonOnPostgres' ./scheduler/cmd/daemon
-echo "✓ PostgreSQL store tests passed"
+REQUIRE_POSTGRES=1 go test -count=1 -run '^(TestDaemonOnPostgres|TestBroker|TestCloudModeZeroHostDisk)' ./scheduler/cmd/daemon
+echo "✓ PostgreSQL store and stateless broker tests passed"

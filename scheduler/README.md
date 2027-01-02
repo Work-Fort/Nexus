@@ -1709,6 +1709,39 @@ the broker can't isolate to the broker.
 A broker with `local_workloads: false` runs no local work at all and needs neither the VM service
 nor the metadata block: see "Broker-only node" in the [top-level README](../README.md#broker-only-node).
 
+### Stateless cloud brokers
+
+With `stateless: true` (it needs `local_workloads: false` and a PostgreSQL `db`) a broker keeps
+nothing on its own disk:
+
+- **One leader.** Any number of brokers may share the database; one leads and the others wait.
+  A broker that loses the leadership cancels its work at once, fails its health check and exits
+  with an error; the database refuses whatever it still tries to write. Run it under something
+  that starts it again.
+- **Submissions.** What is about to be submitted is stored before the provider is asked. After
+  an uncertain answer, a restart or a change of leader the broker looks for the task (for the
+  pool's `adopt_wait_seconds`) and takes it over; only if there is none does it submit again,
+  under the same name.
+- **Logs.** A step's log goes to the database as it is read, and from there to immutable objects
+  each time `cloud_logs.segment_kib` (default 1024) has come together and when the step ends. An
+  object is read back and compared before the database lets go of its part. All logs together
+  hold at most `cloud_logs.max_backlog_mib` (default 256) in the database: at the bound the
+  broker reads no more from the provider until some have moved. Nothing is cut off. Reads and
+  `follow` see one log, wherever its parts are.
+- **Source.** The commit is fetched in memory (`https` and `ssh` URLs, at most 256 MiB, one at a
+  time; allow about three times that in memory) and goes straight to object storage. It is
+  deleted when the job ends. Symbolic links and submodules are left out. Git's own configuration
+  (credential helpers, `insteadOf`, client certificates) is not used.
+- **Outputs and spans.** Each output is an object of its own. A step leaves spans as
+  `$NEXUS_ARTIFACTS/<step>/spans/<name>.json`, with the step's name in the profile; they are read
+  when the job's outputs are collected.
+- **Not available:** bundles, local images, and everything that runs on the node itself.
+
+The objects are under the pool's `staging.prefix`, in `<cluster id>/results/<job id>/`; the
+cluster ID is made once and kept in the database. Exempt `results/` from any expiry rule of the
+bucket. After a pool is removed or its bucket or prefix is changed, the results of its earlier
+jobs can no longer be read.
+
 ### Cloud profiles and `retries`
 
 A profile with `runtime: cloud:<pool>` runs its steps as one task in the pool's provider

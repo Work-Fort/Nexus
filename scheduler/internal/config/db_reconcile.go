@@ -69,13 +69,16 @@ func (c *Config) ValidateBootstrap(path string) error {
 	if err := c.ValidateListen(); err != nil {
 		return err
 	}
+	if err := c.CheckStateless(); err != nil {
+		return err
+	}
 	if path == "" {
 		path = Path()
 	}
 	switch {
-	case c.ResultsRoot == "":
+	case c.ResultsRoot == "" && !c.IsStateless():
 		return missing("results_root", path)
-	case !filepath.IsAbs(c.ResultsRoot):
+	case !filepath.IsAbs(c.ResultsRoot) && !c.IsStateless():
 		return errors.New("config: results_root must be an absolute path (or start with ~/)")
 	case !domain.ValidTopic(c.Ntfy.Topic):
 		return errors.New("config: ntfy.topic must be a plain topic name")

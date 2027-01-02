@@ -122,6 +122,33 @@ host the node needs only the `nexus` binary: no containerd, CNI plugins, btrfs,
 Kata or the `nexus-nft` helper. A broker that allows local workloads
 (the default) still needs the VM service and its metadata block.
 
+#### Stateless broker
+
+`scheduler.stateless: true` makes a broker-only node write nothing to its disk,
+temporary files included. Its state is in PostgreSQL, and the logs, outputs and
+spans of its jobs are in the pools' object storage, so any machine with the same
+configuration can take over:
+
+```yaml
+vm-enabled: false
+scheduler:
+  enabled: true
+  stateless: true
+  local_workloads: false
+  db: postgres://<user>@<host>/<database>
+  outputs: {serve: true}
+  ntfy: {topic: <topic>}
+  cloud:
+    accounts:
+      main: {provider: aws, region: <region>, credentials_file: <path>}
+```
+
+`local_workloads: false` alone does not turn it on. Options that need the disk
+(a SQLite database, `results_root`, `builds.workspace_root`, consensus, the VM
+service and others) are refused at start, before any file is opened, and so is
+`--log-output file` or `both`: a stateless broker logs to standard error. See
+"Stateless cloud brokers" in [scheduler/README.md](scheduler/README.md).
+
 ### Upgrading the daemon
 
 After installing a new version, restart the service with systemd:

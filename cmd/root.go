@@ -34,51 +34,106 @@ var rootCmd = &cobra.Command{
 		if err := config.LoadConfig(sched.ConfigPath()); err != nil {
 			return err
 		}
-		if cmd.Name() == "daemon" && !config.GetBool("vm-enabled") {
-			return nil // the VM service is off: it gets no directories and no log file
+		out, err := logOutput(cmd.Name())
+		if err != nil {
+			return err
 		}
+		return openLog(out)
+	},
+}
+
+// Values of --log-output. auto: the file, except for a daemon without the VM service.
+const (
+	logAuto   = "auto"
+	logStderr = "stderr"
+	logToFile = "file"
+	logBoth   = "both"
+)
+
+// logOutput decides where the command logs to ("" for the default logger, left as it is). It
+// opens nothing: what a stateless broker may not have is refused here, before any file is.
+func logOutput(command string) (string, error) {
+	out, vm := config.GetString("log-output"), config.GetBool("vm-enabled")
+	switch out {
+	case "":
+		out = logAuto
+	case logAuto, logStderr, logToFile, logBoth:
+	default:
+		return "", fmt.Errorf("--log-output %q: use auto, stderr, file or both", out)
+	}
+	stateless, err := sched.Stateless()
+	if err != nil && (stateless || command == "daemon") {
+		return "", err
+	}
+	if stateless {
+		if out == logToFile || out == logBoth {
+			return "", fmt.Errorf("--log-output %s: %w", out, schedcmd.ErrStateless)
+		}
+		if command == "daemon" && vm {
+			return "", fmt.Errorf("vm-enabled must be false: %w", schedcmd.ErrStateless)
+		}
+		return logStderr, nil
+	}
+	if out == logAuto {
+		if command == "daemon" && !vm {
+			return "", nil // the VM service is off: it gets no directories and no log file
+		}
+		return logToFile, nil
+	}
+	return out, nil
+}
+
+// openLog sets the VM service's logger up; only logToFile and logBoth touch the disk.
+func openLog(out string) error {
+	if out == "" {
+		return nil
+	}
+	toFile := out == logToFile || out == logBoth
+	if toFile {
 		if err := config.InitDirs(); err != nil {
 			return err
 		}
+	}
+	ll := config.GetString("log-level")
+	if ll == "disabled" {
+		log.SetOutput(io.Discard)
+		return nil
+	}
 
-		ll := config.GetString("log-level")
-		if ll == "disabled" {
-			log.SetOutput(io.Discard)
-			return nil
-		}
+	var level log.Level
+	switch ll {
+	case "debug":
+		level = log.DebugLevel
+	case "info":
+		level = log.InfoLevel
+	case "warn":
+		level = log.WarnLevel
+	case "error":
+		level = log.ErrorLevel
+	default:
+		level = log.DebugLevel
+	}
 
-		var level log.Level
-		switch ll {
-		case "debug":
-			level = log.DebugLevel
-		case "info":
-			level = log.InfoLevel
-		case "warn":
-			level = log.WarnLevel
-		case "error":
-			level = log.ErrorLevel
-		default:
-			level = log.DebugLevel
-		}
-
+	var w io.Writer = os.Stderr
+	if toFile {
 		logPath := filepath.Join(config.GlobalPaths.StateDir, "debug.log")
 		f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			return fmt.Errorf("open log file: %w", err)
 		}
-		logFile = f
-
-		logger := log.NewWithOptions(f, log.Options{
-			ReportTimestamp: true,
-			TimeFormat:      "2006-01-02T15:04:05.000Z07:00",
-			Level:           level,
-			ReportCaller:    true,
-			Formatter:       log.JSONFormatter,
-		})
-		log.SetDefault(logger)
-
-		return nil
-	},
+		logFile, w = f, f
+		if out == logBoth {
+			w = io.MultiWriter(f, os.Stderr)
+		}
+	}
+	log.SetDefault(log.NewWithOptions(w, log.Options{
+		ReportTimestamp: true,
+		TimeFormat:      "2006-01-02T15:04:05.000Z07:00",
+		Level:           level,
+		ReportCaller:    true,
+		Formatter:       log.JSONFormatter,
+	}))
+	return nil
 }
 
 func Execute() {
@@ -93,6 +148,7 @@ func init() {
 
 	// No -l: on the scheduler's commands -l is --selector.
 	rootCmd.PersistentFlags().String("log-level", "debug", "VM service log level: disabled, debug, info, warn, error")
+	rootCmd.PersistentFlags().String("log-output", logAuto, "VM service log output: auto (the log file, unless a daemon runs without the VM service), stderr, file, both")
 
 	if err := config.BindFlags(rootCmd.PersistentFlags()); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %s\n", err)

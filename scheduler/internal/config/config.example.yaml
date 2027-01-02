@@ -683,6 +683,16 @@ scheduler:
   #      memory_gib: 24
   #      timeout_min: 90
 
+  # A cloud broker that writes nothing to this machine's disk, temporary files included: state in
+  # PostgreSQL, logs, outputs and spans in the pools' object storage (README, "Stateless cloud
+  # brokers"). Needs local_workloads: false, a postgres:// db and vm-enabled: false; results_root,
+  # builds.workspace_root, ntfy.sink_file, cluster.consensus and whatever else needs the disk are
+  # refused. Restart-required.
+  #stateless: true
+  #cloud_logs:
+  #  segment_kib: 1024       # a step's log moves to an object each time this much is in the database
+  #  max_backlog_mib: 256    # what all logs together may hold there; then reading them waits
+
   # Cloud accounts this node brokers (restart-required; never stored in the database or returned
   # by the API). Absent: this node brokers nothing. A node with an account refuses to start
   # unless runner.step_launch is container and the named profile gets its credentials from a
