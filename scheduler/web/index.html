@@ -7,15 +7,8 @@
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2300c98b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3.5' y='4' width='17' height='7' rx='2'/%3E%3Crect x='3.5' y='13' width='17' height='7' rx='2'/%3E%3Cpath d='M7.5 7.5h.01M7.5 16.5h.01' stroke-width='2.6'/%3E%3C/svg%3E" />
     <meta name="color-scheme" content="dark light" />
     <script>
-      // Pick the theme before the first paint: the stored choice, else the system's.
-      (function () {
-        var t = null;
-        try { t = localStorage.getItem("nexus-theme"); } catch (e) {}
-        if (t !== "dark" && t !== "light") {
-          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-        }
-        document.documentElement.setAttribute("data-theme", t);
-      })();
+      // Pick the system's theme before the first paint.
+      document.documentElement.setAttribute("data-theme", window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
     </script>
   </head>
   <body>

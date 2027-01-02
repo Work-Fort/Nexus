@@ -444,7 +444,6 @@ test("row action screenshots", async ({ browser }) => {
   for (const colorScheme of ["light", "dark"] as const) {
     for (const viewport of sizes) {
       const page = await browser.newPage({ viewport, colorScheme });
-      await page.addInitScript((theme) => localStorage.setItem("nexus-theme", theme), colorScheme);
       const shot = (name: string) => page.waitForTimeout(250).then(() => page.screenshot({ path: join(dir, `${name}-${viewport.width}-${colorScheme}.png`) }));
       await openTab(page, "#/vms");
       await showVM(page, "held");

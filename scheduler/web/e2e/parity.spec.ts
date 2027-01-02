@@ -186,7 +186,6 @@ test("parity screenshots", async ({ browser }) => {
   for (const colorScheme of ["light", "dark"] as const) {
     for (const viewport of sizes) {
       const page = await browser.newPage({ viewport, colorScheme });
-      await page.addInitScript((theme) => localStorage.setItem("nexus-theme", theme), colorScheme);
       const shot = async (name: string) => {
         await page.waitForTimeout(300);
         expect(await crowded(page), name).toEqual([]);
