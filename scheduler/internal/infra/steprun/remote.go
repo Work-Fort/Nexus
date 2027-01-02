@@ -30,6 +30,7 @@ const (
 	ReasonCloudCapacity    = "cloud_capacity"
 	ReasonCloudCredentials = "cloud_credentials"
 	ReasonCloudCredsTTL    = "cloud_credentials_ttl"
+	ReasonCloudInterrupted = rootdomain.ExitReasonCloudInterrupted
 	ReasonClaimExceeded    = "claim_exceeded"
 )
 
@@ -669,7 +670,10 @@ func (p *remoteProc) stepObject(ctx context.Context) (Status, bool) {
 }
 
 // decodeStepStatus maps the stager's step status to the runner's: a timeout gets the
-// time-limit reason the container runner uses, a kill for memory claim_exceeded.
+// time-limit reason the container runner uses, a kill for memory claim_exceeded, and a
+// task told to stop cloud_interrupted. That says only why the step ended: the stager
+// cannot tell a reclaim from the node's own terminate, so a job that was cancelled stays
+// cancelled because its runner asked for the stop (Runner.runStep, Runner.cloudRetry).
 func decodeStepStatus(b []byte) (Status, bool) {
 	var ss cloudstage.StepStatus
 	if err := json.Unmarshal(b, &ss); err != nil {
@@ -677,6 +681,11 @@ func decodeStepStatus(b []byte) (Status, bool) {
 	}
 	st := Status{Exit: ss.ExitCode, Timeout: ss.TimedOut, OOMKill: ss.OOMHint, Error: ss.Error}
 	switch {
+	case ss.Interrupted:
+		st.Reason, st.OOMKill, st.Timeout = ReasonCloudInterrupted, false, false
+		if st.Exit == 0 {
+			st.Exit = 143 // an interrupted step never counts as done
+		}
 	case st.Timeout:
 		st.Reason = rootdomain.ExitReasonTimeLimit
 	case st.OOMKill && st.Exit != 0:

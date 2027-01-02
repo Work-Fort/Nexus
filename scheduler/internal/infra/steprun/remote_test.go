@@ -512,10 +512,13 @@ func TestDecodeStepStatus(t *testing.T) {
 		in   cloudstage.StepStatus
 		want Status
 	}{
-		"ok":      {cloudstage.StepStatus{ExitCode: 0}, Status{}},
-		"failed":  {cloudstage.StepStatus{ExitCode: 2, Error: "exit status 2"}, Status{Exit: 2, Error: "exit status 2"}},
-		"timeout": {cloudstage.StepStatus{ExitCode: 124, TimedOut: true, Error: "step timed out after 1m0s"}, Status{Exit: 124, Timeout: true, Reason: rootdomain.ExitReasonTimeLimit, Error: "step timed out after 1m0s"}},
-		"oom":     {cloudstage.StepStatus{ExitCode: 137, OOMHint: true, Error: "signal: killed"}, Status{Exit: 137, OOMKill: true, Reason: ReasonClaimExceeded, Error: "signal: killed"}},
+		"ok":                 {cloudstage.StepStatus{ExitCode: 0}, Status{}},
+		"failed":             {cloudstage.StepStatus{ExitCode: 2, Error: "exit status 2"}, Status{Exit: 2, Error: "exit status 2"}},
+		"timeout":            {cloudstage.StepStatus{ExitCode: 124, TimedOut: true, Error: "step timed out after 1m0s"}, Status{Exit: 124, Timeout: true, Reason: rootdomain.ExitReasonTimeLimit, Error: "step timed out after 1m0s"}},
+		"oom":                {cloudstage.StepStatus{ExitCode: 137, OOMHint: true, Error: "signal: killed"}, Status{Exit: 137, OOMKill: true, Reason: ReasonClaimExceeded, Error: "signal: killed"}},
+		"interrupted":        {cloudstage.StepStatus{ExitCode: 143, Interrupted: true, Signal: "SIGTERM", Error: "x"}, Status{Exit: 143, Reason: ReasonCloudInterrupted, Error: "x"}},
+		"interrupted killed": {cloudstage.StepStatus{ExitCode: 137, Interrupted: true, OOMHint: true}, Status{Exit: 137, Reason: ReasonCloudInterrupted}},
+		"interrupted exit 0": {cloudstage.StepStatus{ExitCode: 0, Interrupted: true}, Status{Exit: 143, Reason: ReasonCloudInterrupted}},
 	} {
 		b, _ := json.Marshal(tc.in)
 		got, ok := decodeStepStatus(b)
@@ -529,6 +532,30 @@ func TestDecodeStepStatus(t *testing.T) {
 }
 
 // A task that ends without a step object carries the provider's error into the step.
+// An interrupted step ends failed with cloud_interrupted, not as out of memory, and a
+// daemon that attaches later reads the same from the status file.
+func TestRemoteInterruptedStep(t *testing.T) {
+	f := newRemoteFixture(t)
+	c := f.command(t, 0)
+	p, err := f.r.Start(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(cloudstage.StepStatus{ExitCode: 137, Interrupted: true, Signal: "SIGTERM", Error: "the task was interrupted by SIGTERM"})
+	f.store.Put(f.r.JobPrefix(c.Remote.TaskName)+stepKey(0), b)
+	waitDone(t, p)
+	again, state := f.r.Attach(context.Background(), p.Handle())
+	if state != domain.StepFinished {
+		t.Fatalf("attach state = %v", state)
+	}
+	for _, p := range []domain.StepProcess{p, again} {
+		rp := p.(*remoteProc)
+		if rp.ExitCode() != 137 || rp.Reason() != ReasonCloudInterrupted || rp.OOMKilled() || rp.Detail() != "the task was interrupted by SIGTERM" {
+			t.Fatalf("exit %d reason %q oom %v detail %q", rp.ExitCode(), rp.Reason(), rp.OOMKilled(), rp.Detail())
+		}
+	}
+}
+
 func TestRemoteTaskExitErrorReachesStep(t *testing.T) {
 	f := newRemoteFixture(t)
 	c := f.command(t, 0)

@@ -34,6 +34,8 @@ type fakeStore struct {
 	fields   map[string]map[string]string
 	expired  map[string]bool
 	failOnce map[string]bool
+	// onUpload, when set before the run, is called at the start of each upload.
+	onUpload func(key string)
 	srv      *httptest.Server
 }
 
@@ -47,6 +49,9 @@ func newFakeStore(t *testing.T) *fakeStore {
 
 func (fs *fakeStore) serve(w http.ResponseWriter, r *http.Request) {
 	key := strings.TrimPrefix(r.URL.Path, "/")
+	if fs.onUpload != nil && r.Method != http.MethodGet {
+		fs.onUpload(key)
+	}
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
 	if fs.expired[key] {

@@ -643,6 +643,17 @@ The manifest (version 1):
 The stager refuses to run any step when the clock is past
 `start_deadline`, and exits 0 at once without uploading anything (7.10).
 
+**Interruption.** When the provider stops the task (a spot reclaim, a drain,
+or the node's own terminate) the stager gets SIGTERM. It passes SIGTERM on to
+the running step's process group, waits up to 60 seconds (a step's optional
+`stop_grace_s`) for the whole group to exit so the step can save its work, then
+sends SIGKILL. The step's status and the outputs are then uploaded within one
+window of 15 seconds. The status says `interrupted`, never has exit code 0, and
+is never read as out of memory; the node maps it to `cloud_interrupted`. A step
+past its timeout is stopped the same way, with a grace of 10 seconds. These are
+upper bounds: the provider decides how long the task has after SIGTERM and may
+kill it sooner, and then the provider's own exit report is all there is.
+
 ### 7.5 Lifetimes and limits of pre-signed staging
 
 - A pre-signed URL stops working when the credentials that signed it
@@ -1508,7 +1519,7 @@ the serverless platform or on a node with Kata.
 | Task started after its start deadline | `cloud_capacity` | Yes, fresh attempt | It stops at init or in the stager without running a step (7.10). |
 | The profile no longer fits the pool (pool edited) | `cloud_limits` | No | Refused at submit, or failed at admission (8.1). |
 | The pool has no account on this node | `cloud_pool_not_brokered` | n/a | The job waits pending; a placed job is refused by `AdmitPlacement`. |
-| Spot or host interruption | `cloud_interrupted` | Yes, fresh attempt | |
+| Spot or host interruption | `cloud_interrupted` | Yes, fresh attempt | From the stager's step status (7.4), or the provider's report when the task was killed first. A cancelled job stays cancelled. |
 | Provider API refuses the call (permissions, expired credentials) | `cloud_credentials` | No | The pool is marked unhealthy; pending jobs wait, visibly. |
 | Credentials expire before the job could finish | `cloud_credentials_ttl` | No | Refused before staging. |
 | Budget reached, or pool paused | `cloud_budget_exhausted`, `cloud_pool_paused` | n/a | The job waits pending. It does not fail. |

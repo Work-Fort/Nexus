@@ -1,11 +1,14 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Work-Fort/Nexus/internal/cloudstage"
 	rootdomain "github.com/Work-Fort/Nexus/internal/domain"
 	"github.com/Work-Fort/Nexus/internal/infra/cloud/cloudfake"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
@@ -212,4 +215,67 @@ func TestCloudBuildCancelledDuringBackoff(t *testing.T) {
 		t.Fatalf("submissions = %d, want 1", n)
 	}
 	noStaged(t, st, rr.JobPrefix(first))
+}
+
+// putInterrupted uploads the status the stager reports for task's first step when the
+// task is told to stop.
+func putInterrupted(t *testing.T, st *cloudfake.Store, rr *steprun.RemoteRunner, task string) {
+	t.Helper()
+	b, err := json.Marshal(cloudstage.StepStatus{ExitCode: 143, Interrupted: true, Signal: "SIGTERM", Error: "the task was interrupted by SIGTERM"})
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if err := st.Upload(context.Background(), rr.JobPrefix(task)+"steps/0.json", bytes.NewReader(b), int64(len(b))); err != nil {
+		t.Error(err)
+	}
+}
+
+// A step the stager reports as interrupted gets a fresh attempt, as the provider's own
+// reclaim report does.
+func TestCloudBuildStepReportedInterruptedIsRetried(t *testing.T) {
+	be, rt, st, rr := retryCloudEnv(t, 1, time.Millisecond)
+	first := steprun.CloudTaskName(rr.ClusterID, "r10")
+	driveTaskAfter(t, rt, st, rr, domain.CloudAttemptTask(first, 2), []int{0, 0}, 2)
+	be.submit(be.buildDoc("r10", be.commits[1]))
+	reported := false
+	be.run(func() bool {
+		if !reported && len(rt.Submissions()) == 1 {
+			reported = true
+			_ = rt.Start(first)
+			putInterrupted(t, st, rr, first)
+		}
+		return ended(be, "r10")()
+	}, nil)
+	j := be.job("r10")
+	eq(t, "state", j.State.String(), domain.JobDone.String())
+	if a := j.Run.Build.CloudAttempts; len(a) != 1 || a[0].Code != domain.CodeCloudInterrupted {
+		t.Fatalf("attempts = %+v", a)
+	}
+}
+
+// Cancelling a job terminates its task, whose stager then also reports the step as
+// interrupted: the job is cancelled all the same, and not run again.
+func TestCloudBuildCancelReportedInterruptedStaysCancelled(t *testing.T) {
+	be, rt, st, rr := retryCloudEnv(t, 2, time.Millisecond)
+	task := steprun.CloudTaskName(rr.ClusterID, "r11")
+	be.submit(be.buildDoc("r11", be.commits[1]))
+	cancelled := false
+	be.run(func() bool {
+		if !cancelled && len(rt.Submissions()) == 1 {
+			cancelled = true
+			_ = rt.Start(task)
+			if _, err := be.svc.Cancel(context.Background(), "r11"); err != nil {
+				t.Errorf("cancel: %v", err)
+			}
+			putInterrupted(t, st, rr, task)
+		}
+		return ended(be, "r11")()
+	}, nil)
+	j := be.job("r11")
+	eq(t, "state", j.State.String(), domain.JobCancelled.String())
+	eq(t, "error", j.Error, domain.CodeCancelled)
+	if n := len(rt.Submissions()); n != 1 {
+		t.Fatalf("submissions = %d, want 1", n)
+	}
 }

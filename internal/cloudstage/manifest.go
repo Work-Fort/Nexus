@@ -79,10 +79,17 @@ type Step struct {
 	Argv         []string `json:"argv"`
 	TimeoutS     int64    `json:"timeout_s"`
 	StatusUpload Upload   `json:"status_upload"`
+	// StopGraceS is how long the step may take to exit after SIGTERM when the
+	// task is interrupted, before it is killed; 0 means the stager's default. A
+	// stager older than this field refuses a manifest that sets it.
+	StopGraceS int64 `json:"stop_grace_s,omitempty"`
 }
 
 // Timeout returns the step's timeout.
 func (s Step) Timeout() time.Duration { return time.Duration(s.TimeoutS) * time.Second }
+
+// StopGrace returns the step's grace after an interruption (0: not set).
+func (s Step) StopGrace() time.Duration { return time.Duration(s.StopGraceS) * time.Second }
 
 // Artifacts says what the stager packs after the last step and where it goes.
 type Artifacts struct {
@@ -147,6 +154,9 @@ func (m *Manifest) Validate() error {
 		}
 		if s.TimeoutS <= 0 {
 			return fmt.Errorf("step %d needs a positive timeout_s", i)
+		}
+		if s.StopGraceS < 0 {
+			return fmt.Errorf("step %d stop_grace_s must not be negative", i)
 		}
 		if err := s.StatusUpload.Validate(); err != nil {
 			return fmt.Errorf("step %d status_upload: %w", i, err)
@@ -220,8 +230,14 @@ type StepStatus struct {
 	TimedOut   bool      `json:"timed_out,omitempty"`
 	// OOMHint is set when the step died of SIGKILL that the stager did not
 	// send, the usual sign of the container's memory limit.
-	OOMHint bool   `json:"oom_hint,omitempty"`
-	Error   string `json:"error,omitempty"`
+	OOMHint bool `json:"oom_hint,omitempty"`
+	// Interrupted is set when the step was stopped, or never started, because
+	// the task itself was told to stop (a spot reclaim, a drain, a terminate).
+	// The exit code is then never 0, even if the step ended cleanly. Signal is
+	// what the stager received, for example "SIGTERM".
+	Interrupted bool   `json:"interrupted,omitempty"`
+	Signal      string `json:"signal,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 
 // OutFile is one entry of out.json.
