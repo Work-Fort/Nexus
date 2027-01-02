@@ -4,5 +4,6 @@
 set -euo pipefail
 
 # REQUIRE_POSTGRES turns a missing database into a failure instead of a skip.
-REQUIRE_POSTGRES=1 go test -count=1 ./internal/infra/postgres/...
+REQUIRE_POSTGRES=1 go test -count=1 ./internal/infra/postgres/... ./scheduler/internal/infra/postgres/...
+REQUIRE_POSTGRES=1 go test -count=1 -run '^TestDaemonOnPostgres' ./scheduler/cmd/daemon
 echo "✓ PostgreSQL store tests passed"

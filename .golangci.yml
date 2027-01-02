@@ -70,6 +70,11 @@ linters:
                 Scheduler production code outside internal/infra/ and cmd/
                 must not depend on its SQLite adapter. Accept domain.Store
                 (scheduler/internal/domain) as a parameter instead.
+            - pkg: github.com/Work-Fort/Nexus/scheduler/internal/infra/postgres
+              desc: >
+                Scheduler production code outside internal/infra/ and cmd/
+                must not depend on its PostgreSQL adapter. Accept domain.Store
+                (scheduler/internal/domain) as a parameter instead.
 
         # Domain purity (hexagonal audit, doc_4c1f6b0a5dfc420e). internal/domain is
         # standard library only; scheduler/internal/domain may also import inward on the

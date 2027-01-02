@@ -167,7 +167,7 @@ func TestConfigCheckOverlaysSQLiteDBConfig(t *testing.T) {
 	if !strings.Contains(out, "ok: 1 tools allowlisted") {
 		t.Errorf("expected overlaid tool count in output:\n%s", out)
 	}
-	if !strings.Contains(out, "loaded DB-backed config sections from SQLite:") {
+	if !strings.Contains(out, "loaded DB-backed config sections from the database:") {
 		t.Errorf("expected SQLite overlay info line in output:\n%s", out)
 	}
 

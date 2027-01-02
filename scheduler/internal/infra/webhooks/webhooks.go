@@ -92,7 +92,12 @@ var (
 
 // New returns a dispatcher over the store and the database the store lives in (the queue
 // goes there too). transport is the HTTP transport of the deliveries; nil is a default one.
-func New(db *sql.DB, store Store, transport http.RoundTripper, log *slog.Logger) *Dispatcher {
+// flavor is the database's goqite flavor when it is not SQLite.
+func New(db *sql.DB, store Store, transport http.RoundTripper, log *slog.Logger, flavor ...goqite.SQLFlavor) *Dispatcher {
+	sqlFlavor := goqite.SQLFlavorSQLite
+	if len(flavor) > 0 {
+		sqlFlavor = flavor[0]
+	}
 	if transport == nil {
 		t := http.DefaultTransport.(*http.Transport).Clone()
 		t.MaxIdleConnsPerHost = 2
@@ -105,7 +110,7 @@ func New(db *sql.DB, store Store, transport http.RoundTripper, log *slog.Logger)
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	// the dispatcher decides when an event is given up (by age), not the queue (by count)
-	q := goqite.New(goqite.NewOpts{DB: db, Name: queueName, MaxReceive: 1 << 30, Timeout: 6 * RequestTimeout})
+	q := goqite.New(goqite.NewOpts{DB: db, SQLFlavor: sqlFlavor, Name: queueName, MaxReceive: 1 << 30, Timeout: 6 * RequestTimeout})
 	return &Dispatcher{store: store, q: q, http: client, log: log, wake: make(chan struct{}, 1), Now: time.Now,
 		MaxAge: 24 * time.Hour, MinRetry: 5 * time.Second, MaxRetry: time.Hour, Retention: 7 * 24 * time.Hour, PruneEvery: time.Hour}
 }

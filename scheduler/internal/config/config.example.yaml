@@ -464,7 +464,11 @@ scheduler:
   #     stop_timeout_s: 10
   #     allowed_flags: ["--threads", "-t", "--cache"]
 
-  # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db.
+  # Where the SQLite database lives. Default: $XDG_DATA_HOME/nexus/nexus.db. Or a PostgreSQL
+  # database (16 or later), as postgres://user:password@host/name: no database or lock file is
+  # written on this machine then. One daemon leads the database at a time; a second one waits and
+  # takes over when the first is gone. Connect to the server itself or to a pooler in session
+  # mode, not transaction mode. Keep a password out of this file: set NEXUS_SCHEDULER__DB.
   db: ""
   log_level: info           # debug, info, warn, error
 

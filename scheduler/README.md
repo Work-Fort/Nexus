@@ -221,6 +221,15 @@ the scheduler's `machines.yaml` and `states.d/`), the SQLite database in
 `~/.local/share/nexus/nexus.db` (the VM service keeps its own database and logs in
 `~/.local/state/nexus/`), results under `results_root` from the configuration.
 
+`scheduler.db` can also name a PostgreSQL database (16 or later): `postgres://user:password@host/name`,
+best set as `NEXUS_SCHEDULER__DB` so the password is in no file. The daemon then writes no
+database and no lock file. Several daemons may be pointed at one database, but only one leads it
+at a time: it holds a session advisory lock on a connection of its own, so connect to the server
+itself or to a pooler in session mode. The others wait, without listening, and one of them takes
+over when the leader stops. Each leader gets a higher epoch, and every write of a job, a step or a
+step's log checks it before it commits; a daemon that lost the lock commits nothing more, answers
+503 on `/v1/health`, and exits with an error. Bundles, results and step logs are still files.
+
 Scripts that back up the machine should not read the configuration file for paths: an empty
 `db` means the default, and the file says `""`. `nexus config check` prints the resolved
 paths (the database and its `-wal` and `-shm` siblings, `results_root`, the baseline backup,
@@ -4154,7 +4163,10 @@ internal/client/         the REST client, the name resolver, machines.yaml and t
 internal/config/         configuration (koanf) and XDG paths
 internal/domain/         types, job rules, unit rendering, result cleaning, ports
 internal/service/        the job service and the runner
-internal/infra/sqlite/   the store and its migrations
+internal/infra/sqlstore/ the store: the statements both databases run
+internal/infra/sqlite/   the SQLite database and its migrations
+internal/infra/postgres/ the PostgreSQL database, its leader lock and the records of cloud steps
+internal/infra/storetest/ the conformance suite both databases pass
 internal/infra/httpapi/  REST handlers, and the peer proxy
 internal/infra/mcp/      MCP tools
 internal/infra/machine/  the test machine: local and SSH forms of one adapter, and a fake
