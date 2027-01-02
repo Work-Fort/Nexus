@@ -222,7 +222,7 @@ test("drives shared by several VMs: screenshots and controls", async ({ browser 
           // a drive is a few lines tall: one per fact, one per attached VM, and the snapshot count (a small button, a taller line)
           for (const [row, lines] of [[shared, 6], [single, 4], [spare, 4]] as const) {
             await expect(row.locator("[data-action='attach-drive']")).toBeInViewport();
-            expect((await row.boundingBox())!.height).toBeLessThan(lines * 24 + 36 + 30);
+            expect((await row.boundingBox())!.height).toBeLessThan(lines * 26 + 36 + 30);
           }
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
         }

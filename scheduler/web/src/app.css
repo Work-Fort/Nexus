@@ -131,8 +131,9 @@ body {
   padding-left: var(--void-space-3);
 }
 
-.ls-host > .ls-dot {
-  margin-right: var(--void-space-1);
+/* a name without the selector's own padding */
+.ls-host > .ls-machine {
+  margin-left: var(--void-space-1);
 }
 
 .ls-host > void-button {
@@ -379,16 +380,15 @@ body {
   display: block;
   min-width: 0;
   min-height: 0;
-  /* the tabs keep a small lead of their own: with it the first one starts where the job names do */
-  --ls-side-inset: calc(var(--ls-gutter) - var(--void-space-2));
-  padding: var(--void-space-3) var(--ls-side-inset) 0;
+  /* the first tab starts where the job names do */
+  padding: var(--void-space-3) var(--ls-gutter) 0;
   overflow-y: auto;
   border-right: var(--ls-hairline);
 }
 
 .ls-jobs-list,
 .ls-jobs-side :is(.ls-jobs-more, .ls-jobs-empty) {
-  margin-inline: calc(-1 * var(--ls-side-inset));
+  margin-inline: calc(-1 * var(--ls-gutter));
 }
 
 .ls-job-row {
@@ -578,10 +578,6 @@ body {
   line-height: 1.7;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.ls-job-pane void-button[data-action="jobs-back"] {
-  margin-left: calc(-1 * var(--void-space-3));
 }
 
 /* the list and the job scroll on their own, each as tall as the screen leaves */
@@ -1770,7 +1766,7 @@ void-button[data-action="priority"] {
 
   .ls-cards td[data-label]:not([data-label="Job"]):not(:empty) {
     display: grid;
-    grid-template-columns: 5.25rem minmax(0, 1fr);
+    grid-template-columns: 6rem minmax(0, 1fr);
     align-items: baseline;
   }
 
@@ -2013,6 +2009,11 @@ void-toast-container.ls-notes void-toast {
 
   .ls-states-table td[data-label="Description"] {
     min-width: 9rem;
+  }
+
+  /* a long heading wraps: it is wider than what stands under it */
+  .ls-states-table th {
+    white-space: normal;
   }
 }
 
@@ -3300,12 +3301,6 @@ void-badge[data-field="storage-stale"] {
   line-height: 1.4;
   text-align: left;
   white-space: normal;
-}
-
-/* quiet buttons: their text, not their edge, lines up with the VM's */
-.ls-vm-foot,
-.ls-vm-back {
-  margin-inline: calc(-1 * var(--void-space-2));
 }
 
 .ls-vm-facts {

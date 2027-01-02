@@ -121,7 +121,7 @@ export function JobPane(props: { row: JobRow; onBack?: () => void }) {
     <section class="ls-job-pane" data-card="job-pane" data-job={props.row.id} aria-label={props.row.id}>
       <Show when={props.onBack}>
         <div>
-          <void-button size="sm" variant="ghost" data-action="jobs-back" ref={listen("void-click", () => props.onBack?.())}>
+          <void-button size="sm" data-action="jobs-back" ref={listen("void-click", () => props.onBack?.())}>
             <Icons.back />
             Jobs
           </void-button>

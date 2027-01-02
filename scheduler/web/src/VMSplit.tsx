@@ -130,7 +130,7 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
         <void-button
           size="sm"
           class={group === "look" ? undefined : "ls-write"}
-          variant={group !== "life" ? "ghost" : i() === 0 ? "filled" : "outline"}
+          variant={group === "life" && i() === 0 ? "filled" : "outline"}
           color={group === "danger" ? "error" : undefined}
           data-action={a().id}
           disabled={a().disabled}
@@ -148,7 +148,7 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
     <section class="ls-vm-detail" aria-label={props.vm.name} data-card="vm-detail">
       <Show when={props.onBack}>
         <div>
-          <void-button size="sm" variant="ghost" class="ls-vm-back" data-action="vm-back" ref={listen("void-click", () => props.onBack?.())}>
+          <void-button size="sm" data-action="vm-back" ref={listen("void-click", () => props.onBack?.())}>
             {glyphs.back()}
             Show all VMs
           </void-button>
@@ -172,7 +172,7 @@ function VMDetail(props: { vm: VMItem; network: string; actions: VMAction[]; onB
       <Loading>
         <VMLogPane vm={props.vm} />
       </Loading>
-      <footer class="ls-vm-bar ls-vm-foot">
+      <footer class="ls-vm-bar">
         {buttons("look")}
         <span class="ls-vm-acts">
           {buttons("danger")}
