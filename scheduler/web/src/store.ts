@@ -151,21 +151,27 @@ export function navigate(target: string, opts?: { replace?: boolean }) {
 
 // notesInFlow keeps the strip of notes in the page's flow. Voidable shows its container as a
 // popover, which takes it out of the flow and lays it over the page's head. Only an open dialog
-// needs that: a note in the flow would be hidden behind it. Once the dialog is gone the strip goes
-// back into the flow, with the notes it still shows.
+// needs that: a note in the flow would be hidden behind it. Voidable leaves an "inline" container
+// where it is, so a note that comes while a dialog is open gives the strip a corner: Voidable then
+// moves it into the dialog, where it can be pressed. Once the dialog is gone the strip goes back
+// into the flow, with the notes it still shows.
 export function notesInFlow(strip: HTMLElement) {
   const raise = strip.showPopover;
   const dialogOpen = () => document.querySelector("void-dialog[open]") !== null;
-  const watch = new MutationObserver(() => {
+  const dialogs = new MutationObserver(() => {
     if (dialogOpen()) return;
-    watch.disconnect();
+    dialogs.disconnect();
+    strip.setAttribute("placement", "inline");
     if (strip.matches(":popover-open")) strip.hidePopover();
   });
   strip.showPopover = () => {
-    if (!dialogOpen()) return;
-    raise.call(strip);
-    watch.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+    if (dialogOpen()) raise.call(strip);
   };
+  new MutationObserver(() => {
+    if (!strip.querySelector("void-toast") || !dialogOpen()) return;
+    strip.setAttribute("placement", "top-right");
+    dialogs.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["open"] });
+  }).observe(strip, { childList: true });
 }
 
 export function toast(message: string, color: "success" | "error" | "info" = "info") {
