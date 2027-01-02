@@ -336,6 +336,17 @@ func storedClusterID(ctx context.Context, store domain.Store) (string, error) {
 	return id, store.SetSetting(ctx, settingClusterID, id)
 }
 
+// endedJob says when a job of this machine ended; ok is false while it runs.
+func endedJob(store domain.Store) func(context.Context, string) (time.Time, bool) {
+	return func(ctx context.Context, id string) (time.Time, bool) {
+		job, err := store.GetJob(ctx, id)
+		if err != nil || !job.State.Terminal() || job.FinishedAt == nil {
+			return time.Time{}, false
+		}
+		return *job.FinishedAt, true
+	}
+}
+
 // bindTCP binds the daemon's listen addresses. A test replaces it to hand
 // over a listener it already holds, so no other test can take the port.
 var bindTCP = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
@@ -870,8 +881,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		hw.OnChange(publish)
 		publish(nil)
 	}
+	// Ended jobs are looked for in the database too when blobs.backend is not database (any
+	// more): what was moved there stays readable.
+	archive := &results.Archive{Files: results.Outputs{Root: cfg.ResultsRoot}, Stored: results.Database{Blobs: store},
+		Ended: endedJob(store), MaxJob: cfg.Blobs.MaxJobBytes(), Log: log}
 	deps := service.Deps{Store: store, Events: hooks, Webhooks: hooks, Machine: mach, GPU: gpuc, Server: gufo.NewWith(cfg.Server.BaseURL, cfg.Server.HealthPath, api.Transport()), Notifier: outbox,
-		Steps: steps, Spans: results.Reader{}, Outputs: results.Outputs{Root: cfg.ResultsRoot}, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
+		Steps: steps, Spans: archive, Outputs: archive, Log: log, Recorder: meter, Energy: energyMeter(cfg, mach, log), Probe: netprobe.New(), Peers: workerPeers, TierPeers: tierPeers, Cluster: clusterPeers,
 		Workspaces: buildWorkspaces(cfg), Fetcher: gitfetch.Git{}, OutputSink: sink, Inventory: inv,
 		Gossip: gossip, Router: router, HardwareClaims: opts.HardwareClaims,
 		RDMAMon: rdmaMon, RDMAGang: rdmaGang, LinkHealthInterval: linkHealthInterval(cfg), Checkouts: checkouts,
@@ -886,6 +901,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}}
+	if cfg.Blobs.InDatabase() {
+		deps.Bundles = bundles.NewDatabase(store, 0)
+	}
 	if cfg.IsStateless() {
 		// nothing of a job is a file here, and there are no image, bundle or directory to show
 		res := cloudresults.Store{Index: cloudIndex, Objects: cloudSteps}
@@ -1258,6 +1276,13 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 			cloudSteps.RunArchiver(runnerCtx, 30*time.Second)
 		}()
 	}
+	archiveDone := make(chan struct{})
+	go func() {
+		defer close(archiveDone)
+		if cfg.Blobs.InDatabase() {
+			archive.Run(runnerCtx, 30*time.Second)
+		}
+	}()
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); isolatedLoops.Wait(); close(runnerDone) }()
 	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
@@ -1302,6 +1327,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	case <-runnerDone:
 	case <-t.C:
 		log.Warn("shutdown timeout waiting for the runner")
+	}
+	select {
+	case <-archiveDone: // it uses the store too
+	case <-t.C:
+		log.Warn("shutdown timeout waiting for the move of results to the database")
 	}
 	// The readings use the store too: wait for them (the runner's context ended them) before
 	// the store closes. They are bounded by the same timer.

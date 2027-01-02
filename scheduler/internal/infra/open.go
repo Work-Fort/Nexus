@@ -21,6 +21,7 @@ import (
 // Store is every storage port the daemon uses, and the database for the delivery queues.
 type Store interface {
 	domain.Store
+	domain.BlobStore
 	domain.PolicyStore
 	domain.APIKeyStore
 	domain.JobEventLedger

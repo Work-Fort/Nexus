@@ -379,6 +379,8 @@ type Config struct {
 	Stateless bool `koanf:"stateless"`
 	// CloudLogs bounds what a stateless broker keeps of the steps' logs in the database.
 	CloudLogs CloudLogsConfig `koanf:"cloud_logs"`
+	// Blobs: where bundles and the results of ended jobs are kept. Restart-required.
+	Blobs BlobsConfig `koanf:"blobs"`
 	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
 	// primary address (url defaults from it); every address serves the same API.
 	Listen []string `koanf:"listen"`
@@ -2316,6 +2318,9 @@ func (c *Config) Validate(path string) error {
 		return err
 	}
 	if err := c.CloudLogs.validate(); err != nil {
+		return err
+	}
+	if err := c.Blobs.validate(); err != nil {
 		return err
 	}
 	if !c.AllowsLocalWorkloads() {

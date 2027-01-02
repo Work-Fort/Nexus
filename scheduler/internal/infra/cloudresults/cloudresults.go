@@ -17,7 +17,6 @@ import (
 	"io"
 	"path"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -96,87 +95,53 @@ func (s Store) files(ctx context.Context, jobID string) ([]file, error) {
 	return out, nil
 }
 
+// tree is files as the entries they look like.
+func tree(files []file) []results.TreeEntry {
+	out := make([]results.TreeEntry, len(files))
+	for i, f := range files {
+		out[i] = results.TreeEntry{Path: f.path, Kind: domain.OutputFile, Size: f.size, Modified: f.modified}
+	}
+	return out
+}
+
 // find returns the file rel, or says that rel is a directory.
 func (s Store) find(ctx context.Context, jobID, rel string) (f file, dir bool, err error) {
-	if rel, err = results.CleanRel(rel); err != nil {
+	if _, err := results.CleanRel(rel); err != nil {
 		return file{}, false, err
 	}
 	files, err := s.files(ctx, jobID)
 	if err != nil {
 		return file{}, false, err
 	}
-	if rel == "." {
-		return file{}, true, nil
+	i, err := results.FindInTree(tree(files), rel)
+	if err != nil || i < 0 {
+		return file{}, err == nil, err
 	}
-	for _, f := range files {
-		if f.path == rel {
-			return f, false, nil
-		}
-		dir = dir || strings.HasPrefix(f.path, rel+"/")
-	}
-	if !dir {
-		return file{}, false, domain.ErrNotFound
-	}
-	return file{}, true, nil
+	return files[i], false, nil
 }
 
 // Stat implements domain.OutputStore.
 func (s Store) Stat(ctx context.Context, jobID, rel string) (domain.OutputEntry, error) {
-	f, dir, err := s.find(ctx, jobID, rel)
+	if _, err := results.CleanRel(rel); err != nil {
+		return domain.OutputEntry{}, err
+	}
+	files, err := s.files(ctx, jobID)
 	if err != nil {
 		return domain.OutputEntry{}, err
 	}
-	if dir {
-		return domain.OutputEntry{Name: path.Base(path.Clean(rel)), Kind: domain.OutputDir}, nil
-	}
-	return domain.OutputEntry{Name: path.Base(f.path), Kind: domain.OutputFile, Size: f.size, Modified: f.modified}, nil
+	return results.StatTree(tree(files), rel)
 }
 
 // List implements domain.OutputStore.
 func (s Store) List(ctx context.Context, jobID, rel string, limit int) ([]domain.OutputEntry, bool, error) {
-	rel, err := results.CleanRel(rel)
-	if err != nil {
+	if _, err := results.CleanRel(rel); err != nil {
 		return nil, false, err
 	}
 	files, err := s.files(ctx, jobID)
 	if err != nil {
 		return nil, false, err
 	}
-	prefix := ""
-	if rel != "." {
-		prefix = rel + "/"
-	}
-	byName := map[string]domain.OutputEntry{}
-	for _, f := range files {
-		if f.path == rel {
-			return nil, false, domain.ErrOutputPath // a file
-		}
-		rest, ok := strings.CutPrefix(f.path, prefix)
-		if !ok {
-			continue
-		}
-		name, _, sub := strings.Cut(rest, "/")
-		e := domain.OutputEntry{Name: name, Kind: domain.OutputFile, Size: f.size, Modified: f.modified}
-		if sub {
-			e.Kind, e.Size = domain.OutputDir, 0
-			if old := byName[name]; old.Modified.After(e.Modified) {
-				e.Modified = old.Modified
-			}
-		}
-		byName[name] = e
-	}
-	if len(byName) == 0 {
-		return nil, false, domain.ErrNotFound
-	}
-	out := make([]domain.OutputEntry, 0, len(byName))
-	for _, e := range byName {
-		out = append(out, e)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	if limit > 0 && len(out) > limit {
-		return out[:limit], true, nil
-	}
-	return out, false, nil
+	return results.ListTree(tree(files), rel, limit)
 }
 
 // Read implements domain.OutputStore.

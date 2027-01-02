@@ -213,6 +213,13 @@ scheduler:
   # REQUIRED. Each job's results go to <results_root>/<job id>/.
   results_root: ""          # for example ~/.local/share/nexus/results
 
+  # Where bundles, and the logs, outputs and spans of ended jobs, are kept: "filesystem" (under
+  # results_root, and bundles/ beside the database) or "database" (in db, SQLite or PostgreSQL;
+  # README, "Results and bundles in the database"). Restart-required.
+  blobs:
+    backend: ""             # filesystem
+    max_job_mib: 0          # 4096: with "database", a job with more than this keeps its files
+
   ntfy:
     # A file holding the ntfy base URL (so the URL stays out of this file), or the URL itself.
     # With neither, nothing is posted.

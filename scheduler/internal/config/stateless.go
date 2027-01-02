@@ -45,6 +45,7 @@ func (c *Config) CheckStateless() error {
 	refuse(c.Cluster != nil && c.Cluster.Consensus != nil && c.Cluster.Consensus.Enabled, "cluster.consensus.enabled must be false (its log is on disk)")
 	refuse(c.Ntfy.SinkFile != "", "ntfy.sink_file must be empty")
 	refuse(c.ResultsRoot != "", "results_root must be empty (results go to the database and object storage)")
+	refuse(c.Blobs.Backend != "", "blobs.backend must be empty (results go to the pools' object storage)")
 	refuse(c.Builds != nil && c.Builds.WorkspaceRoot != "", "builds.workspace_root must be empty")
 	refuse(c.Machine.Kind != "" && c.Machine.Kind != "local", "machine.kind must be local")
 	refuse(c.Runner.ContainerSocket != "" || c.Runner.StepLaunch == "container", "runner.container_socket must be empty and runner.step_launch not container")

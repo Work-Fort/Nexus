@@ -154,14 +154,7 @@ func (s *Store) PutFile(name, relPath string, mode os.FileMode, r io.Reader) (*B
 	if err != nil {
 		return nil, err
 	}
-	if mode == 0 {
-		lower := strings.ToLower(rel)
-		if strings.HasSuffix(lower, ".sh") || strings.HasSuffix(lower, ".py") || !strings.Contains(path.Base(rel), ".") {
-			mode = 0o755
-		} else {
-			mode = 0o644
-		}
-	}
+	mode = fileMode(rel, mode)
 
 	data, err := readBounded(r, s.maxBytes)
 	if err != nil {
@@ -221,14 +214,6 @@ func (s *Store) PutArchive(name string, r io.Reader) (*BundleInfo, error) {
 		return nil, err
 	}
 
-	tr, gz, err := openTarReader(raw)
-	if err != nil {
-		return nil, err
-	}
-	if gz != nil {
-		defer func() { _ = gz.Close() }()
-	}
-
 	if err := os.MkdirAll(s.rootDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -238,57 +223,26 @@ func (s *Store) PutArchive(name string, r io.Reader) (*BundleInfo, error) {
 	}
 	defer func() { _ = os.RemoveAll(staging) }()
 
-	var total int64
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read tar entry: %w: %w", err, rootdomain.ErrValidation)
-		}
-		trimmed := strings.TrimPrefix(hdr.Name, "./")
-		if trimmed == "" || trimmed == "." {
-			continue
-		}
-		rel, err := cleanRelPath(trimmed)
-		if err != nil {
-			return nil, err
-		}
+	err = walkArchive(raw, s.maxBytes, func(rel string, hdr *tar.Header, content io.Reader) error {
 		target := filepath.Join(staging, filepath.FromSlash(rel))
-		switch hdr.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return nil, err
-			}
-		case tar.TypeReg, tar.TypeRegA:
-			total += hdr.Size
-			if total > s.maxBytes {
-				return nil, fmt.Errorf("extracted bundle exceeds max size (%d bytes): %w", s.maxBytes, rootdomain.ErrValidation)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return nil, err
-			}
-			mode := os.FileMode(hdr.Mode) & 0o777
-			if mode == 0 {
-				mode = 0o644
-			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-			if err != nil {
-				return nil, err
-			}
-			if _, err := io.CopyN(f, tr, hdr.Size); err != nil {
-				_ = f.Close()
-				return nil, err
-			}
-			if err := f.Close(); err != nil {
-				return nil, err
-			}
-		case tar.TypeSymlink, tar.TypeLink:
-			return nil, fmt.Errorf("symlinks/hardlinks not permitted in bundle (%s): %w", rel, rootdomain.ErrValidation)
-		default:
-			return nil, fmt.Errorf("unsupported tar entry type %d for %s: %w", hdr.Typeflag, rel, rootdomain.ErrValidation)
+		if hdr.Typeflag == tar.TypeDir {
+			return os.MkdirAll(target, 0o755)
 		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, archiveMode(hdr))
+		if err != nil {
+			return err
+		}
+		if _, err := io.CopyN(f, content, hdr.Size); err != nil {
+			_ = f.Close()
+			return err
+		}
+		return f.Close()
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
@@ -416,6 +370,70 @@ func (s *Store) Delete(name string) error {
 		return fmt.Errorf("bundle %q: %w", name, rootdomain.ErrNotFound)
 	}
 	return os.RemoveAll(dir)
+}
+
+// fileMode is mode, or for 0 what the name suggests.
+func fileMode(rel string, mode os.FileMode) os.FileMode {
+	if mode != 0 {
+		return mode
+	}
+	lower := strings.ToLower(rel)
+	if strings.HasSuffix(lower, ".sh") || strings.HasSuffix(lower, ".py") || !strings.Contains(path.Base(rel), ".") {
+		return 0o755
+	}
+	return 0o644
+}
+
+// archiveMode is the permission bits of an archive's file.
+func archiveMode(hdr *tar.Header) os.FileMode {
+	if mode := os.FileMode(hdr.Mode) & 0o777; mode != 0 {
+		return mode
+	}
+	return 0o644
+}
+
+// walkArchive calls fn for each directory and regular file of a .tar.gz or .tar archive, by
+// its checked relative path. Anything else, and more than maxBytes of files, is refused.
+func walkArchive(raw []byte, maxBytes int64, fn func(rel string, hdr *tar.Header, content io.Reader) error) error {
+	tr, gz, err := openTarReader(raw)
+	if err != nil {
+		return err
+	}
+	if gz != nil {
+		defer func() { _ = gz.Close() }()
+	}
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read tar entry: %w: %w", err, rootdomain.ErrValidation)
+		}
+		trimmed := strings.TrimPrefix(hdr.Name, "./")
+		if trimmed == "" || trimmed == "." {
+			continue
+		}
+		rel, err := cleanRelPath(trimmed)
+		if err != nil {
+			return err
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+		case tar.TypeReg, tar.TypeRegA:
+			if total += hdr.Size; total > maxBytes {
+				return fmt.Errorf("extracted bundle exceeds max size (%d bytes): %w", maxBytes, rootdomain.ErrValidation)
+			}
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("symlinks/hardlinks not permitted in bundle (%s): %w", rel, rootdomain.ErrValidation)
+		default:
+			return fmt.Errorf("unsupported tar entry type %d for %s: %w", hdr.Typeflag, rel, rootdomain.ErrValidation)
+		}
+		if err := fn(rel, hdr, tr); err != nil {
+			return err
+		}
+	}
 }
 
 func readBounded(r io.Reader, maxBytes int64) ([]byte, error) {

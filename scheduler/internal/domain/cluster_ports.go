@@ -85,7 +85,8 @@ type LinkControl interface {
 	SetManualMode(mode string) (rootdomain.LinkStatus, error)
 }
 
-// BundleInfo describes a staged bundle directory on the host.
+// BundleInfo describes a staged bundle. Path is its directory on the host, empty when the
+// store keeps it in the database.
 type BundleInfo struct {
 	Name      string    `json:"name"`
 	Path      string    `json:"path"`
@@ -97,6 +98,7 @@ type BundleInfo struct {
 
 // BundleStore stages remote tool scripts and input bundles.
 type BundleStore interface {
+	// Root is the directory the bundles are in; empty when they are in the database.
 	Root() string
 	List() ([]BundleInfo, error)
 	Get(name string) (*BundleInfo, error)

@@ -19,6 +19,7 @@ import (
 // Store is every storage port an adapter implements.
 type Store interface {
 	domain.Store
+	domain.BlobStore
 	domain.PolicyStore
 	domain.APIKeyStore
 	domain.JobEventLedger
@@ -73,6 +74,9 @@ var tests = []struct {
 }{
 	{"ConfigStoreCRUDAndPersistence", testConfigStoreCRUDAndPersistence},
 	{"EngineStateStore", testEngineStateStore},
+	{"Blobs", testBlobs},
+	{"BlobFiles", testBlobFiles},
+	{"BlobBackends", testBlobBackends},
 	{"ExecutionStore", testExecutionStore},
 	{"IsolatedFenceThenLateAdmit", testIsolatedFenceThenLateAdmit},
 	{"IsolatedFenceSurvivesRestart", testIsolatedFenceSurvivesRestart},

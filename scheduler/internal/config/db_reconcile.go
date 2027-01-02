@@ -72,6 +72,9 @@ func (c *Config) ValidateBootstrap(path string) error {
 	if err := c.CheckStateless(); err != nil {
 		return err
 	}
+	if err := c.Blobs.validate(); err != nil {
+		return err
+	}
 	if path == "" {
 		path = Path()
 	}
