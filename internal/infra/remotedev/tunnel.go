@@ -186,7 +186,7 @@ func (t *tunnel) cleanup() {
 		owned = append(owned, d)
 		delete(t.devices, k)
 		if m.devices[d.id] == d {
-			delete(m.devices, d.id)
+			m.unregisterLocked(d)
 		}
 		leases = append(leases, d.leasesLocked()...)
 	}
@@ -363,7 +363,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		}
 		delete(t.devices, k)
 		if m.devices[d.id] == d {
-			delete(m.devices, d.id)
+			m.unregisterLocked(d)
 		}
 		dropped = append(dropped, d)
 		ended = append(ended, d.leasesLocked()...)
@@ -380,7 +380,7 @@ func (t *tunnel) register(devs []RegisteredDevice) {
 		// session is quiesced locally before this one claims.
 		for _, other := range m.devices {
 			if other.tun != t && other.owner == t.owner && other.kind == rd.Kind && other.serial == rd.Serial {
-				delete(m.devices, other.id)
+				m.unregisterLocked(other)
 				delete(other.tun.devices, k)
 				moved = append(moved, other)
 				ended = append(ended, other.leasesLocked()...)

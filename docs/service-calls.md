@@ -21,6 +21,10 @@ The reading side adopts a type first. Nexus reads with the generated types:
   still refuses unknown keys.
 - **Hive's permission check** (`internal/infra/remotedev`):
   `CheckAuthzResponse`.
+- **Flow's resource share events** (`internal/infra/remotedev`): Nexus calls
+  `POST /v1/resource-share-events` with `CreateResourceShareEventRequest` (see
+  [remote devices](remote-devices.md#telling-an-agent-of-a-shared-device)). It uses
+  only the status code of the answer.
 - **Combine's web bundle answers** (`scheduler/internal/infra/outputsink`):
   the `web_bundle.proto` types.
 

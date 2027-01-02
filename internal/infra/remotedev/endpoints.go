@@ -281,14 +281,16 @@ func (w *EndpointWriter) Refresh(vmID, instanceID string) error {
 }
 
 // Notify is Refresh for callbacks: stale callbacks are dropped, failures
-// logged.
-func (w *EndpointWriter) Notify(vmID, instanceID string) {
+// logged. It reports whether the snapshot is up to date.
+func (w *EndpointWriter) Notify(vmID, instanceID string) bool {
 	if w == nil || vmID == "" {
-		return
+		return false
 	}
-	if err := w.Refresh(vmID, instanceID); err != nil && !errors.Is(err, ErrStaleVMInstance) {
+	err := w.Refresh(vmID, instanceID)
+	if err != nil && !errors.Is(err, ErrStaleVMInstance) {
 		w.log.Warn("remote device endpoints not published", "vm", vmID, "err", err)
 	}
+	return err == nil
 }
 
 // MarkIssued records that endpoint was bound for a lease of vmID's run

@@ -210,7 +210,7 @@ func (t *tunnel) renewDevices() {
 			delete(t.devices, devKey(d.kind, d.serial))
 		}
 		if m.devices[d.id] == d {
-			delete(m.devices, d.id)
+			m.unregisterLocked(d)
 		}
 		ended = append(ended, d.leasesLocked()...)
 	}
@@ -320,7 +320,7 @@ func (m *Manager) dropDevice(d *device, reason string) {
 		delete(t.devices, devKey(d.kind, d.serial))
 	}
 	if m.devices[d.id] == d {
-		delete(m.devices, d.id)
+		m.unregisterLocked(d)
 	}
 	ls := d.leasesLocked()
 	m.mu.Unlock()

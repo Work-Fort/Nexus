@@ -54,7 +54,10 @@ type VMResolver func(ctx context.Context, ref string) (VMNetwork, error)
 
 // Options configures a Manager. Zero values take the defaults.
 type Options struct {
-	Authz        domain.RemoteDeviceAuthzChecker
+	Authz domain.RemoteDeviceAuthzChecker
+	// Shares, when set, is told when a device is shared with an agent directly
+	// (see shares.go).
+	Shares       domain.RemoteDeviceShareNotifier
 	Firewall     domain.RemoteDeviceFirewall
 	Listen       func(network, addr string) (net.Listener, error)
 	Now          func() time.Time
@@ -123,7 +126,9 @@ type Manager struct {
 	onClose []func()
 	// standing attaches devices by standing grant (see standing.go).
 	standing standingState
-	closing  bool
+	// shares are the direct shares in effect (see shares.go).
+	shares  shareState
+	closing bool
 }
 
 var _ domain.RemoteDeviceManager = (*Manager)(nil)
@@ -192,6 +197,8 @@ type lease struct {
 	// authority, when set, is how the lease was authorized: it is rechecked
 	// on authorization invalidations (see authority.go).
 	authority *leaseAuthority
+	// published: the VM was told of the endpoint.
+	published bool
 	// shared: a standing-grant binding, which holds the device only while
 	// sessions, its live connections, is not zero (see shared.go).
 	shared   bool
@@ -246,6 +253,7 @@ func New(opts Options) *Manager {
 		attachLedger: NewAttachLedger(opts.Now),
 		standing: standingState{trigger: make(chan struct{}, 1), ended: make(map[string]string),
 			retry: make(map[standingKey]standingRetry), used: make(map[standingKey]int)},
+		shares: newShareState(),
 	}
 }
 
@@ -565,6 +573,7 @@ func (m *Manager) Lease(ctx context.Context, req LeaseRequest) (domain.RemoteDev
 		m.release(l, "lease projection not committed")
 		return domain.RemoteDeviceLease{}, err
 	}
+	m.shareLent(l)
 	return view, nil
 }
 
@@ -995,7 +1004,9 @@ func (m *Manager) grantOn(ctx context.Context, d *device, g grant) (*lease, erro
 	if recheck {
 		m.scheduleRecheck(l)
 	}
-	m.notifyEndpoints(l)
+	if m.notifyEndpoints(l) {
+		m.sharePublished(l)
+	}
 	m.opts.Log.Info("remote device leased", "shared", l.shared, "device", d.id, "kind", d.kind, "lease", l.id, "vm", l.vmID, "job", l.jobID, "endpoint", l.endpoint)
 	return l, nil
 }
@@ -1008,6 +1019,7 @@ func (m *Manager) release(l *lease, reason string) {
 		return
 	}
 	l.closed = true
+	m.endLentLocked(l)
 	l.authority.wake()
 	delete(m.leases, l.id)
 	d := l.dev
@@ -1100,6 +1112,7 @@ func (m *Manager) ReleaseVM(ctx context.Context, vmID string) {
 	// First, so a standing-grant attachment in progress sees the run ended.
 	m.fenceStandingRun(vmID)
 	defer m.WakeStandingGrants()
+	defer m.recheckShares()
 	if hook := m.vmReleaseHook(); hook != nil {
 		// cross-node bridges this node hosts for the VM end with it
 		hook(ctx, vmID)
@@ -1188,6 +1201,7 @@ func (m *Manager) Close() {
 	for _, xl := range m.crossWhere(func(*crossLease) bool { return true }) {
 		m.releaseCross(context.Background(), xl, "server shutting down")
 	}
+	m.closeShares()
 }
 
 // ActiveLease returns the ID and generation of device id's current lease, or
@@ -1238,15 +1252,19 @@ func (m *Manager) endpointWriter() *EndpointWriter {
 }
 
 // notifyEndpoints republishes the snapshot of l's VM, if l is a lease on a VM
-// this node runs. m.mu must not be held.
-func (m *Manager) notifyEndpoints(l *lease) {
+// this node runs. It reports whether the VM's live run now has l's endpoint, or
+// keeps no snapshot that could have it. m.mu must not be held.
+func (m *Manager) notifyEndpoints(l *lease) bool {
 	m.mu.Lock()
 	w, vmID, inst, local := m.epw, l.vmID, l.vmInstance, l.remote == nil
 	m.mu.Unlock()
 	if vmID == "" || !local || inst == "" {
-		return
+		return false
 	}
-	w.Notify(vmID, inst)
+	if w.LiveInstance(vmID) == "" {
+		return true
+	}
+	return w.Notify(vmID, inst)
 }
 
 // vmEndpoints is the EndpointSource of committed local leases on a VM run.

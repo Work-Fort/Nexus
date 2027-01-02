@@ -196,7 +196,7 @@ scheduler:
 | `PATCH /v1/remote-devices/{id}/lease` | change the duration: body `{"ttl_sec" \| "expires_at" \| "until_revoked", "lease_id"?}`; answers `200` with the lease |
 | `DELETE /v1/remote-devices/{id}/lease` | `204` |
 | `GET /v1/remote-devices/{id}/session-grants` | who may use a [session-only device](#session-only-devices): `200 {device_id, kind, serial, grants?: [{"kind": "agent" \| "team", "id"}]}` |
-| `PUT /v1/remote-devices/{id}/session-grants` | replace that list: body `{"grants": [{"kind", "id"}]}`; answers `200` with the list |
+| `PUT /v1/remote-devices/{id}/session-grants` | replace that list: body `{"grants": [{"kind", "id"}], "notify_direct"?}`; answers `200` with the list |
 
 The bodies and answers are Proto's `workfort.nexus.v1` types:
 `LeaseRemoteDeviceRequest`, `ExtendRemoteDeviceLeaseRequest`,
@@ -417,6 +417,8 @@ use it for as long as it is shared, with
 - A VM whose `runs_as` identity is listed, or is a member of a listed team, sees
   the device and takes turns on it as with a standing grant (above), also on
   another node. Closing a connection ends that use only; the VM may connect again.
+- With `notify_direct: true` the agents that the call adds are told (see
+  [Telling an agent](#telling-an-agent-of-a-shared-device)). It is off by default.
 - Every change takes effect at once. All leases on the device are rechecked, and
   pass no data until the authorizer has answered for the new list; those it
   denies end. Changes of teams and agents come over the invalidation stream.
@@ -442,6 +444,52 @@ node for the list when it looks for devices for its VMs
 (`POST /v1/peer/remote-devices/query` as `standing_grant`, for one device), and
 the device's node checks again on attach. A node on an older version does not
 attach session-only devices of other nodes.
+
+## Telling an agent of a shared device
+
+```yaml
+flow:
+  url: https://flow.example
+  ca_file: /etc/nexus/flow-ca.pem       # optional
+  cert_file: /etc/nexus/flow-client.pem # optional client certificate, reloaded when renewed
+  key_file: /etc/nexus/flow-client.key
+  token_file: /etc/nexus/flow-token     # optional bearer token, re-read on every call
+```
+
+With `flow.url` set, the device's node tells Flow when a person shares a device with
+one agent, and Flow tells the agent, waking it if it is dormant
+(`POST <url>/v1/resource-share-events`, Proto's `CreateResourceShareEventRequest`).
+Set it on every node that devices connect to. Without it nobody is told.
+
+An agent is told (`action: "shared"`) when:
+
+- the device's owner lends it the device (`scope: "lease"`, a lease with `lent_by`); or
+- a `PUT .../session-grants` with `notify_direct: true` adds it to the list
+  (`scope: "session"`).
+
+Nobody is told for teams and their members, agents that were in the list already, a
+call that adds more than 5 agents, a changed deadline, a standing grant, a lease
+somebody takes for itself, or a recipient that is a person (`oidc:...`).
+
+- **One notice per share.** An agent that runs is told once its VM has the endpoint in
+  `endpoints.json`. A dormant one is told at once, and not again when its VM gets the
+  endpoint. If the agent may run on another node, the device's node gives it 3 seconds
+  to attach before it counts as dormant. An agent that runs but that the authorizer
+  doesn't allow isn't told until its VM ends.
+- **The end.** When the lease ends for any reason, the agent leaves the list or the
+  device is gone, an agent that was told gets `action: "revoked"` with the same
+  `version` and `online_only: true`, which never wakes it and cancels a notice that
+  still waits. An agent lent a device that it was already told of by its list gets no
+  notice for the lease, neither for its start nor for its end.
+- **Ephemeral workers.** Nexus doesn't know which agents are ephemeral workers. Flow
+  does, and never wakes them. Their access to the device is the same.
+- **Only a notice.** It gives no access, and access never waits for it. If Flow is slow
+  or down, leases, lists and revocations work as ever. Nexus tries three times while
+  Flow doesn't answer or answers `429` or `5xx`, then logs a warning and gives up.
+  Pending notices are not stored, so a restart loses them.
+- **Contents.** The device's kind and ID (`rdev_...`), the agent, the device's owner,
+  the scope, a version and the deadline. Never the label or tab title, a URL, the
+  serial, an address, the endpoint or the lease ID.
 
 ## Tunnel protocol (`GET /v1/remote-devices/connect`, WebSocket)
 

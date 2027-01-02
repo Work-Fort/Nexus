@@ -8,8 +8,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/Microsoft/hcsshim v0.15.0 h1:AWiHGf0+9f7cDcfhuU3zXORCAPmIOWzTYfHhcrMcx3U=
 github.com/Microsoft/hcsshim v0.15.0/go.mod h1:eStXUkML1Fmkgmwr6XHbYkBC1j7p2FA8ZtA9dyRMbts=
-github.com/Work-Fort/Proto v0.203.0 h1:kUfaCK631ZdXxQoFKXMu8Dhe4B/v2cTUieVbn2uoVw8=
-github.com/Work-Fort/Proto v0.203.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
+github.com/Work-Fort/Proto v0.208.0 h1:f6yfpmlHw6C0mwGfmSYSCN5RQuriJcprhi6UcNBRVSs=
+github.com/Work-Fort/Proto v0.208.0/go.mod h1:1wTnVnVo1B7hNASQFwBfsbFXd09rQsmNz7JbuD/opz4=
 github.com/Work-Fort/Scope/go/frontend v0.3.0 h1:5n6yRBQbneMs6NuwCYcAGeafBZqOQbi/AlMrrYaV3XM=
 github.com/Work-Fort/Scope/go/frontend v0.3.0/go.mod h1:q4hKx6kRWjyelzWT90X1VutdQ9pY6q7VNT4E5/seWGU=
 github.com/antlr4-go/antlr/v4 v4.13.1 h1:SqQKkuVZ+zWkMMNkjy5FZe5mr5WURWnlpmOuzYWrPrQ=

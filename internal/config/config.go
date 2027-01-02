@@ -687,12 +687,7 @@ type AuthzConfig struct {
 // in the config file) or '-' (as environment variables map them, e.g.
 // NEXUS_AUTHZ__HIVE_URL). An empty HiveURL means the local trusted mode.
 func GetAuthzConfig() AuthzConfig {
-	get := func(key string) string {
-		if v := strings.TrimSpace(GetString("authz." + key)); v != "" {
-			return v
-		}
-		return strings.TrimSpace(GetString("authz." + strings.ReplaceAll(key, "_", "-")))
-	}
+	get := sectionGetter("authz")
 	return AuthzConfig{
 		HiveURL:               get("hive_url"),
 		CAFile:                get("ca_file"),
@@ -701,6 +696,33 @@ func GetAuthzConfig() AuthzConfig {
 		TokenFile:             get("token_file"),
 		InvalidationStreamOff: strings.EqualFold(get("invalidation_stream"), "false"),
 	}
+}
+
+// sectionGetter reads the string keys of a section, spelled with '_' or '-'.
+func sectionGetter(section string) func(key string) string {
+	return func(key string) string {
+		if v := strings.TrimSpace(GetString(section + "." + key)); v != "" {
+			return v
+		}
+		return strings.TrimSpace(GetString(section + "." + strings.ReplaceAll(key, "_", "-")))
+	}
+}
+
+// FlowConfig is the optional Flow service told when a remote device is shared
+// with an agent (the flow: section).
+type FlowConfig struct {
+	URL       string
+	CAFile    string
+	CertFile  string
+	KeyFile   string
+	TokenFile string
+}
+
+// GetFlowConfig reads the flow: section, with keys spelled as in
+// GetAuthzConfig. An empty URL means that nobody is told.
+func GetFlowConfig() FlowConfig {
+	get := sectionGetter("flow")
+	return FlowConfig{URL: get("url"), CAFile: get("ca_file"), CertFile: get("cert_file"), KeyFile: get("key_file"), TokenFile: get("token_file")}
 }
 
 // CredentialIssuerProfileConfig is one operator-configured named issuer

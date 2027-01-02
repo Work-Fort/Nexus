@@ -134,6 +134,7 @@ func newTestCluster(t *testing.T, ids ...string) map[string]*testNode {
 type clusterOpts struct {
 	authz  domain.RemoteDeviceAuthzChecker
 	policy *auth.PolicyEngine
+	shares domain.RemoteDeviceShareNotifier
 }
 
 func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*testNode {
@@ -143,7 +144,7 @@ func newTestClusterWith(t *testing.T, o clusterOpts, ids ...string) map[string]*
 	for _, id := range ids {
 		n := &testNode{id: id, vms: &fakeNodeVMs{self: id, vms: map[string]remotedev.BridgeVM{}, deny: map[string]bool{}}}
 		n.peers = &pinnedPeers{self: id, urls: urls}
-		n.mgr = remotedev.New(remotedev.Options{Authz: o.authz, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
+		n.mgr = remotedev.New(remotedev.Options{Authz: o.authz, Shares: o.shares, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ReadyTimeout: 3 * time.Second})
 		n.mgr.SetVMResolver(func(ctx context.Context, ref string) (remotedev.VMNetwork, error) {
 			return remotedev.VMNetwork{}, domain.ErrNotFound
 		})

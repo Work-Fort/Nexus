@@ -143,9 +143,14 @@ func (m *Manager) sessionDeviceLocked(id string, may func(owner string) bool) (*
 // (ErrStaleEpoch otherwise, see CheckRegistrationEpoch), so a delayed call never
 // changes a later share. Every lease on the device is rechecked against the new
 // list, and passes no data until that is done; VMs here and on the other nodes
-// that the list now allows get the device.
-func (m *Manager) PutSessionGrants(id string, epoch uint64, g domain.SessionDeviceGrants, may func(owner string) bool) (domain.RemoteDevice, domain.SessionDeviceGrants, error) {
+// that the list now allows get the device. With notifyDirect the agents that the
+// change adds are told of it (see shares.go); teams never are.
+func (m *Manager) PutSessionGrants(id string, epoch uint64, g domain.SessionDeviceGrants, notifyDirect bool, may func(owner string) bool) (domain.RemoteDevice, domain.SessionDeviceGrants, error) {
 	list := newSessionList(g)
+	gen := uint64(0)
+	if notifyDirect {
+		gen = m.shareGeneration()
+	}
 	m.mu.Lock()
 	d, err := m.sessionDeviceLocked(id, may)
 	if err == nil && m.own != nil && epoch != 0 && epoch != d.epoch {
@@ -155,6 +160,7 @@ func (m *Manager) PutSessionGrants(id string, epoch uint64, g domain.SessionDevi
 		m.mu.Unlock()
 		return domain.RemoteDevice{}, domain.SessionDeviceGrants{}, err
 	}
+	shares := m.shareGrantsLocked(d, d.sessionListLocked(), list, gen)
 	d.grants = list
 	// Checks that began before this one's list are void.
 	m.auth.tick++
@@ -177,6 +183,9 @@ func (m *Manager) PutSessionGrants(id string, epoch uint64, g domain.SessionDevi
 	}
 	m.authorityChanged()
 	go m.announceSessionGrants(d)
+	for _, s := range shares {
+		go m.settleShare(s, false)
+	}
 	m.opts.Log.Info("remote device session grants changed", "device", id, "agents", len(list.AgentIDs), "teams", len(list.TeamIDs))
 	return view, list.SessionDeviceGrants, nil
 }

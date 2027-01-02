@@ -64,6 +64,26 @@ func TestSchedulerSectionDoesNotReachVMKeys(t *testing.T) {
 }
 
 // vm-enabled turns the VM service off from the file or from NEXUS_VM_ENABLED.
+func TestGetFlowConfig(t *testing.T) {
+	load := func(doc string) FlowConfig {
+		t.Helper()
+		loadVM(t, doc)
+		return GetFlowConfig()
+	}
+	if c := load(""); c != (FlowConfig{}) {
+		t.Fatalf("unset: %+v", c)
+	}
+	want := FlowConfig{URL: "https://flow.example", CAFile: "ca.pem", CertFile: "c.pem", KeyFile: "k.pem", TokenFile: "tok"}
+	if c := load("flow:\n  url: https://flow.example\n  ca_file: ca.pem\n  cert_file: c.pem\n  key_file: k.pem\n  token_file: tok\n"); c != want {
+		t.Fatalf("file: %+v", c)
+	}
+	t.Setenv("NEXUS_FLOW__URL", "https://other.example")
+	t.Setenv("NEXUS_FLOW__CA_FILE", "env.pem")
+	if c := load(""); c != (FlowConfig{URL: "https://other.example", CAFile: "env.pem"}) {
+		t.Fatalf("environment: %+v", c)
+	}
+}
+
 func TestVMEnabled(t *testing.T) {
 	clearEnv(t, "NEXUS_VM_ENABLED")
 	loadVM(t, "vm-enabled: false\n")

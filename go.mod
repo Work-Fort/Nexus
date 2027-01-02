@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	cel.dev/cel-go v0.33.5
-	github.com/Work-Fort/Proto v0.203.0
+	github.com/Work-Fort/Proto v0.208.0
 	github.com/Work-Fort/Scope/go/frontend v0.3.0
 	github.com/aws/aws-sdk-go-v2 v1.51.5
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.6

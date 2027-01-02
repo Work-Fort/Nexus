@@ -135,7 +135,7 @@ func handlePutSessionGrants(mgr *remotedev.Manager, peers RemoteDevicePeers) htt
 				return
 			}
 		}
-		d, g, err := mgr.PutSessionGrants(id, 0, grants, ownsDevice(r.Context()))
+		d, g, err := mgr.PutSessionGrants(id, 0, grants, body.GetNotifyDirect(), ownsDevice(r.Context()))
 		if err != nil {
 			writeRemoteDeviceErrorFor(w, id, err)
 			return
@@ -195,7 +195,7 @@ func handlePeerPutSessionGrants(mgr *remotedev.Manager) http.HandlerFunc {
 			return
 		}
 		// The epoch is compared again in one step with the change.
-		d, g, err := mgr.PutSessionGrants(id, req.GetExpectedRegistrationEpoch(), grants, ownsDevice(ctx))
+		d, g, err := mgr.PutSessionGrants(id, req.GetExpectedRegistrationEpoch(), grants, req.GetRequest().GetNotifyDirect(), ownsDevice(ctx))
 		if err != nil {
 			writePeerLeaseError(w, id, err)
 			return

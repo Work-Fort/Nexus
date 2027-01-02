@@ -908,6 +908,17 @@ func newRemoteDeviceManager(fw domain.RemoteDeviceFirewall) (*remotedev.Manager,
 		opts.Authz = hive
 		log.Info("remote device leases checked by the external authorizer")
 	}
+	fc := config.GetFlowConfig()
+	shares, err := remotedev.NewFlowShares(remotedev.FlowSharesConfig{
+		URL: fc.URL, CAFile: fc.CAFile, CertFile: fc.CertFile, KeyFile: fc.KeyFile, TokenFile: fc.TokenFile,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("remote devices: %w", err)
+	}
+	if shares != nil {
+		opts.Shares = shares
+		log.Info("agents are told of remote devices shared with them")
+	}
 	m := remotedev.New(opts)
 	if hive == nil || ac.InvalidationStreamOff {
 		return m, nil
