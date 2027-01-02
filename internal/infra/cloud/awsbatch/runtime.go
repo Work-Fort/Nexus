@@ -55,6 +55,12 @@ const DefaultTimeoutMargin = 15 * time.Minute
 // DefaultPollInterval is how often Handle.Wait polls.
 const DefaultPollInterval = 10 * time.Second
 
+// mainStopTimeoutS is how many seconds the main container has between SIGTERM
+// and SIGKILL. It is the most Fargate allows, and matches its two-minute Spot
+// notice. The provider's default of 30 seconds would kill the stager before an
+// interrupted step has saved its work and the stager has uploaded it.
+const mainStopTimeoutS int32 = 120
+
 // logStreamPrefix is the awslogs stream prefix of every task container: a
 // container's stream is <prefix>/<container name>/<task id>.
 const logStreamPrefix = "nexus"
@@ -282,6 +288,7 @@ type definitionKey struct {
 	WorkDir      string            `json:"work_dir,omitempty"`
 	User         string            `json:"user,omitempty"`
 	Secrets      map[string]string `json:"secrets,omitempty"`
+	StopTimeoutS int32             `json:"stop_timeout_s"`
 }
 
 // DefinitionName returns the job definition name for spec:
@@ -301,6 +308,7 @@ func (r *Runtime) defKey(spec domain.WorkloadSpec) definitionKey {
 		Image: spec.Image, Platform: r.o.Platform, Architecture: arch,
 		ExecRole: r.o.ExecutionRoleARN, JobRole: r.o.JobRoleARN, LogGroup: r.o.LogGroup,
 		PublicIP: r.o.AssignPublicIP, WorkDir: spec.WorkDir, User: spec.User, Secrets: spec.SecretRefs,
+		StopTimeoutS: mainStopTimeoutS,
 	}
 	if spec.Init != nil {
 		k.InitImage = spec.Init.Image
@@ -377,6 +385,7 @@ func (r *Runtime) DefinitionInput(spec domain.WorkloadSpec) *batch.RegisterJobDe
 		Essential:            aws.Bool(true),
 		LogConfiguration:     logCfg,
 		ResourceRequirements: baseReqs,
+		StopTimeout:          aws.Int32(k.StopTimeoutS),
 	}
 	if spec.User != "" {
 		main.User = aws.String(spec.User)
