@@ -9,6 +9,10 @@
 // NEXUS_STAGE_ROOT overrides the shared volume path (default /nexus).
 // NEXUS_STAGE_OWNER ("<uid>" or "<uid>:<gid>") tells init the main container's
 // user, to hand the volume to; without it init leaves the volume usable by any user.
+//
+// On SIGTERM (a spot reclaim, a drain, a terminate) or SIGINT, run passes SIGTERM on to
+// the running step, gives it a bounded time to save its work, then uploads the step's
+// status, marked interrupted, and the outputs.
 package main
 
 import (
@@ -54,8 +58,17 @@ func run(args []string) int {
 		Backoff: 2 * time.Second,
 		Owner:   os.Getenv(cloudstage.OwnerEnv),
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	// The signals stay caught until the exit: a second one must not cut the
+	// uploads short.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		if sig, ok := (<-sigs).(syscall.Signal); ok {
+			cancel(&stager.InterruptError{Signal: sig})
+		}
+	}()
 	switch args[0] {
 	case "init":
 		return s.Init(ctx, os.Getenv(cloudstage.ManifestEnv))

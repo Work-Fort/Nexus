@@ -28,7 +28,16 @@ import (
 const (
 	exitStagerError = 70  // stager could not do its job (bad manifest, upload failed)
 	exitTimeout     = 124 // a step ran past its timeout
+	exitInterrupted = 128 + int(syscall.SIGTERM)
 	uploadAttempts  = 3
+)
+
+// Defaults of the Stager's grace periods. The provider decides how long a task
+// really has after its SIGTERM, and may kill it sooner than these allow.
+const (
+	defaultStopGrace    = 60 * time.Second
+	defaultTimeoutGrace = 10 * time.Second
+	defaultUploadGrace  = 15 * time.Second
 )
 
 // Stager runs one cloud task. Root is the shared volume (/nexus in a task).
@@ -41,9 +50,19 @@ type Stager struct {
 	Backoff time.Duration
 	// Owner is the main container's numeric user ("<uid>" or "<uid>:<gid>",
 	// cloudstage.OwnerEnv). Empty means unknown; see handOver.
-	Owner    string
-	killWait time.Duration
-	chown    func(path string, uid, gid int) error // os.Lchown; tests replace it
+	Owner string
+	// StopGrace is how long a step may take to exit after SIGTERM when the task
+	// is interrupted (Run's context is cancelled), before its process group is
+	// killed. A step's stop_grace_s goes before it. 0: 60s.
+	StopGrace time.Duration
+	// TimeoutGrace is the same for a step past its timeout; never more than the
+	// step's stop grace. 0: 10s.
+	TimeoutGrace time.Duration
+	// UploadGrace bounds the status and output uploads of an interrupted task,
+	// together, from when its step has ended. 0: 15s.
+	UploadGrace time.Duration
+	killWait    time.Duration
+	chown       func(path string, uid, gid int) error // os.Lchown; tests replace it
 }
 
 func (s *Stager) path(p ...string) string { return filepath.Join(append([]string{s.Root}, p...)...) }
@@ -231,9 +250,17 @@ func (s *Stager) Run(ctx context.Context) int {
 	}
 	code := 0
 	uploadFailed := false
+	uctx, ucancel := s.uploadContext(ctx)
+	defer func() { ucancel() }()
 	for i, step := range m.Steps {
+		// A task interrupted between two steps reports the next one as
+		// interrupted without starting it, so the node learns why it did not run.
 		st := s.runStep(ctx, m, i, step)
-		if err := s.uploadJSON(ctx, step.StatusUpload, st); err != nil {
+		// A fresh upload window for this step's status; the last one also covers
+		// the outputs, so an interrupted task has one bound for both.
+		ucancel()
+		uctx, ucancel = s.uploadContext(ctx)
+		if err := s.uploadJSON(uctx, step.StatusUpload, st); err != nil {
 			s.logf("upload status of step %d: %v", i, err)
 			uploadFailed = true
 		}
@@ -241,12 +268,8 @@ func (s *Stager) Run(ctx context.Context) int {
 			code = st.ExitCode
 			break
 		}
-		if ctx.Err() != nil {
-			code = exitStagerError
-			break
-		}
 	}
-	if err := s.uploadOutputs(ctx, m); err != nil {
+	if err := s.uploadOutputs(uctx, m); err != nil {
 		s.logf("outputs: %v", err)
 		uploadFailed = true
 	}
@@ -256,57 +279,102 @@ func (s *Stager) Run(ctx context.Context) int {
 	return code
 }
 
+// uploadContext returns the context of the uploads after a step. It does not
+// end when ctx is cancelled (the task was told to stop) but UploadGrace after
+// that, or UploadGrace after this call if ctx was already cancelled.
+func (s *Stager) uploadContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	uctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() {
+		grace := orDefault(s.UploadGrace, defaultUploadGrace)
+		t := time.NewTimer(grace)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel(fmt.Errorf("the task was interrupted and its %s upload window has passed", grace))
+		case <-uctx.Done():
+		}
+	})
+	return uctx, func() {
+		stop()
+		cancel(context.Canceled)
+	}
+}
+
 func (s *Stager) runStep(ctx context.Context, m *cloudstage.Manifest, i int, step cloudstage.Step) cloudstage.StepStatus {
 	_, _ = fmt.Fprintln(s.Out, cloudstage.MarkerLine(m.Nonce, cloudstage.MarkerStart, i, 0))
 	st := cloudstage.StepStatus{Index: i, Name: step.Name, StartedAt: s.Now().UTC()}
-	sctx, cancel := context.WithTimeout(ctx, step.Timeout())
-	defer cancel()
-	cmd := exec.CommandContext(sctx, step.Argv[0], step.Argv[1:]...)
+	cmd := exec.Command(step.Argv[0], step.Argv[1:]...)
 	cmd.Dir = s.path(cloudstage.WorkDir)
 	cmd.Env = stepEnv(m.Env, s.Root)
 	cmd.Stdout = s.Out
 	cmd.Stderr = s.Out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		// Kill the whole process group, not only the direct child.
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = s.killWait
-	if cmd.WaitDelay == 0 {
-		cmd.WaitDelay = 5 * time.Second
-	}
-	err := cmd.Run()
+	// Bounds the wait for output still held open once the step has exited.
+	cmd.WaitDelay = orDefault(s.killWait, 5*time.Second)
+	stopGrace := orDefault(step.StopGrace(), orDefault(s.StopGrace, defaultStopGrace))
+	timeoutGrace := min(stopGrace, orDefault(s.TimeoutGrace, defaultTimeoutGrace))
+
+	end := runCommand(ctx, cmd, step.Timeout(), stopGrace, timeoutGrace)
 	st.FinishedAt = s.Now().UTC()
-	switch {
-	case err == nil:
-	case errors.Is(sctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil:
+	code, sigkilled := exitCode(end.err)
+	switch end.why {
+	case endedItself:
+		st.ExitCode = code
+		st.OOMHint = sigkilled
+		if end.err != nil {
+			st.Error = end.err.Error()
+		}
+	case endedByTimeout:
 		st.ExitCode = exitTimeout
 		st.TimedOut = true
 		st.Error = fmt.Sprintf("step timed out after %s", step.Timeout())
-	default:
-		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() >= 0 {
-			st.ExitCode = ee.ExitCode()
-			// A shell reports a child's SIGKILL as 137.
-			st.OOMHint = st.ExitCode == 128+int(syscall.SIGKILL) && ctx.Err() == nil
-		} else if errors.As(err, &ee) {
-			// Killed by a signal: report 128+signal like a shell.
-			if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				st.ExitCode = 128 + int(ws.Signal())
-				st.OOMHint = ws.Signal() == syscall.SIGKILL && ctx.Err() == nil
-			} else {
-				st.ExitCode = exitStagerError
-			}
-		} else {
-			st.ExitCode = exitStagerError
+		if end.killed {
+			st.Error += fmt.Sprintf("; killed %s after SIGTERM", timeoutGrace)
 		}
-		if st.ExitCode == 0 {
-			st.ExitCode = exitStagerError
+	case endedByInterrupt:
+		st.Interrupted = true
+		st.Signal = interruptSignal(ctx)
+		// A step that saved its work and exited 0 still did not finish.
+		if st.ExitCode = code; code == 0 {
+			st.ExitCode = exitInterrupted
 		}
-		st.Error = err.Error()
+		st.Error = "the task was interrupted"
+		if st.Signal != "" {
+			st.Error += " by " + st.Signal
+		}
+		switch {
+		case !end.started:
+			st.Error += " before the step started"
+		case end.killed:
+			st.Error += fmt.Sprintf("; the step was killed %s after SIGTERM", stopGrace)
+		case end.err != nil:
+			st.Error += "; the step ended with: " + end.err.Error()
+		default:
+			st.Error += "; the step exited cleanly"
+		}
 	}
 	_, _ = fmt.Fprintln(s.Out, cloudstage.MarkerLine(m.Nonce, cloudstage.MarkerEnd, i, st.ExitCode))
 	return st
+}
+
+// exitCode is the shell-style exit code of a finished command (128+signal for
+// a signal), and whether it, or a child its shell reported, died of SIGKILL.
+func exitCode(err error) (code int, sigkilled bool) {
+	if err == nil {
+		return 0, false
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return exitStagerError, false
+	}
+	code = ee.ExitCode()
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		code = 128 + int(ws.Signal())
+	}
+	if code <= 0 {
+		return exitStagerError, false
+	}
+	return code, code == 128+int(syscall.SIGKILL)
 }
 
 // stepEnv is a small fixed base, the manifest's env, and the fixed paths.
@@ -341,7 +409,7 @@ func (s *Stager) uploadOutputs(ctx context.Context, m *cloudstage.Manifest) erro
 		return err
 	}
 	defer func() { _ = os.Remove(outPath) }()
-	index, err := cloudstage.PackTarZst(f, files)
+	index, err := cloudstage.PackTarZst(ctxWriter{ctx, f}, files)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -365,7 +433,22 @@ func (s *Stager) uploadJSON(ctx context.Context, u cloudstage.Upload, v any) err
 	return s.retry(ctx, func() error { return cloudstage.UploadBytes(ctx, s.Client, u, data) })
 }
 
-// retry makes up to uploadAttempts attempts; a 4xx is not retried.
+// ctxWriter fails once ctx has ended, so packing large outputs cannot outlast
+// the upload window of an interrupted task.
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c ctxWriter) Write(p []byte) (int, error) {
+	if c.ctx.Err() != nil {
+		return 0, context.Cause(c.ctx)
+	}
+	return c.w.Write(p)
+}
+
+// retry makes up to uploadAttempts attempts; a 4xx is not retried, nor is
+// anything once ctx has ended.
 func (s *Stager) retry(ctx context.Context, fn func() error) error {
 	var err error
 	for attempt := 0; attempt < uploadAttempts; attempt++ {
@@ -376,10 +459,13 @@ func (s *Stager) retry(ctx context.Context, fn func() error) error {
 		if errors.As(err, &he) && he.Status >= 400 && he.Status < 500 {
 			return err
 		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w (%w)", context.Cause(ctx), err)
+		}
 		if attempt+1 < uploadAttempts && s.Backoff > 0 {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return fmt.Errorf("%w (%w)", context.Cause(ctx), err)
 			case <-time.After(s.Backoff * time.Duration(attempt+1)):
 			}
 		}
