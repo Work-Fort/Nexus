@@ -228,7 +228,41 @@ at a time: it holds a session advisory lock on a connection of its own, so conne
 itself or to a pooler in session mode. The others wait, without listening, and one of them takes
 over when the leader stops. Each leader gets a higher epoch, and every write of a job, a step or a
 step's log checks it before it commits; a daemon that lost the lock commits nothing more, answers
-503 on `/v1/health`, and exits with an error. Bundles, results and step logs are still files.
+503 on `/v1/health`, and exits with an error. Bundles, results and step logs
+are files unless `blobs.backend` is `database` (next section).
+
+### Results and bundles in the database
+
+With `blobs.backend: database` a machine that runs its own jobs needs no second place to back up:
+bundles, and the logs, outputs and spans of ended jobs, are kept in `db`, be it SQLite or
+PostgreSQL. The default is `filesystem`. It needs a restart.
+
+```yaml
+scheduler:
+  results_root: ~/.local/share/nexus/results   # still needed: where running jobs write
+  blobs:
+    backend: database
+    max_job_mib: 4096   # the default
+```
+
+- **Running jobs still write files.** Tools need a directory, so a job's results are under
+  `results_root` while it runs. About two minutes after it ended, and after its files last changed,
+  they are stored and then deleted from there. Jobs that ended before the switch are moved too.
+  Every read (logs, `follow`, files, artifacts) finds a job in either place.
+- **What stays on disk.** A job with more than `max_job_mib` of files, with a file the daemon may
+  not read or a name that is not UTF-8, or whose files cannot be deleted, keeps its files; the log
+  says so once. Of links only the name is stored.
+- **Bundles** have no directory on the host, so their `path` is empty and a tool cannot be run from
+  one: `sync` them to a machine with the `filesystem` backend for that. Bundles staged as files
+  before the switch are not moved; stage them again. The limit of 256 MiB is the same.
+- **Going back** to `filesystem`: results in the database stay readable, and new ones are files.
+  Bundles have to be staged again.
+- **Size.** The database grows by what the jobs leave. `builds.retention_days` and
+  `builds.max_artifacts_gib` remove artifacts from it as they do from disk. SQLite uses the freed
+  space again but does not shrink its file.
+
+A [stateless cloud broker](#stateless-cloud-brokers) keeps results in object storage and refuses the
+setting.
 
 Scripts that back up the machine should not read the configuration file for paths: an empty
 `db` means the default, and the file says `""`. `nexus config check` prints the resolved

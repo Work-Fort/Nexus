@@ -38,6 +38,7 @@ func TestStatelessConfig(t *testing.T) {
 	}
 	for extra, want := range map[string]string{
 		"  results_root: /var/lib/x\n":                                       "results_root",
+		"  blobs: {backend: database}\n":                                     "blobs.backend",
 		"  ntfy: {topic: t, sink_file: /tmp/x}\n":                            "ntfy.sink_file",
 		"  runner: {step_launch: container}\n":                               "runner.step_launch",
 		"  runner: {container_socket: /run/containerd/containerd.sock}\n":    "runner.container_socket",

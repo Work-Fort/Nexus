@@ -223,7 +223,7 @@ func (s *Service) HostTelemetry(_ context.Context) HostTelemetry {
 		if s.nodeCtrl.nodeName != "" {
 			nodeName = s.nodeCtrl.nodeName
 		}
-		if s.nodeCtrl.bundles != nil {
+		if s.nodeCtrl.bundles != nil && s.nodeCtrl.bundles.Root() != "" {
 			extraPaths = append(extraPaths, struct{ name, path string }{"bundles", s.nodeCtrl.bundles.Root()})
 		}
 		extraPaths = append(extraPaths, s.nodeCtrl.diagPaths...)
