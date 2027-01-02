@@ -4,7 +4,9 @@ package daemon
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +52,9 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudresults"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitfetch"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/gitmem"
 	gpuext "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/external"
 	gpufake "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/fake"
 	gpunone "github.com/Work-Fort/Nexus/scheduler/internal/infra/gpu/none"
@@ -309,6 +313,29 @@ func buildWorkspaces(cfg *config.Config) domain.BuildWorkspaces {
 	return &workspace.Root{Dir: b.WorkspaceRoot, IsRAMFunc: isRAM}
 }
 
+// cloudBackends and sourceArchiver are what a stateless broker reaches outside its database:
+// the providers of its pools, and git servers. Tests replace them.
+var (
+	cloudBackends  = func(f *cloudbackend.Factory) steprun.CloudBackendFactory { return f.Backend }
+	sourceArchiver = func() domain.SourceArchiver { return gitmem.Git{} }
+)
+
+// settingClusterID holds the cluster ID of a stateless broker. It is in the database, not made
+// from the machine's name, so that a successor on another machine finds the same tasks.
+const settingClusterID = "cloud_cluster_id"
+
+func storedClusterID(ctx context.Context, store domain.Store) (string, error) {
+	if id, ok, err := store.GetSetting(ctx, settingClusterID); err != nil || (ok && id != "") {
+		return id, err
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	id := hex.EncodeToString(b)
+	return id, store.SetSetting(ctx, settingClusterID, id)
+}
+
 // bindTCP binds the daemon's listen addresses. A test replaces it to hand
 // over a listener it already holds, so no other test can take the port.
 var bindTCP = func(addr string) (net.Listener, error) { return net.Listen("tcp", addr) }
@@ -393,6 +420,9 @@ func Run(ctx context.Context, cfg *config.Config, version string) error {
 
 // RunWithOptions starts every subsystem plus any unified host routes/MCP tools on the same listener.
 func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opts Options) error {
+	if err := cfg.CheckStateless(); err != nil { // before anything is opened
+		return err
+	}
 	log := logger(cfg.LogLevel)
 	slog.SetDefault(log)
 	ctx, stopDaemon := context.WithCancel(ctx)
@@ -402,6 +432,9 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// How steps are started decides whether a restart of this daemon interrupts a job.
 	var steps domain.StepRunner = steprun.Runner{}
 	launch := cfg.Runner.StepLaunch
+	if cfg.IsStateless() {
+		launch = "child" // no step runs here: nothing is looked for
+	}
 	if launch == "auto" {
 		launch = "detached"
 		if steprun.SystemdAvailable(ctx) {
@@ -418,7 +451,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		}
 		steps = steprun.NewDetached(exe, launch == "systemd")
 	}
-	if cfg.Builds != nil && launch != "systemd" {
+	if cfg.Builds != nil && launch != "systemd" && !cfg.IsStateless() {
 		log.Warn("builds run without systemd units (runner.step_launch is " + launch + "): their memory claims and CPU and IO weights are not enforced, only counted")
 	}
 
@@ -437,13 +470,24 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
+	// The runner, and with it every dispatch and watcher, and the deliveries have contexts of
+	// their own, so the shutdown can be ordered.
+	runnerCtx, runnerCancel := context.WithCancel(context.Background())
+	defer runnerCancel()
+	outboxCtx, outboxCancel := context.WithCancel(context.Background())
+	defer outboxCancel()
+	cloudSteps := &steprun.Mux{NoLocal: !cfg.AllowsLocalWorkloads()}
 	if leadership != nil {
-		// Another daemon may lead from now on: stop everything at once. The store refuses
-		// the writes still under way, and its Ping fails, so the health check does too.
+		// Another daemon may lead from now on: stop everything at once, in no order. The
+		// store refuses the writes still under way, and its Ping fails, so the health check
+		// does too.
 		go func() {
 			select {
 			case <-leadership.Lost():
 				log.Error("stopping: the leadership of the scheduler database is lost", "error", leadership.Err())
+				runnerCancel()
+				cloudSteps.Close()
+				outboxCancel()
 				stopDaemon()
 			case <-ctx.Done():
 			}
@@ -560,7 +604,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	policy.Exprs = exprs
 	var inv rootdomain.InventoryProvider
 	var imgMgr domain.ImageManager
-	if cfg.Machine.Kind != "fake" {
+	if cfg.Machine.Kind != "fake" && !cfg.IsStateless() {
 		inv = inventory.NewHostProbe()
 	}
 
@@ -572,6 +616,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	var ctrdAdapter *ctrd.WorkloadAdapter
 	runtimes := []rootdomain.WorkloadRuntime{podman.New()}
 	switch {
+	case cfg.IsStateless():
+		runtimes = nil // no local runtime, and no image store
 	case opts.ContainerdRuntime != nil:
 		ctrdRT = opts.ContainerdRuntime
 		ctrdAdapter = ctrd.NewWorkloadAdapter(ctrdRT)
@@ -618,8 +664,21 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// runner; a pool without one keeps its jobs pending as cloud_pool_not_brokered, with
 	// the reason logged once, and every local step goes to the base runner.
 	cloudFactory := cloudbackend.New(cfg, log)
-	cloudSteps := &steprun.Mux{Base: steps, NoLocal: !cfg.AllowsLocalWorkloads()}
-	cloudSteps.UpdatePools(cfg.CloudPools, cloudFactory.Backend, cloudFactory.ClusterID)
+	cloudSteps.Base = steps
+	var cloudIndex domain.CloudStepStore
+	if cfg.IsStateless() {
+		var ok bool
+		if cloudIndex, ok = store.(domain.CloudStepStore); !ok {
+			return fmt.Errorf("the scheduler database keeps no cloud steps: %w", config.ErrStateless)
+		}
+		if cloudFactory.ClusterID, err = storedClusterID(ctx, store); err != nil {
+			return fmt.Errorf("cluster id: %w", err)
+		}
+		cloudSteps.Stored = &steprun.Stored{Steps: cloudIndex, Source: sourceArchiver(),
+			SegmentBytes: int64(cfg.CloudLogs.SegmentKiB) << 10, MaxBacklog: int64(cfg.CloudLogs.MaxBacklogMiB) << 20}
+	}
+	cloudBackend := cloudBackends(cloudFactory)
+	cloudSteps.UpdatePools(cfg.CloudPools, cloudBackend, cloudFactory.ClusterID)
 	defer cloudSteps.Close()
 	steps = cloudSteps
 
@@ -827,6 +886,15 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		ValidateDBConfig: func(snap domain.DBConfigSnapshot) error {
 			return config.ValidateSnapshot(&bootstrapCfg, snap)
 		}}
+	if cfg.IsStateless() {
+		// nothing of a job is a file here, and there are no image, bundle or directory to show
+		res := cloudresults.Store{Index: cloudIndex, Objects: cloudSteps}
+		deps.Spans, deps.Outputs, deps.CloudResults = res, res, cloudSteps
+		deps.Bundles, deps.DiagPaths, deps.Fetcher = nil, nil, nil
+		if cfg.Builds != nil {
+			deps.Workspaces = workspace.None{}
+		}
+	}
 	// Optional adapters are set only when configured: a nil pointer stored in an
 	// interface port would not compare equal to nil.
 	if raftNode != nil {
@@ -850,10 +918,15 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if linkMon != nil {
 		deps.LinkMonitor = linkMon
 	}
+	var bootID func() string
+	if cfg.IsStateless() {
+		bootID = func() string { return "" } // jobs outlive the machine the broker runs on
+	}
 	svc, runner := service.New(service.Config{
-		UIBuild: uiBuild, Exprs: exprs,
+		BootIDFn: bootID,
+		UIBuild:  uiBuild, Exprs: exprs,
 		Policy: policy, BaselineSHA: cfg.Baseline.UnitSHA256, BaselineSlots: cfg.Baseline.TotalSlots, BaselineNCtx: cfg.Baseline.NCtx,
-		ResultsRoot: cfg.ResultsRoot, HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
+		ResultsRoot: cfg.ResultsDir(), HealthTimeout: cfg.Server.HealthTimeout, HealthPoll: cfg.Server.HealthPoll,
 		GuardPoll: cfg.Runner.GuardPoll, IdlePoll: cfg.Runner.IdlePoll, UnitCheck: cfg.Runner.UnitCheck, KeepStepOnStop: true, Version: version, GuardMaxReadFailures: cfg.Runner.GuardMaxReadFailures,
 		MaxResumes: cfg.Runner.MaxResumes, MaxToolYields: cfg.Limits.MaxToolYields, MachineName: cfg.Machine.Name, MachineLabels: machineLabels, NoAdoptUnlabeled: !cfg.AdoptsUnlabeled(), BaselineUnmanaged: !cfg.ManagesBaseline(), NoModelServer: cfg.NoModelServer(),
 		GPUSettle: cfg.GPUClocks.SettleSeconds,
@@ -929,7 +1002,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	// cloud steps follow every cloud_pools change (local PUT or import, or a replicated
 	// apply or snapshot restore) without a restart
 	svc.OnCloudPoolsChange(func(pools domain.CloudPools) {
-		brokered := cloudSteps.UpdatePools(pools, cloudFactory.Backend, cloudFactory.ClusterID)
+		brokered := cloudSteps.UpdatePools(pools, cloudBackend, cloudFactory.ClusterID)
 		log.Info("cloud pools updated", "pools", len(pools), "brokered", brokered)
 	})
 	if sharedPeerClient != nil && cfg.ClusterSettings().CanLeadHead() {
@@ -1138,16 +1211,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	}
 	log.Info("nexus daemon started", "listen", strings.Join(bound, ","), "version", version, "machine", cfg.Machine.Kind, "step_launch", launch)
 
-	// Each subsystem gets its own context so the shutdown can be ordered.
-	outboxCtx, outboxCancel := context.WithCancel(context.Background())
-	defer outboxCancel()
 	outboxDone := make(chan struct{})
 	go func() { outbox.Run(outboxCtx, time.Minute); close(outboxDone) }()
 	hooksDone := make(chan struct{})
 	go func() { hooks.Run(outboxCtx, 5*time.Second); close(hooksDone) }()
 
-	runnerCtx, runnerCancel := context.WithCancel(context.Background())
-	defer runnerCancel()
 	if raftNode != nil {
 		tickInterval := 100 * time.Millisecond
 		if cfg.Cluster != nil && cfg.Cluster.Consensus != nil && cfg.Cluster.Consensus.TickMS > 0 {
@@ -1182,6 +1250,14 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		isolatedLoops.Go(func() { svc.RunIsolatedMember(runnerCtx, *isolatedRun, 0) })
 	}
 	isolatedLoops.Go(func() { svc.RunIsolatedHead(runnerCtx, service.IsolatedHeadLoop{}) })
+	if cfg.IsStateless() {
+		go func() {
+			if err := cloudSteps.EndOrphans(runnerCtx, svc.EndedCloudJob); err != nil {
+				log.Warn("cloud tasks of ended jobs not ended", "error", err)
+			}
+			cloudSteps.RunArchiver(runnerCtx, 30*time.Second)
+		}()
+	}
 	runnerDone := make(chan struct{})
 	go func() { runner.Run(runnerCtx); isolatedLoops.Wait(); close(runnerDone) }()
 	svc.StartReadings(runnerCtx) // the machine reads the status shows, made in the background
@@ -1236,9 +1312,11 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	case <-t.C:
 		log.Warn("shutdown timeout waiting for the readings")
 	}
-	flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
-	outbox.Flush(flushCtx)
-	flushCancel()
+	if leadership == nil || leadership.Err() == nil { // else the next leader delivers them
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		outbox.Flush(flushCtx)
+		flushCancel()
+	}
 	outboxCancel()
 	<-outboxDone
 	<-hooksDone

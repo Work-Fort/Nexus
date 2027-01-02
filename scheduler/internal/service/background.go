@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"sync"
 	"time"
@@ -405,7 +404,7 @@ func (r *Runner) bgUnfinished(ctx, work context.Context, b *backgroundLane, stop
 				go func(job *domain.Job) {
 					defer b.wg.Done()
 					r.cloudEnd(work, runtime, job)
-					_ = os.RemoveAll(r.cloudStageDir(job))
+					r.dropCheckout(work, runtime, job)
 				}(job)
 			}
 			continue
@@ -432,6 +431,11 @@ func (r *Runner) bgAttach(work context.Context, job *domain.Job) *attachment {
 		case domain.StepFinished:
 			r.log.Info("a background step ended while no daemon watched; reading its result", "job", job.ID, "step", rec.Name)
 		default:
+			if state == domain.StepUnconfirmed {
+				// started again under the same unit, which adopts the task if there is one
+				r.log.Info("a cloud step was about to start; its task is looked for and started if there is none", "job", job.ID, "step", rec.Name)
+				return nil
+			}
 			if domain.IsCloudStepUnit(rec.Unit) {
 				// never submitted again from a takeover: the step ends as lost
 				r.log.Warn("a cloud step cannot be taken over", "job", job.ID, "step", rec.Name)

@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -72,11 +72,15 @@ func (s WebBundle) UploadOutputs(ctx context.Context, u domain.OutputUpload) (do
 	files := make([]File, 0, len(u.Files))
 	for _, f := range u.Files {
 		abs := filepath.Join(u.Root, filepath.FromSlash(f.Artifact.Name))
+		file := File{Path: f.Path, Abs: abs, Size: f.Artifact.Bytes, SHA256: f.Artifact.SHA256}
+		if u.Open != nil {
+			file.Open = func(ctx context.Context) (io.ReadCloser, error) { return u.Open(ctx, f.Artifact.Name) }
+		}
 		if f.Path == WebBundleLaunchFile {
 			if f.Artifact.Bytes > maxLaunchBytes {
 				return domain.OutputSinkReceipt{}, &Error{Code: "invalid_bundle", Message: WebBundleLaunchFile + " is over 64 KiB", Terminal: true}
 			}
-			b, err := os.ReadFile(abs)
+			b, err := readAll(ctx, file)
 			if err != nil {
 				return domain.OutputSinkReceipt{}, &Error{Code: "invalid_bundle", Message: WebBundleLaunchFile + " could not be read", Terminal: true}
 			}
@@ -85,7 +89,7 @@ func (s WebBundle) UploadOutputs(ctx context.Context, u domain.OutputUpload) (do
 			}
 			continue
 		}
-		files = append(files, File{Path: f.Path, Abs: abs, Size: f.Artifact.Bytes, SHA256: f.Artifact.SHA256})
+		files = append(files, file)
 	}
 	if launch.GetEntryPoint() == "" {
 		launch.EntryPoint = "index.html"
@@ -103,6 +107,16 @@ func (s WebBundle) UploadOutputs(ctx context.Context, u domain.OutputUpload) (do
 		return domain.OutputSinkReceipt{}, err
 	}
 	return domain.OutputSinkReceipt{Type: WebBundleType, Ref: webBundleRef(receipt), Digest: receipt.GetDigest()}, nil
+}
+
+// readAll reads a launch file, whose recorded size is checked already.
+func readAll(ctx context.Context, f File) ([]byte, error) {
+	rc, err := f.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return io.ReadAll(io.LimitReader(rc, maxLaunchBytes+1))
 }
 
 // webBundleRef is the receipt's reference to the stored build: its project, app and commit.

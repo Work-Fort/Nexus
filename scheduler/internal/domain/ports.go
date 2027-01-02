@@ -264,8 +264,10 @@ type RemotePlan struct {
 	SecretRefs    map[string]string
 	Timeout       time.Duration
 	SourceDir     string // the node-side checkout uploaded as the task's source
-	StageDir      string // node-side directory (on disk) the source archive is spooled in and outputs are unpacked into
-	StartedAt     time.Time
+	// Source: the source is in object storage already (a broker without a disk).
+	Source    *CloudSource
+	StageDir  string // node-side directory (on disk) the source archive is spooled in and outputs are unpacked into
+	StartedAt time.Time
 }
 
 // RemoteStep is one step of a RemotePlan.
@@ -335,6 +337,9 @@ const (
 	StepGone     AttachState = iota // not running and no result: it has to be run again
 	StepRunning                     // still running: carry on watching it
 	StepFinished                    // it ended while nobody watched: its exit code is known
+	// StepUnconfirmed: it was about to be started, and whether it was is not known. Starting
+	// it again under the same unit finds it if it was.
+	StepUnconfirmed
 )
 
 // StepRunner starts experiment tools as subprocesses, never through a shell.

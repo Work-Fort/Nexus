@@ -71,7 +71,10 @@ type Store struct {
 	o Options
 }
 
-var _ domain.StagingStore = (*Store)(nil)
+var (
+	_ domain.StagingStore = (*Store)(nil)
+	_ domain.RangeReader  = (*Store)(nil)
+)
 
 // New returns a Store. Bucket, Client, Presign, Creds and Region are required.
 func New(o Options) (*Store, error) {
@@ -157,6 +160,37 @@ func (s *Store) Download(ctx context.Context, key string, w io.Writer, maxBytes 
 		if perr != nil && !errors.Is(perr, io.EOF) && !errors.Is(perr, io.ErrUnexpectedEOF) {
 			return n, fmt.Errorf("s3stage: get %q: %w", key, perr)
 		}
+	}
+	return n, nil
+}
+
+// DownloadRange implements domain.RangeReader.
+func (s *Store) DownloadRange(ctx context.Context, key string, w io.Writer, offset, length int64) (int64, error) {
+	if offset < 0 || length <= 0 {
+		return 0, fmt.Errorf("s3stage: bad range %d+%d", offset, length)
+	}
+	out, err := s.o.Client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(s.o.Bucket),
+		Key:    aws.String(s.key(key)),
+		Range:  aws.String(fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)),
+	})
+	if err != nil {
+		if isNotFound(err) {
+			return 0, fmt.Errorf("s3stage: get %q: %w", key, domain.ErrStagingNotFound)
+		}
+		return 0, fmt.Errorf("s3stage: get %q: %w", key, err)
+	}
+	defer func() { _ = out.Body.Close() }()
+	body := io.Reader(out.Body)
+	// A store that ignores Range answers with the whole object and no Content-Range.
+	if aws.ToString(out.ContentRange) == "" && offset > 0 {
+		if _, err := io.CopyN(io.Discard, body, offset); err != nil {
+			return 0, fmt.Errorf("s3stage: get %q: %w", key, err)
+		}
+	}
+	n, err := io.Copy(w, io.LimitReader(body, length))
+	if err != nil {
+		return n, fmt.Errorf("s3stage: get %q: %w", key, err)
 	}
 	return n, nil
 }

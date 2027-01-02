@@ -372,6 +372,13 @@ type Config struct {
 	// every local launch, and on a cloud broker the metadata block (and so the VM service)
 	// is not required. Cloud steps (cloud:<pool>) are still brokered from it. Restart-required.
 	LocalWorkloads *bool `koanf:"local_workloads"`
+	// Stateless: a cloud broker that writes nothing to this machine's disk, temporary files
+	// included. State is in PostgreSQL, logs, outputs and spans in the pools' object
+	// storage. Every option that needs the disk is refused (CheckStateless). Default false;
+	// local_workloads: false alone does not turn it on. Restart-required.
+	Stateless bool `koanf:"stateless"`
+	// CloudLogs bounds what a stateless broker keeps of the steps' logs in the database.
+	CloudLogs CloudLogsConfig `koanf:"cloud_logs"`
 	// Listen is where the daemon serves: one host:port, or a list of them. The first is the
 	// primary address (url defaults from it); every address serves the same API.
 	Listen []string `koanf:"listen"`
@@ -1683,6 +1690,7 @@ func (c *Config) validateBuilds() error {
 	switch {
 	case c.Memory == nil:
 		return errors.New("config: builds: a memory block (memory.capacity_gib) is needed, so builds are admitted by what they claim")
+	case c.IsStateless() && b.WorkspaceRoot == "": // nothing is built here
 	case b.WorkspaceRoot == "" || !filepath.IsAbs(Expand(b.WorkspaceRoot)) || filepath.Clean(Expand(b.WorkspaceRoot)) == "/":
 		return errors.New("config: builds.workspace_root: an absolute directory on a RAM disk (tmpfs), such as /dev/shm/nexus-builds")
 	case b.Slots < 0 || b.Slots > 8:
@@ -2304,6 +2312,12 @@ func (c *Config) Validate(path string) error {
 	if err := c.ValidateListen(); err != nil {
 		return err
 	}
+	if err := c.CheckStateless(); err != nil {
+		return err
+	}
+	if err := c.CloudLogs.validate(); err != nil {
+		return err
+	}
 	if !c.AllowsLocalWorkloads() {
 		switch {
 		case c.Baseline.Manage != nil && *c.Baseline.Manage:
@@ -2325,9 +2339,9 @@ func (c *Config) Validate(path string) error {
 		return errors.New("config: baseline.models_root_host must be an absolute path (or start with ~/)")
 	case c.Baseline.ModelsRootHost != "" && (!strings.HasPrefix(c.Baseline.ContainerModels, "/") || filepath.Clean(c.Baseline.ContainerModels) != c.Baseline.ContainerModels || c.Baseline.ContainerModels == "/"):
 		return errors.New("config: baseline.container_models must be a clean absolute container path such as /models")
-	case c.ResultsRoot == "":
+	case c.ResultsRoot == "" && !c.IsStateless():
 		return missing("results_root", path)
-	case !filepath.IsAbs(c.ResultsRoot):
+	case !filepath.IsAbs(c.ResultsRoot) && !c.IsStateless():
 		return errors.New("config: results_root must be an absolute path (or start with ~/)")
 	case !domain.ValidTopic(c.Ntfy.Topic):
 		return errors.New("config: ntfy.topic must be a plain topic name")
@@ -2753,6 +2767,10 @@ func (c *Config) ResolvedPaths() map[string]string {
 		"results_root":    c.ResultsRoot,
 		"baseline_backup": "~/" + c.Machine.Backup,
 		"states_seed_dir": c.States.SeedDir,
+	}
+	if c.IsStateless() { // it has neither
+		delete(paths, "results_root")
+		delete(paths, "baseline_backup")
 	}
 	if c.PostgresDB() {
 		paths["db"] = redactDSN(c.DB)

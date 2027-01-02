@@ -181,6 +181,10 @@ type Deps struct {
 	// (needed when the policy has builds).
 	Workspaces domain.BuildWorkspaces
 	Fetcher    domain.SourceFetcher
+	// CloudResults keeps the source, outputs and logs of cloud jobs in the database and
+	// object storage; nil: they are files under ResultsRoot. With it, ResultsRoot only names
+	// things and nothing is ever written there.
+	CloudResults domain.CloudResults
 	// OutputSink uploads build jobs' declared outputs to their output sink; nil: none is
 	// configured, and a job naming one fails with output_upload_failed.
 	OutputSink domain.OutputUploader

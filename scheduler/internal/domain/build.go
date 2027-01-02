@@ -925,6 +925,8 @@ type BuildRun struct {
 	// Runtime: the build profile runtime the job started with ("" for the default, or
 	// "cloud:<pool>"); job.started and job.finished report it and its pool.
 	Runtime string `json:"runtime,omitempty"`
+	// CloudSource: where the checkout of a cloud job is, on a broker without a disk.
+	CloudSource *CloudSource `json:"cloud_source,omitempty"`
 	// CloudTask: the provider task name of a cloud job, stored before it is submitted.
 	CloudTask string `json:"cloud_task,omitempty"`
 	// Remote: the provider task of a cloud job, in the Proto JobRemoteStatus form; absent

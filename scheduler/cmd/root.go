@@ -338,6 +338,9 @@ func (c *CLI) ConfigPath() string {
 // ErrRestartRequested signals that "nexus daemon restart" requested an in-place re-exec.
 var ErrRestartRequested = daemon.ErrRestartRequested
 
+// ErrStateless is in every refusal of what a stateless broker cannot have.
+var ErrStateless = config.ErrStateless
+
 // DaemonStopCmd is "nexus daemon stop": it asks the running daemon to shut down.
 func (c *CLI) DaemonStopCmd() *cobra.Command {
 	var withJob bool
@@ -428,11 +431,25 @@ func (c *CLI) AdvertisedTarget() string {
 	return c.cfg.AdvertisedTarget()
 }
 
+// Stateless reports whether the configuration file makes this node a stateless broker
+// (scheduler.stateless), and refuses one whose other options need the disk. It writes nothing,
+// so the command line calls it before it opens its log.
+func (c *CLI) Stateless() (bool, error) {
+	cfg, err := config.Load(c.cfgPath)
+	if err != nil {
+		return false, err
+	}
+	return cfg.IsStateless(), cfg.CheckStateless()
+}
+
 // CheckDaemon checks the configuration LoadDaemon loaded and creates the data directory: what
-// must hold before anything starts.
+// must hold before anything starts. A stateless broker has no data directory.
 func (c *CLI) CheckDaemon() error {
 	if err := c.cfg.ValidateBootstrap(c.ConfigPath()); err != nil {
 		return err
+	}
+	if c.cfg.IsStateless() {
+		return nil
 	}
 	return config.InitDirs()
 }
@@ -509,7 +526,7 @@ func useListenFlag(cfg *config.Config, flag string) {
 // with workspace_not_ram.
 func buildWarnings(cfg *config.Config) []string {
 	b := cfg.BuildSettings()
-	if b == nil {
+	if b == nil || cfg.IsStateless() {
 		return nil
 	}
 	ram, err := ramdisk.IsTmpfs(b.WorkspaceRoot)

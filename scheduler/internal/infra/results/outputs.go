@@ -35,6 +35,9 @@ type Outputs struct{ Root string }
 
 var _ domain.OutputStore = Outputs{}
 
+// CleanRel returns the clean relative form of a path in a job's results, or ErrOutputPath.
+func CleanRel(rel string) (string, error) { return cleanRel(rel) }
+
 // cleanRel returns the clean relative form of rel, or ErrOutputPath.
 func cleanRel(rel string) (string, error) {
 	if len(rel) > 1024 || strings.ContainsRune(rel, 0) || strings.ContainsRune(rel, '\\') || strings.HasPrefix(rel, "/") {
@@ -256,11 +259,8 @@ func (o Outputs) List(_ context.Context, jobID, rel string, limit int) ([]domain
 
 // Read reads part of a file of the job's results.
 func (o Outputs) Read(ctx context.Context, jobID, rel string, q domain.OutputQuery) (domain.OutputRead, error) {
-	if q.MaxBytes <= 0 || q.Offset < 0 || q.TailLines < 0 {
-		return domain.OutputRead{}, domain.ErrOutputQuery
-	}
-	if q.Decompress && !strings.HasSuffix(rel, ".zst") {
-		return domain.OutputRead{}, fmt.Errorf("%w: decompress needs a .zst file", domain.ErrOutputQuery)
+	if err := CheckQuery(rel, q); err != nil {
+		return domain.OutputRead{}, err
 	}
 	f, st, done, err := o.open(jobID, rel, false)
 	if err != nil {
@@ -271,8 +271,30 @@ func (o Outputs) Read(ctx context.Context, jobID, rel string, q domain.OutputQue
 	if q.Decompress {
 		res, err = readZstd(ctx, f, q)
 	} else {
-		res, err = readPlain(f, st.Size(), q)
+		return ReadPlain(st.Size(), q, func(off, n int64) ([]byte, error) {
+			buf := make([]byte, n)
+			if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+				return nil, err
+			}
+			return buf, nil
+		})
 	}
+	return checkText(res, err, q)
+}
+
+// CheckQuery refuses a query that no store answers.
+func CheckQuery(rel string, q domain.OutputQuery) error {
+	if q.MaxBytes <= 0 || q.Offset < 0 || q.TailLines < 0 {
+		return domain.ErrOutputQuery
+	}
+	if q.Decompress && !strings.HasSuffix(rel, ".zst") {
+		return fmt.Errorf("%w: decompress needs a .zst file", domain.ErrOutputQuery)
+	}
+	return nil
+}
+
+// checkText refuses binary data unless the query asks for it.
+func checkText(res domain.OutputRead, err error, q domain.OutputQuery) (domain.OutputRead, error) {
 	if err != nil {
 		return domain.OutputRead{}, err
 	}
@@ -282,21 +304,31 @@ func (o Outputs) Read(ctx context.Context, jobID, rel string, q domain.OutputQue
 	return res, nil
 }
 
-func readPlain(f *os.File, size int64, q domain.OutputQuery) (domain.OutputRead, error) {
+// ReadPlain answers a query about a file of size bytes that readAt reads: n bytes from off on.
+func ReadPlain(size int64, q domain.OutputQuery, readAt func(off, n int64) ([]byte, error)) (domain.OutputRead, error) {
+	res, err := readPlain(size, q, readAt)
+	return checkText(res, err, q)
+}
+
+func readPlain(size int64, q domain.OutputQuery, readAt func(off, n int64) ([]byte, error)) (domain.OutputRead, error) {
 	if q.TailLines > 0 {
 		start := max(0, size-q.MaxBytes)
-		buf := make([]byte, size-start)
-		if _, err := f.ReadAt(buf, start); err != nil && !errors.Is(err, io.EOF) {
-			return domain.OutputRead{}, err
+		var buf []byte
+		if size > start {
+			var err error
+			if buf, err = readAt(start, size-start); err != nil {
+				return domain.OutputRead{}, err
+			}
 		}
 		idx, whole := lastLines(buf, q.TailLines)
 		return domain.OutputRead{Data: buf[idx:], Size: size, Offset: start + int64(idx), Next: size, Truncated: start > 0 && !whole}, nil
 	}
 	off := min(q.Offset, size)
 	n := min(q.MaxBytes, size-off)
-	buf := make([]byte, n)
+	buf := []byte{}
 	if n > 0 {
-		if _, err := f.ReadAt(buf, off); err != nil && !errors.Is(err, io.EOF) {
+		var err error
+		if buf, err = readAt(off, n); err != nil {
 			return domain.OutputRead{}, err
 		}
 	}
@@ -337,6 +369,16 @@ func readZstd(ctx context.Context, f *os.File, q domain.OutputQuery) (domain.Out
 		return domain.OutputRead{}, fmt.Errorf("%w: zstd is not available on this host", domain.ErrOutputQuery)
 	}
 	defer func() { cancel(); _ = cmd.Wait() }()
+	return readWindow(pipe, q), nil
+}
+
+// ReadUnpacked answers a query about the unpacked content that r gives, reading at most
+// maxDecompressScan of it.
+func ReadUnpacked(r io.Reader, q domain.OutputQuery) (domain.OutputRead, error) {
+	return checkText(readWindow(r, q), nil, q)
+}
+
+func readWindow(pipe io.Reader, q domain.OutputQuery) domain.OutputRead {
 	var window []byte // the bytes kept: the first MaxBytes after Offset, or the last MaxBytes
 	var pos, base int64
 	truncated := false
@@ -377,9 +419,9 @@ func readZstd(ctx context.Context, f *os.File, q domain.OutputQuery) (domain.Out
 	}
 	if q.TailLines > 0 {
 		idx, whole := lastLines(window, q.TailLines)
-		return domain.OutputRead{Data: window[idx:], Offset: base + int64(idx), Next: pos, Truncated: truncated || (base > 0 && !whole)}, nil
+		return domain.OutputRead{Data: window[idx:], Offset: base + int64(idx), Next: pos, Truncated: truncated || (base > 0 && !whole)}
 	}
-	return domain.OutputRead{Data: window, Offset: q.Offset, Next: q.Offset + int64(len(window)), Truncated: truncated}, nil
+	return domain.OutputRead{Data: window, Offset: q.Offset, Next: q.Offset + int64(len(window)), Truncated: truncated}
 }
 
 // binary reports whether the start of data is not text: a NUL byte or bytes that are not

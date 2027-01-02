@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -29,7 +30,7 @@ func dump(t *testing.T, db *sql.DB) string {
 	t.Helper()
 	var out strings.Builder
 	for _, table := range []string{"jobs", "spans", "usage_intervals", "usage_meta", "cloud_dispatch_intents", "cloud_step_logs", "cloud_job_logs",
-		"cloud_step_log_chunks", "cloud_step_log_segments", "cloud_step_objects"} {
+		"cloud_step_log_chunks", "cloud_step_log_segments", "cloud_step_objects", "cloud_step_runs"} {
 		var rows string
 		must(t, db.QueryRow("SELECT COALESCE(string_agg(x::text, E'\\n' ORDER BY x::text), '') FROM "+table+" x").Scan(&rows))
 		fmt.Fprintf(&out, "%s:\n%s\n", table, rows)
@@ -254,7 +255,14 @@ func TestStepObjects(t *testing.T) {
 	moved.ObjectKey, extra.Name = "o/3", "new"
 	wantErr(t, "another object", s.AddStepObjects(ctx, "j1", []domain.StepObject{extra, moved}), domain.ErrStepObjectConflict)
 	wantErr(t, "no such job", s.AddStepObjects(ctx, "nope", []domain.StepObject{out}), domain.ErrNotFound)
-	if got, err := s.StepObjects(ctx, "j1"); err != nil || !reflect.DeepEqual(got, []domain.StepObject{out, span}) {
+	got, err := s.StepObjects(ctx, "j1")
+	for i := range got {
+		if got[i].CreatedAt.IsZero() {
+			t.Errorf("object %d has no time", i)
+		}
+		got[i].CreatedAt = time.Time{}
+	}
+	if err != nil || !reflect.DeepEqual(got, []domain.StepObject{out, span}) {
 		t.Errorf("objects = %+v, %v", got, err)
 	}
 }

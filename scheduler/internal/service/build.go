@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -29,13 +31,15 @@ type buildState struct {
 	fetch domain.SourceFetcher
 	// sink uploads a job's declared outputs to its output sink; nil: a job with an output
 	// sink fails with output_upload_failed (no sink is configured).
-	sink  domain.OutputUploader
-	mu    sync.Mutex
-	inUse map[string]string // workspace name -> the job that builds in it
+	sink domain.OutputUploader
+	// results keeps the cloud builds' files without this machine's disk (nil: on it).
+	results domain.CloudResults
+	mu      sync.Mutex
+	inUse   map[string]string // workspace name -> the job that builds in it
 }
 
 func newBuildState(cfg Config, d Deps, _ *Runner) *buildState {
-	return &buildState{set: cfg.Policy.Builds, ws: d.Workspaces, fetch: d.Fetcher, sink: d.OutputSink, inUse: map[string]string{}}
+	return &buildState{set: cfg.Policy.Builds, ws: d.Workspaces, fetch: d.Fetcher, sink: d.OutputSink, results: d.CloudResults, inUse: map[string]string{}}
 }
 
 // buildSlots is how many builds may run at once (builds.slots); 0 without builds.
@@ -279,15 +283,22 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 		env[k] = domain.ExpandBuild(v, vals)
 	}
 	timeout := time.Duration(prof.TimeoutMin) * time.Minute
+	globs := make([]string, 0, len(prof.Artifacts))
+	for _, g := range prof.Artifacts {
+		globs = append(globs, domain.ExpandBuild(g, vals))
+	}
 	plan := &domain.RemotePlan{
 		TaskName:      task,
 		Env:           env,
-		ArtifactGlobs: append([]string(nil), prof.Artifacts...),
+		ArtifactGlobs: globs,
 		MaxFileBytes:  int64(prof.MaxArtifactMiB) << 20,
 		MaxTotalBytes: int64(prof.MaxJobArtifactsMiB) << 20,
 		Timeout:       timeout,
 		SourceDir:     r.cloudSourceDir(job),
 		StageDir:      r.cloudStageDir(job),
+	}
+	if r.builds.results != nil {
+		plan.Source, plan.SourceDir, plan.StageDir = job.Run.Build.CloudSource, "", ""
 	}
 	if job.Spec.Build.MemoryGiB > 0 {
 		plan.MemoryBytes = int64(job.Spec.Build.MemoryGiB) << 30
@@ -332,6 +343,42 @@ func (r *Runner) cloudBuildCommand(job *domain.Job, i int, prof *domain.BuildPro
 // A cloud job takes no RAM-disk workspace: nobody claimed that memory for it.
 func (r *Runner) cloudStageDir(job *domain.Job) string {
 	return filepath.Join(r.jobDir(job.ID), "stage")
+}
+
+// dropCheckout removes the source a cloud job was given and what its outputs were unpacked in.
+func (r *Runner) dropCheckout(work context.Context, runtime string, job *domain.Job) {
+	if r.builds.results == nil {
+		_ = os.RemoveAll(r.cloudStageDir(job))
+		return
+	}
+	ctx, cancel := context.WithTimeout(work, cloudEndTimeout)
+	defer cancel()
+	if err := r.builds.results.DropCloudSource(ctx, runtime, job.ID); err != nil {
+		r.log.Warn("cloud job's source not deleted", "job", job.ID, "error", errText(err))
+	}
+}
+
+// EndedCloudJob tells the cloud runtime of a job that has ended; false when it has not, or is
+// no cloud job.
+func (s *Service) EndedCloudJob(ctx context.Context, id string) (runtime string, ok bool) {
+	job, err := s.store.GetJob(ctx, id)
+	if err != nil || !job.State.Terminal() {
+		return "", false
+	}
+	prof := s.runner.buildProfile(job)
+	if prof == nil || !rootdomain.RuntimeKind(prof.Runtime).IsCloud() {
+		return "", false
+	}
+	return prof.Runtime, true
+}
+
+// hasCheckout reports whether the source of a cloud job whose commit was fetched is still there.
+func (r *Runner) hasCheckout(job *domain.Job) bool {
+	if r.builds.results != nil {
+		return job.Run.Build.CloudSource != nil
+	}
+	_, err := os.Stat(r.cloudSourceDir(job))
+	return err == nil
 }
 
 // cloudSourceDir is where a cloud job's commit is checked out, on disk.
@@ -704,8 +751,8 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 			if job.Run.Final != "" && job.Run.Final != domain.JobDone.String() && !keepStaged {
 				r.cloudEnd(work, cloudRuntime, job)
 			}
-			if job.Run.Final != "" { // the checkout on disk is only needed while the job runs
-				_ = os.RemoveAll(r.cloudStageDir(job))
+			if job.Run.Final != "" { // the checkout is only needed while the job runs
+				r.dropCheckout(work, cloudRuntime, job)
 			}
 		}()
 	}
@@ -716,13 +763,13 @@ func (r *Runner) runBuild(ctx, work context.Context, b *backgroundLane, job *dom
 	// A cloud job checks out on disk under its results (no workspace); one whose checkout is
 	// gone before its task was submitted starts again with the fetch.
 	if cloudRuntime != "" && att == nil && job.Run.Build.Commit != "" {
-		if _, err := os.Stat(r.cloudSourceDir(job)); err != nil && !cloudTaskSubmitted(job) {
+		if !r.hasCheckout(job) && !cloudTaskSubmitted(job) {
 			r.log.Info("the cloud build's checkout is gone; it starts again with the fetch", "job", job.ID)
 			r.execs.again(job, r.admitted(job))
 			for i := range job.Run.Steps {
 				job.Run.Steps[i] = domain.StepResult{Name: job.Run.Steps[i].Name, Tool: job.Run.Steps[i].Tool}
 			}
-			job.Run.Build.Commit, job.Run.SinkReceipt = "", nil
+			job.Run.Build.Commit, job.Run.Build.CloudSource, job.Run.SinkReceipt = "", nil, nil
 			_ = r.store.UpdateJob(work, job)
 		}
 	}
@@ -1012,8 +1059,17 @@ func (r *Runner) buildFetch(ctx, work context.Context, job *domain.Job, sig lane
 		}
 	}()
 	b := job.Spec.Build
-	commit, err := r.builds.fetch.Fetch(fctx, domain.FetchRequest{Dir: r.buildSourceDir(job), URL: b.URL, Ref: b.Ref,
-		AllowLocal: b.FromRepos(), LogPath: rec.Log})
+	req := domain.FetchRequest{Dir: r.buildSourceDir(job), URL: b.URL, Ref: b.Ref, AllowLocal: b.FromRepos(), LogPath: rec.Log}
+	var commit string
+	var err error
+	if prof := r.buildProfile(job); r.builds.results != nil && prof != nil {
+		var src domain.CloudSource
+		if commit, src, err = r.builds.results.FetchCloudSource(fctx, prof.Runtime, job.ID, rec.Name, req); err == nil {
+			job.Run.Build.CloudSource = &src
+		}
+	} else {
+		commit, err = r.builds.fetch.Fetch(fctx, req)
+	}
 	end := time.Now().UTC()
 	rec.FinishedAt = &end
 	code := 0
@@ -1057,6 +1113,9 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 	if prof == nil {
 		return fmt.Errorf("the build profile is gone")
 	}
+	if r.builds.results != nil && rootdomain.RuntimeKind(prof.Runtime).IsCloud() {
+		return r.collectObjects(work, job, prof)
+	}
 	ws := r.builds.ws.Path(job.Run.Build.Workspace)
 	dest := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
 	if rootdomain.RuntimeKind(prof.Runtime).IsCloud() {
@@ -1099,6 +1158,48 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 		r.log.Warn("build artifacts not kept", "job", job.ID)
 		return fmt.Errorf("see artifacts.log in the job's results")
 	}
+	r.keepArtifacts(work, job, arts)
+	return nil
+}
+
+// collectObjects is collectArtifacts for a cloud job whose results are in object storage: its
+// outputs move from the task's objects to the job's without touching this machine's disk, and
+// the spans among them are read.
+func (r *Runner) collectObjects(work context.Context, job *domain.Job, prof *domain.BuildProfile) error {
+	cc, ok := r.steps.(cloudStepRunner)
+	if !ok {
+		return fmt.Errorf("runtime %q: the pool is not brokered by this node", prof.Runtime)
+	}
+	task := r.cloudTask(cc, prof.Runtime, job)
+	vals := domain.BuildValues(job.Spec.Build, cloudWorkspace, job.Run.Build.Commit, cloudArtifacts)
+	c := domain.CloudCollect{JobID: job.ID, MaxFile: int64(prof.MaxArtifactMiB) << 20, MaxTotal: int64(prof.MaxJobArtifactsMiB) << 20}
+	for _, g := range prof.Artifacts {
+		c.Globs = append(c.Globs, domain.ExpandBuild(g, vals))
+	}
+	for i := range job.Run.Steps {
+		c.Steps = append(c.Steps, job.Run.Steps[i].Name)
+	}
+	arts, err := r.builds.results.CollectCloudResults(work, prof.Runtime, task, c)
+	if err != nil {
+		r.log.Warn("build artifacts not kept", "job", job.ID, "error", errText(err))
+		if nerr := r.builds.results.NoteCloudJob(work, prof.Runtime, job.ID, "artifacts", err.Error()+"\n"); nerr != nil {
+			r.log.Warn("artifacts.log not written", "job", job.ID, "error", errText(nerr))
+		}
+		if reason := domain.ReasonOf(err); reason != "" {
+			return reasonError{reason: reason, msg: "see artifacts.log in the job's results"}
+		}
+		return fmt.Errorf("see artifacts.log in the job's results")
+	}
+	for i := range job.Run.Steps {
+		r.collectSpans(work, job, &job.Run.Steps[i], map[string]bool{})
+	}
+	r.keepArtifacts(work, job, arts)
+	r.cloudCleanup(work, prof.Runtime, task, job.ID)
+	return nil
+}
+
+// keepArtifacts records a job's collected artifacts.
+func (r *Runner) keepArtifacts(work context.Context, job *domain.Job, arts []domain.Artifact) {
 	sort.Slice(arts, func(i, j int) bool { return arts[i].Name < arts[j].Name })
 	var total int64
 	for _, a := range arts {
@@ -1109,7 +1210,6 @@ func (r *Runner) collectArtifacts(work context.Context, job *domain.Job) error {
 	ev := *job
 	ev.State = domain.JobCollecting
 	r.events.artifactsReady(work, &ev)
-	return nil
 }
 
 // admits says whether a job of a lane beside the main one may start now. The background lane
@@ -1168,6 +1268,12 @@ func (r *Runner) uploadOutputs(ctx, work context.Context, job *domain.Job) (deta
 	}
 	root := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
 	u := domain.OutputUpload{Sink: *sink, JobID: job.ID, SourceSHA: job.Run.Build.Commit, Owner: job.Owner, Root: root, Files: files}
+	if ar, ok := r.artifacts.(domain.ArtifactReader); ok && r.builds.results != nil {
+		u.Open = func(ctx context.Context, name string) (io.ReadCloser, error) {
+			rc, _, err := ar.OpenFile(ctx, job.ID, path.Join(domain.ArtifactsDir, name))
+			return rc, err
+		}
+	}
 	uctx, cancel := context.WithTimeout(ctx, outputUploadTimeout)
 	defer cancel()
 	receipt, err := r.builds.sink.UploadOutputs(uctx, u)
@@ -1207,6 +1313,9 @@ func stepsSucceeded(job *domain.Job) bool {
 // cloud job's staged outputs are gone by then).
 func (r *Runner) collectAgain(work context.Context, job *domain.Job) error {
 	if job.Run.Build.Collected && len(job.Run.Build.Artifacts) > 0 && !job.Run.Build.ArtifactsRemoved {
+		if r.builds.results != nil {
+			return nil // recorded only once they were all stored
+		}
 		dest := filepath.Join(r.jobDir(job.ID), domain.ArtifactsDir)
 		kept := true
 		for _, a := range job.Run.Build.Artifacts {
