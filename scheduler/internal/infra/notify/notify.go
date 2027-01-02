@@ -210,10 +210,15 @@ type queued struct {
 	QueuedAt time.Time `json:"queued_at"`
 }
 
-// NewOutbox returns an outbox over db that delivers through next.
-func NewOutbox(db *sql.DB, next domain.Notifier, log *slog.Logger) *Outbox {
+// NewOutbox returns an outbox over db that delivers through next. flavor is the database's
+// goqite flavor when it is not SQLite.
+func NewOutbox(db *sql.DB, next domain.Notifier, log *slog.Logger, flavor ...goqite.SQLFlavor) *Outbox {
+	sqlFlavor := goqite.SQLFlavorSQLite
+	if len(flavor) > 0 {
+		sqlFlavor = flavor[0]
+	}
 	// the outbox decides when a post is given up (by age), not the queue (by count)
-	q := goqite.New(goqite.NewOpts{DB: db, Name: queueName, MaxReceive: 1 << 30, Timeout: time.Minute})
+	q := goqite.New(goqite.NewOpts{DB: db, SQLFlavor: sqlFlavor, Name: queueName, MaxReceive: 1 << 30, Timeout: time.Minute})
 	return &Outbox{db: db, q: q, next: next, log: log, wake: make(chan struct{}, 1),
 		Keep: 72 * time.Hour, MinRetry: 30 * time.Second, MaxRetry: 15 * time.Minute}
 }
@@ -237,7 +242,7 @@ func (o *Outbox) Notify(ctx context.Context, m domain.Notification) error {
 // failure ("" when the last try succeeded or nothing was tried).
 func (o *Outbox) Waiting(ctx context.Context) (int, string) {
 	var n int
-	if err := o.db.QueryRowContext(ctx, `select count(*) from goqite where queue = ?`, queueName).Scan(&n); err != nil {
+	if err := o.db.QueryRowContext(ctx, `select count(*) from goqite where queue = '`+queueName+`'`).Scan(&n); err != nil {
 		return 0, ""
 	}
 	o.mu.Lock()

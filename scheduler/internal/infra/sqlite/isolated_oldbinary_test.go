@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/storetest"
 )
 
 // oldBinaryCommit is the last release before isolated placement (migration 013).
@@ -120,10 +121,10 @@ func TestIsolatedDowngradeOldBinary(t *testing.T) {
 			t.Fatal(err)
 		}
 		if st == "running" || st == "done" {
-			Claim(t, s, id)
+			storetest.Claim(t, s, id)
 		}
 		if st == "done" {
-			RecordPassed(t, s, id)
+			storetest.RecordPassed(t, s, id)
 		}
 		if st != "pending" && st != "running" {
 			if err := s.FinishIsolated(ctx, id, st, "", false, domain.CleanupVerified); err != nil {
@@ -168,7 +169,7 @@ func TestIsolatedDowngradeOldBinary(t *testing.T) {
 	}
 	// the legacy row must not have been touched by any of the refused calls
 	var cancelReq, prio int
-	if err := s.db.QueryRowContext(ctx, "SELECT cancel_requested, priority FROM jobs WHERE id = ?", collide).Scan(&cancelReq, &prio); err != nil {
+	if err := s.DB().QueryRowContext(ctx, "SELECT cancel_requested, priority FROM jobs WHERE id = ?", collide).Scan(&cancelReq, &prio); err != nil {
 		t.Fatal(err)
 	}
 	if cancelReq != 0 || prio != 0 {

@@ -22,11 +22,11 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/cmd/mcpbridge"
 	apiclient "github.com/Work-Fort/Nexus/scheduler/internal/client"
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/cloudbackend"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/hivedir"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 )
 
@@ -132,10 +132,11 @@ func Mount(root *cobra.Command, version string) *CLI {
 			cfg := c.cfg
 			var dbOverlaid []string
 			if cfg.DB != "" {
-				if st, statErr := os.Stat(cfg.DB); statErr == nil && !st.IsDir() {
-					dbStore, err := sqlite.OpenReadOnly(cfg.DB)
+				st, statErr := os.Stat(cfg.DB)
+				if cfg.PostgresDB() || (statErr == nil && !st.IsDir()) {
+					dbStore, err := infra.OpenReadOnly(cmd.Context(), cfg)
 					if err != nil {
-						return fmt.Errorf("open config db %s: %w", cfg.DB, err)
+						return err
 					}
 					defer func() { _ = dbStore.Close() }()
 					dbOverlaid, err = config.OverlayDB(cmd.Context(), dbStore, cfg)
@@ -166,7 +167,7 @@ func Mount(root *cobra.Command, version string) *CLI {
 			paths := cfg.ResolvedPaths()
 			info := cfg.BothRolesInfo()
 			if len(dbOverlaid) > 0 {
-				info = append(info, fmt.Sprintf("loaded DB-backed config sections from SQLite: %s", strings.Join(dbOverlaid, ", ")))
+				info = append(info, fmt.Sprintf("loaded DB-backed config sections from the database: %s", strings.Join(dbOverlaid, ", ")))
 			}
 			cloudLines := cfg.CloudCheckLines(cloudbackend.New(cfg, nil).Brokered)
 			if cfg.IsCloudBroker() && !cfg.AllowsLocalWorkloads() {
@@ -215,7 +216,9 @@ func Mount(root *cobra.Command, version string) *CLI {
 			}
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "ok: %d tools allowlisted; machine %s; listening on %s\n", len(cfg.Tools), cfg.Machine.Kind, strings.Join(cfg.Listen, ", "))
 			for _, k := range checkPathOrder {
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "path %s: %s\n", k, paths[k])
+				if v, ok := paths[k]; ok { // PostgreSQL has no -wal and -shm files
+					_, _ = fmt.Fprintf(cmd.OutOrStdout(), "path %s: %s\n", k, v)
+				}
 			}
 			return nil
 		}}

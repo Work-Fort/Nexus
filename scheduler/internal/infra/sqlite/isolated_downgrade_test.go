@@ -12,6 +12,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra/storetest"
 )
 
 // A binary that predates migration 013 (it embeds 001..012 only) still opens a database holding
@@ -36,10 +37,10 @@ func TestIsolatedDowngradeBarrier(t *testing.T) {
 			t.Fatal(err)
 		}
 		if st == "running" || st == "done" {
-			Claim(t, s, id)
+			storetest.Claim(t, s, id)
 		}
 		if st == "done" {
-			RecordPassed(t, s, id)
+			storetest.RecordPassed(t, s, id)
 		}
 		if st != "pending" && st != "running" {
 			if err := s.FinishIsolated(ctx, id, st, "", false, domain.CleanupVerified); err != nil {
@@ -78,7 +79,7 @@ func TestIsolatedDowngradeBarrier(t *testing.T) {
 	if _, err := p.Up(ctx); err != nil {
 		t.Fatalf("an older binary cannot open the upgraded database: %v", err)
 	}
-	legacy := &Store{db: db}
+	legacy := newStore(db)
 	list, n, err := legacy.ListJobs(ctx, domain.JobFilter{})
 	if err != nil || n != 0 || len(list) != 0 {
 		t.Fatalf("legacy list after downgrade: %d %d %v", len(list), n, err)

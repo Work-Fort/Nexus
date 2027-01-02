@@ -2745,18 +2745,45 @@ func (c *Config) NtfyURL() string {
 
 // MetricsEnabled reports whether /metrics is served: yes unless the configuration says no.
 // ResolvedPaths are the filesystem paths the daemon uses, as Load resolves them: defaults
-// filled in, ~/ expanded. The database's -wal and -shm files are SQLite's siblings of the
+// filled in, ~/ expanded (for PostgreSQL db is its URL without credentials). The database's -wal and -shm files are SQLite's siblings of the
 // database (WAL mode). The baseline backup is relative to the home directory of the machine
 // the model server runs on, so it is shown as ~/...
 func (c *Config) ResolvedPaths() map[string]string {
-	return map[string]string{
-		"db":              c.DB,
-		"db_wal":          c.DB + "-wal",
-		"db_shm":          c.DB + "-shm",
+	paths := map[string]string{
 		"results_root":    c.ResultsRoot,
 		"baseline_backup": "~/" + c.Machine.Backup,
 		"states_seed_dir": c.States.SeedDir,
 	}
+	if c.PostgresDB() {
+		paths["db"] = redactDSN(c.DB)
+	} else {
+		paths["db"], paths["db_wal"], paths["db_shm"] = c.DB, c.DB+"-wal", c.DB+"-shm"
+	}
+	return paths
+}
+
+// PostgresDB reports whether db names a PostgreSQL database instead of a SQLite file.
+func (c *Config) PostgresDB() bool {
+	return strings.HasPrefix(c.DB, "postgres://") || strings.HasPrefix(c.DB, "postgresql://")
+}
+
+// redactDSN leaves the server and the database of a postgres:// URL: its user, password and
+// parameters are not shown.
+func redactDSN(dsn string) string {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "postgres://"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+// StateDir is the directory for files beside the database: the SQLite file's, or the data
+// directory when the database is PostgreSQL. Nothing creates it before a file is written.
+func (c *Config) StateDir() string {
+	if c.PostgresDB() {
+		return DataDir()
+	}
+	return filepath.Dir(c.DB)
 }
 
 // NoModelServer reports whether the machine runs no model server at all: baseline.manage is

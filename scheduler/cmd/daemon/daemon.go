@@ -45,6 +45,7 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/config"
 	"github.com/Work-Fort/Nexus/scheduler/internal/docfile"
 	"github.com/Work-Fort/Nexus/scheduler/internal/domain"
+	"github.com/Work-Fort/Nexus/scheduler/internal/infra"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/authz"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/bundles"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/celexpr"
@@ -67,7 +68,6 @@ import (
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/peerclient"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/ramdisk"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/results"
-	"github.com/Work-Fort/Nexus/scheduler/internal/infra/sqlite"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/steprun"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/webhooks"
 	"github.com/Work-Fort/Nexus/scheduler/internal/infra/workspace"
@@ -422,27 +422,33 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		log.Warn("builds run without systemd units (runner.step_launch is " + launch + "): their memory claims and CPU and IO weights are not enforced, only counted")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(cfg.DB), 0o700); err != nil {
-		return fmt.Errorf("create data directory: %w", err)
+	if !cfg.PostgresDB() { // PostgreSQL has a leader lock of its own and needs no file here
+		unlock, err := lockDB(cfg.DB)
+		if err != nil {
+			return err
+		}
+		defer unlock()
 	}
-	// One daemon per database. The kernel drops the lock when its holder dies, so a stale
-	// lock file never blocks a start.
-	lock, err := os.OpenFile(cfg.DB+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	store, leadership, err := infra.Open(ctx, cfg, log)
 	if err != nil {
-		return fmt.Errorf("open lock file: %w", err)
-	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.New("another nexus daemon is using this database")
-	}
-	_ = lock.Truncate(0)
-	_, _ = lock.WriteAt([]byte(fmt.Sprintf("%d\n", os.Getpid())), 0)
-
-	store, err := sqlite.Open(cfg.DB)
-	if err != nil {
+		if ctx.Err() != nil {
+			return nil // stopped while it waited for the leadership
+		}
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = store.Close() }()
+	if leadership != nil {
+		// Another daemon may lead from now on: stop everything at once. The store refuses
+		// the writes still under way, and its Ping fails, so the health check does too.
+		go func() {
+			select {
+			case <-leadership.Lost():
+				log.Error("stopping: the leadership of the scheduler database is lost", "error", leadership.Err())
+				stopDaemon()
+			case <-ctx.Done():
+			}
+		}()
+	}
 
 	bootstrapCfg := *cfg
 	if cfg.Cluster != nil {
@@ -457,7 +463,7 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		log.Info("seeded DB-backed config from YAML", "sections", seeded)
 	}
 	if len(overlaid) > 0 {
-		log.Info("loaded DB-backed config sections from SQLite", "sections", overlaid)
+		log.Info("loaded DB-backed config sections from the database", "sections", overlaid)
 	}
 	if err := overlayReplicatedCloudPools(cfg, log); err != nil {
 		return err
@@ -511,12 +517,12 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	if _, none := deliver.(notify.Discard); !none {
 		deliver = notify.Stamp(deliver, cfg.Machine.Name)
 	}
-	outbox := notify.NewOutbox(store.DB(), deliver, log)
+	outbox := notify.NewOutbox(store.DB(), deliver, log, store.QueueFlavor())
 	meter := metrics.New(version)
 	outbox.Observe = meter.Notification
 	// job events for the webhook subscriptions: queued in the database, delivered in the
 	// background (to receivers outside the cluster: the default transport, not the peers')
-	hooks := webhooks.New(store.DB(), store, nil, log)
+	hooks := webhooks.New(store.DB(), store, nil, log, store.QueueFlavor())
 	if cfg.Webhooks.Retention > 0 {
 		hooks.Retention = cfg.Webhooks.Retention
 	}
@@ -813,8 +819,8 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 		NFSSpecs: nfsSpecs, StorageWarnings: opts.StorageWarnings,
 		InitialTaints: initialTaints, Ephemeral: ephemeral,
 		PeerEphemeral: peerEphem, Evictor: opts.WorkloadEvictor, CSRIssuer: opts.CSRIssuer, RemoteDevices: opts.RemoteDevices, AttemptPreparer: opts.AttemptPreparer, PeerStatusReader: sharedPeerClient,
-		Bundles:     bundles.New(filepath.Join(filepath.Dir(cfg.DB), "bundles"), 0),
-		DiagPaths:   []struct{ Name, Path string }{{"db_dir", filepath.Dir(cfg.DB)}},
+		Bundles:     bundles.New(filepath.Join(cfg.StateDir(), "bundles"), 0),
+		DiagPaths:   []struct{ Name, Path string }{{"db_dir", cfg.StateDir()}},
 		AuthPolicy:  authz.Provider(policyFn),
 		PolicyStore: store, PolicyHolder: dbPolicy, PolicyRules: authz.Rules{}, BootstrapAdmins: bootstrapAdmins(cfg),
 		Images: imgMgr, PeerURLs: peerURLsMap(cfg), PeerTransport: peerRT,
@@ -1237,10 +1243,33 @@ func RunWithOptions(ctx context.Context, cfg *config.Config, version string, opt
 	<-outboxDone
 	<-hooksDone
 	log.Info("nexus daemon stopped")
+	if leadership != nil && leadership.Err() != nil {
+		return leadership.Err()
+	}
 	if restartRequested.Load() {
 		return ErrRestartRequested
 	}
 	return nil
+}
+
+// lockDB creates the directory of a SQLite database and takes its lock: one daemon per
+// database. The kernel drops the lock when its holder dies, so a stale lock file never blocks
+// a start.
+func lockDB(path string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create data directory: %w", err)
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open lock file: %w", err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lock.Close()
+		return nil, errors.New("another nexus daemon is using this database")
+	}
+	_ = lock.Truncate(0)
+	_, _ = lock.WriteAt([]byte(fmt.Sprintf("%d\n", os.Getpid())), 0)
+	return func() { _ = lock.Close() }, nil
 }
 
 // seedStates brings the states of the seed files into the database. A seed only adds:
@@ -1606,7 +1635,7 @@ func initAuth(ctx context.Context, cfg *config.Config, apiKeys auth.APIKeyValida
 	var holder *auth.PolicyHolder
 	if strings.TrimSpace(cfg.Auth.PolicyURL) != "" || strings.TrimSpace(cfg.Auth.PolicyFile) != "" {
 		cacheFile := strings.TrimSpace(cfg.Auth.PolicyCacheFile)
-		if cacheFile == "" && strings.TrimSpace(cfg.Auth.PolicyURL) != "" && cfg.DB != "" {
+		if cacheFile == "" && strings.TrimSpace(cfg.Auth.PolicyURL) != "" && cfg.DB != "" && !cfg.PostgresDB() {
 			cacheFile = filepath.Join(filepath.Dir(cfg.DB), "policy-cache.hujson")
 		}
 		pollInterval := time.Duration(cfg.Auth.PolicyPollSeconds) * time.Second
