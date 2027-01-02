@@ -468,8 +468,9 @@ An agent is told (`action: "shared"`) when:
   (`scope: "session"`).
 
 Nobody is told for teams and their members, agents that were in the list already, a
-call that adds more than 5 agents, a changed deadline, a standing grant, a lease
-somebody takes for itself, or a recipient that is a person (`oidc:...`).
+call that adds more than 5 agents, a changed deadline, a lease somebody takes for
+itself, or a recipient that is a person (`oidc:...`). A standing grant tells nobody
+either: not when it attaches a device, nor when the device or the VM comes back.
 
 - **One notice per share.** An agent that runs is told once its VM has the endpoint in
   `endpoints.json`. A dormant one is told at once, and not again when its VM gets the

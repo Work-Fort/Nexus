@@ -292,6 +292,8 @@ func TestLendToAgentJourney(t *testing.T) {
 		flow.want(t, "shared agt_1 session", "revoked agt_1 session")
 		flow.pair(t)
 		f.wantDetached("vm-1")
+		c.register(tab("TAB")) // back, but shared with nobody
+		flow.quiet(t, e)
 	})
 
 	t.Run("already attached by a team", func(t *testing.T) {
@@ -367,34 +369,61 @@ func TestLendToAgentJourney(t *testing.T) {
 		flow.quiet(t, e)
 	})
 
-	t.Run("agent on another node", func(t *testing.T) {
-		shareTiming(t, time.Minute) // only the publication can announce it
-		flow := newFlowStub(t)
-		a, b, f, _ := crossFleet(t, &sessionHive{})
-		a.m.opts.Shares = flow.notifier(t)
-		f.start("vm-1", "agt_1", "flow")
-		id := a.dial("alice").register(tab("TAB"))[0].ID
-		a.share(t, id, []string{"agt_1"})
-		b.m.WakeStandingGrants() // the replicated view changed
-		f.wantAttached("vm-1")
-		flow.want(t, "shared agt_1 session")
-		a.put(t, id, grantees(nil))
-		flow.want(t, "shared agt_1 session", "revoked agt_1 session")
-		flow.pair(t)
-	})
-
-	t.Run("agent on no node", func(t *testing.T) {
+	// A standing grant attaches devices by itself. That is no direct share,
+	// however the attachment comes about, so it tells nobody.
+	t.Run("standing grant attaches and reconnects", func(t *testing.T) {
 		shareTiming(t, 50*time.Millisecond)
-		flow := newFlowStub(t)
-		a, b, f, _ := crossFleet(t, &sessionHive{})
-		a.m.opts.Shares = flow.notifier(t)
-		id := a.dial("alice").register(tab("TAB"))[0].ID
-		a.share(t, id, []string{"agt_1"})
-		flow.want(t, "shared agt_1 session")
+		flow, hive := newFlowStub(t), newStubHive("agt_1")
+		e := newEnv(t, func(o *Options) { o.Authz, o.Shares = hive, flow.notifier(t) })
+		e.m.EnableAuthorityFeed()
+		e.m.AuthorityUp()
+		f := newFleet(t, e.m)
+		quiet := func(step string) {
+			t.Helper()
+			flow.quiet(t, e)
+			if got := flow.got(); len(got) != 0 {
+				t.Fatalf("%s: events %q", step, got)
+			}
+		}
+		c := e.dial("alice")
+		c.register(adb("PHONE"))
+		quiet("connected while the agent is dormant")
 		f.start("vm-1", "agt_1", "flow")
-		b.m.WakeStandingGrants()
 		f.wantAttached("vm-1")
-		flow.quiet(t, a)
+		quiet("attached when the VM started")
+		c.register() // unplugged
+		f.wantDetached("vm-1")
+		c.register(adb("PHONE"))
+		f.wantAttached("vm-1")
+		quiet("plugged in again")
+		_ = c.ws.Close()
+		f.wantDetached("vm-1")
+		c = e.dial("alice")
+		id := c.register(adb("PHONE"))[0].ID
+		f.wantAttached("vm-1")
+		quiet("client reconnected")
+		f.stop("vm-1")
+		inst := f.start("vm-1", "agt_1", "flow")
+		f.wantAttached("vm-1")
+		quiet("VM restarted")
+		hive.set(e.m, "agt_1", false)
+		f.wantDetached("vm-1")
+		hive.set(e.m, "agt_1", true)
+		f.wantAttached("vm-1")
+		quiet("grant removed and added again")
+
+		// A deliberate lend of the same device is told. When the device comes
+		// back after that, only the standing grant does.
+		e.m.SetVMResolver(vmNet("agt_1", inst))
+		e.lend(t, id, 0)
+		flow.want(t, "shared agt_1 lease")
+		c.register()
+		flow.want(t, "shared agt_1 lease", "revoked agt_1 lease")
+		f.wantDetached("vm-1")
+		c.register(adb("PHONE"))
+		f.wantAttached("vm-1")
+		flow.quiet(t, e)
+		flow.pair(t)
 	})
 }
 
